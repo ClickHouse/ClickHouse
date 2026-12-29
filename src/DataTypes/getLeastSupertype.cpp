@@ -283,29 +283,26 @@ bool hasBoolInside(const IDataType & type)
     });
 }
 
-/// Descends only into aggregate states and the types whose common type is built from their children.
-bool haveBoolInSamePlaces(const IDataType & lhs, const IDataType & rhs)
+bool haveBoolInSamePlaces(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
     checkStackSize();
-    if (hasBoolLabel(lhs) != hasBoolLabel(rhs))
-        return false;
-    const WhichDataType which(lhs);
-    if (which.isAggregateFunction())
-    {
-        const auto lhs_arguments = getStateArgumentTypes(lhs);
-        const auto rhs_arguments = getStateArgumentTypes(rhs);
-        for (size_t i = 0; i < lhs_arguments.size(); ++i)
-            if (!haveBoolInSamePlaces(*lhs_arguments[i], *rhs_arguments[i]))
-                return false;
-        return true;
-    }
-    if (!which.isArray() && !which.isTuple() && !which.isMap() && !which.isNullable() && !which.isLowCardinality()
-        && !which.isObject())
-        return true;
-    for (size_t i = 0; i < lhs.getNumberOfChildren(); ++i)
-        if (!haveBoolInSamePlaces(*lhs.getChild(i), *rhs.getChild(i)))
-            return false;
-    return true;
+    bool result = true;
+    replaceNestedTypesInPair(lhs, rhs,
+        [&](const DataTypePtr & lhs_leaf, const DataTypePtr & rhs_leaf)
+        {
+            if (WhichDataType(lhs_leaf).isAggregateFunction())
+            {
+                const auto lhs_arguments = getStateArgumentTypes(*lhs_leaf);
+                const auto rhs_arguments = getStateArgumentTypes(*rhs_leaf);
+                for (size_t i = 0; i < lhs_arguments.size(); ++i)
+                    result &= haveBoolInSamePlaces(lhs_arguments[i], rhs_arguments[i]);
+            }
+            else
+                result &= hasBoolLabel(*lhs_leaf) == hasBoolLabel(*rhs_leaf);
+            return lhs_leaf;
+        },
+        /*left_is_common_type=*/ true);
+    return result;
 }
 
 /// `CAST` converts a `Variant` only to an extension of it, matching the alternatives by name.
@@ -356,9 +353,9 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 }
 }
 
-bool equalsIncludingBool(const IDataType & lhs, const IDataType & rhs)
+bool equalsIncludingBool(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
-    return lhs.equals(rhs) && (haveDifferentVariantsInSamePlace(lhs, rhs) || haveBoolInSamePlaces(lhs, rhs));
+    return lhs->equals(*rhs) && (haveDifferentVariantsInSamePlace(*lhs, *rhs) || haveBoolInSamePlaces(lhs, rhs));
 }
 
 template <LeastSupertypeOnError on_error>
@@ -465,7 +462,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         bool all_equal = true;
         for (size_t i = 1, size = types.size(); i < size; ++i)
         {
-            if (!equalsIncludingBool(*types[i], *types[0]))
+            if (!equalsIncludingBool(types[i], types[0]))
             {
                 all_equal = false;
                 break;

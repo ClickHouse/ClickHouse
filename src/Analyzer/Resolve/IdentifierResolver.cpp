@@ -146,7 +146,7 @@ QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
         if (resolved_column.hasExpression())
         {
             auto & resolved_expression = resolved_column.getExpression();
-            if (!equalsIncludingBool(*resolved_expression->getResultType(), *result_type))
+            if (!equalsIncludingBool(resolved_expression->getResultType(), result_type))
                 resolved_expression = buildCastFunction(resolved_expression, result_type, scope.context, true);
         }
         if (!nullable_resolved_identifier->isEqual(*resolved_identifier))
@@ -2467,7 +2467,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         if (isNullableOrLowCardinalityNullable(current_type) && !isNullableOrLowCardinalityNullable(result_type))
             result_type = makeNullableOrLowCardinalityNullableSafe(result_type);
 
-        if (!equalsIncludingBool(*result_type, *current_type))
+        if (!equalsIncludingBool(result_type, current_type))
         {
             auto resolved_column_clone = std::static_pointer_cast<ColumnNode>(resolved_column.clone());
 

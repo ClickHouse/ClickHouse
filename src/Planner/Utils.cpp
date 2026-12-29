@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/transformTypesRecursively.h>
 #include <DataTypes/TypeTree.h>
 
@@ -163,7 +164,7 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
 namespace
 {
 
-/// `equals` ignores a `Decimal` precision and a captured time zone, which a CAST between `equals` types only relabels;
+/// `equals` ignores a `Decimal` precision, a captured time zone and `Bool`, which a CAST between `equals` types only relabels;
 /// a leaf that differs in anything else, `JSON` included (its CAST can re-parse the values), keeps the branch's type
 /// for the whole column.
 DataTypePtr adoptCommonLeaf(const DataTypePtr & left, const DataTypePtr & right)
@@ -179,7 +180,9 @@ DataTypePtr adoptCommonLeaf(const DataTypePtr & left, const DataTypePtr & right)
     }
     if (isDecimal(left))
         return left->getName() == right->getName() ? left : (right->equals(*left) ? right : nullptr);
-    return left->getName() == right->getName() ? left : nullptr;
+    if (left->getName() == right->getName())
+        return left;
+    return right->equals(*left) && !equalsIncludingBool(left, right) ? right : nullptr;
 }
 
 /// A CAST between two `Variant` types matches their alternatives by name.
