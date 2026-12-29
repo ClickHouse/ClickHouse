@@ -11,8 +11,7 @@
 namespace DB
 {
 
-/// Counts the interrupt signals (Ctrl+C) of a query. `exit_after_signals` > 0: this many signals are left until the interrupt;
-/// <= 0: interrupted, also after `stop`, until `finish`; `not_running`: no query, or it has ended without an interrupt.
+/// `exit_after_signals` > 0: signals (Ctrl+C) left until the interrupt; <= 0: interrupted, until `finish`; `not_running`: no query.
 class QueryInterruptHandler : private boost::noncopyable
 {
 public:
@@ -35,7 +34,6 @@ public:
     bool tryStop() { return exit_after_signals.fetch_sub(1) <= 0; }
     bool cancelled() { return exit_after_signals.load() <= 0; }
 
-    /// Return how much interrupt signals remain before stop.
     Int32 cancelled_status() { return exit_after_signals.load(); }
 
     /// Unlike `cancelled`, false when there is no query.
@@ -60,9 +58,8 @@ private:
     std::atomic<UInt64> output_deadline_ns = 0;
 };
 
-/// The output of the client. A terminal, a pipe or a socket can block for any time if nobody reads it, and a signal does not
-/// end a `write` in another thread, so this buffer waits in `poll`. On Windows, in WebAssembly and to a pipe that cannot be
-/// opened again a write still blocks.
+/// The output of the client. A signal does not end a `write` that is stuck in another thread, so this buffer waits in `poll`.
+/// On Windows, in WebAssembly and to a pipe that cannot be opened again a write still blocks.
 class ClientOutputBuffer : public WriteBufferFromFileDescriptor
 {
 public:

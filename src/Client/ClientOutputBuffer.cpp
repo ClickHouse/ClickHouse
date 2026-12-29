@@ -86,8 +86,7 @@ ClientOutputBuffer::ClientOutputBuffer(
     if (is_terminal || S_ISFIFO(file_stat.st_mode))
         private_fd = openNonBlocking(fd, file_stat, is_terminal);
 
-    /// Some pipes cannot be opened again: a pipe without a name on macOS, a pipe of another user. Nothing tells how much fits
-    /// into them, and small writes would tear a message, so they get a plain `write`, which can block.
+    /// A pipe without a name on macOS and a pipe of another user cannot be opened again. Small writes to it would tear a message.
     is_interruptible = is_terminal || is_socket || private_fd >= 0;
 #endif
 }
@@ -129,8 +128,7 @@ void ClientOutputBuffer::nextImpl()
                 timeout_ms = now < deadline ? static_cast<int>(std::min<UInt64>(100, (deadline - now) / 1'000'000)) : 0;
             }
 
-            /// A typed Ctrl+C empties the queue of a terminal, and a larger write would fill it again,
-            /// with no room for the last messages.
+            /// A typed Ctrl+C empties the queue of a terminal. A larger write would leave no room there for the last messages.
             if (is_terminal)
                 size = std::min<size_t>(size, PIPE_BUF);
             const int write_fd = private_fd >= 0 ? private_fd : fd;
