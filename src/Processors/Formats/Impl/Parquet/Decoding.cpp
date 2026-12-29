@@ -16,6 +16,7 @@
 
 #include <Common/memcpySmall.h>
 #include <base/unaligned.h>
+#include <IO/NetUtils.h>
 #include <IO/VarInt.h>
 
 namespace DB::ErrorCodes
@@ -40,6 +41,30 @@ static inline void copyStringBytes(char * to, const char * from, size_t size)
         memcpy(to, from, size);
 }
 
+#if defined(__aarch64__)
+/// Writes n copies of the len-byte value at src to dst through a block of up to 4 KiB of copies on the stack, so
+/// that the copies to dst read from L1. Not inlined, so that the block does not enlarge the caller's stack frame.
+static NO_INLINE void fillThroughBlock(char * dst, const char * src, size_t len, size_t n)
+{
+    alignas(64) char block[4096];
+    chassert(len <= sizeof(block));
+    const size_t block_size = std::min(n, sizeof(block) / len) * len;
+    memcpy(block, src, len);
+    for (size_t filled = len; filled < block_size;)
+    {
+        const size_t chunk = std::min(filled, block_size - filled);
+        memcpy(block + filled, block, chunk);
+        filled += chunk;
+    }
+    const size_t total = len * n;
+    size_t copied = 0;
+    for (; copied + block_size <= total; copied += block_size)
+        memcpy(dst + copied, block, block_size);
+    if (copied < total)
+        memcpy(dst + copied, block, total - copied);
+}
+#endif
+
 /// Appends `n` copies of a string. The first copy comes from the source. The next ones are made from what is
 /// already written, twice as much each time, until that is a block of `max_block_bytes`; the rest of the run
 /// is copies of this block. So a long run of a short string takes few copies, and what is copied stays in the
@@ -60,9 +85,19 @@ static void appendRepeatedString(ColumnString & col, std::string_view s, size_t 
     if (!total_bytes)
         return;
 
+    char * out = reinterpret_cast<char *>(chars.data()) + pos;
+#if defined(__aarch64__)
+    /// On Graviton the lines just written to `out` are mostly not in L1, so a long run of a value longer than
+    /// 32 bytes is not doubled in place: it goes through a block on the stack.
+    if (s.size() > 32 && s.size() <= 2048 && n >= 16 && total_bytes >= 2048)
+    {
+        fillThroughBlock(out, s.data(), s.size(), n);
+        return;
+    }
+#endif
+
     static constexpr size_t max_block_bytes = 4096;
 
-    char * out = reinterpret_cast<char *>(chars.data()) + pos;
     copyStringBytes(out, s.data(), s.size());
     size_t filled = s.size();
     while (filled < total_bytes && filled < max_block_bytes)
@@ -261,7 +296,7 @@ static void unpackBitPacked(const char * __restrict data, size_t pos, size_t n, 
 {
     static_assert(W >= 1 && W <= 32 && W <= 8 * sizeof(T));
     constexpr UInt64 mask = (UInt64(1) << W) - 1;
-    auto load = [](const char * p) { UInt64 x = 0; memcpy(&x, p, 8); return x; };
+    auto load = [](const char * p) { return unalignedLoadLittleEndian<UInt64>(p); };
 
     size_t i = 0;
     for (; i < n && (pos & 7); ++i, pos += W)
@@ -337,8 +372,7 @@ struct BitPackedRLEDecoder : public PageDecoder
             /// RLE-encoded BOOLEANs have 4-byte length prepended, for some reason. It doesn't add
             /// any useful information, but let's validate it just in case.
             requireRemainingBytes(4);
-            UInt32 len = 0;
-            memcpy(&len, data, 4);
+            const UInt32 len = unalignedLoadLittleEndian<UInt32>(data);
             data += 4;
             if (ssize_t(len) > end - data)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid length of RLE-encoded page: {} > {}", len, end - data);
@@ -464,8 +498,7 @@ struct BitPackedRLEDecoder : public PageDecoder
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
 
-            memcpy(&val, data, sizeof(T));
-            val &= value_mask;
+            val = unalignedLoadLittleEndian<T>(data) & value_mask;
 
             if (val >= limit)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Dict index or rep/def level out of bounds (rle)");
@@ -546,9 +579,7 @@ struct BitPackedRLEDecoder : public PageDecoder
                         for (; mask; mask &= mask - 1)
                         {
                             size_t pos = bit_idx + (i + std::countr_zero(mask)) * bit_width;
-                            size_t x = 0;
-                            memcpy(&x, data + (pos >> 3), 8);
-                            x = (x >> (pos & 7)) & value_mask;
+                            const UInt64 x = (unalignedLoadLittleEndian<UInt64>(data + (pos >> 3)) >> (pos & 7)) & value_mask;
                             if (x >= limit)
                                 throw Exception(ErrorCodes::INCORRECT_DATA, "Dict index or rep/def level out of bounds (bp)");
                             *out = static_cast<T>(x);
@@ -727,7 +758,10 @@ struct PlainBooleanDecoder : public PageDecoder
             size_t bit_i = bit_idx + i;
             bool bit = (data[bit_i / 8] >> (bit_i & 7)) & 1;
             if (filter[filter_offset + i])
-                to[out_i++] = bit;
+            {
+                to[out_i] = bit;
+                ++out_i;
+            }
         }
         bit_idx = end_bit_idx;
         if (!direct)
@@ -768,7 +802,7 @@ struct PlainBooleanDecoder : public PageDecoder
                 /// x = 00000000 000000hg 00000000 000000fe 00000000 000000dc 00000000 000000ba
                 x = (x | (x <<  7)) & 0x0101010101010101ul;
                 /// x = 0000000h 0000000g 0000000f 0000000e 0000000d 0000000c 0000000b 0000000a
-                memcpy(to + i, &x, 8);
+                unalignedStoreLittleEndian<UInt64>(to + i, x);
                 i += 8;
             }
             else
@@ -799,8 +833,7 @@ struct PlainStringDecoder : public PageDecoder
         for (size_t i = 0; i < num_values; ++i)
         {
             requireRemainingBytes(4);
-            UInt32 x = 0;
-            memcpy(&x, data, 4);
+            const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
             size_t len = 4 + size_t(x);
             requireRemainingBytes(len);
             data += len;
@@ -832,8 +865,7 @@ struct PlainStringDecoder : public PageDecoder
                         col_offsets.resize(old_rows);
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of page data");
                     }
-                    UInt32 x = 0;
-                    memcpy(&x, data, 4);
+                    const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
                     size_t len = 4 + size_t(x);
                     if (unlikely(len > size_t(end - data)))
                     {
@@ -853,7 +885,8 @@ struct PlainStringDecoder : public PageDecoder
                         else
                             memcpy(out + pos, data + 4, x);
                         pos += x;
-                        col_offsets[row++] = pos;
+                        col_offsets[row] = pos;
+                        ++row;
                     }
                     data += len;
                 }
@@ -873,8 +906,7 @@ struct PlainStringDecoder : public PageDecoder
             for (size_t i = 0; i < num_values; ++i)
             {
                 requireRemainingBytes(4);
-                UInt32 x = 0;
-                memcpy(&x, data, 4);
+                const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 if (!filter || filter[filter_offset + i])
@@ -933,8 +965,7 @@ struct PlainStringDecoder : public PageDecoder
                 for (size_t i = 0; i < num_values; ++i)
                 {
                     requireRemainingBytes(4);
-                    UInt32 x = 0;
-                    memcpy(&x, data, 4);
+                    const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
                     size_t len = 4 + size_t(x);
                     requireRemainingBytes(len);
                     if (filter[filter_offset + i])
@@ -949,15 +980,12 @@ struct PlainStringDecoder : public PageDecoder
                 return;
             }
             offsets.reserve(num_values);
-            /// We have extra 4 bytes *before* each string, but StringConverter expects
-            /// separator_bytes *after* each string (for a historical reason).
-            const char * chars_start = data + 4;
+            const char * values_start = data;
             size_t offset = 0;
             for (size_t i = 0; i < num_values; ++i)
             {
                 requireRemainingBytes(4);
-                UInt32 x = 0;
-                memcpy(&x, data, 4);
+                const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 offset += len;
@@ -965,13 +993,23 @@ struct PlainStringDecoder : public PageDecoder
                 data += len;
             }
 
-            converter->convertColumn(std::span(chars_start, offset), offsets.data(), /*separator_bytes*/ 4, num_values, col);
+            /// We have extra 4 bytes *before* each string, but StringConverter expects
+            /// separator_bytes *after* each string (for a historical reason).
+            /// So the chars start after the first length and end with the last string, without a separator after it.
+            std::span<const char> chars;
+            if (num_values)
+                chars = std::span(values_start + 4, offset - 4);
+            converter->convertColumn(chars, offsets.data(), /*separator_bytes*/ 4, num_values, col);
         }
     }
 };
 
 template <typename T>
 constexpr auto identity = [](T x) { return x; };
+
+/// For values that go to a `FixedSizeConverter`, whose input is little-endian.
+template <typename T>
+constexpr auto to_little_endian = [](T x) { return toLittleEndian(x); };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1127,8 +1165,8 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
 
         switch (converter->input_size)
         {
-            case 4: decodeImpl<UInt32>(num_values, to, identity<UInt32>); break;
-            case 8: decodeImpl<UInt64>(num_values, to, identity<UInt64>); break;
+            case 4: decodeImpl<UInt32>(num_values, to, to_little_endian<UInt32>); break;
+            case 8: decodeImpl<UInt64>(num_values, to, to_little_endian<UInt64>); break;
             default: chassert(false);
         }
     }
@@ -1166,9 +1204,9 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
         {
             char * out_ptr = filter[filter_offset + i] ? (to + out_idx * value_size) : skip_buf;
             if (value_size == 4)
-                decodeImpl<UInt32>(1, out_ptr, identity<UInt32>);
+                decodeImpl<UInt32>(1, out_ptr, to_little_endian<UInt32>);
             else
-                decodeImpl<UInt64>(1, out_ptr, identity<UInt64>);
+                decodeImpl<UInt64>(1, out_ptr, to_little_endian<UInt64>);
             if (filter[filter_offset + i])
                 ++out_idx;
         }
@@ -1195,8 +1233,8 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
 
         switch (converter->input_size)
         {
-            case 4: decodeImpl<UInt32>(num_values, to, identity<UInt32>); break;
-            case 8: decodeImpl<UInt64>(num_values, to, identity<UInt64>); break;
+            case 4: decodeImpl<UInt32>(num_values, to, to_little_endian<UInt32>); break;
+            case 8: decodeImpl<UInt64>(num_values, to, to_little_endian<UInt64>); break;
             default: chassert(false);
         }
 
@@ -1931,8 +1969,7 @@ void Dictionary::decode(parq::Encoding::type encoding, const PageDecoderInfo & i
         const char * end = data.data() + data.size();
         for (size_t i = 0; i < num_values; ++i)
         {
-            UInt32 x = 0;
-            memcpy(&x, ptr, 4); /// omitting range check because input is padded
+            const UInt32 x = unalignedLoadLittleEndian<UInt32>(ptr); /// omitting range check because input is padded
             size_t len = 4 + size_t(x);
             if (len > size_t(end - ptr))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Encoded string is out of bounds");
@@ -2185,10 +2222,19 @@ void Dictionary::appendIndexes(const UInt32 * indexes, size_t n, IColumn & out, 
                 accountStringValueFilterRows(n, values_replaced, bytes_skipped);
                 break;
             }
-            size_t total_bytes = 0;
+            /// `n` is not bounded by a page. When a PLAIN page follows dictionary pages, `Reader::readRowsInPage`
+            /// gathers all indexes of the row subgroup at once, so the total size can wrap, and `appendStrings`
+            /// would then write past the allocated chars.
+            const size_t old_bytes = c.getChars().size();
+            size_t new_bytes = old_bytes;
             for (size_t i = 0; i < n; ++i)
-                total_bytes += offsets[indexes[i]] - offsets[ssize_t(indexes[i]) - 1] - 4;
-            appendStrings(c, n, total_bytes, data.data() + data.size(), [&](size_t i)
+            {
+                UInt32 idx = indexes[i];
+                size_t len = offsets[idx] - offsets[ssize_t(idx) - 1] - 4;
+                if (common::addOverflow(new_bytes, len, new_bytes))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Overflow in total size of dictionary-encoded strings");
+            }
+            appendStrings(c, n, new_bytes - old_bytes, data.data() + data.size(), [&](size_t i)
             {
                 UInt32 idx = indexes[i];
                 size_t start = offsets[ssize_t(idx) - 1] + 4; // offsets[-1] is ok because of padding
@@ -2289,6 +2335,20 @@ void memcpyIntoColumn(const char * data, size_t num_values, size_t value_size, I
     memcpy(to.data(), data, to.size());
 }
 
+void NumberConverter::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
+{
+    if (NumberConverter::isTrivial())
+    {
+        memcpyIntoColumn(data.data(), num_values, input_size, col);
+        return;
+    }
+
+    auto to = col.insertRawUninitialized(num_values);
+    chassert(to.size() == num_values * input_size);
+    for (size_t i = 0; i < num_values; ++i)
+        reverseMemcpy(to.data() + i * input_size, data.data() + i * input_size, input_size);
+}
+
 template <typename From, typename To, bool to_bool = false>
 static void convertIntColumnImpl(const char * from_bytes, char * to_bytes, size_t num_values)
 {
@@ -2296,8 +2356,7 @@ static void convertIntColumnImpl(const char * from_bytes, char * to_bytes, size_
     for (size_t i = 0; i < num_values; ++i)
     {
         /// (Can't reinterpret_cast<const From *>(from_bytes) because pointer may be unaligned).
-        From x;
-        memcpy(&x, from_bytes + i * sizeof(From), sizeof(From));
+        const From x = unalignedLoadLittleEndian<From>(from_bytes + i * sizeof(From));
         if constexpr (to_bool)
             to[i] = static_cast<To>(x != 0);
         else
@@ -2355,7 +2414,7 @@ void IntConverter::convertColumn(std::span<const char> data, size_t num_values, 
     }
     else
     {
-        memcpyIntoColumn(data.data(), num_values, input_size, col);
+        NumberConverter::convertColumn(data, num_values, col);
     }
 
     if (date_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore)
@@ -2387,9 +2446,9 @@ UInt64 IntConverter::loadValue(std::span<const char> data) const
     switch (input_size)
     {
         case 1: val = unalignedLoad<UInt8>(data.data()); break;
-        case 2: val = unalignedLoad<UInt16>(data.data()); break;
-        case 4: val = unalignedLoad<UInt32>(data.data()); break;
-        case 8: val = unalignedLoad<UInt64>(data.data()); break;
+        case 2: val = unalignedLoadLittleEndian<UInt16>(data.data()); break;
+        case 4: val = unalignedLoadLittleEndian<UInt32>(data.data()); break;
+        case 8: val = unalignedLoadLittleEndian<UInt64>(data.data()); break;
         default: chassert(false);
     }
 
@@ -2481,8 +2540,7 @@ std::optional<Field> FloatConverter<T>::convertField(std::span<const char> data,
     if (data.size() != input_size)
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected value size in float statistics: {} != {}", data.size(), input_size);
 
-    T x;
-    memcpy(&x, data.data(), sizeof(x));
+    const T x = unalignedLoadLittleEndian<T>(data.data());
 
     /// parquet.thrift says:
     /// (*) Because the sorting order is not specified properly for floating
@@ -2511,9 +2569,7 @@ void Float16Converter::convertColumn(std::span<const char> data, size_t num_valu
     out_data.reserve(out_data.size() + num_values);
     for (size_t i = 0; i < num_values; ++i)
     {
-        uint16_t x = 0;
-        memcpy(&x, data.data() + i * 2, 2);
-        out_data.push_back(convertFloat16ToFloat32(x));
+        out_data.push_back(convertFloat16ToFloat32(unalignedLoadLittleEndian<uint16_t>(data.data() + i * 2)));
     }
 }
 
@@ -2561,7 +2617,7 @@ void TrivialStringConverter::convertColumn(std::span<const char> chars, const UI
 {
     auto & col_str = assert_cast<ColumnString &>(col);
     col_str.reserve(col_str.size() + num_values);
-    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
     if (separator_bytes == 0)
     {
         /// Can memcpy all strings in bulk.
@@ -2646,14 +2702,57 @@ BigEndianHelper<T>::BigEndianHelper(size_t input_size)
 template <typename T>
 void BigEndianHelper<T>::fixupValue(T & x) const
 {
-    x &= value_mask; // mask off the garbage bytes that we've read out of bounds
+    if constexpr (std::endian::native == std::endian::little)
+    {
+        x &= value_mask; // mask off the garbage bytes that we've read out of bounds
 
-    /// Convert to little-endian.
-    x = byteswap(x);
+        /// Convert to little-endian.
+        x = byteswap(x);
+    }
 
     /// Sign-extend.
     if (x & sign_mask)
         x |= sign_extension_mask;
+}
+
+/// Arithmetic shift right by `bytes` bytes, `bytes < sizeof(T)`. Faster than the shift of `wide::integer`.
+template <typename T>
+T shiftRightBytes(T x, size_t bytes)
+{
+    if constexpr (sizeof(T) <= 8)
+    {
+        return x >> (8 * bytes);
+    }
+    else if constexpr (sizeof(T) == 16)
+    {
+        __int128 y = 0;
+        memcpy(&y, &x, sizeof(T));
+        y >>= 8 * bytes;
+        memcpy(&x, &y, sizeof(T));
+        return x;
+    }
+    else
+    {
+        /// On 64-bit limbs, from the least significant one. The extra limb holds the sign.
+        constexpr size_t num_limbs = sizeof(T) / 8;
+        auto limb = [](size_t i) { return std::endian::native == std::endian::little ? i : num_limbs - 1 - i; };
+
+        UInt64 from[num_limbs + 1];
+        for (size_t i = 0; i < num_limbs; ++i)
+            from[i] = x.items[limb(i)];
+        from[num_limbs] = static_cast<UInt64>(static_cast<Int64>(from[num_limbs - 1]) >> 63);
+
+        size_t limb_shift = bytes / 8;
+        size_t bit_shift = bytes % 8 * 8;
+        for (size_t i = 0; i < num_limbs; ++i)
+        {
+            size_t low = std::min(i + limb_shift, num_limbs);
+            size_t high = std::min(low + 1, num_limbs);
+            unsigned __int128 pair = (static_cast<unsigned __int128>(from[high]) << 64) | from[low];
+            x.items[limb(i)] = static_cast<UInt64>(pair >> bit_shift);
+        }
+        return x;
+    }
 }
 
 template <typename T>
@@ -2661,10 +2760,13 @@ T BigEndianHelper<T>::convertPaddedValue(const char * data) const
 {
     /// We take advantage of input padding and do fixed-size memcpy of size sizeof(T) instead
     /// of variable-size memcpy of size input_size. Variable-size memcpy is slow.
+    /// The extra bytes are read after the value, from the right padding: the left padding is only for the element -1.
     T x{};
-    memcpy(&x, data - value_offset, sizeof(T));
-    fixupValue(x);
-    return x;
+    memcpy(&x, data, sizeof(T));
+    if constexpr (std::endian::native == std::endian::little)
+        x = byteswap(x);
+    /// The value is in the high bytes now: shift out the extra bytes, which also sign-extends it.
+    return shiftRightBytes(x, value_offset);
 }
 
 template <typename T>
@@ -2699,9 +2801,21 @@ void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> 
             return;
         }
     }
-    for (size_t i = 0; i < num_values; ++i)
+    /// `convertPaddedValue` reads `sizeof(T)` bytes, which is past the value. The input is not always followed
+    /// by padding: a page may be served from a cell of the page cache and end where the cell ends.
+    /// So the last values, whose read would cross the end of the input, are converted without it.
+    size_t num_padded = 0;
+    if (input_size && data.size() >= sizeof(T))
+        num_padded = std::min(num_values, (data.size() - sizeof(T)) / input_size + 1);
+
+    for (size_t i = 0; i < num_padded; ++i)
     {
         to[i] = helper.convertPaddedValue(from_bytes);
+        from_bytes += input_size;
+    }
+    for (size_t i = num_padded; i < num_values; ++i)
+    {
+        to[i] = helper.convertUnpaddedValue(std::span(from_bytes, input_size));
         from_bytes += input_size;
     }
 }
@@ -2856,20 +2970,38 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
 
+    const char * chars_end = chars.data() + chars.size();
     for (size_t i = 0; i < num_values; ++i)
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
         size_t size = offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes;
+        if (size == 0)
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty Decimal value");
         if (size > sizeof(T))
             throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide Decimal value: {} > {} bytes", size, sizeof(T));
 
-        to[i] = BigEndianHelper<T>(size).convertPaddedValue(data);
+        /// An empty value is zero. `convertPaddedValue` would return the bytes after it instead.
+        if (size == 0)
+        {
+            to[i] = 0;
+            continue;
+        }
+
+        /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
+        /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
+        BigEndianHelper<T> helper(size);
+        if (data <= chars_end && static_cast<size_t>(chars_end - data) >= sizeof(T))
+            to[i] = helper.convertPaddedValue(data);
+        else
+            to[i] = helper.convertUnpaddedValue(std::span(data, size));
     }
 }
 
 template <typename T>
 std::optional<Field> BigEndianDecimalStringConverter<T>::convertField(std::span<const char> data, bool /*is_max*/) const
 {
+    if (data.empty())
+        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty value in Decimal statistics");
     if (data.size() > sizeof(T))
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide value in Decimal statistics: {} > {} bytes", data.size(), sizeof(T));
 
@@ -2900,8 +3032,8 @@ void Int96Converter::convertColumn(std::span<const char> data, size_t num_values
     Int64 * to = reinterpret_cast<Int64 *>(to_span.data());
     for (size_t i = 0; i < num_values; ++i)
     {
-        const Int64 nanos = unalignedLoad<Int64>(data.data() + i * 12);
-        const Int64 julian_day = Int64(unalignedLoad<Int32>(data.data() + i * 12 + 8));
+        const Int64 nanos = unalignedLoadLittleEndian<Int64>(data.data() + i * 12);
+        const Int64 julian_day = Int64(unalignedLoadLittleEndian<Int32>(data.data() + i * 12 + 8));
 
         const Int64 day_nanos = 86400'000'000'000;
         /// (Allow negative values just in case. Maybe someone uses them to correct for the fact
@@ -2947,7 +3079,7 @@ void GeoConverter::convertColumn(std::span<const char> chars, const UInt64 * off
     if (num_values == 0)
         return;
     col.reserve(col.size() + num_values);
-    chassert(chars.size() >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
     for (ssize_t i = 0; i < ssize_t(num_values); ++i)
     {
         char * ptr = const_cast<char*>(chars.data() + offsets[i - 1]);

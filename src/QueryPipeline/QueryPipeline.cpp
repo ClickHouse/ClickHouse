@@ -49,6 +49,7 @@
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <Processors/Transforms/LimitsCheckingTransform.h>
+#include <Processors/Transforms/MaterializingCTETransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/MemoryBoundMerging.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -413,8 +414,9 @@ static void initRowsBeforeLimit(const Processors & pipeline_processors, IOutputF
             continue;
         }
 
-        /// Skip CreatingSetsTransform
-        if (typeid_cast<CreatingSetsTransform *>(processor))
+        /// The pipelines that build a set, a join's build side or a materialized CTE do not feed the result.
+        if (typeid_cast<CreatingSetsTransform *>(processor) || typeid_cast<FillingRightJoinSideTransform *>(processor)
+            || typeid_cast<BlockNestedLoopBuildTransform *>(processor) || typeid_cast<MaterializingCTETransform *>(processor))
             continue;
 
         if (processor->getInputs().empty())
@@ -898,6 +900,14 @@ bool QueryPipeline::tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & resu
     result_rows = output_format->getResultRows();
     result_bytes = output_format->getResultBytes();
     return true;
+}
+
+std::optional<UInt64> QueryPipeline::tryGetRowsBeforeLimitAtLeast() const
+{
+    if (!output_format)
+        return {};
+
+    return output_format->getRowsBeforeLimitAtLeast();
 }
 
 void QueryPipeline::writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer)
