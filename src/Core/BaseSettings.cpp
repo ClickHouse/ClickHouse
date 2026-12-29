@@ -12,7 +12,6 @@ namespace DB
 {
 
 thread_local Strings BaseSettingsHelpers::unknown_settings;
-thread_local bool BaseSettingsHelpers::unknown_settings_warning_logged = false;
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -130,27 +129,6 @@ String BaseSettingsHelpers::formatValueForErrorMessage(String str)
 void BaseSettingsHelpers::warningSettingNotFound(std::string_view name)
 {
     unknown_settings.push_back(fmt::format("`{}`", name));
-
-    if (!unknown_settings_warning_logged)
-    {
-        static size_t MAX_UNKNOWN_SETTINGS_FOR_LOGGING = 3;
-
-        if (unknown_settings.size() > MAX_UNKNOWN_SETTINGS_FOR_LOGGING)
-        {
-            Strings first_few(unknown_settings.begin(), unknown_settings.begin() + MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
-            LOG_WARNING(
-                getLogger("Settings"),
-                "Unknown settings: {} and {} more, skipping",
-                fmt::join(first_few, ", "),
-                unknown_settings.size() - MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
-        }
-        else
-        {
-            LOG_WARNING(getLogger("Settings"), "Unknown settings: {}, skipping", fmt::join(unknown_settings, ", "));
-        }
-
-        unknown_settings_warning_logged = true;
-    }
 }
 
 bool BaseSettingsHelpers::skipInvalidSettingValue(std::string_view name, const Exception & e)
@@ -164,8 +142,28 @@ bool BaseSettingsHelpers::skipInvalidSettingValue(std::string_view name, const E
 
 void BaseSettingsHelpers::flushWarnings()
 {
+    static size_t MAX_UNKNOWN_SETTINGS_FOR_LOGGING = 3;
+
+    if (unknown_settings.size() > MAX_UNKNOWN_SETTINGS_FOR_LOGGING)
+    {
+        Strings first_few(unknown_settings.begin(), unknown_settings.begin() + MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
+        LOG_WARNING(
+            getLogger("Settings"),
+            "Unknown settings: {} and {} more, skipping",
+            fmt::join(first_few, ", "),
+            unknown_settings.size() - MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
+    }
+    else if (!unknown_settings.empty())
+    {
+        LOG_WARNING(getLogger("Settings"), "Unknown settings: {}, skipping", fmt::join(unknown_settings, ", "));
+    }
+
     unknown_settings.clear();
-    unknown_settings_warning_logged = false;
+}
+
+void BaseSettingsHelpers::discardWarnings()
+{
+    unknown_settings.clear();
 }
 
 }
