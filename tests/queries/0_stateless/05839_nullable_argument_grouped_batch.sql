@@ -84,7 +84,9 @@ SELECT toUInt8(k) AS key, sumDistinct(v), avgDistinct(v), uniqExactDistinct(v), 
 FROM tab_distinct GROUP BY key ORDER BY key
 SETTINGS max_block_size = 1000, max_threads = 1;
 
-SELECT toString(k) AS key, sumDistinct(v), avgDistinct(v), uniqExactDistinct(v), cityHash64(groupArrayDistinct(v)), maxDistinct(toString(v))
+-- External aggregation can merge the distinct values for a `String` key in hash table order.
+SELECT toString(k) AS key, sumDistinct(v), avgDistinct(v), uniqExactDistinct(v),
+    cityHash64(arraySort(groupArrayDistinct(v))), maxDistinct(toString(v))
 FROM tab_distinct GROUP BY key ORDER BY key
 SETTINGS max_block_size = 1000, max_threads = 1;
 
