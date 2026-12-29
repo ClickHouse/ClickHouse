@@ -420,7 +420,7 @@ TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics 
             const auto & lower = stats.string_statistics->getLowerBound();
             const auto & upper = stats.string_statistics->getUpperBound();
             /// The ORC C++ writer uses strncmp, so bytes after a NUL can invalidate either bound.
-            if (!lower || !upper || lower->find('\0') != std::string::npos || upper->find('\0') != std::string::npos)
+            if (!lower || !upper || lower->contains('\0') || upper->contains('\0'))
                 break;
             result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
                 *lower, *upper, has_null);
