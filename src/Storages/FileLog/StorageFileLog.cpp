@@ -944,8 +944,7 @@ void StorageFileLog::threadFunc()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
-        /// The events of the failed round are already consumed, so it is repeated by time. But records that it has read are skipped:
-        /// after such a round, wait for an event, or every attempt would skip more of them.
+        /// The records that a failed round has read are skipped, so repeating it by time would skip more of them at every attempt.
         reschedule = rows_read == 0;
         increaseWaitTime();
     }
