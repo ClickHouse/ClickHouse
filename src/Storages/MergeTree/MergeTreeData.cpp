@@ -2674,6 +2674,62 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
     }
 }
 
+void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
+{
+    /// ((position of the rule in `group_by_ttl`, Nested structure), (an assigned array, an array that is not assigned)).
+    /// An ALTER without `MODIFY TTL` keeps the rules and their order.
+    using Violations = VectorWithMemoryTracking<std::pair<std::pair<size_t, String>, std::pair<String, String>>>;
+    auto get_violations = [](const StorageInMemoryMetadata & metadata)
+    {
+        Violations violations;
+        const auto & table_ttl = metadata.table_ttl;
+        if (table_ttl.group_by_ttl.empty())
+            return violations;
+
+        /// A member that a `GROUP BY ... SET` does not assign gets the value of a row of the group, not the computed one.
+        MapWithMemoryTracking<String, VectorWithMemoryTracking<String>> arrays_by_nested;
+        for (const auto & column : metadata.columns.getAllPhysical())
+            if (const String nested_name = Nested::extractTableName(column.name); nested_name != column.name && isArray(column.type))
+                arrays_by_nested[nested_name].push_back(column.name);
+
+        for (size_t rule = 0; rule < table_ttl.group_by_ttl.size(); ++rule)
+        {
+            const auto & ttl = table_ttl.group_by_ttl[rule];
+            for (const auto & [nested_name, arrays] : arrays_by_nested)
+            {
+                const String * assigned = nullptr;
+                const String * not_assigned = nullptr;
+                for (const auto & name : arrays)
+                {
+                    const String *& found = std::ranges::contains(ttl.set_parts, name, &TTLAggregateDescription::column_name) ? assigned : not_assigned;
+                    if (!found)
+                        found = &name;
+                }
+                if (assigned && not_assigned)
+                    violations.push_back({{rule, nested_name}, {*assigned, *not_assigned}});
+            }
+        }
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
+    for (const auto & [key, arrays] : get_violations(new_metadata))
+    {
+        if (std::ranges::contains(old_violations, key, &Violations::value_type::first))
+            continue;
+
+        const String & nested_name = key.second;
+        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+            "The table TTL {} assigns {} in GROUP BY ... SET but not {}: the arrays of the Nested structure {} share their sizes "
+            "(setting 'share_nested_offsets'), so an aggregated row could get arrays of different sizes. "
+            "Assign all arrays of {} in SET with the same number of elements, or none of them. "
+            "To add an array to {}, use ADD COLUMN together with a MODIFY TTL that assigns it, in the same ALTER",
+            new_metadata.table_ttl.definition_ast->formatForErrorMessage(), backQuoteIfNeed(arrays.first),
+            backQuoteIfNeed(arrays.second), backQuoteIfNeed(nested_name), backQuoteIfNeed(nested_name),
+            backQuoteIfNeed(nested_name));
+    }
+}
+
 namespace
 {
 
@@ -2857,6 +2913,75 @@ static void checkTupleElementAggregationConstraints(const StorageInMemoryMetadat
                     it->second,
                     column.name);
         }
+    }
+}
+
+void MergeTreeData::checkSimpleAggregateFunctionArraysInNested(
+    MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns)
+{
+    if (mode != MergingParams::Aggregating && mode != MergingParams::Summing && mode != MergingParams::Coalescing)
+        return;
+
+    auto is_simple_aggregate = [](const NameAndTypePair & column)
+    {
+        return typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()) != nullptr;
+    };
+
+    /// `any` and `anyLast` take all arrays from the same row. `groupArrayArray` concatenates the arrays of all rows, but skips NULLs.
+    auto merges_keep_equal_sizes = [&](const NamesAndTypes & arrays)
+    {
+        if (!std::ranges::all_of(arrays, is_simple_aggregate)
+            || !std::ranges::all_of(arrays, [&](const auto & array) { return haveSameSimpleAggregateFunctions(arrays[0].type, array.type); }))
+            return false;
+
+        const String function = assert_cast<const DataTypeCustomSimpleAggregateFunction &>(*arrays[0].type->getCustomName()).getFunctionName();
+        if (function == "groupArrayArray")
+            return std::ranges::none_of(arrays, [](const auto & array)
+            {
+                return canContainNull(*assert_cast<const DataTypeArray &>(*array.type).getNestedType());
+            });
+        return function == "any" || function == "anyLast";
+    };
+
+    auto find_structures = [&](const ColumnsDescription & description)
+    {
+        MapWithMemoryTracking<String, NamesAndTypes> structures;
+        for (const auto & column : description.getAllPhysical())
+            if (Nested::extractTableName(column.name) != column.name && isArray(column.type))
+                structures[Nested::extractTableName(column.name)].push_back(column);
+
+        std::erase_if(structures, [&](const auto & structure)
+        {
+            return structure.second.size() < 2 || std::ranges::none_of(structure.second, is_simple_aggregate)
+                || merges_keep_equal_sizes(structure.second);
+        });
+        return structures;
+    };
+
+    const auto structures = find_structures(columns);
+    if (structures.empty())
+        return;
+
+    SetWithMemoryTracking<std::pair<String, String>> old_arrays;
+    if (old_columns)
+        for (const auto & [_, arrays] : find_structures(*old_columns))
+            for (const auto & array : arrays)
+                old_arrays.emplace(array.name, array.type->getName());
+
+    for (const auto & [nested_name, arrays] : structures)
+    {
+        if (std::ranges::all_of(arrays, [&](const auto & array) { return old_arrays.contains({array.name, array.type->getName()}); }))
+            continue;
+
+        const auto & simple = *std::ranges::find_if(arrays, is_simple_aggregate);
+        const auto & other = arrays[0].name == simple.name ? arrays[1] : arrays[0];
+        throw Exception(old_columns ? ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN : ErrorCodes::BAD_ARGUMENTS,
+            "Column {} of type {} cannot be an array of the Nested structure {} together with {}: merges of this table aggregate "
+            "a SimpleAggregateFunction column on its own, while the arrays of a Nested structure share their sizes. "
+            "Use the same function with the same parameters for all arrays of the structure ('any', 'anyLast', or 'groupArrayArray' "
+            "if their elements cannot be NULL), one column of type SimpleAggregateFunction(f, Nested(...)) for the whole structure, "
+            "a name outside the structure, or create the table with setting 'share_nested_offsets = 0'",
+            backQuoteIfNeed(simple.name), simple.type->getName(), backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
     }
 }
 
@@ -7787,6 +7912,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
             }
         }
+
+        checkSimpleAggregateFunctionArraysInNested(merging_params.mode, new_metadata.columns, &old_columns);
     }
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
@@ -9254,9 +9381,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
         checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
+    const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
+    if (!is_secondary_replay && share_nested_offsets)
+        checkTTLGroupBySetOfNestedArrays(new_metadata, modifies_ttl ? nullptr : &old_metadata);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
-    const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
     if (!is_secondary_replay && modifies_ttl && new_metadata.table_ttl.definition_ast)
     {
         const auto global_context = local_context->getGlobalContext();
@@ -14667,7 +14796,7 @@ void MergeTreeData::optimizeDryRun(
     if (metadata_snapshot->hasUniqueKey())
         unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN");
 
-    UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
+    UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpaceForMerge(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
     future_part->updatePath(*this, reservation.get());
 
