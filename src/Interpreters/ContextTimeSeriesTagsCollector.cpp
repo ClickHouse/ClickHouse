@@ -414,7 +414,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
             if (res[i] != INVALID_GROUP)
                 continue;
             res[i] = tryAddGroupUnlocked(std::move(keys[i]));
-            if (++num_found == tags_vector.size())
+            ++num_found;
+            if (num_found == tags_vector.size())
                 break;
         }
     }
@@ -995,7 +996,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
             if (index == not_found)
             {
                 index = num_new_tags;
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
             }
             res[i] = index;
         }
@@ -1009,7 +1011,10 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
             Group group = groups_[i];
             auto [it, inserted] = indices_by_group.try_emplace(group, num_new_tags);
             if (inserted)
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+            {
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
+            }
             res[i] = it->second;
         }
     }
@@ -1125,7 +1130,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags2(c
             const auto & tags2 = tags_vector2[i];
             auto new_tags = transform_func(tags1, tags2);
             indices_in_result_vector[std::make_pair(group1, group2)] = num_new_tags;
-            tags_vector1[num_new_tags++] = new_tags;
+            tags_vector1[num_new_tags] = new_tags;
+            ++num_new_tags;
         }
     }
 

@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
@@ -56,9 +57,16 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     if (!limit)
         return 0;
 
-    /// Skip LIMIT WITH TIES by now.
+    /// limit with ties stays, the sort below it only learns which rows it needs
     if (limit->withTies())
+    {
+        SortDescription description = limit->getTiesDescription();
+        QueryPlan::Node * sorting_node = child_node;
+        if (!limit->alwaysReadTillEnd() && peelPassThroughExpressions(sorting_node, description))
+            if (auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get()); sorting && sorting->getSortDescription() == description)
+                sorting->setLimitWithTies(limit->getLimitForSorting());
         return 0;
+    }
 
     /// Push LIMIT into each branch of UNION ALL.
     /// Each branch only needs to produce at most (limit + offset) rows,
@@ -230,7 +238,7 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     /// by first applying an `ExpressionTransform`, and this will give quite a bit of speedup as well.
     /// However, if data is somewhat randomly distributed and high cardinality, then each stream will have a hash table
     /// whose size is the number of unique keys, and this can cause OOM.
-    const auto & limit_by_columns = limit_by->getColumns();
+    const auto limit_by_columns = limit_by->getColumns();
     if (getCollationAwareSortPrefixInColumns(sort->getSortDescription(), limit_by_columns, *limit_by->getInputHeaders().front()).size()
         != limit_by_columns.size())
         return;
@@ -241,7 +249,7 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
         return;
 
     const UInt64 limit = push_down_limit ? getLimitAboveLimitBy(stack, *limit_by) : 0;
-    sort->updateLimitByHint(limit_by->getColumns(), length, offset, limit, limit_by->alwaysReadTillEnd());
+    sort->updateLimitByHint(limit_by_columns, length, offset, limit, limit_by->alwaysReadTillEnd());
 }
 
 }

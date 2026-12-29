@@ -4,7 +4,7 @@
 
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Core/BaseSettings.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
