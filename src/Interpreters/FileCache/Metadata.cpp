@@ -14,7 +14,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <unistd.h>
 #include <filesystem>
 #include <unordered_set>
 #include <unistd.h>
