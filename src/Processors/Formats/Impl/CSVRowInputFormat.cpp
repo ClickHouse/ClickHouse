@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
 
 
 namespace ProfileEvents
@@ -579,11 +580,43 @@ bool CSVFormatReader::readFieldImpl(
     return true;
 }
 
+/// Appends the CSV fields of a value to `text`. A `Tuple` read from separate columns takes the fields of all its elements,
+/// and a nested one that starts with `NULL` is that single field, see `SerializationTuple::deserializeTextCSV`.
+static void appendFieldsOfValue(String & text, ReadBuffer & istr, const DataTypePtr & type, const FormatSettings & settings, bool is_nested)
+{
+    const auto & csv = settings.csv;
+    if (!isCSVSeparateColumnsTuple(type, settings))
+    {
+        String field;
+        readCSVField(field, istr, csv);
+        text += field;
+        return;
+    }
+
+    const size_t start = text.size();
+    const bool is_whitespace_delimiter = csv.delimiter == ' ' || csv.delimiter == '\t';
+    const auto & elements = assert_cast<const DataTypeTuple &>(*type).getElements();
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        if (i != 0)
+        {
+            if (i == 1 && is_nested && settings.null_as_default && std::string_view(text).substr(start) == csv.null_representation)
+                return;
+            skipWhitespacesAndTabs(istr, is_whitespace_delimiter);
+            if (!checkChar(csv.delimiter, istr))
+                return;
+            skipWhitespacesAndTabs(istr, is_whitespace_delimiter);
+            text += csv.delimiter;
+        }
+        appendFieldsOfValue(text, istr, elements[i], settings, /*is_nested=*/ true);
+    }
+}
+
 bool CSVFormatReader::readFieldOrDefault(
     ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
 {
     String field;
-    readCSVField(field, istr, format_settings.csv);
+    appendFieldsOfValue(field, istr, type, format_settings, /*is_nested=*/ false);
     ReadBufferFromString tmp_buf(field);
     bool is_bad_value = false;
     bool res = false;
