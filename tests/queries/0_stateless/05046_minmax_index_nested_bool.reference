@@ -34,6 +34,6 @@ scalar prunes	1
 partition prunes	1
 partition minmax entry	1
 pk prunes	1
-json prunes	1
+json does not prune	['Name: idx_j','Granules: 2/2']
 top-k wide	8	false	false
 top-k wide skips	1

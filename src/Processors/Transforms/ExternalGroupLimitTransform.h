@@ -301,7 +301,7 @@ private:
     void checkEstimatedKeys(UInt64 own_keys);
 
     PreparedRun prepareRun(
-        SharedHeader header, Chunks chunks, size_t bytes, const SortDescription & description, MergeSorter::Mode mode);
+        SharedHeader header, Chunks chunks, size_t bytes, const PositionalSortDescription & description, MergeSorter::Mode mode);
     /// Takes the run files and merges them with the in-memory `tail`, restoring the input order when it must be
     /// preserved.
     Pipe createMergePipe(Chunks tail);
