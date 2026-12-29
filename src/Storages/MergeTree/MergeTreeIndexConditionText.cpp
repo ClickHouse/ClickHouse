@@ -2726,7 +2726,6 @@ bool MergeTreeIndexConditionText::traverseMapElementValueNode(
         return false;
 
     /// The plan applies the index tokenizer and postprocessor to these only when the index takes them.
-    /// An array of tokens is left to an index on the map element itself.
     if (is_rewritten_token_search || function_name == "hasToken")
         return !is_token_array || !has_own_text_index(index_column_node.getColumnName());
 
