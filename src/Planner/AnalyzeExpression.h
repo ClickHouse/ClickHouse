@@ -39,7 +39,7 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 /// When `build_subquery_sets` is false and `unbuilt_subquery_sets` is not null, it receives the
 /// unbuilt sets, for a caller that plans a step to build them (see `addDelayedCreatingSetsStep`).
 ///
-/// rewrite_empty_string_comparisons does the same as optimize_empty_string_comparisons in a query
+/// `rewrite_empty_string_comparisons` applies the query optimizer pass for `optimize_empty_string_comparisons`.
 ActionsDAG analyzeExpressionToActionsDAG(
     const ASTPtr & expression_ast,
     const NamesAndTypesList & available_columns,

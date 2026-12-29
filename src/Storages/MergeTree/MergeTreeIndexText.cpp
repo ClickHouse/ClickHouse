@@ -36,6 +36,7 @@
 #include <Planner/AnalyzeExpression.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -48,6 +49,7 @@
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
+#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/MergeTree/SmallFloat.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
@@ -3079,56 +3081,43 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
 namespace
 {
 
-/// Rewrites `x = ''` / `x != ''` to `empty(x)` / `notEmpty(x)`, like `optimize_empty_string_comparisons` does in queries.
-void normalizeColumnExpression(ASTPtr & ast)
+bool hasEmptyStringComparison(const ASTPtr & ast)
 {
-    for (auto & child : ast->children)
-        normalizeColumnExpression(child);
-
     const auto * function = ast->as<ASTFunction>();
-    if (!function || (function->name != "equals" && function->name != "notEquals")
-        || !function->arguments || function->arguments->children.size() != 2)
-        return;
-
-    auto is_empty_string_literal = [](const ASTPtr & node)
+    if (function && (function->name == "equals" || function->name == "notEquals") && function->arguments)
     {
-        const auto * literal = node->as<ASTLiteral>();
-        return literal && literal->value.getType() == Field::Types::String && literal->value.safeGet<String>().empty();
-    };
+        for (const auto & argument : function->arguments->children)
+            if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String
+                && literal->value.safeGet<String>().empty())
+                return true;
+    }
 
-    const auto & arguments = function->arguments->children;
-    ASTPtr expression;
-
-    if (is_empty_string_literal(arguments[1]))
-        expression = arguments[0];
-    else if (is_empty_string_literal(arguments[0]))
-        expression = arguments[1];
-    else
-        return;
-
-    ast = makeASTFunction(function->name == "equals" ? "empty" : "notEmpty", expression);
+    return std::ranges::any_of(ast->children, hasEmptyStringComparison);
 }
 
-/// The query optimizer also rewrites comparisons inside lambdas, e.g. `arrayFilter(s -> s != '', arr)`.
 ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
 {
-    /// A text index is always defined on a single expression.
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
-    ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
-    normalizeColumnExpression(normalized);
+    const auto & expression = preprocessor.getIndexExpressionAST();
+    if (!hasEmptyStringComparison(expression))
+        return {};
 
-    const String name = normalized->getColumnName();
+    /// The query optimizer rewrites comparisons of `String` with `''` but leaves those of `Enum` intact.
+    const auto context = Context::getGlobalContextInstance();
+    auto dag = analyzeExpressionToActionsDAG(
+        expression, index.expression->getRequiredColumnsWithTypes(), context,
+        /*add_aliases=*/ true, /*project_result=*/ true, /*build_subquery_sets=*/ true, /*unbuilt_subquery_sets=*/ nullptr,
+        /*rewrite_empty_string_comparisons=*/ true);
+    const auto * output = dag.getOutputs().front();
+    /// Give constants the same names as in the filter.
+    const ActionsDAGWithInversionPushDown normalized(output, context, /*boolean_context=*/ false);
+    const auto name = RPNBuilderTreeNode(normalized.predicate, context).getColumnName();
     if (index.sample_block.has(name))
         return {};
 
-    /// rewrite by types, as a query does: an Enum has no empty(e)
-    auto dag = analyzeExpressionToActionsDAG(
-        preprocessor.getIndexExpressionAST(), index.expression->getRequiredColumnsWithTypes(), Context::getGlobalContextInstance(),
-        /*add_aliases=*/ true, /*project_result=*/ true, /*build_subquery_sets=*/ true, /*unbuilt_subquery_sets=*/ nullptr,
-        /*rewrite_empty_string_comparisons=*/ true);
-    dag.getOutputs() = {&dag.addAlias(*dag.getOutputs().front(), name)};
+    dag.getOutputs() = {&dag.addAlias(*output, name)};
     return std::make_shared<ExpressionActions>(std::move(dag));
 }
 
