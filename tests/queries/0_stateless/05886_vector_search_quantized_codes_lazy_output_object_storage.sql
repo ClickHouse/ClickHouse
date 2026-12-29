@@ -1,6 +1,6 @@
 -- Tags: no-fasttest, no-distributed-cache, no-parallel-replicas
 -- Tag no-fasttest: needs S3. Tag no-distributed-cache: reads through the distributed cache count as cached.
--- (the two-stage codes rewrite is disabled under parallel replicas, so the plan-shape assertions cannot hold there.)
+-- Tag no-parallel-replicas: asserts the shape of the plan, which has reads from the replicas there.
 -- From object storage without a cache, the returned columns are read for the final LIMIT rows only if they average at
 -- least 1000 bytes per row; with a cache, from 64 bytes, as on a local disk.
 

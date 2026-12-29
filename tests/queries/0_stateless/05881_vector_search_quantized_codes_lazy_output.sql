@@ -1,5 +1,5 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas, so the plan-shape assertions cannot hold there.)
+-- Tag no-parallel-replicas: asserts the shape of the plan, which has reads from the replicas there.
 -- The tables are on a local disk: from object storage without a cache, the split needs wider columns (05886).
 -- With `vector_search_use_quantized_codes`, the shortlist reads the vector for its rows, and the other columns the query
 -- returns are read for the final LIMIT rows only (`vector_search_lazy_materialization_after_rescoring`).
@@ -109,6 +109,15 @@ SELECT id, left(text, 8) FROM tab_compact WHERE id % 3 = 0 ORDER BY L2Distance(v
 SELECT id, left(text, 8) FROM tab_compact ORDER BY L2Distance(vec, (SELECT vec FROM tab_compact WHERE id = 123)) LIMIT 3 OFFSET 2;
 SELECT id, __vector_search_row_index, left(text, 8) FROM tab_name_taken ORDER BY L2Distance(vec, (SELECT vec FROM tab_name_taken WHERE id = 123)) LIMIT 3;
 SELECT id, left(t.s, 8) FROM tab_tuple ORDER BY L2Distance(vec, (SELECT vec FROM tab_tuple WHERE id = 123)) LIMIT 3;
+
+-- The vector is computed from the stored column, which the codes do not describe. The filter is moved to PREWHERE, so that
+-- only the merged expressions of the split show it.
+SELECT 'Computed vector';
+SET vector_search_lazy_materialization_after_rescoring = 1;
+SELECT id, left(text, 8), round(L2Distance(vec, (SELECT vec FROM tab_wide WHERE id = 123)), 3) AS d
+FROM (SELECT id, text, arrayMap(x -> -x, vec) AS vec FROM tab_wide) WHERE vec[1] > 0
+ORDER BY L2Distance(vec, (SELECT vec FROM tab_wide WHERE id = 123)) LIMIT 3
+SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 
 DROP TABLE tab_wide;
 DROP TABLE tab_compact;

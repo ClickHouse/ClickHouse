@@ -420,10 +420,12 @@ bool rewriteToShortlist(
         while (typeid_cast<ExpressionStep *>(node->step.get()) && node->children.size() == 1)
             node = node->children.front();
 
-        if (!typeid_cast<JoinLazyColumnsStep *>(node->step.get()) || node->children.size() != 2
-            || !rewriteToShortlist(node->children.front(), query_plan, nodes, settings, optimization_settings, /*split_returned_columns=*/ false))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot build the quantized shortlist on the main branch of the lazy read");
+        if (!typeid_cast<JoinLazyColumnsStep *>(node->step.get()) || node->children.size() != 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected JoinLazyColumnsStep in the plan split at the final LIMIT");
 
+        /// The split merges the expressions of the chain, which can show that the vector is computed from the stored column.
+        /// The codes do not describe it then, and the query stays exact.
+        rewriteToShortlist(node->children.front(), query_plan, nodes, settings, optimization_settings, /*split_returned_columns=*/ false);
         return true;
     }
 
