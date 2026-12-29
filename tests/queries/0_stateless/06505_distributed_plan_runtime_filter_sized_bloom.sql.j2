@@ -71,3 +71,7 @@ WHERE q.type = 'QueryFinish' AND q.is_initial_query AND q.current_database = cur
     AND t.ProfileEvents['RuntimeFilterStatesReceived'] = 0 AND t.ProfileEvents['RuntimeFilterStatesSent'] > 0
 GROUP BY ALL
 ORDER BY ALL;
+
+DROP TABLE build_keys;
+DROP TABLE build_small;
+DROP TABLE probe;
