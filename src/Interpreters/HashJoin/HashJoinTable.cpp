@@ -1,10 +1,8 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
-#include <Interpreters/AggregationCommon.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/Exception.h>
@@ -67,12 +65,10 @@ ALWAYS_INLINE UInt64 sketchHash(const Key & key)
     if constexpr (std::unsigned_integral<Key>)
         /// Spread small integers across the high register bits independently of the join map.
         return intHash64(static_cast<UInt64>(key) ^ 0x9e3779b97f4a7c15ULL);
-    else if constexpr (std::is_same_v<Key, std::string_view>)
-        return XXH_INLINE_XXH3_64bits(key.data(), key.size());
     else
     {
-        static_assert(std::is_same_v<Key, UInt128> || std::is_same_v<Key, UInt256>);
-        return XXH_INLINE_XXH3_64bits(&key, sizeof(key));
+        const std::string_view bytes = detail::keyBytes(key);
+        return XXH_INLINE_XXH3_64bits(bytes.data(), bytes.size());
     }
 }
 
@@ -298,14 +294,16 @@ HashJoinTable::BucketGrowth HashJoinTable::bucketGrowth(size_t target) const
             for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
             {
                 const size_t current = map->impls[i].getBufferSizeInCells();
-                growth.cells = JoinSpillBudget::add(growth.cells, std::max(current, target));
+                growth.cells += std::max(current, target);
                 if (current < target)
                 {
-                    extra = JoinSpillBudget::add(extra, target - current);
-                    largest_old = std::max(largest_old, current);
+                    extra += target - current;
+                    /// A bucket without keys has only its small initial buffer.
+                    if (!map->impls[i].empty())
+                        largest_old = std::max(largest_old, current);
                 }
             }
-            growth.extra_bytes = JoinSpillBudget::mul(extra, sizeof(typename Table::cell_type));
+            growth.extra_bytes = extra * sizeof(typename Table::cell_type);
             growth.old_buffer_bytes = largest_old * sizeof(typename Table::cell_type);
         }
         return growth;
@@ -326,10 +324,7 @@ size_t HashJoinTable::roundBuckets() const
     return dispatchType([]<Type TYPE>() -> size_t
     {
         using Table = JoinMapOf<TYPE, HashJoin::MapsSet>;
-        if constexpr (is_partitioned_fixed_table<Table>)
-            return 0;
-        else
-            return Table::NUM_BUCKETS;
+        return is_partitioned_fixed_table<Table> ? 0 : Table::NUM_BUCKETS;
     });
 }
 
@@ -389,13 +384,13 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     return grower.isRobinHood() ? 0 : grower.bufSize();
 }
 
-/// The sketch only reads keys. Use the set's getter for every mapped type.
+/// The sketch only reads keys. Use the set's getter for every mapped type. A chunked getter packs 16-byte keys without a
+/// second block-sized buffer before admission.
 template <HashJoin::Type TYPE>
 void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch & sketch) const
 {
     using Map = JoinMapOf<TYPE, HashJoin::MapsSet>;
-    using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
-    const bool is_asof_join = holds<HashJoin::MapsAsof>();
+    using KeyGetter = ColumnsHashing::ChunkedState<typename KeyGetterForType<TYPE, Map>::Type>;
 
     const size_t num_rows = keys.join_mask_column.getSize();
     if (!num_rows)
@@ -403,12 +398,16 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
 
     IColumn::Filter skip_buffer;
     const UInt8 * skip = keys.buildRowSkipData(skip_buffer);
-    if (skip && memoryIsZero(skip, 0, num_rows))
+    const size_t skipped = skip ? countBytesInFilter(skip, 0, num_rows) : 0;
+    if (!skipped)
         skip = nullptr;
+    sketch.eligible_rows += num_rows - skipped;
 
-    /// The last `ASOF` key is the inequality, outside the hash.
     using Hasher = ColumnsHashing::Hash128ManyRows;
-    const auto columns = std::span(keys.key_columns.data(), keys.key_columns.size() - is_asof_join);
+    auto columns = keys.key_columns;
+    /// The last `ASOF` key is the inequality, outside the hash.
+    if (holds<HashJoin::MapsAsof>())
+        columns.pop_back();
 #if defined(__x86_64__)
     constexpr bool prefetch = true;
 #else
@@ -417,8 +416,6 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
     Hasher::Parts parts;
     auto scan = [&](auto hash_row)
     {
-        if (!skip)
-            sketch.eligible_rows += num_rows;
         /// On x86 prefetch the first read of a cache line. ARM's hardware prefetcher keeps up.
         size_t step = num_rows;
         if (prefetch && !parts.empty())
@@ -435,51 +432,22 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
                 for (const auto & part : parts)
                     __builtin_prefetch(part.data + (part.offsets ? part.offsets[ahead - 1] : ahead * part.size));
             const size_t end = std::min(num_rows, line + step);
-            if (skip)
-            {
-                for (size_t row = line; row < end; ++row)
-                    if (!skip[row])
-                    {
-                        sketch.insert(hash_row(row));
-                        ++sketch.eligible_rows;
-                    }
-            }
-            else
-                for (size_t row = line; row < end; ++row)
+            for (size_t row = line; row < end; ++row)
+                if (!skip || !skip[row])
                     sketch.insert(hash_row(row));
         }
     };
 
-    if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
-    {
-        /// Sketch before admission without a second block-sized buffer for the packed keys.
-        if (KeyGetter::usePreparedKeys(key_sizes))
-        {
-            PaddedPODArray<typename Map::key_type> packed;
-            size_t start = 0;
-            return scan([&](size_t row)
-            {
-                if (row - start >= packed.size())
-                {
-                    start = row;
-                    packFixedBatchRange(key_sizes.size(), keys.key_columns, key_sizes, packed, start, std::min(start + 4096, num_rows));
-                }
-                return sketchHash(packed[row - start]);
-            });
-        }
-    }
     if constexpr (PreparedKeyGetter<KeyGetter>)
     {
         parts = Hasher::keyParts(columns);
         if (!parts.empty())
             return scan([&](size_t row) { return hashParts(parts, row); });
     }
-    KeyGetter key_getter = is_asof_join
-        ? createJoinKeyGetter<KeyGetter, true>(keys.key_columns, key_sizes)
-        : createJoinKeyGetter<KeyGetter, false>(keys.key_columns, key_sizes);
+    KeyGetter key_getter = createJoinKeyGetter<KeyGetter, false>(columns, key_sizes);
     if constexpr (PreparedKeyGetter<KeyGetter>)
         key_getter.prepareRange({0, num_rows}, key_getter.skipOrAllSelected(skip));
-    else if constexpr (prefetch)
+    else if constexpr (prefetch && !detail::PacksKeysIntoBlob<KeyGetter>)
         parts = Hasher::keyParts(columns);
     Arena scratch_pool;
     scan([&](size_t row)

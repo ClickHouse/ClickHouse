@@ -16,7 +16,6 @@
 #include <any>
 #include <array>
 #include <functional>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -108,7 +107,8 @@ struct JoinKeyRange
 };
 
 template <typename KeyGetter, bool is_asof_join>
-KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, ColumnsHashing::RowRange rows = {})
+KeyGetter createJoinKeyGetter(
+    const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range = {}, ColumnsHashing::RowRange rows = {})
 {
     auto make = [&](const ColumnRawPtrs & columns)
     {
@@ -117,24 +117,18 @@ KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & k
         else
             return KeyGetter(columns, key_sizes, nullptr);
     };
-    if constexpr (is_asof_join)
+    KeyGetter getter = [&]()
     {
-        auto equality = key_columns;
-        equality.pop_back();
-        return make(equality);
-    }
-    else
-        return make(key_columns);
-}
+        if constexpr (is_asof_join)
+        {
+            auto key_column_copy = key_columns;
+            key_column_copy.pop_back();
+            return make(key_column_copy);
+        }
+        else
+            return make(key_columns);
+    }();
 
-/// Probe only. A build never reads a direct-addressed range or uses a lookup cache.
-template <typename KeyGetter, bool is_asof_join>
-KeyGetter createJoinKeyGetter(
-    const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range, ColumnsHashing::RowRange rows = {})
-{
-    auto getter = createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, key_sizes, rows);
-    if constexpr (requires { getter.initLookupCache(); })
-        getter.initLookupCache();
     if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
     {
         getter.min_key = static_cast<decltype(getter.min_key)>(key_range.min_key);
@@ -267,8 +261,10 @@ public:
         bool referenced = false;
         bool all_values_unique = true;
 
-        size_t before = pool.allocatedBytes();
+        size_t reported_arena_bytes = pool.allocatedBytes();
+        /// Hands new arena chunks and `table_growth` bytes of new table buffers over from the workload reservation to the memory tracker.
         void reportAllocation(size_t table_growth = 0);
+        /// Reserves a new arena chunk of `growth` bytes. False when the round has no room for it.
         bool reserveChunk(size_t growth, size_t table_growth);
 
         template <typename Maps, bool row_list, typename Map, typename KeyGetter>
@@ -303,13 +299,13 @@ public:
     size_t roundMaxFillPercent(size_t cells, bool robin_hood) const
     {
         return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
-                                                    : round_max_fill_percent;
+                                                    : HashJoin::JoinTwoLevelHashTableGrower::round_max_fill_percent;
     }
 
     /// The buckets that a round sizes, 0 for a map that has all its cells from the start.
     size_t roundBuckets() const;
 
-    /// The routing arrays, prepared keys and skip masks of one block.
+    /// The bytes that the insert of one block allocates and frees: routing arrays, prepared keys and skip masks.
     size_t insertScratchBytes(const JoinOnKeyColumns & keys) const;
 
     /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
@@ -667,10 +663,8 @@ private:
     JoinGrowthBudget::Table table_budget;
     HashJoin::MapsVariant maps;
     BuildSlots slots;
-    /// A bucket that a round sized grows only once it is filled above this, unless it is in the Robin Hood mode.
-    static constexpr size_t round_max_fill_percent = HashJoin::JoinHashTableGrowerSingleLevel::round_max_fill_percent;
     /// When the buckets of the maps switch to the Robin Hood mode.
-    RobinHoodMode robin_hood_buckets = RobinHoodMode::Never;
+    RobinHoodMode robin_hood_buckets;
     std::atomic<size_t> num_keys = 0;
     enum class AmacSupport : uint8_t
     {

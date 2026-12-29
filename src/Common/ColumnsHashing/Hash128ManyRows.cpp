@@ -328,8 +328,7 @@ void Hash128ManyRows::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __
     /// Bound the scratch for wide fixed rows by the same byte limit as variable rows.
     if (fixed_size > max_chunk_bytes / chunk_rows)
         return buildRows(row_at, num_rows, keys);
-    /// Round the payload first. The padding must not turn a 64 KiB chunk into a 128 KiB allocation.
-    buffer.resize_exact(std::bit_ceil(num_rows * fixed_size));
+    buffer.resize(num_rows * fixed_size);
     size_t part_offset = 0;
     for (const auto & part : parts)
     {
@@ -416,7 +415,7 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
             continue;
         }
 
-        buffer.resize_exact(std::bit_ceil(bytes));
+        buffer.resize(bytes);
         for (size_t i = 0; i < count; ++i)
             write_row(row_at(first + i), buffer.data() + offsets[ssize_t(i) - 1]);
 

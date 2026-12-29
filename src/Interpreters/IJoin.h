@@ -217,8 +217,8 @@ public:
 
     /// Keeps the totals of the right input (see WITH TOTALS) to use later. They have the columns of the right header.
     /// A chunk without columns is ignored, so `getTotals` has a value only when the totals have columns.
-    /// A right side with totals has one build stream, which sets them once before the build phase finishes, so they need
-    /// no lock.
+    /// Build stream 0 sets them once, before the build phase finishes, so they need no lock. For a right side without
+    /// totals it passes the columns with no rows.
     virtual void setTotals(Chunk chunk);
     [[nodiscard]] virtual const std::optional<Chunk> & getTotals() const { return totals; }
     /// The totals as a block of the right header of the join specification. An empty block without totals.
@@ -321,21 +321,18 @@ public:
 
     /// A join with build steps inserts its stored right blocks on the build streams after the right input ends.
     /// `hasBuildSteps` is read once, when the pipeline is built, and must not change afterwards.
-    /// With several build streams, each stream calls `onBuildStreamInputFinished` when its right input
-    /// ends. `JoinBuildCoordinatorTransform` calls `beginNextBuildStep` once every stream has returned from
-    /// `onBuildStreamInputFinished` and every stream of the previous step has returned from `runBuildStep`. It returns 0 when
+    /// With several build streams, `JoinBuildCoordinatorTransform` calls `beginNextBuildStep` once the right input of every
+    /// stream has ended and every stream of the previous step has returned from `runBuildStep`. It returns 0 when
     /// the steps are done, else how many streams call `runBuildStep` next. A count above the number of build streams is
     /// clamped to it. Streams `0` to `count - 1` then call `runBuildStep` with their own number, possibly at the same time,
     /// so a step must not wait for another one. `spill` can run during any of these calls.
-    /// `onBuildStreamInputFinished` runs in `prepare`, so it may only publish progress.
-    virtual void onBuildStreamInputFinished() { }
     [[nodiscard]] virtual bool hasBuildSteps() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildStep() { return 0; }
     virtual void runBuildStep(size_t /*stream*/) { }
     /// Called once, instead of the next `beginNextBuildStep`, when the build stops early. It can come before the first
-    /// `beginNextBuildStep`, while other streams still add right blocks. It waits only for the calls that already run.
+    /// `beginNextBuildStep`, while other streams still add right blocks. It can wait for the calls that already run.
     /// A `runBuildStep` of the open step can still start after it and must then return at once, and some streams of that
-    /// step never call `runBuildStep`. It is not called on executor cancellation.
+    /// step never call `runBuildStep`. The join is not probed after it. It is not called on executor cancellation.
     virtual void cancelBuildSteps() { }
     /// Takes over the Bloom filters of the build side's runtime filters, see the protocol at `leaveBloomFiltersToJoin`.
     /// `JoinStep` calls it only for a `joinPipelinesRightLeft` pipeline, where the join sees the whole build side, not for a

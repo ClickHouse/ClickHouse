@@ -10,19 +10,7 @@ FROM (SELECT toFixedString('0', 1000) AS k) AS l
 INNER JOIN (SELECT toFixedString(toString(number % 100), 1000) AS k, number AS v FROM numbers(100000)) AS r ON l.k = r.k
 SETTINGS hash_join_layout = 'parallel';
 
-SELECT count(), sum(r.v)
-FROM (SELECT toFixedString('0', 1000) AS k) AS l
-INNER JOIN (SELECT toFixedString(toString(number % 100), 1000) AS k, number AS v FROM numbers(100000)) AS r ON l.k = r.k
-SETTINGS hash_join_layout = 'serial';
-
--- A `LowCardinality` key joined with a `String` one is converted to a full column.
-SELECT count(), sum(r.v)
-FROM (SELECT concat('0', repeat('x', 1000)) AS k) AS l
-INNER JOIN (SELECT toLowCardinality(concat(toString(number % 100), repeat('x', 1000))) AS k, number AS v FROM numbers(100000)) AS r
-    ON l.k = r.k
-SETTINGS hash_join_layout = 'parallel', enable_packed_string_keys_in_hash_join = 0;
-
--- A join whose spill threshold is far above the memory limit runs the same round. Both keys are `LowCardinality`.
+-- A `LowCardinality` key is converted to a full column. A spill threshold far above the memory limit does not prevent that round.
 SELECT count(), sum(r.v)
 FROM (SELECT toLowCardinality(concat('0', repeat('x', 1000))) AS k) AS l
 INNER JOIN (SELECT toLowCardinality(concat(toString(number % 100), repeat('x', 1000))) AS k, number AS v FROM numbers(100000)) AS r

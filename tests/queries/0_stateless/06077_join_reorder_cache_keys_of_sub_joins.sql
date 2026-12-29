@@ -37,28 +37,22 @@ SELECT 'c on the right as written', countIf(explain LIKE '%t_c1[cache~100]%') > 
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_a1 JOIN t_b1 ON t_a1.k = t_b1.k JOIN t_c1 ON t_b1.b = t_c1.b);
 
-CREATE TABLE t_a2 (k UInt64) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE t_b2 (k UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_c2 (b UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_a2 SELECT number % 5000 FROM numbers(20000);
-INSERT INTO t_b2 SELECT number, number % 100 FROM numbers(5000);
 INSERT INTO t_c2 SELECT number FROM numbers(100);
 
-SELECT 'plan', countIf(explain LIKE '%t_b2[%] ⋈ t_c2[%') > 0, countIf(explain LIKE '%t_a2[%] ⋈ (t_b2[%') > 0
+SELECT 'plan', countIf(explain LIKE '%t_b1[%] ⋈ t_c2[%') > 0, countIf(explain LIKE '%t_a1[%] ⋈ (t_b1[%') > 0
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
-    SELECT count() FROM t_c2 JOIN t_b2 ON t_b2.b = t_c2.b JOIN t_a2 ON t_a2.k = t_b2.k);
+    SELECT count() FROM t_c2 JOIN t_b1 ON t_b1.b = t_c2.b JOIN t_a1 ON t_a1.k = t_b1.k);
 
-SELECT count() FROM t_c2 JOIN t_b2 ON t_b2.b = t_c2.b JOIN t_a2 ON t_a2.k = t_b2.k;
+SELECT count() FROM t_c2 JOIN t_b1 ON t_b1.b = t_c2.b JOIN t_a1 ON t_a1.k = t_b1.k;
 
 INSERT INTO t_c2 SELECT number + 100 FROM numbers(100);
 
 SELECT 'c on the left as written', countIf(explain LIKE '%t_c2[cache~100]%') > 0
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
-    SELECT count() FROM t_c2 JOIN t_b2 ON t_b2.b = t_c2.b JOIN t_a2 ON t_a2.k = t_b2.k);
+    SELECT count() FROM t_c2 JOIN t_b1 ON t_b1.b = t_c2.b JOIN t_a1 ON t_a1.k = t_b1.k);
 
 DROP TABLE t_a1;
 DROP TABLE t_b1;
 DROP TABLE t_c1;
-DROP TABLE t_a2;
-DROP TABLE t_b2;
 DROP TABLE t_c2;

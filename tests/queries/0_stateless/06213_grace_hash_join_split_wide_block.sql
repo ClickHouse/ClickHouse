@@ -11,3 +11,14 @@ SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 1, max
     min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, query_plan_join_swap_table = 'false',
     enable_join_runtime_filters = 0, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 4194304,
     max_memory_usage = 64000000;
+
+-- The right side has 251 keys. A round of the waiting rows frees their memory, so the bucket needs no more splits. Their file buffers
+-- would not fit into the query memory.
+SELECT count(), sum(r.v), sum(r.p) FROM (SELECT toUInt8(number) AS k FROM numbers(100)) AS l ANY INNER JOIN
+(
+    SELECT toUInt8(number % 251) AS k, number % 251 AS v, toUInt64(1) AS p FROM numbers(1500000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', grace_hash_join_initial_buckets = 1, max_threads = 1, max_block_size = 65536,
+    min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, query_plan_join_swap_table = 'false', join_any_take_last_row = 0,
+    enable_join_runtime_filters = 0, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 300000,
+    max_memory_usage = 75000000;

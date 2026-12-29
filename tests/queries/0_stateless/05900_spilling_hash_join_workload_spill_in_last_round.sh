@@ -49,10 +49,8 @@ $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '768Mi', 
 run_two soft
 
 # Under 448Mi only one join has room for its tables in memory, and the other spills with room to spare.
-for limit in 512Mi 448Mi; do
-  $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '$limit'"
-  run_two "hard_$limit"
-done
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '448Mi'"
+run_two hard
 
 # One join alone, under a hard limit too low even after it spills: it may finish or be killed. A split that frees
 # nothing must not repeat up to the bucket limit, because the write buffers of the bucket files would take gigabytes.

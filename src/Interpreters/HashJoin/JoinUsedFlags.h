@@ -42,7 +42,7 @@ public:
 
     bool need_flags{};
 
-    /// Call after the blocks are numbered and before the probe. A block with 0 rows gets no flags.
+    /// Call after the blocks are numbered and before the probe.
     void reinitPerRowFlags(const std::ranges::sized_range auto & rows_per_block)
     {
         need_flags = true;
@@ -61,9 +61,7 @@ public:
 
     [[nodiscard]] bool getUsedSafe(UInt32 block_no, size_t row_idx) const
     {
-        if (block_no + 1 < row_offsets.size() && row_offsets[block_no] != row_offsets[block_no + 1])
-            return getUsedSafe(row_offsets[block_no] + row_idx);
-        return !need_flags;
+        return row_offsets.empty() ? !need_flags : getUsedSafe(row_offsets[block_no] + row_idx);
     }
 
     template <bool use_flags>

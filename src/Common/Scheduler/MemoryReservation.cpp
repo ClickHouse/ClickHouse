@@ -15,8 +15,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Processors/ISpillable.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
@@ -222,8 +220,7 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
 
 bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes)
 {
-    if (bytes == 0)
-        return true;
+    chassert(bytes > 0);
     std::lock_guard growth_lock(growth_mutex);
     std::unique_lock lock(mutex);
     /// At most one increase is in flight, as in `syncWithMemoryTracker`.
@@ -270,64 +267,54 @@ size_t MemoryReservation::getHardLimitRoom(Int64 current_query_bytes) const
 
 void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const MemoryTracker * memory_tracker)
 {
-    /// The registration below keeps `spill_accounting.reservation == this` for the whole call.
-    auto wait_in_progress = [&](std::unique_lock<std::mutex> & lock)
-    {
-        while (spillable->spill_accounting.in_progress)
-        {
-            lock.unlock();
-            {
-                CPULeaseParkGuard park_guard;
-                std::unique_lock wait_lock(mutex);
-                cv.wait(wait_lock, [&] { return !spillable->spill_accounting.in_progress; });
-            }
-            lock.lock();
-        }
-    };
-
+    /// The registration keeps `spill_accounting.reservation == this` for the whole call.
     registerSpillable(spillable);
     SCOPE_EXIT({ unregisterSpillable(spillable, nullptr); });
 
+    ResourceCost spillable_bytes = 0;
+    ResourceCost spill_request = 0;
     {
-        std::unique_lock lock(mutex);
-        wait_in_progress(lock);
-    }
-
-    CurrentThread::flushUntrackedMemory();
-    syncWithMemoryTracker(memory_tracker);
-    updateReclaimable(spillable, /*report=*/false);
-    reportReclaimable(/*force=*/true);
-
-    if (!queue.event_queue.isInSchedulerOrStopped())
-    {
-        std::promise<void> done;
-        auto future = done.get_future();
-        /// Parks before the event is queued: `park` can throw, and the event writes to `done`.
+        /// Before `done`: `park` can throw, and the event writes to `done`.
         CPULeaseParkGuard park_guard;
-        queue.event_queue.enqueue(
-            [q = &queue, &done]()
-            {
-                if (auto * root = q->parent)
-                {
-                    while (root->parent)
-                        root = root->parent;
-                    auto * space_root = static_cast<ISpaceSharedNode *>(root);
-                    /// The decreases go first: `AllocationLimit::checkSoftLimit` asks for no spill while one is pending,
-                    /// and the scheduler thread would approve them only after this event.
-                    while (space_root->decrease)
-                        space_root->approveDecrease();
-                }
-                done.set_value();
-            });
-        future.get();
-    }
+        const auto no_spill_runs = [&] { return !spillable->spill_accounting.in_progress; };
+        {
+            std::unique_lock lock(mutex);
+            cv.wait(lock, no_spill_runs);
+        }
 
-    std::unique_lock lock(mutex);
-    wait_in_progress(lock);
-    throwIfNeeded();
-    const ResourceCost spillable_bytes = spillable->spill_accounting.reclaimable;
-    const ResourceCost spill_request = takeSpillRequestLocked(spillable, spillable_bytes);
-    lock.unlock();
+        CurrentThread::flushUntrackedMemory();
+        syncWithMemoryTracker(memory_tracker);
+        updateReclaimable(spillable, /*report=*/false);
+        reportReclaimable(/*force=*/true);
+
+        /// A stopped scheduler runs no more events.
+        if (!queue.event_queue.isInSchedulerOrStopped())
+        {
+            std::promise<void> done;
+            queue.event_queue.enqueue(
+                [q = &queue, &done]()
+                {
+                    if (auto * root = q->parent)
+                    {
+                        while (root->parent)
+                            root = root->parent;
+                        auto * space_root = static_cast<ISpaceSharedNode *>(root);
+                        /// The decreases go first: `AllocationLimit::checkSoftLimit` asks for no spill while one is pending,
+                        /// and the scheduler thread would approve them only after this event.
+                        while (space_root->decrease)
+                            space_root->approveDecrease();
+                    }
+                    done.set_value();
+                });
+            done.get_future().get();
+        }
+
+        std::unique_lock lock(mutex);
+        cv.wait(lock, no_spill_runs);
+        throwIfNeeded();
+        spillable_bytes = spillable->spill_accounting.reclaimable;
+        spill_request = takeSpillRequestLocked(spillable, spillable_bytes);
+    }
     if (spill_request > 0)
         runSpill(spillable, spill_request, spillable_bytes, memory_tracker);
 }
@@ -499,7 +486,7 @@ void MemoryReservation::reportReclaimable(bool force)
 ResourceCost MemoryReservation::takeSpillRequestLocked(const ISpillable * spillable, ResourceCost spillable_bytes)
 {
     auto & entry = spillable->spill_accounting;
-    if (entry.reservation != this || entry.in_progress || kill_reason || fail_reason || removed || enqueued_spill <= 0
+    if (entry.in_progress || kill_reason || fail_reason || removed || enqueued_spill <= 0
         || spillable_bytes <= 0 || spillable_bytes < min_bytes_to_spill)
         return 0;
 
@@ -677,14 +664,6 @@ void MemoryReservation::allocationFailed(const std::exception_ptr & reason)
     approved_increment.sub(allocated_size);
     allocated_size = 0;
     cv.notify_all(); // notify dtor (e.g. for removal of pending allocation or queue purge) or syncWithMemoryTracker
-}
-
-void syncJoinSpillBeforeSeal(ISpillable * spillable)
-{
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    const auto query_status = query_context ? query_context->getProcessListElement() : nullptr;
-    if (MemoryReservation * reservation = query_status ? query_status->getMemoryReservation() : nullptr)
-        reservation->syncAndSpillBeforeSeal(spillable, query_status->getMemoryTracker());
 }
 
 }

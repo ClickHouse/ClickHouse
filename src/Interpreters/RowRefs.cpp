@@ -302,7 +302,7 @@ size_t StoredBlock::allocatedBytes() const
         if (std::find(columns.begin(), it, *it) == it)
             allocated_bytes += (*it)->allocatedBytes();
 
-    return rows == row_nums ? allocated_bytes : allocated_bytes * rows / row_nums;
+    return allocated_bytes * rows / row_nums;
 }
 
 void throwRowRefPointerTooLarge()

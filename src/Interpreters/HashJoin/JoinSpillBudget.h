@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 #include <atomic>
@@ -31,7 +30,7 @@ public:
     /// The largest `bytes` that `tryAcquire(bytes, planned)` accepts now. Other streams can take this room before the caller does.
     size_t remaining(size_t planned = 0) const
     {
-        const size_t charged = add(getUsed(), planned);
+        const size_t charged = getUsed() + planned;
         return charged < getLimit() ? getLimit() - charged - 1 : 0;
     }
 
@@ -41,27 +40,22 @@ public:
     bool tryAcquire(size_t bytes, size_t bytes_to_keep_free = 0)
     {
         chassert(!isUnlimited());
-        const size_t needed = add(bytes, bytes_to_keep_free);
         size_t current = used.load(std::memory_order_acquire);
-        while (add(current, needed) < getLimit())
-        {
-            /// No overflow: `current + bytes` is below `getLimit()`.
+        while (current + bytes + bytes_to_keep_free < getLimit())
             if (used.compare_exchange_weak(current, current + bytes, std::memory_order_acq_rel))
                 return true;
-        }
         return false;
     }
 
     void acquireUnchecked(size_t bytes)
     {
-        if (isUnlimited() || !bytes)
-            return;
-        used.fetch_add(bytes, std::memory_order_acq_rel);
+        if (!isUnlimited())
+            used.fetch_add(bytes, std::memory_order_acq_rel);
     }
 
     void release(size_t bytes)
     {
-        if (isUnlimited() || !bytes)
+        if (isUnlimited())
             return;
         [[maybe_unused]] const size_t prev = used.fetch_sub(bytes, std::memory_order_release);
         chassert(prev >= bytes);
@@ -77,18 +71,6 @@ public:
     }
 
     bool exhausted() const { return getUsed() >= getLimit(); }
-
-    static size_t add(size_t a, size_t b)
-    {
-        size_t res = 0;
-        return common::addOverflow(a, b, res) ? std::numeric_limits<size_t>::max() : res;
-    }
-
-    static size_t mul(size_t a, size_t b)
-    {
-        size_t res = 0;
-        return common::mulOverflow(a, b, res) ? std::numeric_limits<size_t>::max() : res;
-    }
 
 private:
     const size_t limit;

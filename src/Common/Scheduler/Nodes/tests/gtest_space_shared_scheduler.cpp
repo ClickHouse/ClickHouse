@@ -473,9 +473,8 @@ TEST(SchedulerSpaceShared, ReservationWithMemoryTracker)
 }
 
 
-/// Two joins of one query reserve the growth of their rounds on the same reservation. The first round ends having allocated
-/// half of its growth, and a third round fits in what the query does not hold.
-TEST(SchedulerSpaceShared, ReleasedGrowthLowersTheFloor)
+/// The joins of a query hold the growth of their rounds on one reservation. The limit is 10000.
+TEST(SchedulerSpaceShared, GrowthReservation)
 {
     SpaceSharedTest t;
 
@@ -489,76 +488,43 @@ TEST(SchedulerSpaceShared, ReleasedGrowthLowersTheFloor)
 
     MemoryTracker tracker;
     {
-        MemoryReservation reservation(link, "growth", 1000, 1);
+        MemoryReservation reservation(link, "released", 1000, 1);
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         tracker.adjustWithUntrackedMemory(2000);
         reservation.releaseGrowth(&tracker, 4000);
-        /// The query holds 2000 and 4000 of growth: 4001 more is over the limit, 4000 is not.
+        /// The first round allocated half of its growth, so the query holds 2000 and 4000 of growth.
         EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4001));
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
-        reservation.releaseGrowth(&tracker, 4000);
-        reservation.releaseGrowth(&tracker, 4000);
+        reservation.releaseGrowth(&tracker, 8000);
         tracker.adjustWithUntrackedMemory(-2000);
     }
-}
-
-
-/// The memory that a query reserved up front holds its growth: only the growth above it asks the scheduler for more.
-TEST(SchedulerSpaceShared, GrowthFitsInTheReservedSize)
-{
-    SpaceSharedTest t;
-
-    SpaceSharedResourceHolder r(t);
-    r.addLimit("/", 10000);
-    AllocationQueue * queue = r.addQueue("/queue");
-    r.registerResource();
-
-    ResourceLink link;
-    link.allocation_queue = queue;
-
-    MemoryTracker tracker;
     {
-        MemoryReservation reservation(link, "growth", 8000, 1);
+        MemoryReservation reservation(link, "reserved", 8000, 1);
         tracker.adjustWithUntrackedMemory(2000);
-        /// 2000 + 4000 fits in the 8000 reserved, and 4000 more needs 2000 above them, up to the limit.
+        /// The first growth fits in the 8000 reserved, and the second needs 2000 above them.
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 1));
-        /// A round ends having allocated nothing: the query holds 2000 and 4000 of growth again.
         reservation.releaseGrowth(&tracker, 4000);
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
-        reservation.releaseGrowth(&tracker, 4000);
-        reservation.releaseGrowth(&tracker, 4000);
+        reservation.releaseGrowth(&tracker, 8000);
         tracker.adjustWithUntrackedMemory(-2000);
     }
-}
-
-
-/// One join holds the growth of its round, and another join of the query stores a block before it reserves its own round.
-TEST(SchedulerSpaceShared, GrowthCountsMemoryAllocatedAfterIt)
-{
-    SpaceSharedTest t;
-
-    SpaceSharedResourceHolder r(t);
-    r.addLimit("/", 10000);
-    AllocationQueue * queue = r.addQueue("/queue");
-    r.registerResource();
-
-    ResourceLink link;
-    link.allocation_queue = queue;
-
-    MemoryTracker tracker;
     {
-        MemoryReservation reservation(link, "growth", 1000, 1);
+        MemoryReservation reservation(link, "synced", 1000, 1);
+        MemoryReservation other(link, "other", 0, 1);
+        MemoryTracker other_tracker;
         tracker.adjustWithUntrackedMemory(1000);
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        /// Another join of the query stores a block, which may not be a part of the growth.
         tracker.adjustWithUntrackedMemory(3000);
-        /// The query holds 4000 and 4000 of growth that it may not have allocated yet: 4000 more is over the limit, 2000 is not.
         EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4000));
         ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 2000));
-        reservation.releaseGrowth(&tracker, 2000);
-        reservation.releaseGrowth(&tracker, 4000);
+        /// The sync gives none of the 10000 to the other query.
+        reservation.syncWithMemoryTracker(&tracker);
+        EXPECT_FALSE(other.tryReserveGrowth(&other_tracker, 1));
+        reservation.releaseGrowth(&tracker, 6000);
         tracker.adjustWithUntrackedMemory(-4000);
     }
 }

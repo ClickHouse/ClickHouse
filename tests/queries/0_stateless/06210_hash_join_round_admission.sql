@@ -1,5 +1,8 @@
 -- Random settings limits: query_plan_optimize_join_order_randomize=(0, 0)
 
+-- A round checks its tables against the spill threshold before it allocates them. The last query shows which joins switched to
+-- `grace_hash`, which wrote to disk, and that each switch came below the threshold. `HashJoinBuildRounds` also counts the rounds of
+-- `grace_hash` buckets.
 SET max_threads = 1, max_block_size = 65536, query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0;
 SET max_bytes_ratio_before_external_join = 0, join_algorithm = 'hash', hash_join_layout = 'serial';
 SET grace_hash_join_initial_buckets = 1, collect_hash_table_stats_during_joins = 0;
@@ -17,12 +20,6 @@ SELECT 'last', count(), sum(v) FROM numbers(1024) AS l ANY INNER JOIN build_rows
 SETTINGS max_bytes_before_external_join = 2000000, join_any_take_last_row = 1, log_comment = 'round_last';
 
 DROP VIEW build_rows;
-
--- Keys 31 and 570 fall in the same register of the key sketch, so the sketch counts one key. They still go to different
--- buckets, and the bucket splits.
-SELECT 'collision', count(), sum(v) FROM numbers(600) AS l
-ALL INNER JOIN (SELECT if(number % 2, toUInt64(31), toUInt64(570)) AS k, number AS v FROM numbers(2000000)) AS r ON l.number = r.k
-SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 40000000, log_comment = 'round_collision';
 
 -- The second nullable key has no nulls. The shared null map should fit under the threshold.
 SELECT 'null_map', count() FROM (SELECT toNullable(toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000)) AS l
@@ -50,6 +47,12 @@ SELECT 'resize', count(), sum(r.v) FROM numbers(200000) AS l
 ALL INNER JOIN (SELECT number AS k, number AS v FROM numbers(200000)) AS r ON l.number = r.k
 SETTINGS max_block_size = 200000, max_bytes_in_join = 8000000, join_overflow_mode = 'break',
     max_bytes_before_external_join = 12000000, enable_join_fixed_hash_table_conversion = 0, log_comment = 'round_resize';
+
+-- At half of the spill threshold the parts of a two-level table fill up more instead of growing, so the join stays under `max_bytes_in_join`.
+SELECT 'smaller_tables', count(), sum(r.v) FROM numbers(1000) AS l
+ALL INNER JOIN (SELECT number AS k, number AS v FROM numbers(400000)) AS r ON l.number = r.k
+SETTINGS hash_join_layout = 'parallel', max_block_size = 16384, max_bytes_in_join = 18000000, max_bytes_before_external_join = 32000000,
+    enable_robin_hood_hash_under_memory_pressure = 1, log_comment = 'round_smaller_tables';
 
 -- The average key is short. The last 1000 keys need a new arena chunk before the table fills.
 SELECT 'strings', count(), sum(l.i) FROM

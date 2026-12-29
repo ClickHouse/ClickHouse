@@ -144,8 +144,8 @@ struct HashJoinBuildLayout
 
 /// Who builds the join decides what it keeps. An owner other than `Direct` may replay the stored blocks into another join
 /// after `HashJoin::releaseJoinMaps`, so the join stores every right column and keeps the set-map blocks that brought new
-/// keys. `Grace` and `Auto` check a one-bucket table for a spill at its planned size. In a `Grace` build with a budget, a
-/// `break` limit stops all streams together.
+/// keys. `Grace` and `Auto` check a one-bucket table for a spill at its planned size. In a `Grace` build, a `break` limit stops
+/// all streams together.
 struct HashJoinBuildPolicy
 {
     enum class Owner : uint8_t
@@ -175,6 +175,14 @@ class JoinHashTableGrower : public Base
 public:
     static constexpr size_t round_max_fill_percent = 75;
     JoinGrowthStop * growth_stop = nullptr;
+
+    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again. The table must
+    /// keep an empty cell after the insert that overflows it, so `max_fill` is at most all cells but two.
+    void setMaxFill(size_t max_fill)
+    {
+        chassert(max_fill + 2 <= this->bufSize());
+        this->precalculated_max_fill = max_fill;
+    }
 
     /// Grows without limit while `growth_stop->max_cells` is 0. Otherwise grows up to `max_cells`, then fills a bucket of
     /// that size to `round_max_fill_percent`, then refuses: sets `growth_refused` and returns false. The key that
@@ -394,13 +402,11 @@ public:
     /// Never refuses while `check_block` returns `CountOnly`. Before it refuses, it can run a round of the waiting blocks and
     /// try the block again. It takes a block whose keys the table already holds without storing it.
     AddBlockResult tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, CheckBlock check_block);
-    /// Runs a repeated round of the waiting blocks on this thread, once no other round runs, if the maps drop blocks and the
-    /// waiting rows repeat enough keys for the round to free some. Returns what it freed of what this join holds in the spill
-    /// budget if that is at least `at_least_bytes`, else 0, also when the round did not fit, see `roundRefused`.
-    size_t tryFreeByEarlyRound(size_t at_least_bytes);
     /// Before the first row: what the empty tables take, with the used flags of their cells that the last round charges.
     size_t getEmptyJoinBytes() const;
     static size_t getQueryRoom();
+    /// `MemoryReservation::syncAndSpillBeforeSeal` on the reservation of the current query, if it has one.
+    static void syncAndSpillBeforeSeal(ISpillable * spillable);
 
     JoinResultPtr joinChunk(Chunk chunk) override;
 
@@ -447,9 +453,8 @@ public:
     /// A size limit or a run of duplicates can trigger a round during input. The last round takes the rest.
     /// Workers claim blocks in registration order. A single worker also inserts them in that order.
     bool hasBuildSteps() const override { return true; }
-    void onBuildStreamInputFinished() override;
     /// The last round does not check the spill budget.
-    size_t beginNextBuildStep() override;
+    size_t beginNextBuildStep() override { return beginNextBuildStep(SpillCheck::CountOnly); }
     /// The owner handles `roundRefused` after closing the last round.
     size_t beginNextBuildStep(SpillCheck spill_check);
     void runBuildStep(size_t) override;
@@ -460,7 +465,7 @@ public:
     /// Whether the waiting blocks hold any row.
     bool hasWaitingRows() const;
     /// A `break` stops the streams that contributed to the round. The others get one more block,
-    /// except in a budgeted `grace_hash` bucket where they all stop together.
+    /// except in a `grace_hash` bucket where they all stop together.
     bool limitReached() const;
     bool isStreamStopped(size_t stream) const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
@@ -772,7 +777,7 @@ public:
         ~RightTableData();
 
         /// Declared before `tables`, whose growers point to it, so that it outlives them.
-        JoinGrowthBudget growth_budget;
+        JoinGrowthBudget growth_budget{total_bytes};
 
         /// The clauses of a block run in sequence. Each worker can use one arena across all clauses.
         VectorWithMemoryTracking<std::unique_ptr<Arena>> arenas;
@@ -824,8 +829,6 @@ public:
             budget->settle(total_bytes.exchange(bytes, std::memory_order_relaxed), bytes);
         }
 
-        /// What the join holds of `budget`, without the blocks that `HashJoin::takeStoredBlock` took. Call while no round inserts.
-        size_t budgetBytes() const;
         size_t tableBytes() const;
 
         /// Whether the right table reranged by key
@@ -1076,9 +1079,9 @@ private:
     /// Releases the block and its charge. Call only when no row refers to it.
     void dropStoredBlock(StoredBlocksList::iterator stored);
 
-    /// Counts the rows whose key the first table lacks, and marks them in `keep` if given. Rows that the inserts skip do not
-    /// count. After a refused or interrupted round every row counts. Call while no insert runs.
-    size_t findNewKeyRows(const JoinOnKeyColumns & keys, UInt8 * keep) const;
+    /// Counts the rows whose key the first table lacks, and marks them in `new_key_rows`. Rows that the inserts skip do not
+    /// count. After a refused or interrupted round every row counts, and none is marked. Call while no insert runs.
+    size_t findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter & new_key_rows) const;
     bool canFilterKnownKeys() const;
     /// Drops the rows whose keys the first table holds, when a probe is likely to pay. Returns false when no row remains.
     bool dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys);
@@ -1102,7 +1105,7 @@ private:
 
         [[nodiscard]] size_t bytes() const;
     };
-    /// The current estimate drives store admission. Opening a round consumes its plan directly.
+    /// Estimates the keys of the next round from all sketches, publishes the estimates that the stores read, and returns the plan.
     RoundPlan refreshEstimate();
     RoundPlan sizeBuckets(RoundPlan plan, size_t bucket_cells) const;
     /// The plan one table size smaller, if the keys fill it to at most the limit at which an insert grows a bucket. That limit is
@@ -1118,23 +1121,22 @@ private:
     /// Returns with the store lock held. A stream arriving during an early round helps drain it first.
     std::shared_lock<SharedMutex> lockForStore();
     void maybeRunRepeatedRound(CheckBlock check_block, std::shared_lock<SharedMutex> & store_lock);
-    /// A build stream can release its exclusive lock to let other streams help. An external caller runs alone.
-    void runRepeatedRound(CheckBlock check_block, std::unique_lock<SharedMutex> * owner = nullptr);
-    /// While the lock is exclusive, admit the waiting blocks and choose the number of workers that fit.
+    /// `lock` is the exclusive lock. It is released while at most `max_workers` streams insert, so that arriving streams can help.
+    void runRepeatedRound(CheckBlock check_block, std::unique_lock<SharedMutex> & lock, size_t max_workers);
+    /// Call under the exclusive lock. Plans and charges a round of the waiting blocks. Returns false if no block waits or there is
+    /// no room, see `roundRefused`.
     bool openRound(bool last, SpillCheck spill_check, size_t workers);
     void insertRoundBlocks();
     void shrinkKeptBlocks();
     /// Only the owner closes a round. The exclusive lock ensures all workers have stopped using the queue.
     void closeRound();
     void clearWaitingBlocks();
-    void releaseBuildScratch();
 
     /// The key type of the maps of every table.
     Type keyType() const;
 
     /// The maps flavour this join runs on. All the dispatch entry points take it.
     JoinMapsKind getMapsKind() const;
-
 
     bool canRemoveColumnsFromLeftBlock() const;
 

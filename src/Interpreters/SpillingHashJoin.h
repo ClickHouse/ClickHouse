@@ -28,8 +28,7 @@ struct HashJoinBuildLayout;
 class SpillingHashJoin final : public IJoin
 {
 public:
-    /// `max_bytes_before_external_join_` replaces the spill threshold of `parameters_`, for the join of a shard, see
-    /// `cloneForShard`. Whether the join can spill still depends on the threshold of `parameters_`.
+    /// Needs a spill threshold in `parameters_` and a temporary disk in `tmp_data_`.
     SpillingHashJoin(
         JoinParametersPtr parameters_,
         SharedHeader left_sample_block_,
@@ -39,8 +38,7 @@ public:
         size_t max_num_buckets_,
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        bool any_take_last_row_ = false,
-        std::optional<size_t> max_bytes_before_external_join_ = std::nullopt);
+        bool any_take_last_row_ = false);
 
     ~SpillingHashJoin() override;
 
@@ -111,7 +109,6 @@ public:
 
     /// The build steps of the inner `HashJoin`, and after a switch, the replay of its stored blocks.
     bool hasBuildSteps() const override;
-    void onBuildStreamInputFinished() override;
     size_t beginNextBuildStep() override;
     void runBuildStep(size_t stream) override;
     void cancelBuildSteps() override;
@@ -144,7 +141,7 @@ private:
     /// new block of another stream could reach a `break` limit, it replays the stored blocks before it publishes the new
     /// join. Otherwise the callers replay them.
     void switchToExternalJoinLocked(JoinBuildContext context, bool spill_immediately);
-    /// Every insert into the external join funnels through here, except the stored blocks that the conversion hands to
+    /// Every insert into the external join funnels through here, except the stored blocks that `replayStoredBlocks` hands to
     /// `GraceHashJoin::addTakenBlock`: MergeJoin inserts are serialized by `merge_join_insert_mutex` (single-threaded
     /// build), GraceHashJoin inserts stay concurrent.
     bool addChunkToExternalJoin(Chunk chunk, JoinBuildContext context);
@@ -159,16 +156,15 @@ private:
     size_t initial_num_buckets;
     size_t max_num_buckets;
     bool any_take_last_row;
-    size_t max_bytes_before_external_join;
 
-    /// Shared by stores and conversion steps. Exclusive for the switch, for `spill` while collecting, and for
-    /// `beginNextBuildStep` and `cancelBuildSteps`. The last round inserts without it, so that `spill` can stop the round.
+    /// Shared by stores. Exclusive for the switch, for `spill` while collecting, and for `beginNextBuildStep` and
+    /// `cancelBuildSteps`. The last round and the replay insert without it, so that `spill` can stop the round and can free
+    /// memory during the replay.
     SharedMutex switch_mutex;
-    /// No build step is left, or `cancelBuildSteps` stopped them. A later `spill` cannot switch.
+    /// No build step is left: the `HashJoin` stays, the replay took every stored block, or `cancelBuildSteps` stopped the build.
+    /// If that happens while collecting, a later `spill` cannot switch.
     std::atomic<bool> build_sealed{false};
-    /// Null without a threshold or without a temporary disk.
     JoinSpillBudgetPtr spill_budget;
-    std::atomic<bool> all_blocks_claimed{false};
     /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
     /// single-threaded even though multiple build threads hand their blocks over (see
     /// `addChunkToExternalJoin`).

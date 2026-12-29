@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace DB
 {
@@ -11,39 +10,18 @@ namespace DB
 namespace
 {
 
-/// The series of Ertl's estimator, see `JoinKeySketch::estimateDistinct`.
+/// The series of Ertl's estimator, see `JoinKeySketch::estimateDistinct`. It is infinite at 1, for an empty sketch.
 double sigma(double x)
 {
-    if (x == 1)
-        return std::numeric_limits<double>::infinity();
-    double y = 1;
     double z = x;
     double z_prev = 0;
-    do
+    for (double y = 1; z != z_prev; y += y)
     {
         x *= x;
         z_prev = z;
         z += x * y;
-        y += y;
-    } while (z != z_prev);
+    }
     return z;
-}
-
-double tau(double x)
-{
-    if (x == 0 || x == 1)
-        return 0;
-    double y = 1;
-    double z = 1 - x;
-    double z_prev = 0;
-    do
-    {
-        x = std::sqrt(x);
-        z_prev = z;
-        y *= 0.5;
-        z -= (1 - x) * (1 - x) * y;
-    } while (z != z_prev);
-    return z / 3;
 }
 
 }
@@ -58,27 +36,24 @@ void JoinKeySketch::merge(const JoinKeySketch & sketch)
 }
 
 /// Ertl's estimator ("New cardinality estimation algorithms for HyperLogLog sketches", 2017) needs no bias correction for
-/// small counts.
+/// small counts. It leaves out his term for registers at `max_rank`: a register gets there once in about 2^50 keys.
 double JoinKeySketch::estimateDistinct() const
 {
-    /// Eight histograms summed after: with one, each increment waits for the store of the one before whenever the ranks
-    /// repeat, as the empty registers of a small sketch all do.
-    std::array<std::array<UInt32, max_rank + 1>, 8> partial{};
+    /// The sum of 2^-rank over the registers, times 2^(max_rank - 1).
+    UInt64 sum = 0;
+    size_t empty = 0;
+    const auto add = [&](size_t rank)
+    {
+        empty += rank == 0;
+        sum += rank ? (1ULL << (max_rank - rank)) >> 1 : 0;
+    };
     for (size_t i = 0; i < num_fingerprint_registers; ++i)
-        ++partial[i % partial.size()][words[i] >> rank_shift];
+        add(words[i] >> rank_shift);
     for (size_t i = num_fingerprint_registers; i < num_registers; ++i)
-        ++partial[i % partial.size()][ranks[i]];
-    std::array<size_t, max_rank + 1> counts{};
-    for (const auto & histogram : partial)
-        for (size_t k = 0; k <= max_rank; ++k)
-            counts[k] += histogram[k];
+        add(ranks[i]);
 
     constexpr double m = num_registers;
-    constexpr size_t q = max_rank - 1;
-    double z = m * tau(1 - static_cast<double>(counts[q + 1]) / m);
-    for (size_t k = q; k >= 1; --k)
-        z = 0.5 * (z + static_cast<double>(counts[k]));
-    z += m * sigma(static_cast<double>(counts[0]) / m);
+    const double z = std::ldexp(static_cast<double>(sum), 1 - static_cast<int>(max_rank)) + m * sigma(static_cast<double>(empty) / m);
     constexpr double alpha_inf = 0.721347520444481703680;
     return alpha_inf * m * m / z;
 }

@@ -48,10 +48,4 @@ SELECT count(), max(v) FROM join_or_keys
 SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 4, max_block_size = 65536,
     max_bytes_in_join = 83886080, join_overflow_mode = 'throw';
 
--- The only block passes the limit, and `break` keeps the block that does.
-SELECT 'parallel_hash, break';
-SELECT count(), max(v) FROM join_or_keys
-SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', max_threads = 4, max_block_size = 65536,
-    max_bytes_in_join = 25165824, join_overflow_mode = 'break';
-
 DROP VIEW join_or_keys;

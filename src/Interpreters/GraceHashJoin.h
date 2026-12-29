@@ -86,9 +86,9 @@ public:
     using BucketPtr = std::shared_ptr<FileBucket>;
     using Buckets = std::vector<BucketPtr>;
 
-    /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): a bucket splits before its in-memory
-    /// join would go over the spill budget of this threshold, unless no split can make room or the bucket count is at
-    /// `grace_hash_join_max_buckets`. Only legacy mode passes 0. Without `spill_budget_`, a threshold makes a budget of its own.
+    /// The limit of `spill_budget_` comes from `max_bytes_before_external_join` (or the ratio): a bucket splits before its in-memory
+    /// join would go over it, unless no split can make room or the bucket count is at `grace_hash_join_max_buckets`. Only legacy
+    /// mode passes an unlimited one.
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
@@ -96,9 +96,8 @@ public:
         SharedHeader left_sample_block_, SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
-        size_t external_join_threshold_,
-        size_t max_threads_,
-        JoinSpillBudgetPtr spill_budget_ = nullptr);
+        JoinSpillBudgetPtr spill_budget_,
+        size_t max_threads_);
 
     ~GraceHashJoin() override;
 
@@ -157,26 +156,13 @@ private:
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
     void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
-    /// Where a right block comes from: the right side of the query or a block that `SpillingHashJoin` hands over, or the right
-    /// file of `current_bucket`, read by one stream or by one of the streams that load the bucket together.
-    enum class RightBlockSource : uint8_t
-    {
-        Input,
-        BucketFile,
-        ParallelBucketFile,
-    };
-
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     void addBlockToJoinImpl(
         Block block,
         JoinBuildContext context,
-        RightBlockSource source = RightBlockSource::Input,
+        bool parallel_load = false,
         scope_guard previous_charge = {});
 
-    /// Bucket 0 checks the limits at the end of each of its rounds, see `HashJoin::closeRound`. A bucket loaded
-    /// after the probe is kept whole, and `beginNextBucketBuildStep` checks the limits when it seals the bucket. In legacy mode
-    /// the limits spill instead.
-    bool bucketChecksLimits() const;
     /// Adds `block` to `hash_join`. Returns whether the join refused it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::CheckBlock check_block);
 
@@ -193,13 +179,9 @@ private:
     /// no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
 
-    /// Begins the next build step of the rounds that `onBuildPhaseFinish` runs, or seals the bucket after the last one. Returns how
-    /// many streams can call `runBucketBuildStep` next, or 0 once the bucket is sealed.
+    /// Begins the next build step of `hash_join`, or seals the bucket after the last one. Returns how many streams run the step,
+    /// or 0 once the bucket is sealed.
     size_t beginNextBucketBuildStep();
-    void runBucketBuildStep(size_t stream);
-    /// Saves the current exception, unless one is saved already, for `throwIfFailed` to throw. Caller holds `hash_join_mutex`.
-    /// It does not allocate, so a failure at the memory limit is saved as well.
-    void recordFailureFromCurrentException() noexcept;
     void throwIfFailed() const;
 
     /// Split the bucket held in memory in two, half of it onto disk. `leftover` has not entered the table yet. Caller holds
@@ -212,13 +194,12 @@ private:
     };
     /// The spill check that lets `hash_join` refuse rows so that the bucket splits, `CountOnly` when it must not split, and
     /// what a split frees net of the write buffers of its new files. Under `hash_join_mutex` or, during a parallel load,
-    /// `load_mutex`.
-    SplitPlan planSplit() const;
+    /// `load_mutex`. With `before_round`, the plan ignores that the query may not afford the split: a round of the waiting rows
+    /// can still make room without one.
+    SplitPlan planSplit(bool before_round = false) const;
     size_t spillableBytes() const;
     /// `destination` is `JoinCommon::singleScatterBucket` of `block`, if its scatter found it.
     void noteBucketBlock(const Block & block, const std::optional<size_t> * destination = nullptr);
-    /// Whether `noteBucketBlock` still reads the destination of a block, with `num_buckets` buckets.
-    bool tracksDestination(size_t num_buckets) const;
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
     /// in legacy mode, the size limits are crossed.
@@ -252,10 +233,9 @@ private:
     /// `initial_num_buckets_` clamped to `[1, max_num_buckets]` and rounded up to a power of two.
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
-    const size_t external_join_threshold;
     const size_t max_threads;
 
-    /// Null without `external_join_threshold`. Shared with `SpillingHashJoin` on switch.
+    /// Shared with `SpillingHashJoin` on switch.
     JoinSpillBudgetPtr spill_budget;
 
     /// The keys of the clause: positions in a left block and in a right block.
@@ -292,12 +272,11 @@ private:
     std::atomic<size_t> split_scratch{0};
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
-    /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
-    std::atomic<bool> failed{false};
+    /// Why a split lost rows of `hash_join`. Under `hash_join_mutex` or, during a parallel load, `load_mutex`.
     std::exception_ptr failure;
-    /// Whether a build step of the last round of `hash_join` is open: no split runs until it closes. Under `hash_join_mutex`.
+    /// A build step of the last round of `hash_join` is open or threw, so no split runs. Under `hash_join_mutex`.
     bool bucket_build_step_open = false;
-    /// The right file header survives replacement of the in-memory join.
+    /// The columns that `hash_join` saves. A copy, because streams read it while a split replaces `hash_join`.
     SharedHeader hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and

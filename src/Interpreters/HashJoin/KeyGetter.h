@@ -231,10 +231,10 @@ struct PreparedJoinKeys
     size_t prepare_end = 0;
     size_t next_chunk_rows = max_chunk_rows;
     const UInt8 * skip_rows = nullptr;
-    /// See `skipOrAllSelected`.
-    IColumn::Filter all_selected;
     /// See `skipUnlisted`.
     IColumn::Filter unlisted_skip;
+    /// See `skipOrAllSelected`.
+    IColumn::Filter all_selected;
     /// The rows of the block.
     size_t num_rows;
 

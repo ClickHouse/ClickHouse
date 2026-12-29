@@ -35,8 +35,8 @@ private:
 ///   CREATE RESOURCE memory (MEMORY RESERVATION)
 ///   CREATE WORKLOAD all SETTINGS max_memory = '1Gi'
 ///   SELECT ... SETTINGS workload = 'all', reserve_memory = '100Mi'
-/// The scheduler sees usage as `allocated = max(actual_size, reserve_memory)` and guarantees the
-/// total `allocated` under each workload does not exceed its `max_memory` limit.
+/// The scheduler sees usage as `allocated = max(actual_size, reserve_memory)`, plus the growth that `tryReserveGrowth` holds.
+/// It guarantees that the total `allocated` under each workload does not exceed its `max_memory` limit.
 /// A single scheduler thread (top) serves many query/pipeline threads (bottom):
 ///
 ///    SpaceSharedScheduler    <-- dedicated thread + EventQueue (root)
@@ -79,7 +79,7 @@ public:
 
     /// Holds `bytes` on top of what `memory_tracker` counts and the growth already held, until `releaseGrowth`. Only the part above
     /// the allocation goes to the scheduler, as an increase that evicts no allocation; returns false if a workload limit has no
-    /// room for it. Allocating the bytes meanwhile does not ask the scheduler again.
+    /// room for it. Allocating them does not ask the scheduler again, unless other memory of the query has used up the grant.
     [[nodiscard]] bool tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
     void releaseGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
 
@@ -201,7 +201,5 @@ private:
 };
 
 using MemoryReservationPtr = std::unique_ptr<MemoryReservation>;
-
-void syncJoinSpillBeforeSeal(ISpillable * spillable);
 
 }

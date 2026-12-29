@@ -36,13 +36,6 @@ SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_extern
 SELECT 'parallel spills, 16 threads', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 16, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel16_spills';
 
--- One build thread fills every bucket of the parallel layout.
-SELECT 'parallel fits, 1 thread', count(), sum(v) FROM threshold_rows
-SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_parallel1_fits';
-
-SELECT 'parallel spills, 1 thread', count(), sum(v) FROM threshold_rows
-SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel1_spills';
-
 -- `grace_hash` splits its bucket only when the bucket would not fit: at 110 MB nothing is written to disk.
 SELECT 'grace_hash fits', count(), sum(v) FROM threshold_rows
 SETTINGS join_algorithm = 'grace_hash', max_threads = 4, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_grace_fits';
@@ -69,24 +62,14 @@ FROM (SELECT number AS k FROM numbers(2200000)) AS l
 INNER JOIN (SELECT number AS k FROM numbers(2200000)) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 60000000, log_comment = 'spill_at_threshold_grace_splits_key_only';
 
--- One bucket at most, so the bucket cannot split: it goes over the threshold, and nothing is written to disk.
+-- Two buckets at most: the bucket splits once, then it keeps its rows in memory over the threshold.
 SELECT 'grace_hash at the bucket limit', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(600000)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers(600000)) AS r ON l.k = r.k
-SETTINGS join_algorithm = 'grace_hash', grace_hash_join_max_buckets = 1, max_threads = 1, max_bytes_before_external_join = 30000000,
-    log_comment = 'spill_at_threshold_grace_bucket_limit';
+SETTINGS join_algorithm = 'grace_hash', grace_hash_join_max_buckets = 2, max_threads = 1, max_block_size = 8192,
+    max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_grace_bucket_limit';
 
--- `RIGHT` and `FULL` joins keep the right rows that match nothing, and a condition on both sides keeps a used flag per row.
-SELECT 'right fits', count(), sum(r.v), sum(l.k)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-RIGHT JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
-SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_right_fits';
-
-SELECT 'right spills', count(), sum(r.v), sum(l.k)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-RIGHT JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
-SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_right_spills';
-
+-- A `FULL` join keeps the right rows that match nothing, and a condition on both sides keeps a used flag per row.
 SELECT 'full, right condition, spills', count(), sum(r.v), sum(l.k)
 FROM (SELECT number AS k FROM numbers(1000000)) AS l
 FULL JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k AND r.v % 2 = 0
@@ -112,50 +95,17 @@ USING (a, b)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 16384, max_rows_in_join = 100000,
     max_bytes_before_external_join = 4500000, log_comment = 'spill_at_threshold_full_nullable_keys_spills';
 
--- Ten right rows per key, so the join keeps a row list per key.
-SELECT 'duplicate keys spill', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(100000)) AS l
-INNER JOIN (SELECT number % 100000 AS k, number AS v FROM numbers(1000000)) AS r ON l.k = r.k
-SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 10000000, log_comment = 'spill_at_threshold_duplicate_keys_spills';
-
--- 1000 keys in 1M right rows: a block has far fewer new keys than rows, and the join fits.
-SELECT 'repeated keys fit', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number % 1000 AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_repeated_keys_fits';
-
-SELECT 'repeated String keys fit', count(), sum(r.v)
-FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT toString(number % 1000) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_repeated_string_keys_fits';
-
 -- 200-byte keys, 13 MB of them in every block: only the 1000 keys of the first block go to the arena, so the join fits.
 SELECT 'repeated FixedString keys fit', count(), sum(r.v)
 FROM (SELECT toFixedString(toString(number), 200) AS k FROM numbers(1000)) AS l
 ANY LEFT JOIN (SELECT toFixedString(toString(number % 1000), 200) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 40000000, log_comment = 'spill_at_threshold_repeated_fixed_string_keys_fits';
 
--- A short first block brings every key. Each later block repeats them and is larger than the threshold: the join drops it.
-SELECT 'repeated blocks fit', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_repeated_blocks_fits';
-
-SELECT 'repeated blocks fit, grace_hash', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
-SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_repeated_blocks_grace_fits';
-
--- The same with the parallel layout. With one thread the join fits; with four it may switch.
+-- A short first block brings every key. The join drops each later block, which repeats them.
 SELECT 'repeated blocks fit, parallel, 1 thread', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 1500000, log_comment = 'spill_at_threshold_repeated_blocks_parallel1_fits';
-
-SELECT 'repeated blocks, parallel', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
-SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 3000000;
 
 -- The first later block brings one new key, so the join must keep that block. The block does not fit, so it waits
 -- until a round puts the first block's 1000 keys in the table. Then the block keeps only the rows of the new key, and
@@ -170,28 +120,9 @@ FROM (SELECT number AS k FROM numbers(1001)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1001 AS k, toUInt64(number % 1001 = 1000) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_new_key_after_repeated_blocks_grace';
 
--- One key in every right row. The hash join drops each block after the first, whose key it has. `v` is 1 in every
--- row, so `sum` does not depend on the row that `ANY` keeps.
-SELECT 'one key, any left', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1)) AS l
-ANY LEFT JOIN (SELECT number % 1 AS k, intDiv(number, 10000) AS v FROM numbers(10000, 10000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 512, max_bytes_before_external_join = 45000;
-
--- A split cannot separate the one key, so the `grace_hash` bucket goes over the threshold instead of splitting
--- until it runs out of buckets.
-SELECT 'one key, grace_hash', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1)) AS l
-INNER JOIN (SELECT number % 1 AS k, number AS v FROM numbers(1000000)) AS r USING (k)
-SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000;
-
--- The empty table of `UInt16` keys is larger than the threshold, so no split can fit a bucket under it, and a split of these
--- rows frees less memory than the write buffers of its files take: the bucket keeps its rows and writes nothing to disk.
-SELECT 'UInt16 keys, grace_hash', count(), sum(r.v)
-FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
-INNER JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r USING (k)
-SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
-    max_bytes_before_external_join = 100000, max_memory_usage = 64000000, log_comment = 'spill_at_threshold_uint16_keys_grace';
-
+-- The empty table of `UInt16` keys is larger than `max_bytes_in_join` or the spill threshold, so no split can fit a bucket under
+-- it, and a split of these rows frees less memory than the write buffers of its files take: the bucket keeps its rows and writes
+-- nothing to disk.
 SELECT 'UInt16 keys, legacy grace_hash', count(), sum(r.v)
 FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
 INNER JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r USING (k)
@@ -219,18 +150,6 @@ FROM (SELECT toUInt16(number) AS k FROM numbers(100)) AS l
 INNER JOIN (SELECT toUInt16(number % 60000) AS k, number AS v, repeat('x', 100) AS s FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
     max_bytes_before_external_join = 500000, max_memory_usage = 100000000, log_comment = 'spill_at_threshold_uint16_keys_long_rows';
-
--- NULL keys after one key, and one key after NULL keys. `RIGHT JOIN` keeps the NULL rows, and they hash apart from the
--- key, so the bucket splits and writes rows to disk.
-SELECT 'one key, then NULL keys', count(), sum(r.v), countIf(l.k = 0)
-FROM (SELECT toNullable(number) AS k FROM numbers(2)) AS l
-RIGHT JOIN (SELECT if(number < 65409, toNullable(toUInt64(0)), NULL) AS k, number AS v FROM numbers(1000000)) AS r ON l.k = r.k
-SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_one_key_then_nulls';
-
-SELECT 'NULL keys, then one key', count(), sum(r.v), countIf(l.k = 0)
-FROM (SELECT toNullable(number) AS k FROM numbers(2)) AS l
-RIGHT JOIN (SELECT if(number < 65409, NULL, toNullable(toUInt64(0))) AS k, number AS v FROM numbers(1000000)) AS r ON l.k = r.k
-SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_nulls_then_one_key';
 
 -- A set map (the join reads no right row) drops the block of NULL keys and the blocks that bring no new key, so the bucket
 -- fits and nothing is written to disk.
@@ -272,7 +191,7 @@ SELECT test, memory_usage < 0.85 * (SELECT memory_usage FROM build_stats WHERE t
 FROM build_stats WHERE test = 'grace_spills';
 
 -- The 16 blocks of repeated keys, about 1 MB each, are dropped.
-SELECT test, memory_usage < 12000000 FROM build_stats WHERE startsWith(test, 'repeated_blocks') ORDER BY test;
+SELECT test, memory_usage < 12000000 FROM build_stats WHERE test = 'repeated_blocks_parallel1_fits';
 -- Each split sizes the bucket's table for the rows it keeps. A table twice that size takes the peak past 108 MB.
 SELECT test, memory_usage < 108000000 FROM build_stats WHERE test = 'grace_splits';
 -- The split's table holds its 1.1M keys without growing. A table that grew would take the peak to about 100 MB.

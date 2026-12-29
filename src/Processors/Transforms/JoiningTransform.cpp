@@ -491,8 +491,6 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
 
     if (build_step_input)
     {
-        if (phase != Phase::Step)
-            join->onBuildStreamInputFinished();
         phase = Phase::Step;
         return prepareBuildStep();
     }

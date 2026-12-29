@@ -8,7 +8,6 @@
 #include <base/scope_guard.h>
 
 #include <atomic>
-#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -231,11 +230,12 @@ bool HashJoinTable::insertTyped(InsertContext & context)
     if constexpr (Map::NUM_BUCKETS > 1 && !std::is_same_v<ColumnsHashing::SparseState<KeyGetter>, KeyGetter>)
         if (scatters)
             return insert_rows(createJoinKeyGetter<ColumnsHashing::SparseState<KeyGetter>, is_asof_join>(
-                keys.key_columns, key_sizes, {.skips_rows = true}));
+                keys.key_columns, key_sizes, {}, {.skips_rows = true}));
 
     const bool prefetches = insertPrefetches<KeyGetter>(context.enable_software_prefetch, map);
     return insert_rows(createJoinKeyGetter<KeyGetter, is_asof_join>(
-        keys.key_columns, key_sizes, joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(num_rows), prefetches)));
+        keys.key_columns, key_sizes, {},
+        joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(num_rows), prefetches)));
 }
 
 }

@@ -281,7 +281,7 @@ struct HashTableGrower
 /** Determines the size of the hash table, and when and how much it should be resized.
   * This structure is aligned to cache line boundary and also occupies it all.
   * Precalculates some values to speed up lookups and insertion into the HashTable (and thus has bigger memory footprint than HashTableGrower).
-  * The default maximum load factor is 0.5.
+  * This grower assume 0.5 load factor
   */
 template <size_t initial_size_degree = 8>
 class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculation
@@ -290,6 +290,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculation
 
     UInt8 size_degree = initial_size_degree;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     static constexpr size_t max_size_degree = 23;
 
@@ -319,13 +321,6 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again. The table must
-    /// keep an empty cell after the insert that overflows it, so `max_fill` is at most all cells but two.
-    void setMaxFill(size_t max_fill)
-    {
-        chassert(max_fill + 2 <= bufSize());
-        precalculated_max_fill = max_fill;
-    }
 
     /// Increase the size of the hash table.
     void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree ? 1 : 2); }
@@ -390,6 +385,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     /// See `onCellsShifted`. It is at most `shifted_cells_debt_limit`.
     UInt32 shifted_cells_debt = 0;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
+
+protected:
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
 
@@ -500,13 +497,6 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again. The table must
-    /// keep an empty cell after the insert that overflows it, so `max_fill` is at most all cells but two, see `maxFill`.
-    void setMaxFill(size_t max_fill)
-    {
-        chassert(max_fill + 2 <= bufSize());
-        precalculated_max_fill = max_fill;
-    }
 
     /// Increase the size of the hash table, or switch it to the Robin Hood mode without changing the size.
     /// In the mode `OnMemoryPressure` it asks the budget, which records the answer, so call it only when the hash table grows.
@@ -2033,7 +2023,7 @@ public:
                 orderCollisionResolutionChains();
             }
         }
-        grower.setMaxFill(grower.bufSize() / 100 * max_fill_percent + grower.bufSize() % 100 * max_fill_percent / 100);
+        grower.setMaxFill(grower.bufSize() * max_fill_percent / 100);
     }
 
     [[nodiscard]] size_t getBufferSizeInCells() const
