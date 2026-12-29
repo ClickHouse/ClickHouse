@@ -91,6 +91,10 @@ touch -d '2020-01-01 00:00:00' "$DATA_FILE"
 echo "File"
 run t "k % 100000 < 100" file "max_threads = 1"
 check_second_run file
+# The rows that the progress expects are only those of the blocks that are read.
+${CLICKHOUSE_CLIENT} --query "
+    SELECT count(), sum(v) FROM t WHERE k % 100000 < 100 SETTINGS $SETTINGS, max_threads = 1 FORMAT JSONEachRowWithProgress" \
+    | grep -o '"total_rows_to_read":"[0-9]*"' | tail -n 1
 run t "k IN (5, 99999, 500000)" in
 
 # With several threads, a single file is split between sources that each read some of its row groups.
@@ -114,10 +118,25 @@ echo "S3"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ts (k UInt64, v UInt64)
     ENGINE = S3(s3_conn, filename = '${CLICKHOUSE_DATABASE}_05331_query_condition_cache.parquet', format = Parquet)
-    SETTINGS output_format_parquet_row_group_size = 100000"
+    SETTINGS output_format_parquet_row_group_size = 100000, output_format_parquet_compression_method = 'none'"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO ts SELECT number, number * 2 FROM numbers(1000001) SETTINGS s3_truncate_on_insert = 1"
-run ts "k % 100000 < 100" s3
+run ts "k % 100000 < 100" s3 "max_threads = 1"
 check_second_run s3
+
+# With several threads, one object of at least 8 MiB is split between sources that each read some of its row groups.
+echo "S3, read by several sources"
+run ts "k % 100000 < 99" s3_split "max_threads = 4, max_threads_min_free_memory_per_thread = 0"
+check_second_run s3_split
+${CLICKHOUSE_CLIENT} --query "
+    SELECT countIf(ProfileEvents['ObjectStorageReadObjects'] > 1)
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+        AND startsWith(query_id, '${CLICKHOUSE_TEST_UNIQUE_NAME}_s3_split_')"
+
+# Such a count reads no file, so there are no row blocks to store.
+echo "S3, count from the cached number of rows"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ts SETTINGS $SETTINGS"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ts WHERE 1 = 1 AND length(_path) > 3 SETTINGS $SETTINGS"
 
 echo "S3, TopN read first"
 run_top_k ts s3_top_k

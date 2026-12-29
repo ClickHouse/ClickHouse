@@ -745,6 +745,8 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     if (object_buckets.size() < 2)
         return {};
 
+    std::shared_ptr<const VectorWithMemoryTracking<bool>> row_blocks_to_read;
+
     /// Consult the query condition cache once for the whole object and drop the row groups it rules out.
     if (format_filter_info->condition_hash)
     {
@@ -754,8 +756,10 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
         {
             const auto query_condition_cache_table_id = StorageObjectStorageSource::getQueryConditionCacheTableId(
                 storage_id, *configuration, storage_snapshot, *format_filter_info, format_settings);
-            auto matching_marks = query_condition_cache->read(
+            auto file_marks = query_condition_cache->readFile(
                 query_condition_cache_table_id, *query_condition_cache_key, *format_filter_info->condition_hash, /*increment_profile_events=*/ false);
+            auto & matching_marks = file_marks.buckets;
+            auto & matching_row_blocks = file_marks.row_blocks;
             RowGroupIndices matching_row_groups;
             VectorWithMemoryTracking<FileBucketInfoPtr> matching_buckets;
             if (matching_marks)
@@ -773,7 +777,17 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
                     return {};
             }
 
-            ProfileEvents::increment(matching_marks ? ProfileEvents::QueryConditionCacheHits : ProfileEvents::QueryConditionCacheMisses);
+            size_t num_matching_row_blocks = 0;
+            if (matching_row_blocks)
+            {
+                num_matching_row_blocks = static_cast<size_t>(std::count(matching_row_blocks->begin(), matching_row_blocks->end(), true));
+                /// Likewise when no row block of the object can match.
+                if (num_matching_row_blocks == 0)
+                    return {};
+            }
+
+            ProfileEvents::increment(
+                matching_marks || matching_row_blocks ? ProfileEvents::QueryConditionCacheHits : ProfileEvents::QueryConditionCacheMisses);
 
             if (matching_marks)
             {
@@ -786,6 +800,16 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
                     format_filter_info->filter_actions_dag->dumpNames(), object_info->getPath());
 
                 object_buckets = std::move(matching_buckets);
+            }
+
+            if (matching_row_blocks)
+            {
+                LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Query condition cache has dropped {}/{} row blocks for condition {} in object {}.",
+                    matching_row_blocks->size() - num_matching_row_blocks, matching_row_blocks->size(),
+                    format_filter_info->filter_actions_dag->dumpNames(), object_info->getPath());
+
+                if (num_matching_row_blocks < matching_row_blocks->size())
+                    row_blocks_to_read = std::make_shared<const VectorWithMemoryTracking<bool>>(std::move(*matching_row_blocks));
             }
         }
     }
@@ -800,6 +824,7 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
             rows_to_read_total->setTotal(*rows);
 
     auto split_object_read_state = std::make_shared<SplitObjectReadState>(object_buckets.size());
+    split_object_read_state->row_blocks_to_read = std::move(row_blocks_to_read);
     ObjectInfos objects;
     objects.reserve(object_buckets.size());
     for (auto & bucket : object_buckets)

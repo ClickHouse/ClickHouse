@@ -2057,6 +2057,14 @@ void Reader::initApproxTotalRowsToRead()
             continue;
         if (format_filter_info->rows_to_read)
             rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else if (row_blocks_to_read)
+        {
+            const size_t start = row_group.start_global_row_idx;
+            const size_t end = start + size_t(row_group.meta->num_rows);
+            for (size_t block = start / rows_per_row_block; block * rows_per_row_block < end; ++block)
+                if ((*row_blocks_to_read)[block])
+                    rows += std::min(end, (block + 1) * rows_per_row_block) - std::max(start, block * rows_per_row_block);
+        }
         else
             rows += size_t(row_group.meta->num_rows);
     }

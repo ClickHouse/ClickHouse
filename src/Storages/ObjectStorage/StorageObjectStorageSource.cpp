@@ -2228,18 +2228,34 @@ void StorageObjectStorageSource::finishReadingSplitObjectBucket(
     /// A bucket reader reports the row groups of the other buckets as not matching, although it has not read them, and a
     /// row group that is in no bucket was dropped by the query condition cache entry for the same condition.
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> matched_buckets;
+    std::optional<VectorWithMemoryTracking<bool>> row_blocks;
     if (query_condition_cache_key && !isCancelled())
+    {
         matched_buckets = input_format.getMatchedBuckets();
+        row_blocks = input_format.getMatchedRowBlocks();
+    }
 
     auto & state = *object_info.split_object_read_state;
     size_t total_row_groups = 0;
     std::unordered_set<size_t> matched_row_groups;
+    bool write_row_blocks = false;
+    VectorWithMemoryTracking<bool> matched_row_blocks;
     {
         std::lock_guard lock(state.mutex);
         if (matched_buckets && state.can_write_query_condition_cache)
         {
             state.total_row_groups = matched_buckets->second;
             state.matched_row_groups.insert(matched_buckets->first.begin(), matched_buckets->first.end());
+
+            /// A row block may span row groups of several buckets.
+            if (!row_blocks || (!state.matched_row_blocks.empty() && state.matched_row_blocks.size() != row_blocks->size()))
+                state.can_write_row_blocks = false;
+            else if (state.matched_row_blocks.empty())
+                state.matched_row_blocks = std::move(*row_blocks);
+            else
+                for (size_t i = 0; i < row_blocks->size(); ++i)
+                    if ((*row_blocks)[i])
+                        state.matched_row_blocks[i] = true;
         }
         else
         {
@@ -2252,7 +2268,18 @@ void StorageObjectStorageSource::finishReadingSplitObjectBucket(
 
         total_row_groups = state.total_row_groups;
         matched_row_groups = std::move(state.matched_row_groups);
+        write_row_blocks = state.can_write_row_blocks;
+        matched_row_blocks = std::move(state.matched_row_blocks);
     }
+
+    const auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+    if (write_row_blocks)
+        query_condition_cache->writeRowBlocks(
+            query_condition_cache_table_id,
+            *query_condition_cache_key,
+            *format_filter_info->condition_hash,
+            format_filter_info->filter_actions_dag->dumpNames(),
+            matched_row_blocks);
 
     const MarkRanges unmatched_ranges = unmatchedRowGroupRanges(matched_row_groups, total_row_groups);
     if (unmatched_ranges.empty())
@@ -2265,7 +2292,7 @@ void StorageObjectStorageSource::finishReadingSplitObjectBucket(
         format_filter_info->filter_actions_dag->dumpNames(),
         object_info.getFileName());
 
-    Context::getGlobalContextInstance()->getQueryConditionCache()->write(
+    query_condition_cache->write(
         query_condition_cache_table_id,
         *query_condition_cache_key,
         *format_filter_info->condition_hash,
@@ -3378,6 +3405,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         }
 
         input_format->setBucketsToRead(object_info->file_bucket_info);
+        if (object_info->split_object_read_state)
+            row_blocks_to_read = object_info->split_object_read_state->row_blocks_to_read;
         if (row_blocks_to_read)
             input_format->setRowBlocksToRead(row_blocks_to_read);
         input_format->setSerializationHints(read_from_format_info.serialization_hints);
