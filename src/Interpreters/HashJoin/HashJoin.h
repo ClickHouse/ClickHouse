@@ -470,6 +470,8 @@ public:
     bool isStreamStopped(size_t stream) const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
     bool stopStream(size_t stream);
+    /// Whether the maps hold no reference to a right row.
+    bool storesOnlyKeys() const { return use_set_maps; }
     /// Whether a block came with the limits of the join to check.
     bool checksJoinSizeLimits() const;
     /// The keys that the tables would hold after the next round: the keys of the tables, or the estimate of the last refresh if

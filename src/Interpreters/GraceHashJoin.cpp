@@ -1174,19 +1174,20 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             return true;
         };
 
-        /// A `break` limit must cut the newest rows, as in a join that does not split. Otherwise the leftover goes first: a bucket
-        /// that needs only the keys keeps the first block with new keys, and the leftover is smaller than a concatenated share.
-        const bool leftover_last = context.joinChecksLimits() && parameters->getSizeLimits().overflow_mode == OverflowMode::BREAK;
+        /// The rows keep their order: `ANY` takes the first or the last row of a key, and a `break` limit must cut the newest rows.
+        /// But a join of keys alone keeps the first block with new keys, so the leftover goes first there: it is smaller than a
+        /// concatenated share.
+        const bool leftover_first = released_join->storesOnlyKeys() && parameters->getSizeLimits().overflow_mode != OverflowMode::BREAK;
         auto scatter_stored = [&]
         {
             /// A block stays charged to the spill budget until it is scattered.
             while (auto taken_block = released_join->takeStoredBlock())
                 scatter_share(std::move(taken_block.block));
         };
-        if (leftover_last)
+        if (!leftover_first)
             scatter_stored();
         const bool kept_leftover = scatter_share(std::move(leftover));
-        if (!leftover_last)
+        if (leftover_first)
             scatter_stored();
         /// Freed before `startInMemoryJoin` makes the tables of the new join.
         released_join.reset();
@@ -1202,7 +1203,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         for (auto & share : kept_shares)
         {
             /// After its one split a block goes in whatever its size.
-            const bool has_leftover = kept_leftover && &share == &(leftover_last ? kept_shares.back() : kept_shares.front());
+            const bool has_leftover = kept_leftover && &share == &(leftover_first ? kept_shares.front() : kept_shares.back());
             const Block kept = std::move(share);
             noteBucketBlock(kept);
             addToInMemoryJoin(kept, has_leftover && context.joinChecksLimits() ? context : stored_context, HashJoin::countOnly);
