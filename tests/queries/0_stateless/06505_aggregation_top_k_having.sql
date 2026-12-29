@@ -17,6 +17,15 @@ GROUP BY toUInt64(number % 4096) HAVING -2047 >= m ORDER BY m LIMIT 4096 SETTING
 SELECT sumIf(toInt32(number), number % 2) AS s FROM numbers(2048)
 GROUP BY number HAVING s >= 2047 ORDER BY s DESC LIMIT 4096 SETTINGS log_comment = 'top_k_having/sum';
 
+-- The first pair contains NULL and 1024, so only the mean of 1 and 1025 meets the inclusive bound.
+SELECT avg(nullIf(number, 0)) AS a FROM numbers(2048)
+GROUP BY toUInt64(number % 1024) HAVING a <= 513 ORDER BY a LIMIT 4096 SETTINGS log_comment = 'top_k_having/avg_asc';
+
+-- Adding 200 copies of 0.1 rounds the mean above the bound even though every input is below it.
+WITH if(number >= 1024, 0.1, 0.) AS v
+SELECT least(number, toUInt64(1024)) AS k FROM numbers(1224)
+GROUP BY k HAVING avg(v) > 0.10000000000000002 ORDER BY avg(v) DESC LIMIT 4096 SETTINGS log_comment = 'top_k_having/avg_desc';
+
 -- A ceiling of one is the best possible count, but the merge must still find two such groups.
 SELECT count() AS c FROM numbers(2048) GROUP BY number HAVING c <= 1 ORDER BY c LIMIT 2;
 
