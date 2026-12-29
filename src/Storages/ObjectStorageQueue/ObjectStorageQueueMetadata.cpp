@@ -25,7 +25,6 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/randomSeed.h>
 #include <Common/DNSResolver.h>
-#include <Common/FailPoint.h>
 #include <Interpreters/DDLTask.h>
 #include <shared_mutex>
 #include <Core/ServerUUID.h>
@@ -52,11 +51,6 @@ namespace DimensionalMetrics
 namespace DB
 {
 
-namespace FailPoints
-{
-    extern const char object_storage_queue_pause_after_create_ancestors[];
-}
-
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -70,6 +64,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char object_storage_queue_fail_register_once[];
+    extern const char object_storage_queue_pause_after_create_ancestors[];
 }
 
 namespace Setting
