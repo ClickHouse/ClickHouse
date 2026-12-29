@@ -38,7 +38,7 @@ Positions: 0 3 1
       Type: RIGHT
       Strictness: ALL
       Algorithm: HashJoin
-      Clauses: [(__table1.x) = (x)]
+      Clauses: [(__table1.x) = (__table2.x)]
         Expression ((Left Join Actions + Change column names to column identifiers))
         Header: __table1.x Nullable(UInt32)
                 __table1.str String
