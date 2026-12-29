@@ -381,8 +381,12 @@ void GCSObjectStorage::listObjects(const std::string & path, RelativePathsWithMe
         children.emplace_back(std::make_shared<RelativePathWithMetadata>(
             item->name(), toObjectMetadata(*item, contentCacheNamespace(snapshot->settings, bucket))));
 
-        if (max_keys && ++count >= max_keys)
-            break;
+        if (max_keys)
+        {
+            ++count;
+            if (count >= max_keys)
+                break;
+        }
     }
 }
 
