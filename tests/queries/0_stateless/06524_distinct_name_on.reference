@@ -1,0 +1,15 @@
+The formatted text parses back
+SELECT DISTINCT on FROM t
+SELECT DISTINCT On, b FROM t
+SELECT DISTINCT on.x + 1 AS y FROM t
+SELECT DISTINCT on[1] FROM t
+SELECT DISTINCT `on`(a) + 1 FROM t
+DISTINCT ON with a list is still the clause
+SELECT b FROM t LIMIT 1 BY a
+SELECT on, b FROM t LIMIT 1 BY on
+A view keeps its meaning after it is loaded from the stored definition
+1
+2
+3
+4
+5

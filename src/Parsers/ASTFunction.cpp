@@ -540,10 +540,11 @@ struct FunctionOperatorMapping
 
 /// A bare `ANY` followed by a single subquery is the SQL quantifier, which the parser rewrites to `IN`, so a
 /// function actually named `any` (the aggregate) in that shape only survives a re-parse while quoted.
-/// Likewise `columns(...)` parses as a `COLUMNS` matcher
+/// Likewise `columns(...)` parses as a `COLUMNS` matcher, and `SELECT DISTINCT on(...)` as the `DISTINCT ON (...)` clause.
 static bool functionNameNeedsQuoting(const String & name, const ASTPtr & arguments)
 {
     return equalsCaseInsensitive(name, "columns")
+        || equalsCaseInsensitive(name, "on")
         || (equalsCaseInsensitive(name, "any") && arguments && arguments->children.size() == 1
             && arguments->children[0]->as<ASTSubquery>());
 }

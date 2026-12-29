@@ -503,21 +503,20 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         if (s_all.ignore(pos, expected))
             has_all = true;
 
-        if (s_distinct_on.ignore(pos, expected))
+        /// Without a list in parentheses `on` is a name: a column named `on` is formatted without quotes.
+        auto before_distinct = pos;
+        if (s_distinct_on.ignore(pos, expected) && open_bracket.ignore(pos, expected))
         {
-            if (open_bracket.ignore(pos, expected))
-            {
-                if (!exp_list.parse(pos, distinct_on_expression_list, expected))
-                    return false;
-                if (!close_bracket.ignore(pos, expected))
-                    return false;
-            }
-            else
+            if (!exp_list.parse(pos, distinct_on_expression_list, expected))
+                return false;
+            if (!close_bracket.ignore(pos, expected))
                 return false;
         }
-        else if (s_distinct.ignore(pos, expected))
+        else
         {
-            select_query->distinct = true;
+            pos = before_distinct;
+            if (s_distinct.ignore(pos, expected))
+                select_query->distinct = true;
         }
 
         if (!has_all && s_all.ignore(pos, expected))
