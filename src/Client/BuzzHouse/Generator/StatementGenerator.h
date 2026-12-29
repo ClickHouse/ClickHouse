@@ -893,7 +893,7 @@ private:
         const uint32_t toadd_format = (b.file_format.has_value() && !this->allow_not_deterministic)
             || (this->allow_not_deterministic && rg.nextMediumNumber() < 91);
         const uint32_t toadd_compression
-            = (b.file_comp.has_value() && !this->allow_not_deterministic) || (this->allow_not_deterministic && rg.nextMediumNumber() < 51);
+            = (b.file_comp.has_value() && !this->allow_not_deterministic) || (this->allow_not_deterministic && rg.nextMediumNumber() < 16);
         const uint32_t toadd_partition_strategy = (b.partition_strategy.has_value() && !this->allow_not_deterministic)
             || ((b.isS3Engine() || b.isAzureEngine()) && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
         const uint32_t toadd_partition_columns_in_data_file
@@ -943,7 +943,7 @@ private:
                   {
                       /// Format
                       const String next_format
-                          = (b.file_format.has_value() && (!this->allow_not_deterministic || rg.nextMediumNumber() < 81))
+                          = (b.file_format.has_value() && (!this->allow_not_deterministic || rg.nextMediumNumber() < 91))
                           ? b.file_format.value()
                           : rg.pickRandomly(fc.in_out_formats);
 

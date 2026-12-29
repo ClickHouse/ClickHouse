@@ -1768,8 +1768,8 @@ class PaimonTableGenerator(LakeTableGenerator):
     def set_basic_properties(self) -> dict[str, str]:
         properties = {}
         out_format = FileFormat.file_to_str(self.write_format)
-        if out_format.lower() not in ("parquet", "orc"):
-            out_format = random.choice(["parquet", "orc"])
+        if out_format.lower() not in ("parquet", "orc", "avro"):
+            out_format = random.choice(["parquet", "orc", "avro"])
             self.write_format = FileFormat.file_from_str(out_format)
         properties["file.format"] = out_format
         return properties
