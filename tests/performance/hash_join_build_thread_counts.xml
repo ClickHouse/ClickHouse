@@ -19,6 +19,7 @@
 
     <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(40000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads} FORMAT Null</query>
     <query>SELECT count(), sum(r.v) FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT toString(number) AS k, number AS v FROM numbers_mt(40000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads} FORMAT Null</query>
-    <!-- 10000 keys keep the hash table in the per-core cache: in the shared cache, the time depends on other processes. -->
-    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l ANY LEFT JOIN (SELECT number % 10000 AS k, number % 10000 AS v FROM numbers_mt(400000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads} FORMAT Null</query>
+    <!-- 10000 keys keep the hash table in the per-core cache: in the shared cache, the time depends on other processes. The keys
+         come in random order: the branch predictor can learn a repeated order, and the time then varies from run to run. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l ANY LEFT JOIN (SELECT intHash64(number) % 10000 AS k, number % 10000 AS v FROM numbers_mt(400000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads} FORMAT Null</query>
 </test>

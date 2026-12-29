@@ -22,3 +22,14 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', grace_hash_join_i
     min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, query_plan_join_swap_table = 'false', join_any_take_last_row = 0,
     enable_join_runtime_filters = 0, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 300000,
     max_memory_usage = 75000000;
+
+-- A bucket of this join keeps the first block that brings new keys. A split puts the rest of the last block first, which is the
+-- smallest one. With the largest block first, the buckets take more than `max_bytes_in_join`.
+SELECT count() FROM (SELECT toUInt128(number * 40) AS k FROM numbers(100)) AS l LEFT ANTI JOIN
+(
+    SELECT toUInt128(number % 2000) AS k FROM numbers(200000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 1, max_threads = 1, max_block_size = 65536,
+    min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0, query_plan_join_swap_table = 'false',
+    enable_join_runtime_filters = 0, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 200000,
+    max_bytes_in_join = 1300000;

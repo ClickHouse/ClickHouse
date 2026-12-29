@@ -2803,29 +2803,35 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter &
     if (!rows || delayed->stopped())
         return rows;
 
-    const auto & table = *data->tables.front();
     JoinProbe::DisjunctState disjunct{.columns = keys, .key_getter = {}, .skip = {}, .skip_buffer = {}, .ready_keys_buffer = {}};
-    const JoinProbe::FindKeysArgs args{.table = table, .disjunct = disjunct, .rows = {.size = rows}, .enable_prefetch = enable_prefetch};
-    const UInt8 * skip = JoinProbe::skipBytesOf(args);
-    new_key_rows.resize(rows);
-    auto find = [&]<typename Maps>()
-    {
-        table.dispatchType([&]<Type type>()
-        {
-            JoinProbe::PrefetchingLookup::run<type, Maps, false, false>(
-                args, [keep = new_key_rows.data()](size_t, size_t row, const auto & result) { keep[row] = !result.isFound(); });
-        });
-    };
-    if (use_set_maps)
-        find.template operator()<MapsSet>();
-    else
-        find.template operator()<MapsOne>();
+    const UInt8 * skip = keys.buildRowSkipData(disjunct.skip_buffer);
+    disjunct.skip = skip;
+    const auto mode = JoinProbe::FindKeysMode::Words;
+    const JoinProbe::FindKeysFn find_keys = use_set_maps
+        ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
+        : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
 
+    /// In batches, so that the match words stay in the cache until they are read.
+    constexpr size_t batch_rows = 8192;
+    PaddedPODArray<UInt64> words(std::min(rows, batch_rows));
+    new_key_rows.resize(rows);
     size_t new_rows = 0;
-    for (size_t row = 0; row < rows; ++row)
+    for (size_t first = 0; first < rows; first += batch_rows)
     {
-        new_key_rows[row] &= !(skip && skip[row]);
-        new_rows += new_key_rows[row];
+        const size_t size = std::min(batch_rows, rows - first);
+        find_keys(
+            {.table = *data->tables.front(),
+             .disjunct = disjunct,
+             .rows = {.first = first, .size = size},
+             .enable_prefetch = enable_prefetch,
+             .base = first,
+             .words = words.data()});
+        for (size_t i = 0; i < size; ++i)
+        {
+            const size_t row = first + i;
+            new_key_rows[row] = !words[i] && !(skip && skip[row]);
+            new_rows += new_key_rows[row];
+        }
     }
     return new_rows;
 }
