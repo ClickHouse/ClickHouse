@@ -263,7 +263,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// streams, independent per-stream deduplication can remove all duplicates before the single set
         /// fill, leaving it only unique rows to hash. This preliminary pass is best-effort: it can abandon
         /// deduplication on mostly-unique input because the set fill always deduplicates its input.
-        if (settings.creating_set_partitions_independently && !creating_set->usesExternalTable()
+        if (settings.creating_set_partitions_independently && creating_set->canUsePreliminaryDistinct()
             && partitionDeterminedByKeys(*property, creating_set->getInputHeaders().front()->getNames()))
         {
             creating_set->enablePreliminaryDistinct();
