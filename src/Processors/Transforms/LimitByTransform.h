@@ -78,7 +78,7 @@ public:
         SharedHeader header,
         UInt64 group_length_,
         UInt64 group_offset_,
-        const SortDescription & sorted_columns_descr,
+        const PositionalSortDescription & sorted_columns_descr,
         bool always_read_till_end_ = false,
         UInt64 outer_limit_ = 0,
         UInt64 final_limit_by_offset_ = 0);
