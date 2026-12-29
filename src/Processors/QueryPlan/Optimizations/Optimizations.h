@@ -416,8 +416,9 @@ bool optimizePrewhere(
     const FindSingleNodeRead * find_single_node_read = nullptr);
 
 /// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
-/// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
-bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+/// Returns false if the read cannot execute the whole filter as `PREWHERE`, or if its merged condition would exceed
+/// `max_expanded_ast_elements`. The plan is not usable then.
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes, size_t max_expanded_ast_elements);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up

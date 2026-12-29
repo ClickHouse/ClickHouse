@@ -40,3 +40,16 @@ DROP TABLE t_05872_memory;
 -- An implied indexHint pushed below the aggregation counts its condition too.
 EXPLAIN actions = 0, compact = 0, pretty = 0, description = 0
 SELECT a12, max(v) FROM (SELECT v, a11 + a11 AS a12 FROM (SELECT v, a10 + a10 AS a11 FROM (SELECT v, a9 + a9 AS a10 FROM (SELECT v, a8 + a8 AS a9 FROM (SELECT v, a7 + a7 AS a8 FROM (SELECT v, a6 + a6 AS a7 FROM (SELECT v, a5 + a5 AS a6 FROM (SELECT v, a4 + a4 AS a5 FROM (SELECT v, a3 + a3 AS a4 FROM (SELECT v, a2 + a2 AS a3 FROM (SELECT v, a1 + a1 AS a2 FROM (SELECT v, val + val AS a1 FROM (SELECT number - 1 AS val, number AS v FROM numbers(1, 1)))))))))))))) GROUP BY a12 HAVING a12 < max(v) AND max(v) < toUInt64(5) SETTINGS optimize_and_compare_chain = 1, max_expanded_ast_elements = 1000;
+
+-- A `PREWHERE` on a view is rejected when the view makes its condition too large for the read. A smaller one is moved.
+DROP VIEW IF EXISTS v_05872;
+DROP TABLE IF EXISTS t_05872_view;
+CREATE TABLE t_05872_view (val Int64) ENGINE = MergeTree ORDER BY val;
+INSERT INTO t_05872_view VALUES (0);
+CREATE VIEW v_05872 AS SELECT val, a3, a11 + a11 AS a12 FROM (SELECT val, a3, a10 + a10 AS a11 FROM (SELECT val, a3, a9 + a9 AS a10 FROM (SELECT val, a3, a8 + a8 AS a9 FROM (SELECT val, a3, a7 + a7 AS a8 FROM (SELECT val, a3, a6 + a6 AS a7 FROM (SELECT val, a3, a5 + a5 AS a6 FROM (SELECT val, a3, a4 + a4 AS a5 FROM (SELECT val, a3, a3 + a3 AS a4 FROM (SELECT val, a2 + a2 AS a3 FROM (SELECT val, a1 + a1 AS a2 FROM (SELECT val, val + val AS a1 FROM t_05872_view)))))))))));
+SELECT count() FROM v_05872 PREWHERE a12 <= 0;
+SELECT count() FROM v_05872 PREWHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 1000; -- { serverError ILLEGAL_PREWHERE }
+SELECT count() FROM v_05872 PREWHERE a3 <= 0 SETTINGS max_expanded_ast_elements = 1000;
+SELECT count() FROM v_05872 WHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 1000;
+DROP VIEW v_05872;
+DROP TABLE t_05872_view;
