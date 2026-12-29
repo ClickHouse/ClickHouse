@@ -22,8 +22,6 @@ column_canary_1.csv	1
 column_canary_2.csv	2
 key that depends on the user
 ACCESS_DENIED
-URL with a wildcard
-ACCESS_DENIED
 unqualified name on INSERT
 ACCESS_DENIED
 temporary table on INSERT

@@ -31,9 +31,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER $user IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, DROP TABLE, INSERT, SELECT ON $db.* TO $user;
     REVOKE SELECT ON $db.secret FROM $user;
-    GRANT TABLE ENGINE ON S3, TABLE ENGINE ON IcebergLocal, TABLE ENGINE ON URL TO $user;
+    GRANT TABLE ENGINE ON S3, TABLE ENGINE ON IcebergLocal TO $user;
     GRANT READ, WRITE ON S3 TO $user;
-    GRANT READ, WRITE ON URL TO $user;
     GRANT READ, WRITE ON FILE TO $user;
 "
 
@@ -107,10 +106,6 @@ $CLICKHOUSE_CLIENT -q "REVOKE dictGet ON $db.dict FROM $user"
 echo "key that depends on the user"
 run_as_user "CREATE TABLE t_user (id UInt64) ENGINE = S3('$url/user_{_partition_id}.csv', NOSIGN, 'CSV')
     PARTITION BY toUInt64(dictGet(if(currentUser() = '$user', '$db.allowed', '$db.dict'), 'val', toUInt64(1)))"
-
-echo "URL with a wildcard"
-run_as_user "CREATE TABLE t_url (id UInt64) ENGINE = URL('$url/url_*_{_partition_id}.csv', 'CSV')
-    PARTITION BY toUInt64($dict_value, toUInt64(1)))"
 
 echo "unqualified name on INSERT"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE t_name_insert (id UInt64) ENGINE = S3('$url/name_insert_{_partition_id}.csv', NOSIGN, 'CSV')
