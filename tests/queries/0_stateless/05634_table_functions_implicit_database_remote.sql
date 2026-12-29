@@ -56,3 +56,9 @@ SELECT x FROM r_implicit_db_loop LIMIT 1 SETTINGS serialize_query_plan = 1; -- {
 CREATE TABLE r_implicit_db_merge (x UInt64) AS remote('127.0.0.2', merge('^t_implicit_db$'));
 SELECT x FROM r_implicit_db_merge LIMIT 1; -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
 SELECT x FROM r_implicit_db_merge LIMIT 1 SETTINGS serialize_query_plan = 1; -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+
+DROP TABLE r_implicit_db_merge;
+DROP TABLE r_implicit_db_loop;
+DROP TABLE ts_implicit_db;
+DROP DICTIONARY d_implicit_db;
+DROP TABLE t_implicit_db;
