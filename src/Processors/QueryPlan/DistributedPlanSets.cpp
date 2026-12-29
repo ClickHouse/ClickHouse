@@ -133,12 +133,17 @@ bool optimizeSetSourceForDistributedPlan(
     return optimization_settings.make_distributed_plan;
 }
 
-void cutPlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings optimization_settings)
+void preparePlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings & optimization_settings)
 {
     /// A run on one node would not be the plan that the exchanges describe.
     optimization_settings.distributed_plan_fallback_to_local_execution = false;
     plan.applyDistributedPlanFallbackToLocal(optimization_settings);
     plan.materializeConstantsOfSetOperations();
+}
+
+void cutPlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings optimization_settings)
+{
+    preparePlanWithExchanges(plan, optimization_settings);
     plan.convertToDistributed(optimization_settings);
 }
 

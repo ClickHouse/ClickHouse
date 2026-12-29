@@ -30,7 +30,10 @@ std::optional<PreformattedMessage> getReasonSetsCannotBeShipped(const DelayedCre
 /// plan, so the fragments never carry them; the caller re-adds the sets to the initiator plan.
 PreparedSets::Subqueries extractSetsForDistributedPlan(QueryPlan::Node *& root);
 
-/// Cuts a plan that has its exchanges already into the parts for the nodes. No optimization pass changes it before that.
+/// Makes a plan that has its exchanges already ready for `QueryPlan::cutIntoDistributedPlan`. No optimization pass changes it.
+void preparePlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings & optimization_settings);
+
+/// Cuts a plan that has its exchanges already into the parts for the nodes, and makes it the plan that runs them.
 void cutPlanWithExchanges(QueryPlan & plan, QueryPlanOptimizationSettings optimization_settings);
 
 /// The first part of `convertSetSourceForDistributedPlan`: adds the step that deduplicates the values and

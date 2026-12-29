@@ -1360,6 +1360,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             /// The plan of a document has its own settings of the passes, see `PlanDocumentQueryPlan`.
             std::optional<QueryPlanOptimizationSettings> settings_of_document;
             bool needs_optimization = settings.optimize;
+            const bool shows_fragments = settings.query_plan_options.fragments || settings.query_plan_options.tree;
+            bool is_document_with_exchanges = false;
 
             if (run_plan_query)
             {
@@ -1380,8 +1382,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
                 auto document_plan = InterpreterRunPlanQuery::buildPlan(*run_plan_query, document_context);
                 plan = std::move(document_plan.plan);
+                is_document_with_exchanges = document_plan.is_distributed;
                 /// A new document of a document has the plan as the first one has it.
-                needs_optimization = settings.optimize && !document_plan.is_distributed && !settings.plan_document;
+                needs_optimization = settings.optimize && !is_document_with_exchanges && !settings.plan_document;
                 settings_of_document = std::move(document_plan.optimization_settings);
                 context = document_context;
             }
@@ -1407,7 +1410,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             }
 
             PlansOfSets plans_of_sets;
-            if (needs_optimization)
+            if (needs_optimization || shows_fragments)
             {
                 auto optimization_settings = settings_of_document ? *settings_of_document : QueryPlanOptimizationSettings(context);
                 /// A plan document has the join as the optimizer chose it, before it becomes the steps of one algorithm.
@@ -1421,11 +1424,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
-                plan.optimize(optimization_settings);
+                /// The plan of a document with exchanges runs as it is.
+                if (is_document_with_exchanges)
+                    preparePlanWithExchanges(plan, optimization_settings);
+                else
+                    plan.optimize(optimization_settings);
                 if (settings.plan_document)
                     optimizeCopiedPlansOfSets(plans_of_sets, optimization_settings, context);
 
-                if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
+                if (shows_fragments)
                 {
                     const size_t max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                     const auto build_explain = [&](const FragmentGraph & graph)
@@ -1437,7 +1444,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                         else
                             explainAsFragments(graph, buf, settings.query_plan_options, max_step_description_length);
                     };
-                    if (plan.staysDistributed())
+                    if (is_document_with_exchanges || plan.staysDistributed())
                     {
                         /// The distributed_plan_cut consumes the plan since `EXPLAIN` owns this plan and discards it after printing.
                         /// `distributed_plan_cut` must outlive `graph`, whose fragments point to the plans of its stages.
