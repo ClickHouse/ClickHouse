@@ -2,8 +2,8 @@
 
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/Serializations/SerializationDynamicHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -36,9 +36,10 @@ void DynamicColumnStatistics::serializeBody(WriteBuffer & buf, StatisticsFileVer
     /// Statistics built for an older version have no types: an empty incomplete list says that.
     writeBinaryLittleEndian(static_cast<UInt8>(has_types_statistics && complete), buf);
     writeVarUInt(types_statistics.size(), buf);
-    for (const auto & [type_name, type_stats] : types_statistics)
+    for (const auto & [_, type_stats] : types_statistics)
     {
-        writeStringBinary(type_name, buf);
+        /// Like `Dynamic` itself: the name of a type that `Dynamic` stores may be too deep for the type parser.
+        encodeDataType(type_stats->getDataType(), buf);
         writeVarUInt(type_stats->rows, buf);
         writeBinaryLittleEndian(type_stats->getStatTypesMask(), buf);
         type_stats->serializeStats(buf, version);
@@ -62,33 +63,15 @@ bool DynamicColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVe
     readVarUInt(num_types, buf);
     for (UInt64 i = 0; i < num_types; ++i)
     {
-        String type_name;
-        readStringBinary(type_name, buf);
         ColumnStatisticsDescription type_desc;
-        type_desc.data_type = DataTypeFactory::instance().tryGet(type_name);
+        type_desc.data_type = decodeDataType(buf);
 
         auto type_stats = std::make_shared<ColumnStatistics>(type_desc);
         readVarUInt(type_stats->rows, buf);
         UInt64 stat_types_mask = 0;
         readBinaryLittleEndian(stat_types_mask, buf);
-
-        /// A type unknown to this version: its statistics are skipped, and its values are not counted.
-        if (!type_desc.data_type)
-        {
-            for (size_t bit = 0; bit < 64; ++bit)
-            {
-                if (!(stat_types_mask & (1ULL << bit)))
-                    continue;
-                UInt64 stat_size = 0;
-                readBinaryLittleEndian(stat_size, buf);
-                buf.ignore(stat_size);
-            }
-            complete = false;
-            continue;
-        }
-
         type_stats->deserializeStats(buf, version, stat_types_mask);
-        types_statistics.emplace(std::move(type_name), std::move(type_stats));
+        types_statistics.emplace(type_desc.data_type->getName(), std::move(type_stats));
     }
     return true;
 }

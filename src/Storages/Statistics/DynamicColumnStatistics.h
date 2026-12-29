@@ -16,7 +16,7 @@ public:
     ///   UInt8   complete
     ///   VarUInt number of types
     ///   For each type, by name:
-    ///       String  type name
+    ///       the binary encoding of the type (`encodeDataType`)
     ///       VarUInt rows: the values of the type
     ///       UInt64  stat_types_mask
     ///       the statistics of the mask, each with its size
