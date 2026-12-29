@@ -41,7 +41,7 @@ namespace ErrorCodes
 
 void addMergingFinal(
     Pipe & pipe,
-    const SortDescription & sort_description,
+    const SortDescription & sort_description_by_names,
     MergeTreeData::MergingParams merging_params,
     const StorageMetadataPtr & metadata_snapshot,
     size_t max_block_size_rows,
@@ -50,6 +50,7 @@ void addMergingFinal(
 {
     auto header = pipe.getSharedHeader();
     size_t num_outputs = pipe.numOutputPorts();
+    const auto sort_description = bindSortDescription(sort_description_by_names, *header);
 
     auto now = time(nullptr);
 
