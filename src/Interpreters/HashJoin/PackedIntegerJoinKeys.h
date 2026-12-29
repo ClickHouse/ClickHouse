@@ -23,7 +23,7 @@ struct JoinKeyValueRange
     /// The bytes of a value.
     size_t width = 0;
 
-    bool empty() const { return min > max; }
+    [[nodiscard]] bool empty() const { return min > max; }
     void merge(const JoinKeyValueRange & other);
 };
 
@@ -42,13 +42,13 @@ public:
     static std::optional<PackedIntegerJoinKeys> tryCreate(std::span<const JoinKeyValueRange> ranges);
 
     /// Returns a `ColumnUInt64`. The columns have the types that the ranges were made from.
-    ColumnPtr pack(const ColumnRawPtrs & key_columns) const;
+    [[nodiscard]] ColumnPtr pack(const ColumnRawPtrs & key_columns) const;
 
     /// The value of key `position` in `packed`, zero-extended from the width of its column.
-    UInt64 unpack(UInt64 packed, size_t position) const;
+    [[nodiscard]] UInt64 unpack(UInt64 packed, size_t position) const;
 
-    size_t numKeys() const { return keys.size(); }
-    size_t bits() const { return total_bits; }
+    [[nodiscard]] size_t numKeys() const { return keys.size(); }
+    [[nodiscard]] size_t bits() const { return total_bits; }
 
 private:
     struct Key
