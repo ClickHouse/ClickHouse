@@ -629,7 +629,9 @@ VortexExpressionPtr VortexExpressionConverter::tryConvertTopKThreshold(const For
         return nullptr;
     /// Floating-point values the scan orders differently, see `makeFloatComparison`.
     const DataTypePtr & type = header_column->type;
-    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type)))
+    /// Both Utf8 and Binary compare bytes. The scan filters individual rows and cannot apply a collation.
+    const bool string_threshold = isString(type) && top_k_filter.filter_rows && !tracker->getCollator();
+    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type) || string_threshold))
         return nullptr;
     const bool date_time_seconds = isDateTime(type) && fileType(field->type) == FileType::Timestamp
         && field->type.unit == ArrowIPC::flatbuf::TimeUnit_SECOND;
@@ -929,8 +931,10 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     if (!node.getArgumentAt(1).tryGetConstant(pattern, pattern_type) || pattern.getType() != Field::Types::String)
         return nullptr;
 
+    /// A non-string haystack (with `allow_implicit_string_conversion_in_like`) is matched by its
+    /// textual representation, which a range over the column's own values does not express.
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::Required);
-    if (!column)
+    if (!column || !isString(column->cmp_type))
         return nullptr;
 
     /// `NOT LIKE` is exact only with a perfect prefix.
