@@ -148,11 +148,17 @@ void SerializationArray::deserializeBinary(IColumn & column, ReadBuffer & istr, 
 
     IColumn & nested_column = column_array.getData();
 
+    /// Empty tuples take no bytes in the input, so it does not bound their number: read one and repeat it.
+    const size_t elements_to_read = elements_are_empty_tuples ? std::min<size_t>(size, 1) : size;
+
     size_t i = 0;
     try
     {
-        for (; i < size; ++i)
+        for (; i < elements_to_read; ++i)
             nested->deserializeBinary(nested_column, istr, settings);
+
+        if (i < size)
+            nested_column.insertManyFrom(nested_column, nested_column.size() - 1, size - i);
     }
     catch (...)
     {
