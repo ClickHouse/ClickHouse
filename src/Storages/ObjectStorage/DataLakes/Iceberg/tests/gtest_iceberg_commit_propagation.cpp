@@ -431,6 +431,29 @@ TEST(IcebergCommitPropagation, UnknownOutcomeGoesToTheCheckOfTheCommit)
     EXPECT_FALSE(outcome_unknown);
 }
 
+TEST(IcebergCommitPropagation, RefusedVersionHintWriteIsNotRepeated)
+{
+    /// The storage refuses the write of the hint itself, so a retry is refused again: the hint stays behind after one try.
+    size_t writes = 0;
+    auto storage = std::make_shared<ThrowingObjectStorage>(
+        [&writes](const std::string & path)
+        {
+            ++writes;
+            throwStorageError(path);
+        },
+        [](size_t) { return false; },
+        WriteOutcome::NotApplied);
+    EXPECT_FALSE(Iceberg::tryWriteVersionHintFile(
+        makeResolver(),
+        makeMetadataFileInfo(),
+        Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/version-hint.text"),
+        storage,
+        getContext().context,
+        /* create */ true,
+        /* assert_version_exactly */ false));
+    EXPECT_EQ(writes, 1u);
+}
+
 TEST(IcebergCommitPropagation, MemoryLimitInTheDiagnosticsKeepsTheOutcome)
 {
     /// Every allocation may throw, as with a small `min_allocation_size_to_throw_on_memory_limit`.

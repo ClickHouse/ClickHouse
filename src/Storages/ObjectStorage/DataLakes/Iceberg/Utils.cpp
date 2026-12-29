@@ -628,6 +628,13 @@ bool tryWriteVersionHintFile(
                     "Version hint {} was changed by a concurrent writer: {}",
                     storage_version_hint_path,
                     getCurrentExceptionMessage(false));
+            else if (write_outcome == WriteOutcome::NotApplied)
+            {
+                /// The storage refused the request itself, and it refuses a retry too.
+                tryLogCurrentException(
+                    getLogger("IcebergWrites"), fmt::format("The write of version hint {} is refused", storage_version_hint_path));
+                return false;
+            }
             else
                 tryLogCurrentException(__PRETTY_FUNCTION__);
         }
