@@ -9,7 +9,6 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/ExpressionActions.h>
@@ -119,20 +118,13 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
                 return true;
         }
 
+        /// A typed path of a `JSON` column is a `JSON` column of its own, e.g. `j.a` of `j JSON(a JSON)`.
+        auto indexed = columns.tryGetColumn(options, String(json_column));
         for (size_t end = json_column.find('.'); end != std::string_view::npos; end = json_column.find('.', end + 1))
         {
             auto prefix = columns.tryGetColumn(options, String(json_column.substr(0, end)));
-            const auto * object = prefix ? typeid_cast<const DataTypeObject *>(removeNullable(removeLowCardinality(prefix->type)).get()) : nullptr;
-            if (!object)
-                continue;
-
-            /// A typed path of a `JSON` column is not its dynamic path, e.g. `j.a` of `j JSON(a JSON)` is a `JSON` column of its own.
-            const auto rest = json_column.substr(end + 1);
-            auto is_in_typed_path = [&](const auto & typed_path)
-            {
-                return rest.starts_with(typed_path.first) && (rest.size() == typed_path.first.size() || rest[typed_path.first.size()] == '.');
-            };
-            if (!std::ranges::any_of(object->getTypedPaths(), is_in_typed_path))
+            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type)))
+                && (!indexed || indexed->getNameInStorage() != prefix->getNameInStorage()))
                 return true;
         }
         return false;

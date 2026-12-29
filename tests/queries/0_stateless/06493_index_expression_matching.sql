@@ -95,6 +95,13 @@ INSERT INTO t_match_typed_json VALUES ('{"a":{"b":"foo bar"}}');
 SELECT count() FROM t_match_typed_json WHERE hasAnyTokens(j.a.b::String, ['foo bar']) SETTINGS force_data_skipping_indices = 'i';
 DROP TABLE t_match_typed_json;
 
+-- A column named like a path below a typed path of another type does not own that path.
+DROP TABLE IF EXISTS t_match_typed_shadow;
+CREATE TABLE t_match_typed_shadow (j JSON(a String), `j.a.c` JSON, INDEX i JSONAllValues(`j.a.c`) TYPE text(tokenizer = 'array') GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_typed_shadow VALUES ('{"a.c.b":"hit"}', '{}');
+SELECT count() FROM t_match_typed_shadow WHERE j.a.c.b::String = 'hit';
+DROP TABLE t_match_typed_shadow;
+
 -- Only the comparison on `s` can be rewritten to `notEmpty`.
 DROP TABLE IF EXISTS t_match_enum;
 CREATE TABLE t_match_enum
