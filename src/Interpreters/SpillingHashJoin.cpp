@@ -3,9 +3,10 @@
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Scheduler/MemoryReservation.h>
@@ -47,7 +48,7 @@ constexpr size_t min_shard_threshold_for_stream = 1_MiB;
 }
 
 SpillingHashJoin::SpillingHashJoin(
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     TemporaryDataOnDiskScopePtr tmp_data_,
@@ -58,20 +59,20 @@ SpillingHashJoin::SpillingHashJoin(
     bool any_take_last_row_,
     std::optional<size_t> max_bytes_before_external_join_)
     : log(getLogger("SpillingHashJoin"))
-    , table_join(std::move(table_join_))
+    , parameters(std::move(parameters_))
     , left_sample_block(std::move(left_sample_block_))
     , right_sample_block(right_sample_block_->cloneEmpty())
     , tmp_data(std::move(tmp_data_))
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
-    , max_bytes_before_external_join(max_bytes_before_external_join_.value_or(table_join->maxBytesBeforeExternalJoin()))
+    , max_bytes_before_external_join(max_bytes_before_external_join_.value_or(parameters->max_bytes_before_external_join))
 {
-    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
+    hash_join = HashJoin::create(parameters, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
     hash_join->setSpillThreshold(max_bytes_before_external_join);
-    if (table_join->maxBytesBeforeExternalJoin() > 0 && tmp_data)
+    if (parameters->max_bytes_before_external_join > 0 && tmp_data)
     {
         spill_budget = std::make_shared<JoinSpillBudget>(max_bytes_before_external_join);
         hash_join->setSpillBudget(spill_budget, /*limit_stops_each_stream=*/true);
@@ -81,7 +82,7 @@ SpillingHashJoin::SpillingHashJoin(
 
 SpillingHashJoin::~SpillingHashJoin() = default;
 
-bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context)
+bool SpillingHashJoin::addChunkToExternalJoin(Chunk chunk, JoinBuildContext context)
 {
     if (keep_left_block_order)
     {
@@ -89,10 +90,10 @@ bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_ro
         /// TODO(antaljanosbenjamin): Make SortedBlockWriter multi-threaded
         chassert(!chosen_join->supportParallelJoin());
         std::lock_guard lock(merge_join_insert_mutex);
-        return chosen_join->addBlockToJoin(block, num_rows, context);
+        return chosen_join->addChunk(std::move(chunk), context);
     }
 
-    return chosen_join->addBlockToJoin(block, num_rows, context);
+    return chosen_join->addChunk(std::move(chunk), context);
 }
 
 void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
@@ -121,8 +122,8 @@ void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
             continue;
         }
 
-        const Block block = taken_block.materialize();
-        addBlockToExternalJoin(block, block.rows(), context.callerChecksLimits());
+        const Block block = taken_block.materializeRightBlock();
+        addChunkToExternalJoin(Chunk(block.getColumns(), block.rows()), context.callerChecksLimits());
     }
 }
 
@@ -139,7 +140,7 @@ bool SpillingHashJoin::isCloneForShardSupported() const
 }
 
 std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
-    const std::shared_ptr<TableJoin> & table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     size_t num_streams,
@@ -153,7 +154,7 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     /// The statistics of the sizes of the hash table are about the whole right side: a shard neither
     /// uses nor updates them.
     auto shard_join = std::make_shared<SpillingHashJoin>(
-        table_join_,
+        parameters_,
         std::move(left_sample_block_),
         std::move(right_sample_block_),
         tmp_data,
@@ -202,17 +203,17 @@ std::string SpillingHashJoin::getAlgorithm() const
     }
 }
 
-bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context)
+bool SpillingHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
     /// After a `break` limit that a round of the in-memory join reached, a stream that has not stopped gives its next block to
     /// the external join and stops. The in-memory join decides where each stream stops, so the external join takes the block
     /// without checking the limits.
-    const auto add_after_switch = [&]
+    const auto add_after_switch = [&](Chunk && right_chunk)
     {
         if (!hash_join->limitReached())
-            return addBlockToExternalJoin(block, num_rows, context);
+            return addChunkToExternalJoin(std::move(right_chunk), context);
         if (!hash_join->stopStream(context.getStream()))
-            addBlockToExternalJoin(block, num_rows, context.callerChecksLimits());
+            addChunkToExternalJoin(std::move(right_chunk), context.callerChecksLimits());
         return false;
     };
 
@@ -222,7 +223,7 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
         throwIfSwitchFailed();
         /// Help convert the HashJoin build streams into the external join.
         tryConvertBuildStreams(context);
-        return add_after_switch();
+        return add_after_switch(std::move(chunk));
     }
 
     /// Shared so build threads do not serialize, but still excludes them while it is drained.
@@ -232,9 +233,10 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     {
         lock.unlock();
         throwIfSwitchFailed();
-        return add_after_switch();
+        return add_after_switch(std::move(chunk));
     }
 
+    const Block block = makeRightBlock(std::move(chunk));
     const auto result = hash_join->tryAddBlockToJoin(block, context, HashJoin::SpillCheck::RefuseIfNoRoom);
     if (result == HashJoin::AddBlockResult::StopReading)
         return false;
@@ -258,7 +260,7 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     tryConvertBuildStreams(context);
     if (stored)
         return !hash_join->isStreamStopped(context.getStream());
-    return add_after_switch();
+    return add_after_switch(Chunk(block.getColumns(), block.rows()));
 }
 
 ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
@@ -294,7 +296,7 @@ size_t SpillingHashJoin::spill(size_t at_least_bytes)
     if (!at_least_bytes)
         return 0;
 
-    /// A repeated round runs while `addBlockToJoin` holds `switch_mutex` shared, so the switch waits for it.
+    /// A repeated round runs while `addChunk` holds `switch_mutex` shared, so the switch waits for it.
     std::unique_lock lock(switch_mutex);
     throwIfSwitchFailed();
     if (state.load(std::memory_order_relaxed) != State::COLLECTING)
@@ -353,9 +355,12 @@ void SpillingHashJoin::switchToExternalJoinLocked(JoinBuildContext context, bool
         if (keep_left_block_order)
         {
             merge_join = std::make_shared<MergeJoin>(
-                table_join,
+                parameters,
                 std::make_shared<const Block>(right_sample_block),
                 SizeLimits(/*max_rows_=*/0, max_bytes_before_external_join, OverflowMode::THROW));
+            /// The header of the plan has the columns that the hash join returns.
+            if (merge_join->getResultSources() != hash_join->getResultSources())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin returns other columns than the HashJoin that it replaces");
             merge_join->spillRightBlocksToDisk();
             merge_join->keepLeftPipelineInOrder();
             return merge_join;
@@ -364,7 +369,7 @@ void SpillingHashJoin::switchToExternalJoinLocked(JoinBuildContext context, bool
         grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,
             max_num_buckets,
-            table_join,
+            parameters,
             left_sample_block,
             std::make_shared<const Block>(right_sample_block),
             tmp_data,
@@ -372,7 +377,6 @@ void SpillingHashJoin::switchToExternalJoinLocked(JoinBuildContext context, bool
             max_bytes_before_external_join,
             getMaxBuildThreads(),
             spill_budget);
-        grace_join->initialize(*left_sample_block);
         grace_join->prepareJoinBloomFilter(hash_join->takeJoinBloomFilterCandidates());
         return grace_join;
     };
@@ -398,10 +402,10 @@ void SpillingHashJoin::switchToExternalJoinLocked(JoinBuildContext context, bool
         /// `break` limit, and the blocks that are still to replay would then be dropped, though they came first. So when one of
         /// several build streams switches while they read the right input, the replay runs before any new block. `spill` has
         /// no build stream of its own, so it replays too.
-        const auto & limits = table_join->sizeLimits();
+        const auto limits = parameters->getSizeLimits();
         const bool new_block_can_stop_replay = grace_join && context.getNumStreams() > 1
             && build_stage.load(std::memory_order_relaxed) == BuildStage::ReadingRightInput && limits.hasLimits()
-            && limits.overflow_mode == OverflowMode::BREAK && !table_join->legacyJoinSizeLimitsTriggerSpilling()
+            && limits.overflow_mode == OverflowMode::BREAK && !parameters->settings.legacy_join_size_limits_trigger_spilling
             && !hash_join->limitReached();
         /// Under the exclusive lock, before the new join is published, so that the `serial` context of the replay does not
         /// overlap another insert into that join.
@@ -554,27 +558,22 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// cannot take the order-preserving fallback (see `keyTypeBreaksHashSharding`).
     auto keys_preserve_hash_equality = [this]
     {
-        auto keys_ok = [](const Names & key_names, const Block & header)
-        {
-            for (const auto & name : key_names)
-            {
-                const auto * key = header.findByName(name);
-                /// Be conservative when a key column cannot be found.
-                if (!key || QueryPlanOptimizations::keyTypeBreaksHashSharding(*key->type))
-                    return false;
-            }
-            return true;
-        };
+        const auto & join_spec = parameters->spec;
+        if (!join_spec || join_spec->clauses.size() != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin needs a join specification with one clause");
 
-        const auto & on_clause = table_join->getOnlyClause();
-        return keys_ok(on_clause.key_names_left, *left_sample_block) && keys_ok(on_clause.key_names_right, right_sample_block);
+        return std::ranges::none_of(join_spec->clauses.front().keys, [&](const auto & key)
+        {
+            return QueryPlanOptimizations::keyTypeBreaksHashSharding(*left_sample_block->getByPosition(key.left).type)
+                || QueryPlanOptimizations::keyTypeBreaksHashSharding(*right_sample_block.getByPosition(key.right).type);
+        });
     };
 
     /// The spill fallback must be able to run as an order-preserving MergeJoin. `any_take_last_row`
     /// has no MergeJoin counterpart: it picks the first match in the right sort order instead.
-    bool merge_join_fallback_is_possible = MergeJoin::isSupported(table_join)
-        && (table_join->strictness() == JoinStrictness::Any || table_join->strictness() == JoinStrictness::All)
-        && isInnerOrLeft(table_join->kind()) && !(any_take_last_row && table_join->strictness() == JoinStrictness::Any)
+    bool merge_join_fallback_is_possible = MergeJoin::isSupported(getJoinSpec())
+        && (parameters->spec->strictness == JoinStrictness::Any || parameters->spec->strictness == JoinStrictness::All)
+        && isInnerOrLeft(parameters->spec->kind) && !(any_take_last_row && parameters->spec->strictness == JoinStrictness::Any)
         && keys_preserve_hash_equality();
 
     return in_memory_join_preserves_order && merge_join_fallback_is_possible;
@@ -614,7 +613,7 @@ void SpillingHashJoin::takeOverJoinBloomFilters()
 {
     if (keep_left_block_order)
     {
-        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+        if (!parameters->runtime_filters.empty())
             LOG_TRACE(log, "The join does not take over runtime filters: it may spill to a MergeJoin, which builds no join Bloom filter");
         return;
     }
@@ -639,36 +638,30 @@ void SpillingHashJoin::setEnableLazyColumnsIndexing(bool value)
     hash_join->setEnableLazyColumnsIndexing(value);
 }
 
-void SpillingHashJoin::checkTypesOfKeys(const Block & block) const
+JoinResultPtr SpillingHashJoin::joinChunk(Chunk chunk)
 {
-    hash_join->checkTypesOfKeys(block);
-}
-
-void SpillingHashJoin::initialize(const Block & sample_block)
-{
-    left_sample_block = std::make_shared<const Block>(sample_block.cloneEmpty());
-    hash_join->initialize(sample_block);
-}
-
-JoinResultPtr SpillingHashJoin::joinBlock(Block block)
-{
-    /// During header computation (transformHeader), `joinBlock` is called with an empty block
-    /// before any data is added. Delegate to the appropriate join in COLLECTING state.
+    /// Nothing is spilled in the COLLECTING state, so `hash_join` has all the data.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
-        return hash_join->joinBlock(std::move(block));
+        return hash_join->joinChunk(std::move(chunk));
 
     if (chosen_join != hash_join)
-        hash_join->countProbeBlock(block.rows());
-    return chosen_join->joinBlock(std::move(block));
+        hash_join->countProbeBlock(chunk.getNumRows());
+    return chosen_join->joinChunk(std::move(chunk));
 }
 
-void SpillingHashJoin::setTotals(const Block & block)
+/// The join that takes over returns the columns of `hash_join`, which made the header of the plan.
+VectorWithMemoryTracking<JoinColumnSource> SpillingHashJoin::getResultSources() const
+{
+    return hash_join->getResultSources();
+}
+
+void SpillingHashJoin::setTotals(Chunk chunk)
 {
     std::lock_guard lock(totals_mutex);
-    IJoin::setTotals(block);
+    IJoin::setTotals(std::move(chunk));
 }
 
-const Block & SpillingHashJoin::getTotals() const
+const std::optional<Chunk> & SpillingHashJoin::getTotals() const
 {
     std::lock_guard lock(totals_mutex);
     return IJoin::getTotals();
@@ -718,24 +711,22 @@ bool SpillingHashJoin::isParallelNonJoinedProcessingEnabled() const
         && chosen_join->supportParallelNonJoinedBlocksProcessing();
 }
 
-IBlocksStreamPtr
-SpillingHashJoin::getNonJoinedBlocks(const Block & left_sample_block_, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr SpillingHashJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
     chassert(chosen_join);
-    return chosen_join->getNonJoinedBlocks(left_sample_block_, result_sample_block, max_block_size);
+    return chosen_join->getNonJoinedChunks(max_block_size);
 }
 
-IBlocksStreamPtr SpillingHashJoin::getNonJoinedBlocks(
-    const Block & left_sample_block_, const Block & result_sample_block, UInt64 max_block_size, size_t stream_idx, size_t num_streams) const
+ChunksStreamPtr SpillingHashJoin::getNonJoinedChunks(UInt64 max_block_size, size_t stream_idx, size_t num_streams) const
 {
     chassert(chosen_join);
-    return chosen_join->getNonJoinedBlocks(left_sample_block_, result_sample_block, max_block_size, stream_idx, num_streams);
+    return chosen_join->getNonJoinedChunks(max_block_size, stream_idx, num_streams);
 }
 
-IBlocksStreamPtr SpillingHashJoin::getDelayedBlocks()
+ChunksStreamPtr SpillingHashJoin::getDelayedChunks()
 {
     chassert(chosen_join);
-    return chosen_join->getDelayedBlocks();
+    return chosen_join->getDelayedChunks();
 }
 
 DelayedBlocksBuildPtr SpillingHashJoin::getDelayedBlocksBuild(size_t num_streams)
@@ -748,7 +739,7 @@ bool SpillingHashJoin::isDelayedBlocksProcessingEnabled() const
 {
     /// `hasDelayedBlocks` is false under the left-order pin: the pipeline is then built without
     /// the delayed-block transforms, and the MergeJoin fallback has none to process anyway (it
-    /// inherits the nullptr `IJoin::getDelayedBlocks`). The conjunction is defensive - no
+    /// inherits the nullptr `IJoin::getDelayedChunks`). The conjunction is defensive - no
     /// `JoiningTransform` with a delayed input can observe a pinned join.
     return hasDelayedBlocks() && state.load(std::memory_order_acquire) != State::IN_MEMORY_JOIN;
 }

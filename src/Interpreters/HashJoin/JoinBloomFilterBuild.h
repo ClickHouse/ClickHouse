@@ -21,12 +21,12 @@ namespace DB
 
 class Block;
 class HashJoinTable;
-class TableJoin;
+struct JoinParameters;
 
-/// `key_position` indexes the build-side keys of the `ON` clause.
 struct JoinBloomFilterCandidate
 {
     SharedRuntimeFilterDescriptor descriptor;
+    /// The key that the filter checks: its position in the keys of the `ON` clause.
     size_t key_position = 0;
 };
 
@@ -48,7 +48,7 @@ struct JoinBloomFilterCandidate
 /// With `decides_from_probed_rows`, take over only the filters that check the join's probe rows. Without it, the join builds while
 /// it reads its build side, so take over only the filters of the key column it will build.
 VectorWithMemoryTracking<JoinBloomFilterCandidate>
-leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
+leaveBloomFiltersToJoin(const JoinParameters & parameters, bool decides_from_probed_rows);
 
 /// Shared by all targets of its key column.
 class JoinBloomFilterOfKeyColumn
@@ -224,8 +224,8 @@ public:
     GraceJoinBloomFilter(
         RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates_, size_t max_bytes);
 
-    /// Build threads may call `insert` concurrently.
-    void insert(const Block & block);
+    /// `block` has the keys of the `ON` clause at `key_positions`. Build threads may call `insert` concurrently.
+    void insert(const Block & block, const VectorWithMemoryTracking<size_t> & key_positions);
 
     /// Call once, after the last `insert`.
     void publish();
