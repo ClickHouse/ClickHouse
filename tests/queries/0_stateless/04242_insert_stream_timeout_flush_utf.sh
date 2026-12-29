@@ -52,7 +52,7 @@ open(second_path, "wb").write(second[1:])
 ' "$encoding" "$first_batch" "$second_batch" "$FIRST_BATCH_ROWS" "$SECOND_BATCH_ROWS"
 
     local query="INSERT%20INTO%20${TABLE}%20FORMAT%20TabSeparated"
-    local insert_url="${CLICKHOUSE_URL}&async_insert=0&min_insert_block_size_rows=0&min_insert_block_size_bytes=0&input_format_max_block_wait_ms=500&input_format_connection_handling=1&input_format_parallel_parsing=0&input_format_detect_utf_bom=1&query=${query}"
+    local insert_url="${CLICKHOUSE_URL}&async_insert=0&min_insert_block_size_rows=0&min_insert_block_size_bytes=0&input_format_max_block_wait_ms=500&input_format_connection_handling=1&input_format_parallel_parsing=0&query=${query}"
     local url_without_scheme="${insert_url#http://}"
     if [[ "$url_without_scheme" == "$insert_url" ]]; then
         echo "Only HTTP URLs are supported by this test"

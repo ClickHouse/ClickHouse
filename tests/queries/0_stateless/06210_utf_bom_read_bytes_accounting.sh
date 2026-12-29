@@ -36,7 +36,7 @@ function check()
     local settings=$3
     local size
     size=$(stat -c %s "$DIR/$file")
-    $CLICKHOUSE_LOCAL -q "SELECT sum(length(x)) FROM file('$DIR/$file', $format, 'x String') SETTINGS input_format_detect_utf_bom = 1, $settings FORMAT JSON" \
+    $CLICKHOUSE_LOCAL -q "SELECT sum(length(x)) FROM file('$DIR/$file', $format, 'x String') SETTINGS $settings FORMAT JSON" \
         | python3 -c "
 import sys, json
 r = json.load(sys.stdin)

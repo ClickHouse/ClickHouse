@@ -4,9 +4,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CLICKHOUSE_LOCAL="$CLICKHOUSE_LOCAL --input_format_detect_utf_bom 1"
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --input_format_detect_utf_bom 1"
-
 set -eo pipefail
 
 TMP_TSV="${CLICKHOUSE_TEST_UNIQUE_NAME}.tsv"
@@ -29,7 +26,7 @@ SELECT count() FROM file('${TMP_TSV}', TSV, 'x String') SETTINGS input_format_de
 DESC file('${TMP_TSV}', TSV) SETTINGS input_format_detect_utf_bom = 0, input_format_tsv_detect_header = 0;
 DESC file('${TMP_TSV}', TSV) SETTINGS input_format_detect_utf_bom = 1, input_format_tsv_detect_header = 0;
 DESC file('${TMP_TSV}', TSV) SETTINGS input_format_utf_replace_invalid_sequences = 0, input_format_tsv_detect_header = 0 FORMAT Null;
-SELECT count() >= 1 FROM system.schema_inference_cache WHERE additional_format_info LIKE '%detect_utf_bom=true%';
+SELECT count() >= 1 FROM system.schema_inference_cache WHERE additional_format_info LIKE '%detect_utf_bom=false%';
 SELECT count() >= 1 FROM system.schema_inference_cache WHERE additional_format_info LIKE '%utf_replace_invalid_sequences=false%';
 " | cut -f1,2
 
