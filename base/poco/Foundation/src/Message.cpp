@@ -16,6 +16,7 @@
 #include "Poco/Process.h"
 #include "Poco/Thread.h"
 #include <algorithm>
+#include <utility>
 
 
 namespace Poco {
@@ -120,6 +121,23 @@ Message::Message(const Message& msg, const std::string& text):
 }
 
 
+Message::Message(const Message& msg, std::string&& text, std::vector<std::string>&& fmt_str_args):
+	_source(msg._source),
+	_text(std::move(text)),
+	_prio(msg._prio),
+	_time(msg._time),
+	_tid(msg._tid),
+	_thread(msg._thread),
+	_pid(msg._pid),
+	_file(msg._file),
+	_function(msg._function),
+	_line(msg._line),
+	_fmt_str(msg._fmt_str),
+	_fmt_str_args(std::move(fmt_str_args))
+{
+}
+
+
 Message::~Message() = default;
 
 
@@ -173,6 +191,12 @@ void Message::setSource(const std::string& src)
 void Message::setText(const std::string& text)
 {
 	_text = text;
+}
+
+
+void Message::setText(std::string&& text)
+{
+	_text = std::move(text);
 }
 
 
@@ -242,6 +266,11 @@ const std::vector<std::string>& Message::getFormatStringArgs() const
 void Message::setFormatStringArgs(const std::vector<std::string>& fmt_str_args)
 {
     _fmt_str_args = fmt_str_args;
+}
+
+void Message::setFormatStringArgs(std::vector<std::string>&& fmt_str_args)
+{
+    _fmt_str_args = std::move(fmt_str_args);
 }
 
 long Message::getPid() const

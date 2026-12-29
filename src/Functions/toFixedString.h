@@ -96,7 +96,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} is only implemented for types String and FixedString", getName());
 
         const size_t n = arguments[1].column->getUInt(0);
-        return std::make_shared<DataTypeFixedString>(n);
+        return make_intrusive<DataTypeFixedString>(n);
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
