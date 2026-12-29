@@ -35,3 +35,21 @@ SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c S
 SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c String') WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 1;
 SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC) WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 0;
 SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC) WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 1;
+
+-- pyorc 0.12.0 wrote both min and max as a\0b even though the second value is a\0c.
+INSERT INTO TABLE FUNCTION file(concat(currentDatabase(), '_06493_nul.orc'), RawBLOB, 'data String')
+SELECT unhex('4f52431100000a06120408025000340000e392e66265000121210e26251e2ee6448624211021c113c000000700004201f00d0000610062610063520000e362e360136090e0e602d18c12b2409a0948b301694620cd29c4c2c120c00024990418a49843439c01360000e392e262e1600a60e012e26052e2e1624e6448120211123c010c009e0000e360164896e2e26016d090e057d0d16052e2e3e011626494624c5660d060306050e2e010546006b10c98ac5838980218ac8438989478b898131992844084044f0083c3043f0fc62456233d633d430008521001188080042202000c281e300682f403034f524317');
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c = 'a\0c' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c = 'a\0c' SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c > 'a\0b' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c > 'a\0b' SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c IN ('a\0c', 'xyz') SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c String') WHERE c IN ('a\0c', 'xyz') SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c = 'a\0c' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c = 'a\0c' SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c > 'a\0b' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c > 'a\0b' SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c IN ('a\0c', 'xyz') SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_nul.orc'), ORC, 'c FixedString(3)') WHERE c IN ('a\0c', 'xyz') SETTINGS input_format_orc_filter_push_down = 1;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c FixedString(3)') WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 0;
+SELECT count() FROM file(concat(currentDatabase(), '_06493_char.orc'), ORC, 'c FixedString(3)') WHERE c = 'a  ' SETTINGS input_format_orc_filter_push_down = 1;

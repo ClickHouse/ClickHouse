@@ -415,9 +415,15 @@ TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics 
         case PredicateDataType::STRING:
         {
             /// The bounds of long values contain the actual range, which is enough for the evaluation.
-            if (stats.string_statistics && stats.string_statistics->getLowerBound() && stats.string_statistics->getUpperBound())
-                result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
-                    *stats.string_statistics->getLowerBound(), *stats.string_statistics->getUpperBound(), has_null);
+            if (!stats.string_statistics)
+                break;
+            const auto & lower = stats.string_statistics->getLowerBound();
+            const auto & upper = stats.string_statistics->getUpperBound();
+            /// The ORC C++ writer uses strncmp, so bytes after a NUL can invalidate either bound.
+            if (!lower || !upper || lower->find('\0') != std::string::npos || upper->find('\0') != std::string::npos)
+                break;
+            result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
+                *lower, *upper, has_null);
             break;
         }
         case PredicateDataType::DATE:

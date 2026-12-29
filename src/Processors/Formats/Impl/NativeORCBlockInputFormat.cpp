@@ -621,6 +621,11 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
                     /// The ORC C++ writer can omit padded CHAR values from the bloom filter.
                     if (orc_type.getKind() == ORC::CHAR && str.ends_with(' '))
                         return std::nullopt;
+                    /// The reader zero-pads short CHAR values for FixedString. Only a full-width
+                    /// literal ending in a nonzero byte compares the same before and after padding.
+                    if (type_hint && WhichDataType(type_hint).isFixedString()
+                        && (str.size() != orc_type.getMaximumLength() || str.ends_with('\0')))
+                        return std::nullopt;
                     return ORC::Literal(str.data(), str.size());
                 }
                 break;
@@ -772,6 +777,11 @@ static bool isSameTypeAsInORCFile(const DataTypePtr & column_type, const ORC::Ty
         return false;
 
     auto nested_type = removeNullable(recursiveRemoveLowCardinality(column_type));
+    if (orc_type.getKind() == ORC::CHAR)
+    {
+        if (const auto * fixed = typeid_cast<const DataTypeFixedString *>(nested_type.get()))
+            return fixed->getN() == orc_type.getMaximumLength();
+    }
     auto expect_nested_type = removeNullable(expect_type);
     return nested_type->equals(*expect_nested_type);
 }
@@ -919,6 +929,7 @@ static void buildORCSearchArgumentImpl(
                 builder.literal(ORC::TruthValue::YES_NO);
             }
 
+            const auto char_hint = orc_type->getKind() == ORC::CHAR ? removeLowCardinalityAndNullable(column_type) : nullptr;
             if (contains_is_null)
             {
                 builder.isNull(orc_type->getColumnId(), *predicate_type);
@@ -936,7 +947,7 @@ static void buildORCSearchArgumentImpl(
                 else if (has_left_bound && has_right_bound && range.left_included && range.right_included && range.left == range.right)
                 {
                     /// Transform range with the same left bound and right bound to equal, which could utilize bloom filters in ORC
-                    auto literal = convertFieldToORCLiteral(*orc_type, range.left);
+                    auto literal = convertFieldToORCLiteral(*orc_type, range.left, char_hint);
                     if (literal.has_value())
                         builder.equals(orc_type->getColumnId(), *predicate_type, *literal);
                     else
@@ -946,11 +957,11 @@ static void buildORCSearchArgumentImpl(
                 {
                     std::optional<ORC::Literal> left_literal;
                     if (has_left_bound)
-                        left_literal = convertFieldToORCLiteral(*orc_type, range.left);
+                        left_literal = convertFieldToORCLiteral(*orc_type, range.left, char_hint);
 
                     std::optional<ORC::Literal> right_literal;
                     if (has_right_bound)
-                        right_literal = convertFieldToORCLiteral(*orc_type, range.right);
+                        right_literal = convertFieldToORCLiteral(*orc_type, range.right, char_hint);
 
                     if (has_left_bound && has_right_bound)
                         builder.startAnd();
@@ -999,7 +1010,7 @@ static void buildORCSearchArgumentImpl(
                 literals.reserve(set_column->size());
                 for (size_t i = 0; i < set_column->size(); ++i)
                 {
-                    auto literal = convertFieldToORCLiteral(*orc_type, (*set_column)[i]);
+                    auto literal = convertFieldToORCLiteral(*orc_type, (*set_column)[i], char_hint);
                     if (!literal.has_value())
                     {
                         fail = true;
