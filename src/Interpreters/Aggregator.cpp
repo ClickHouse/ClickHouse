@@ -1,5 +1,6 @@
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -2325,7 +2326,7 @@ void NO_INLINE Aggregator::executeImplBatch(
     AggregateFunctionInstruction * aggregate_instructions,
     bool no_more_keys,
     bool all_keys_are_const,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
@@ -3263,13 +3264,19 @@ void Aggregator::buildAggregateFunctionInstruction(
 
 bool Aggregator::executeOnBlock(Columns columns,
     size_t row_begin, size_t row_end,
-    AggregatedDataVariants & result,
+    AggregatedDataVariantsPtr & active_table,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
     AdaptiveAggregationProducer * adaptive,
     const std::atomic<bool> * is_cancelled) const
 {
+    /// A replacement pays off only if another block arrives. A spill between blocks may already
+    /// have emptied the table and put the producer back into its learning phase.
+    if (adaptive && adaptive->relearningPending())
+        startNewAdaptiveTable(active_table, *adaptive);
+    auto & result = *active_table;
+
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
 
@@ -3495,6 +3502,9 @@ bool Aggregator::executeOnBlock(Columns columns,
         {
             std::optional<MemoryTrackerSwitcher> scope;
             aggregator_scope(scope, /*reports_table_memory=*/true);
+
+            /// Only the prefix of this block contributed to the density of the learning table.
+            std::get<AdaptiveAggregationProducer::LearningState>(adaptive->phase).rows += split - row_begin;
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,
@@ -5820,7 +5830,7 @@ Chunks Aggregator::convertToBlockImplFinal(
     Table & data,
     Arena * arena,
     Arenas & aggregates_pools,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     bool return_single_block,
     size_t max_rows_per_block,
     bool allow_having_prefilter,
@@ -6511,7 +6521,7 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     DeferredMerges * deferred,
     Arena * arena,
     std::atomic<bool> & is_cancelled,
-    [[maybe_unused]] bool skip_compiled) const
+    bool skip_compiled) const
 {
     auto is_skipped = [&](size_t i)
     {
@@ -7126,13 +7136,19 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
-    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
-    /// there are any.
-    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
+    /// Size hints need one complete table per producer. A spill leaves out groups, and several
+    /// tables from the same producer can count the same key more than once. The thaw verdict still applies.
+    const bool has_sizes = !adaptive_session || (!adaptive_session->has_spilled_tables && adaptive_session->completed_tables.empty());
     updateStatistics(
-        has_all_tables ? &data_variants : nullptr,
+        has_sizes ? &data_variants : nullptr,
         adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
         params.stats_collecting_params);
+
+    if (adaptive_session)
+    {
+        data_variants.append_range(adaptive_session->completed_tables | std::views::as_rvalue);
+        adaptive_session->completed_tables.clear();
+    }
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());
