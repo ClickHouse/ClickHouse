@@ -171,8 +171,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
 
     auto table_function_name = table_expression.table_function->as<ASTFunction>()->name;
 
-    /// A registered table function takes precedence over a parameterized view of the same name, as in
-    /// `Context::executeTableFunction`. Look the name up without throwing: a missing or inaccessible object must
+    /// A registered table function takes precedence. Look the name up without throwing: a missing or inaccessible object must
     /// still produce the `UNKNOWN_FUNCTION` error (with hints) below, not a table-resolution or
     /// access-check exception.
     if (!TableFunctionFactory::instance().isTableFunctionName(table_function_name))
@@ -183,9 +182,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
         if (!table_name.empty())
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
 
-        /// An existing parameterized view the user cannot see (`SHOW COLUMNS` not granted on it or on an alias it is
-        /// called by) must also fall through to the `UNKNOWN_FUNCTION` branch rather than throw `ACCESS_DENIED`, which
-        /// would leak the existence of the view.
+        /// Not `ACCESS_DENIED`: it would leak the existence of a view or an alias that the user cannot see.
         if (table && !current_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name))
             table = nullptr;
         if (const auto * alias = table ? table->as<StorageAlias>() : nullptr)

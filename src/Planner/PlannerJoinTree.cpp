@@ -1350,7 +1350,6 @@ bool lateralSubqueryHasVolatileHiddenFilter(const QueryTreeNodePtr & node, const
 /// only when `StorageView::read` runs, so neither `containsFunctionVolatileInScopeOfQuery` nor
 /// `lateralSubqueryHasVolatileHiddenFilter` can see a volatile function inside it, or a volatile row policy
 /// or `additional_table_filters` on the tables it reads. Such a view is rejected conservatively.
-/// A view behind an `Alias` is never inlined. Throws if the user may not see the target of the `Alias`, as reading it does.
 bool lateralSubqueryReadsOpaqueView(const QueryTreeNodePtr & node, const ContextPtr & query_context)
 {
     if (!node)

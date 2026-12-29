@@ -6792,7 +6792,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes(table_function_node_typed.getArguments().getNodes().size());
             iota(skip_analysis_arguments_indexes.data(), skip_analysis_arguments_indexes.size(), size_t{0});
             table_function_node_typed.resolve({}, parameterized_view_storage, scope_context, std::move(skip_analysis_arguments_indexes));
-            /// The columns belong to the view, so they must be visible on every alias it was found by and on the view.
             for (auto storage = parameterized_view_storage; storage;)
             {
                 IdentifierResolver::checkAccessToTableMetadata(

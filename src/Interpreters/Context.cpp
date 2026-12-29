@@ -4097,7 +4097,6 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     VectorWithMemoryTracking<StorageID> alias_ids;
     if (original_view && original_view->as<StorageAlias>())
     {
-        /// An `Alias` that the user cannot see is an unknown name, whatever it points to.
         if (!getAccess()->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
             return nullptr;
         original_view = StorageAlias::resolveChain(original_view, shared_from_this(), &alias_ids);
