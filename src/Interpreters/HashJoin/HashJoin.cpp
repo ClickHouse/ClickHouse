@@ -2756,38 +2756,32 @@ bool HashJoin::recordsRowRefsForStats() const
 void HashJoin::onBuildPhaseFinish()
 {
     freezeMapsForProbing();
-    reinitUsedFlags();
-
-    used_flags->finalizePerRowFlags(data->stored_columns_index->size());
     data->spliceBuildStreamLists();
 
-    if (all_values_unique && strictness == JoinStrictness::All && isInnerOrLeft(kind) && parameters->spec->hasOneClause())
+    if (all_values_unique && strictness == JoinStrictness::All && parameters->spec->hasOneClause()
+        && (isInnerOrLeft(kind) || (isRightOrFull(kind) && !parameters->spec->mixed)))
     {
         strictness = JoinStrictness::RightAny;
         all_join_was_promoted_to_right_any = true;
         LOG_DEBUG(log, "Promoting join strictness to RightAny, because all values in the right table are unique");
+
+        if (isRightOrFull(kind))
+        {
+            /// With unique right keys a left row matches at most one right row, so the used flags can be kept per row.
+            std::vector<size_t> rows_per_block(data->stored_columns_index->size());
+            for (const auto & stored : data->build_streams.front().columns)
+            {
+                /// The scan after the probe emits every unmarked row of a stored block, so it must hold only rows of this join.
+                chassert(stored.selector.size() == stored.blockRows());
+                rows_per_block[stored.block_no] = stored.blockRows();
+            }
+            used_flags->reinitPerRowFlags(rows_per_block);
+            used_flags->marks_rows_of_keys = true;
+        }
     }
-    else if (all_values_unique && strictness == JoinStrictness::All && isRightOrFull(kind) && parameters->spec->hasOneClause()
-             && !parameters->spec->mixed && !parameters->hasPreparedStorage()
-             && std::ranges::all_of(
-                 data->build_streams.front().columns,
-                 [&](const auto & stored)
-                 {
-                     /// The scan after the probe emits every unmarked row of a stored block, so it must hold only rows of this join.
-                     return stored.block_no < data->stored_columns_index->size() && stored.selector.size() == stored.blockRows();
-                 }))
-    {
-        /// With unique right keys a left row matches at most one right row, so the used flags can be kept per row.
-        std::vector<size_t> rows_per_block(data->stored_columns_index->size());
-        for (const auto & stored : data->build_streams.front().columns)
-            rows_per_block[stored.block_no] = stored.blockRows();
-        used_flags->reinitPerRowFlags(rows_per_block);
-        std::vector<UInt8>().swap(used_flags->per_offset_flags);
-        used_flags->marks_rows_of_keys = true;
-        strictness = JoinStrictness::RightAny;
-        all_join_was_promoted_to_right_any = true;
-        LOG_DEBUG(log, "Promoting join strictness to RightAny and marking the used right rows, because all values in the right table are unique");
-    }
+
+    reinitUsedFlags();
+    used_flags->finalizePerRowFlags(data->stored_columns_index->size());
 
     build_phase_finished = true;
 
