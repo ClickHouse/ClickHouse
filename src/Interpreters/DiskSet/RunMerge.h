@@ -15,6 +15,7 @@
 #include <memory>
 #include <queue>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -175,14 +176,14 @@ private:
     const Key * end = nullptr;
 };
 
-/// Splits runs into as few chains as possible, so that a merge compares keys only between runs that overlap.
-/// The runs are taken in the order of their first keys. Each joins the chain that ends first, if that chain
-/// ends before or where the run starts, and starts a chain otherwise. Any chain that has ended would do, and
-/// a heap of the chains by their last keys finds the one that ends first, so the split takes O(R log R) time
-/// for R runs. Runs of keys that arrive in order make one chain, even when a key repeats across the boundary
-/// of two runs.
+/// Groups the files into as few chains as possible, then adds the runs in memory. The sorter budgets one
+/// reader per file chain, so a run in memory may extend a chain but must never split one.
 ///
-/// For example, these five runs, in any order, each drawn from its first to its last key:
+/// Within each group, take runs in order of their first keys. A run joins the chain that ends first if
+/// that chain ends at or before the start of the run. Otherwise it starts a new chain. A heap of the
+/// last keys finds the chain that ends first, so the split takes O(R log R) time for R runs.
+///
+/// For example, these five files, in any order, each drawn from its first to its last key:
 ///
 ///     keys  0                   10                  20                  30                  40
 ///     R1      [1-------------9]
@@ -204,14 +205,21 @@ private:
 /// and reads the files of a chain one at a time with one reader. Here it compares keys only between the two
 /// chains instead of between the five runs, and keeps at most two files open.
 ///
-/// `runs` is any sequence of runs with keys `first` and `last`. Returns each chain as the indices of its runs
-/// in `runs`, in the order of their first keys.
+/// Each run has keys `first` and `last`, and a `file` that is null for a run in memory. Returns each chain
+/// as the indices of its runs in `runs`, in the order of their first keys.
 template <typename RunType>
 std::vector<std::vector<size_t>> splitIntoChains(std::span<const RunType> runs)
 {
     std::vector<size_t> order(runs.size());
     iota(order.data(), order.size(), size_t{0});
-    ::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) { return runs[lhs].first < runs[rhs].first; });
+
+    /// For equal first keys, a single-key run can precede a longer run in the same chain.
+    ::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs)
+    {
+        const bool lhs_in_memory = !runs[lhs].file;
+        const bool rhs_in_memory = !runs[rhs].file;
+        return std::tie(lhs_in_memory, runs[lhs].first, runs[lhs].last) < std::tie(rhs_in_memory, runs[rhs].first, runs[rhs].last);
+    });
 
     /// The last key of a chain, with the index of the chain.
     struct ChainEnd
