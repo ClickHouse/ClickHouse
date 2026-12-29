@@ -524,6 +524,11 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr, IDatabase &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
+}
+
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr, const String &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE not allowed, use DETACH PERMANENTLY");

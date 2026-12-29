@@ -66,6 +66,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_PROJECTION;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
@@ -354,6 +355,12 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     /// The local disk passes paths to C APIs, which truncate them at the first NUL, so `..\0` would act as `..`.
     if (projection_definition->name.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
+
+    /// The maximum length of a file name (255) minus the longest affixes: `delete_tmp_<name>_<block number>.tmp_proj`.
+    static constexpr size_t max_name_length = 214;
+    if (mode == LoadingStrictnessLevel::CREATE && projection_definition->name.size() > max_name_length)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of projection name is {}, current length is {}",
+            max_name_length, projection_definition->name.size());
 
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
