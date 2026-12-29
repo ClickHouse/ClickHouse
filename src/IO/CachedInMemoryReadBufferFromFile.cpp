@@ -450,4 +450,15 @@ bool CachedInMemoryReadBufferFromFile::isContentCached(size_t offset, size_t /*s
     return chunk != nullptr;
 }
 
+bool CachedInMemoryReadBufferFromFile::canReadWithoutParking(size_t size)
+{
+    const size_t offset = getPosition();
+    if (chunk && chunk->range.offset <= offset && offset < chunk->range.offset + chunk->range.size)
+        return true;
+
+    /// The last block is consumed. Without the reset, `isContentCached` answers for that block and not for the next one.
+    resetWorkingBuffer();
+    return isContentCached(offset, size);
+}
+
 }

@@ -2,16 +2,19 @@
 
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Disks/IO/AsynchronousBoundedReadBuffer.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Poco/TemporaryFile.h>
+#include <base/scope_guard.h>
 #include <array>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <thread>
 
 
@@ -229,4 +232,82 @@ TEST_F(AsynchronousBoundedReadBufferTest, readBigAtFromRetainedPrefetch)
     /// data, the suffix is read directly.
     read_at(10000, 20000);
     EXPECT_EQ(prefetched_reads(), 3);
+}
+
+namespace
+{
+
+/// Its prefetch is finished at once, or it starts only when somebody waits for it.
+class FakeAsynchronousReader : public IAsynchronousReader
+{
+public:
+    explicit FakeAsynchronousReader(bool prefetch_is_finished_) : prefetch_is_finished(prefetch_is_finished_) {}
+
+    std::future<Result> submit(Request request) override
+    {
+        if (!prefetch_is_finished)
+            return std::async(std::launch::deferred, [this, request] { return execute(request); });
+
+        std::promise<Result> promise;
+        promise.set_value(execute(request));
+        return promise.get_future();
+    }
+
+    Result execute(Request request) override
+    {
+        *request.buf = 'a';
+        Result result;
+        result.buf = request.buf;
+        result.size = 1;
+        result.file_offset_of_buffer_end = request.offset + 1;
+        return result;
+    }
+
+    void wait() override {}
+
+private:
+    const bool prefetch_is_finished;
+};
+
+class CountingSlotLease : public ISlotLease
+{
+public:
+    CountingSlotLease() : ISlotLease(0) {}
+
+    void startConsumption() override {}
+    bool renew() override { return true; }
+    bool park() override { ++parks; return true; }
+    void unpark() override { ++unparks; }
+    bool isParkingEnabled() const override { return true; }
+
+    size_t parks = 0;
+    size_t unparks = 0;
+};
+
+}
+
+TEST_F(AsynchronousBoundedReadBufferTest, parksCPUSlotOnlyForUnfinishedPrefetch)
+{
+    const String file_path = makeTempFile("a");
+
+    for (bool prefetch_is_finished : {true, false})
+    {
+        FakeAsynchronousReader reader(prefetch_is_finished);
+        AsynchronousBoundedReadBuffer read_buffer(
+            createReadBufferFromFileBase(file_path, ReadSettings{}), reader,
+            DBMS_DEFAULT_BUFFER_SIZE, /* min_bytes_for_seek */ 0,
+            Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
+        read_buffer.prefetch(Priority{0});
+
+        CountingSlotLease lease;
+        setCurrentCPUSlot(&lease);
+        SCOPE_EXIT({ setCurrentCPUSlot(nullptr); });
+
+        char c = 0;
+        ASSERT_TRUE(read_buffer.read(c));
+        EXPECT_EQ(c, 'a');
+
+        EXPECT_EQ(lease.parks, prefetch_is_finished ? 0 : 1);
+        EXPECT_EQ(lease.unparks, lease.parks);
+    }
 }

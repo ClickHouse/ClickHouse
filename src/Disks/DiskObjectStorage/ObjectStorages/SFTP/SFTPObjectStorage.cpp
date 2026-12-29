@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
@@ -318,6 +319,9 @@ std::unique_ptr<ReadBufferFromFileBase> SFTPObjectStorage::readObject( /// NOLIN
     bool use_external_buffer,
     bool /* restrict_seek */) const
 {
+    /// The constructor of the buffer opens the file on the server.
+    CPULeaseParkGuard cpu_park;
+
     return std::make_unique<ReadBufferFromSFTP>(
         client,
         getServerPath(object.remote_path),
