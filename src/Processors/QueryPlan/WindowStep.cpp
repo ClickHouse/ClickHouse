@@ -27,6 +27,7 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/WindowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>
@@ -166,11 +167,33 @@ static void addRangeBoundColumns(
     });
 }
 
-static bool hasRangeBoundColumns(const WindowFrame & frame)
+static bool isFrameRead(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
 {
+    for (const auto & function : window_functions)
+    {
+        if (function.general_function)
+        {
+            const WindowFunctionRequirements requirements = function.general_function->getRequirements(window_description);
+            if (requirements.frame_start || requirements.frame_end)
+                return true;
+        }
+        else
+        {
+            /// An aggregate function always reads the frame.
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool needsRangeBoundColumns(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+{
+    const WindowFrame & frame = window_description.frame;
     const bool is_range = frame.type == WindowFrame::FrameType::RANGE;
     const bool has_offset = frame.begin_type == WindowFrame::BoundaryType::Offset || frame.end_type == WindowFrame::BoundaryType::Offset;
-    return is_range && has_offset;
+    const bool is_frame_read = isFrameRead(window_description, window_functions);
+    return is_range && has_offset && is_frame_read;
 }
 
 WindowStep::WindowStep(
@@ -213,7 +236,7 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             pipeline, sort_settings, window_description.full_sort_description, /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
-    if (hasRangeBoundColumns(window_description.frame))
+    if (needsRangeBoundColumns(window_description, window_functions))
         addRangeBoundColumns(pipeline, window_description, settings.getActionsSettings(), context);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
