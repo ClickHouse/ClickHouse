@@ -5115,6 +5115,7 @@ void StorageMergeTree::dropPartsImpl(DataPartsVector && parts_to_remove, bool de
     {
         /// If DETACH clone parts to detached/ directory
         /// NOTE: no race with background cleanup until we hold pointers to parts
+        auto operation_data_parts_lock = lockOperationsWithParts();
         clonePartsToDetached(parts_to_remove, query_context).release();
     }
 

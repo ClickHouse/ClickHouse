@@ -356,10 +356,9 @@ private:
     [[noreturn]] void removeRolledBackEmptyPartsAndRethrow(
         MutableDataPartsVector & new_parts, Transaction & transaction, const std::function<void()> & remove_clones = {});
 
-    /// Copy the parts to `detached/`. The caller is responsible for the ordering against the removal
-    /// of those parts: see `renameAndCommitEmptyParts` and `dropPartsImpl`.
-    /// Unless the returned guard is released, it removes the copies of the parts that are still in the table: `ATTACH` would
-    /// add their rows again.
+    /// Copy the parts to `detached/`. The caller orders this against the removal of the parts: see `renameAndCommitEmptyParts` and
+    /// `dropPartsImpl`. Unless released, the guard removes the copies of the parts that are still in the table, or `ATTACH` would
+    /// add their rows again. `ATTACH` takes `lockOperationsWithParts` first, so hold it until the guard has run or has been released.
     scope_guard clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
