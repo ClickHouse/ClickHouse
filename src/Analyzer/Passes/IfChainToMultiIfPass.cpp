@@ -6,6 +6,7 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/multiIf.h>
@@ -126,8 +127,10 @@ public:
                 break;
 
             /// The inner `if` converts its branches to its own type first. Without this step the values can differ,
-            /// so the inner `if` is flattened only when its type is the result type.
-            if (!isSameTypeAndTimeZone(*if_chain_function_node->getResultType(), *result_type))
+            /// so the inner `if` is flattened only when its type is the result type. `LowCardinality` does not change
+            /// the values, and only the inner `if` has it when its branches are constant strings.
+            if (!isSameTypeAndTimeZone(
+                    *recursiveRemoveLowCardinality(if_chain_function_node->getResultType()), *recursiveRemoveLowCardinality(result_type)))
                 break;
 
             /// Replace last `multiIf` argument with `if` function arguments
