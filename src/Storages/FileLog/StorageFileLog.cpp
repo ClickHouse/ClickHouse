@@ -139,7 +139,7 @@ private:
 
         file_log.updateFileInfos();
 
-        /// No files to parse, or `file_infos` is about a replaced directory: the background task loads the new one.
+        /// No files to parse
         if (file_log.file_infos.file_names.empty() || file_log.isDirectoryReplaced() || !file_log.openFilesAndSetPos())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
@@ -330,7 +330,6 @@ bool StorageFileLog::tryLoadPath()
     try
     {
         std::lock_guard lock(file_infos_mutex);
-        /// A direct SELECT still reads the files of the old directory.
         if (running_streams)
             return false;
 
@@ -338,7 +337,7 @@ bool StorageFileLog::tryLoadPath()
         {
             LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
 
-            /// The files of the new directory are new, also those with the inode of an old one: offsets are stored by inode.
+            /// Offsets are stored by inode, and a file of the new directory can have the inode of an old one.
             for (const auto & [inode, meta] : file_infos.meta_by_inode)
                 disk->removeFileIfExists(getFullMetaPath(meta.file_name));
             file_infos.meta_by_inode.clear();
@@ -347,7 +346,6 @@ bool StorageFileLog::tryLoadPath()
 
         loadPath();
 
-        /// Without the watch, nothing would tell that this directory is deleted or changed.
         if (directory_watch)
         {
             if (auto error = directory_watch->getErrorAndReset(); error.has_error)
@@ -965,7 +963,7 @@ void StorageFileLog::threadFunc()
             {
                 if (!checkDependencies(table_id) || isDirectoryReplaced())
                 {
-                    /// For this case, we can not wait for watch thread to wake up. The next round loads a replaced directory.
+                    /// For this case, we can not wait for watch thread to wake up
                     reschedule = true;
                     break;
                 }
@@ -1003,7 +1001,6 @@ void StorageFileLog::threadFunc()
     {
         if (path_is_directory)
         {
-            /// Bounded: `0` would be a busy loop, and a huge value would overflow the deadline of the wait.
             const auto path_check_interval = std::clamp<UInt64>(
                 (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds(), 100, 3600 * 1000);
 
@@ -1011,7 +1008,6 @@ void StorageFileLog::threadFunc()
                 task->holder->scheduleAfter(milliseconds_to_wait);
             else
             {
-                /// No event tells that `path` leads to another directory now, so it is also checked from time to time.
                 bool woken_up = false;
                 do
                 {
@@ -1096,7 +1092,6 @@ bool StorageFileLog::streamToViews()
     /// Each stream responsible for closing it's files and store meta
     if (!openFilesAndSetPos())
     {
-        /// Nothing was written yet. The next round loads the new directory.
         block_io.resetPipeline(/*cancel=*/ true);
         return false;
     }
@@ -1453,7 +1448,6 @@ bool StorageFileLog::updateFileInfos()
     chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
     chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
 
-    /// `path` leads to another directory now, and the events are about the files of the old one.
     if (isDirectoryReplaced())
         return false;
 
@@ -1670,7 +1664,6 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
         }
         else
         {
-            /// The load of the new directory would discard the position.
             if (isDirectoryReplaced())
                 throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                     "Cannot reset file '{}' of table {}: directory {} was replaced and its files are not loaded yet. Try again later",

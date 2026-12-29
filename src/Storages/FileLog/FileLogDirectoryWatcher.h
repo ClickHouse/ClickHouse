@@ -54,7 +54,6 @@ public:
 
     [[nodiscard]] const std::string & getPath() const;
 
-    /// The kernel has dropped the watch, e.g. because the directory was deleted: no event comes anymore.
     [[nodiscard]] bool isWatchRemoved() const { return watch_removed; }
 
 private:

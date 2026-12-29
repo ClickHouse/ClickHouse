@@ -121,7 +121,7 @@ public:
 
     static UInt64 getInode(const String & file_name);
 
-    /// Returns false if the directory was replaced meanwhile: the opened files can be the ones of the new directory.
+    /// Returns false if the directory was replaced meanwhile.
     bool openFilesAndSetPos();
 
     /// Used in FileLogSource when finish generating all blocks.
@@ -215,28 +215,22 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
-    /// Written under `file_infos_mutex`, like `directory_watch` and `listed_directory`. The background task, their only writer
-    /// after the constructor, reads them without the mutex.
+    /// Like `directory_watch` and `listed_directory`: written under `file_infos_mutex`, read without it only by the writer, the background task.
     bool path_loaded = false;
 
     using DirectoryIdentity = std::pair<dev_t, ino_t>;
 
-    /// The directory that `loadFiles` has listed.
     std::optional<DirectoryIdentity> listed_directory;
 
     /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
     void loadPath();
-    /// Back to the state of a table that waits for its path: only the offsets stay.
     void unloadPath();
-    /// Also loads the directory that replaced the listed one.
     bool tryLoadPath();
 
     void loadFiles();
 
-    /// Empty if there is no directory.
     static std::optional<DirectoryIdentity> getDirectoryIdentity(const String & directory);
 
-    /// `path` leads to another directory than the one that was listed and is watched.
     bool isDirectoryReplaced() const;
 
     void loadMetaFiles(bool attach);
