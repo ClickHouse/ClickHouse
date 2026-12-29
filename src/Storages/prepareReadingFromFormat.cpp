@@ -186,7 +186,7 @@ ReadFromFormatInfo prepareReadingFromFormat(
                 NameSet hive_partition_columns;
                 for (const auto & [name, _] : hive_parameters.hive_partition_columns_to_read_from_file_path_map)
                     hive_partition_columns.insert(name);
-                string_columns_with_native_sizes = getStringColumnsWithNativeSizes(*storage_snapshot->metadata, hive_partition_columns);
+                string_columns_with_native_sizes = getStringColumnsWithNativeSizes(*storage_snapshot->metadata, hive_partition_columns, context);
             }
             columns_to_read = filterTupleColumnsToRead(info.requested_columns, string_columns_with_native_sizes, &info.string_sizes_columns);
         }
@@ -308,7 +308,8 @@ ReadFromFormatInfo prepareReadingFromFormat(
     return info;
 }
 
-NameSet getStringColumnsWithNativeSizes(const StorageInMemoryMetadata & metadata, const NameSet & hive_partition_columns)
+NameSet getStringColumnsWithNativeSizes(
+    const StorageInMemoryMetadata & metadata, const NameSet & hive_partition_columns, const ContextPtr & context)
 {
     const auto & columns = metadata.getColumns();
     NameSet lowercase_names;
@@ -319,6 +320,9 @@ NameSet getStringColumnsWithNativeSizes(const StorageInMemoryMetadata & metadata
         lowercase_names.insert(Poco::toLower(column.name));
         if (column.default_desc.expression)
         {
+            /// The body of a SQL UDF can read any column.
+            if (!context || usesFunctionNotBuiltIn(*column.default_desc.expression, context))
+                return {};
             RequiredSourceColumnsVisitor::Data inputs;
             auto expression = column.default_desc.expression->clone();
             RequiredSourceColumnsVisitor(inputs).visit(expression);

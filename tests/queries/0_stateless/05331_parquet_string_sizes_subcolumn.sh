@@ -98,13 +98,26 @@ SELECT sum(length(value)), countIf(value != '') FROM file(currentDatabase() || '
 -- be looked up in the bloom filter or the dictionary as if it were one of the integers.
 SELECT '-- results: no pruning by the sizes';
 INSERT INTO FUNCTION file(currentDatabase() || '_05331_int.parquet', Parquet)
-SELECT toInt64(100 + number % 900) AS x FROM numbers(100000)
-SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_write_bloom_filter = 1;
-SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) = 3;
-SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) IN (3, 4);
+SELECT toInt64(100 + number % 450 * 2) AS x FROM numbers(100000)
+SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_write_bloom_filter = 1,
+    output_format_parquet_bloom_filter_bits_per_value = 10.5, output_format_parquet_max_dictionary_size = 1048576;
 SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) = 3
-SETTINGS input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_dictionary_filter_push_down = 0;
+SETTINGS input_format_parquet_bloom_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 0, use_query_condition_cache = 0;
+SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) = 3
+SETTINGS input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_dictionary_filter_push_down = 1048576, input_format_parquet_memory_high_watermark = 4294967296, use_query_condition_cache = 0;
+SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) IN (3, 4)
+SETTINGS input_format_parquet_bloom_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 1048576, input_format_parquet_memory_high_watermark = 4294967296, use_query_condition_cache = 0;
 SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x String') WHERE length(x) = 3 SETTINGS optimize_functions_to_subcolumns = 0;
+-- Each filter skips row groups of this file for a condition on the integers.
+SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x Int64') WHERE x = 501
+SETTINGS input_format_parquet_bloom_filter_push_down = 1, input_format_parquet_dictionary_filter_push_down = 0, use_query_condition_cache = 0, log_comment = '05331_bloom';
+SELECT count() FROM file(currentDatabase() || '_05331_int.parquet', Parquet, 'x Int64') WHERE x = 501
+SETTINGS input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_dictionary_filter_push_down = 1048576, input_format_parquet_memory_high_watermark = 4294967296, use_query_condition_cache = 0, log_comment = '05331_dictionary';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['ParquetBloomFilterPrunedRowGroups'] > 0, ProfileEvents['ParquetDictionaryFilterPrunedRowGroups'] > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05331_bloom', '05331_dictionary')
+ORDER BY log_comment;
 
 SELECT '-- s and s.size together';
 SELECT count(), sum(length(s)), max(s) FROM file(currentDatabase() || '_05331_plain.parquet') WHERE s.size > 27;
@@ -228,6 +241,17 @@ SET use_parquet_metadata_cache = 1, input_format_parquet_filter_push_down = 1, u
 SELECT '-- kept statistics';
 SELECT count() FROM file('${FILE}', Parquet, '\`s.size\` UInt64') WHERE \`s.size\` > 6;
 SELECT count() FROM file('${FILE}', Parquet, 's String') WHERE length(s) > 6;
+"
+
+# The body of a SQL UDF can read `s`. Unlike `CREATE TABLE`, the structure of `file` does not inline the UDF.
+UDF="udf_05331_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "
+${SETTINGS}
+SELECT '-- a DEFAULT column missing from the file, computed from s by a SQL UDF';
+CREATE FUNCTION ${UDF} AS () -> concat(s, '!');
+SELECT sum(length(s)), sum(length(d)) FROM file('${CLICKHOUSE_DATABASE}_05331_plain.parquet', Parquet, 's String, d String DEFAULT ${UDF}()');
+SELECT count(), sum(length(d)) FROM file('${CLICKHOUSE_DATABASE}_05331_plain.parquet', Parquet, 's String, d String DEFAULT ${UDF}()') WHERE notEmpty(s);
+DROP FUNCTION ${UDF};
 "
 
 # S3 and URL go through the object storage and URL sources.

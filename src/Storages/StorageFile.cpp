@@ -2093,10 +2093,12 @@ std::optional<NameSet> StorageFile::supportedPrewhereColumns() const
 {
     /// Currently don't support prewhere for virtual columns, columns with default expressions,
     /// and columns taken from file path (hive partitioning).
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    auto query_context = CurrentThread::tryGetQueryContext();
+    auto metadata_snapshot = getInMemoryMetadataPtr(query_context, false);
     auto names = metadata_snapshot->getColumnsWithoutDefaultExpressions(/*exclude=*/ hive_partition_columns_to_read_from_file_path);
     if (supports_prewhere && formatReadsStringSizes(format_name))
-        for (const auto & name : getStringColumnsWithNativeSizes(*metadata_snapshot, hive_partition_columns_to_read_from_file_path.getNameSet()))
+        for (const auto & name : getStringColumnsWithNativeSizes(
+                 *metadata_snapshot, hive_partition_columns_to_read_from_file_path.getNameSet(), query_context))
             names.insert(name + ".size");
     return names;
 }

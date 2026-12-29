@@ -162,7 +162,9 @@ namespace DB
 
     /// String columns whose `.size` the format reads from the file: no default expression, not an input
     /// of a default expression, not a hive partition column, and no column named `<name>.size` up to case.
-    NameSet getStringColumnsWithNativeSizes(const StorageInMemoryMetadata & metadata, const NameSet & hive_partition_columns);
+    /// Empty if a default expression uses a SQL UDF.
+    NameSet getStringColumnsWithNativeSizes(
+        const StorageInMemoryMetadata & metadata, const NameSet & hive_partition_columns, const ContextPtr & context);
 
     /// Returns columns_to_read from file.
     /// `s.size` of a column in `string_columns_with_native_sizes` is requested as is and added to `string_sizes_columns`.

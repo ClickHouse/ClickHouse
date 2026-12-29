@@ -43,6 +43,10 @@
 100000
 100000
 100000
+0
+0
+05331_bloom	1	0
+05331_dictionary	0	1
 -- s and s.size together
 14053	399013	https://example.com/99993213
 14053	399013	https://example.com/99993213
@@ -114,6 +118,9 @@ abc	7
 -- kept statistics
 0
 10
+-- a DEFAULT column missing from the file, computed from s by a SQL UDF
+424477	444477
+15000	439477
 -- s3
 1	0
 15000	150000000	424477
