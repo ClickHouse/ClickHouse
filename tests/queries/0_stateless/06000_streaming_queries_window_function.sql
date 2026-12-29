@@ -20,7 +20,7 @@ EXPLAIN QUERY TREE SELECT windowStart(), windowEnd(), count() FROM t_streaming_w
 -- A query without a window has none.
 SELECT windowStart() FROM t_streaming_window_function; -- { serverError ILLEGAL_STREAM }
 SELECT windowStart() FROM t_streaming_window_function STREAM BOUNDED; -- { serverError ILLEGAL_STREAM }
-SELECT windowEnd(), count() FROM t_streaming_window_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+SELECT windowEnd(), count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 
 -- A row of the table has no window: not in WHERE, not in a GROUP BY key, not inside an aggregate function, also under an alias.
 SELECT count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE WHERE windowStart() > '2020-01-01 00:00:00.000000'; -- { serverError ILLEGAL_STREAM }
@@ -31,9 +31,6 @@ SELECT windowStart() AS window_start, count() FROM t_streaming_window_function S
 -- A query with a window and without an aggregation has none.
 SELECT x, windowStart() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
 SELECT x, windowEnd() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts HOP INTERVAL 1 MINUTE EVERY INTERVAL 10 SECOND; -- { serverError ILLEGAL_STREAM }
-
--- A window aggregation is not supported yet.
-SELECT windowStart(), windowEnd(), count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
 
 -- A column of the table with the name of a function of the window is a column as any other.
 SELECT x, windowStart FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE LIMIT 3;
