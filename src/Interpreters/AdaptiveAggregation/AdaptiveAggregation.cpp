@@ -787,7 +787,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
 
     chassert(rounding_allowance.has_value());
     shared.top_k_threshold = std::make_unique<AdaptiveTopKThreshold>(
-        top_k.getLimit(), top_k.rankAscending(), best_possible_rank, shared.top_k_floor, *rounding_allowance);
+        top_k.getLimit(), top_k.rankAscending(), best_possible_rank, shared.top_k_floor, *rounding_allowance, top_k.getHavingRank());
 
     shared.top_k_null_key.offerBeforeMerge(*shared.top_k_threshold, top_k, /*exact_count=*/!bucketTopKRankNeedsFinalization());
 }
