@@ -26,3 +26,6 @@ deleted_statistics_files_count	1
 statistics entries: 0
 statistics files: 1
 no statistics
+a failed write of the statistics file keeps the parent's entry and file, and the insert commits
+no statistics
+snapshots: 2, entries: 1, files: 1

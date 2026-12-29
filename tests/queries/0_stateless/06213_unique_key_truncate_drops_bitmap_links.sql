@@ -28,6 +28,8 @@ DROP TABLE IF EXISTS uk_trunc_self;
 CREATE TABLE uk_trunc_other (id UInt32, v String)
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
 SETTINGS unique_key_conflict_action = 'overwrite', old_parts_lifetime = 0;
+-- A merge would absorb the bitmap link that the precondition checks and TRUNCATE has to remove.
+SYSTEM STOP MERGES uk_trunc_other;
 
 INSERT INTO uk_trunc_other VALUES (1, 'a');
 INSERT INTO uk_trunc_other VALUES (1, 'b');
@@ -48,6 +50,7 @@ SELECT 'other_reinserted', id, v FROM uk_trunc_other ORDER BY id;
 CREATE TABLE uk_trunc_self (id UInt32, v String)
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
 SETTINGS unique_key_conflict_action = 'ignore', old_parts_lifetime = 0;
+SYSTEM STOP MERGES uk_trunc_self;
 
 INSERT INTO uk_trunc_self VALUES (10, 'x');
 INSERT INTO uk_trunc_self VALUES (10, 'y'), (11, 'z');

@@ -381,7 +381,10 @@ private:
         UInt8 * out_null_map_pos = out_null_map.data() + prev_size;
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
-                *out_null_map_pos++ = null_maps[col_i] ? (*null_maps[col_i])[row_i] : 0;
+            {
+                *out_null_map_pos = null_maps[col_i] ? (*null_maps[col_i])[row_i] : 0;
+                ++out_null_map_pos;
+            }
         execute(nested_columns, out_nested_column, input_rows_count);
         return true;
     }
@@ -482,7 +485,8 @@ private:
         static constexpr size_t max_average_bytes_to_copy_raw = 128;
         size_t source_elements = 0;
         for (const auto * array : arrays)
-            source_elements += array->getData().size();
+            if (common::addOverflow(source_elements, array->getData().size(), source_elements))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
 
         if (out_nested.isFixedAndContiguous()
             && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)

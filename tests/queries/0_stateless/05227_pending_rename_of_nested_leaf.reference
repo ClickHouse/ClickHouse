@@ -13,3 +13,125 @@ while the rename is pending	1	[NULL,5]	[1,0]	2
 after it materialized	1	[NULL,5]	[1,0]	2
 a pending rename of an ordinary column is unaffected
 1	hello
+a renamed leaf that a wide part does not store
+while the rename is pending
+1	[1,4]	[2,5]	[0,0]	[NULL,NULL]
+2	[6]	[7]	[0]	[NULL]
+[0,0]
+[0]
+[1,4]	[0,0]
+[6]	[0]
+2	2
+1	1
+2	[0,0]
+1	[0]
+2	[0,0]
+1	[0]
+[NULL,NULL]	[1,1]
+[NULL]	[1]
+[(1,2,0,NULL),(4,5,0,NULL)]
+[(6,7,0,NULL)]
+1	1	0
+1	4	0
+2	6	0
+1
+after it materialized
+1	[1,4]	[2,5]	[0,0]	[NULL,NULL]
+2	[6]	[7]	[0]	[NULL]
+[0,0]
+[0]
+[1,4]	[0,0]
+[6]	[0]
+2	2
+1	1
+2	[0,0]
+1	[0]
+2	[0,0]
+1	[0]
+[NULL,NULL]	[1,1]
+[NULL]	[1]
+[(1,2,0,NULL),(4,5,0,NULL)]
+[(6,7,0,NULL)]
+1	1	0
+1	4	0
+2	6	0
+1
+a leaf renamed to the old name of another leaf, wide part
+while the rename is pending	[1,4]	[0,0]	[2,5]
+while the rename is pending	[6]	[0]	[7]
+after it materialized	[1,4]	[0,0]	[2,5]
+after it materialized	[6]	[0]	[7]
+the missing leaf renamed away and a stored leaf renamed into its name, wide part
+while the rename is pending	[1,4]	[0,0]	[2,5]
+while the rename is pending	[6]	[0]	[7]
+while the rename is pending	[0,0]
+while the rename is pending	[0]
+while the rename is pending	[1,4]
+while the rename is pending	[6]
+after it materialized	[1,4]	[0,0]	[2,5]
+after it materialized	[6]	[0]	[7]
+after it materialized	[0,0]
+after it materialized	[0]
+after it materialized	[1,4]
+after it materialized	[6]
+a renamed leaf that a compact part does not store
+while the rename is pending
+1	[1,4]	[2,5]	[0,0]	[NULL,NULL]
+2	[6]	[7]	[0]	[NULL]
+[0,0]
+[0]
+[1,4]	[0,0]
+[6]	[0]
+2	2
+1	1
+2	[0,0]
+1	[0]
+2	[0,0]
+1	[0]
+[NULL,NULL]	[1,1]
+[NULL]	[1]
+[(1,2,0,NULL),(4,5,0,NULL)]
+[(6,7,0,NULL)]
+1	1	0
+1	4	0
+2	6	0
+1
+after it materialized
+1	[1,4]	[2,5]	[0,0]	[NULL,NULL]
+2	[6]	[7]	[0]	[NULL]
+[0,0]
+[0]
+[1,4]	[0,0]
+[6]	[0]
+2	2
+1	1
+2	[0,0]
+1	[0]
+2	[0,0]
+1	[0]
+[NULL,NULL]	[1,1]
+[NULL]	[1]
+[(1,2,0,NULL),(4,5,0,NULL)]
+[(6,7,0,NULL)]
+1	1	0
+1	4	0
+2	6	0
+1
+a leaf renamed to the old name of another leaf, compact part
+while the rename is pending	[1,4]	[0,0]	[2,5]
+while the rename is pending	[6]	[0]	[7]
+after it materialized	[1,4]	[0,0]	[2,5]
+after it materialized	[6]	[0]	[7]
+the missing leaf renamed away and a stored leaf renamed into its name, compact part
+while the rename is pending	[1,4]	[0,0]	[2,5]
+while the rename is pending	[6]	[0]	[7]
+while the rename is pending	[0,0]
+while the rename is pending	[0]
+while the rename is pending	[1,4]
+while the rename is pending	[6]
+after it materialized	[1,4]	[0,0]	[2,5]
+after it materialized	[6]	[0]	[7]
+after it materialized	[0,0]
+after it materialized	[0]
+after it materialized	[1,4]
+after it materialized	[6]
