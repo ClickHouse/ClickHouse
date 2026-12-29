@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS saf_v0_ctas;
 DROP TABLE IF EXISTS saf_v0_variant;
 DROP TABLE IF EXISTS saf_v0_suspicious;
 DROP TABLE IF EXISTS saf_v0_unvalidated;
+DROP TABLE IF EXISTS saf_v0_stripe_log;
 
 CREATE TABLE saf_v0
 (
@@ -60,6 +61,11 @@ CREATE TABLE saf_v0_variant
 ENGINE = MergeTree ORDER BY k;
 INSERT INTO saf_v0_variant SELECT 0, CAST(quantileDeterministicState(number, number), 'AggregateFunction(0, quantileDeterministic, UInt64, UInt64)') FROM numbers(30);
 INSERT INTO saf_v0_variant SELECT 1, CAST(quantileDeterministicState(number, number), 'AggregateFunction(1, quantileDeterministic, UInt64, UInt64)') FROM numbers(30);
+
+-- `StripeLog` reads a column by the type name in the header of its file, so a version lost there is a wrong result before any reload.
+CREATE TABLE saf_v0_stripe_log (u0 SimpleAggregateFunction(anyLast, AggregateFunction(0, uniq, UInt64))) ENGINE = StripeLog;
+INSERT INTO saf_v0_stripe_log SELECT uniqState(number) FROM numbers(10);
+SELECT finalizeAggregation(u0) FROM saf_v0_stripe_log;
 
 -- Where such a type is accepted, it is pinned like any other.
 SET allow_suspicious_aggregate_function_version_0 = 1;
@@ -116,3 +122,4 @@ DROP TABLE saf_v0_ctas;
 DROP TABLE saf_v0_variant;
 DROP TABLE saf_v0_suspicious;
 DROP TABLE saf_v0_unvalidated;
+DROP TABLE saf_v0_stripe_log;
