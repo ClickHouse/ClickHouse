@@ -1691,7 +1691,7 @@ arguments.
         {"27.1", true, false, "New setting to reject a non-deterministic function or a subquery in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
     DECLARE(Bool, allow_ignored_column_codecs, false, R"(
 Allows a column codec in a table whose engine doesn't apply column codecs, such as `StripeLog`, `File`, `URL` or `S3`.
-The codec stays in the table definition and has no effect.
+The codec has no effect.
 
 The setting applies to `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `MODIFY COLUMN`, and to the structure argument
 of `INSERT INTO FUNCTION`.

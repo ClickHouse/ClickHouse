@@ -169,6 +169,9 @@ public:
     /// a codec that can encrypt is refused.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, const ContextPtr & context) const;
 
+    /// The same for one column that is stored.
+    void checkColumnCodecIsApplied(const String & engine_name, const ColumnDescription & column, const ContextPtr & context) const;
+
     /// The same for a fresh definition: a replayed one is not checked, a restored one is refused only for an encryption codec.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
         const ASTCreateQuery & query, const ContextPtr & local_context) const;

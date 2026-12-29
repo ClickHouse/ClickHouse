@@ -2604,9 +2604,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             const auto [target_database, target_table] = alias->getTargetChain().back();
             storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
         }
+        /// Not a `ColumnsDescription`: adding a `Quantized` codec to one changes the type object, which the live metadata shares.
         if (storage)
-            StorageFactory::instance().checkColumnCodecsAreApplied(
-                storage->getName(), ColumnsDescription{ColumnDescription(column_name, type, codec, {})}, context);
+            StorageFactory::instance().checkColumnCodecIsApplied(
+                storage->getName(), ColumnDescription(column_name, type, codec, {}), context);
     };
     /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
     DataTypeValidationSettings type_name_depth_settings;
