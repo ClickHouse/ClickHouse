@@ -22,3 +22,8 @@ deleted_metadata_files_count	0
 Part C: OPTIMIZE full rewrite
 []	[0,1]
 2
+Part D: IcebergLocal with a path relative to user_files
+v1.metadata.json	[]	1	1	1	[]
+v2.metadata.json	['v1.metadata.json']	1	1	1	[0]
+v3.metadata.json	['v1.metadata.json','v2.metadata.json']	1	1	1	[0,1]
+deleted_metadata_files_count	0

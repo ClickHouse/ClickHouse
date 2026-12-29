@@ -158,6 +158,19 @@ TEST(IcebergPathResolver, ReverseResolve)
         EXPECT_EQ(metadata_path.serialize(), test_case.expected) << test_case.table_location;
         EXPECT_EQ(resolver.resolve(metadata_path), test_case.storage_path) << test_case.table_location;
     }
+
+    /// The local storage lists a relative table path under `user_files_path`, which may itself be relative.
+    for (const auto & [table_root, listed_path, resolved_path] : std::vector<std::tuple<String, String, String>>{
+             {"tbl", "/user_files/tbl/metadata/v1.metadata.json", "tbl/metadata/v1.metadata.json"},
+             {"./tbl", "/user_files/tbl/metadata/v1.metadata.json", "./tbl/metadata/v1.metadata.json"},
+             {"", "/user_files/metadata/v1.metadata.json", "metadata/v1.metadata.json"},
+             {"user", "user_files/user/metadata/v1.metadata.json", "user/metadata/v1.metadata.json"}})
+    {
+        IcebergPathResolver resolver("/tbl", table_root, local);
+        auto metadata_path = resolver.reverseResolve(listed_path);
+        EXPECT_EQ(metadata_path.serialize(), "/tbl/metadata/v1.metadata.json") << table_root;
+        EXPECT_EQ(resolver.resolve(metadata_path), resolved_path) << table_root;
+    }
 }
 
 /// The native GCS object storage reads every key from its own bucket. A path in another bucket must

@@ -103,5 +103,13 @@ ${CH} -q "
     FROM file('${C_DIR}/metadata/v5.metadata.json', 'JSONAsString')"
 ${CH} -q "SELECT * FROM tc ORDER BY id"
 
-${CH} -q "DROP TABLE ta SYNC; DROP TABLE tb SYNC; DROP TABLE tc SYNC"
-rm -rf "${A_PATH}" "${C_PATH}"
+echo 'Part D: IcebergLocal with a path relative to user_files'
+D_DIR="${CLICKHOUSE_TEST_UNIQUE_NAME}_d"
+${CH} -q "CREATE TABLE td (id Int64) ENGINE = IcebergLocal('${D_DIR}', 'Parquet') SETTINGS iceberg_format_version = 2"
+${CH} -q "INSERT INTO td VALUES (1)"
+${CH} -q "INSERT INTO td VALUES (2)"
+dump "file('${D_DIR}/metadata/*.metadata.json', 'JSONAsString')"
+orphan_metadata_files td
+
+${CH} -q "DROP TABLE ta SYNC; DROP TABLE tb SYNC; DROP TABLE tc SYNC; DROP TABLE td SYNC"
+rm -rf "${A_PATH}" "${C_PATH}" "${USER_FILES_PATH:?}/${D_DIR}"
