@@ -1,0 +1,29 @@
+-- the time series matching at least one of the selectors
+{'__name__':'http_errors','code':'500','job':'api'}
+{'__name__':'up'}
+-- a time series matching several selectors is returned once
+{'__name__':'http_errors','code':'500','job':'api'}
+{'__name__':'http_requests','job':'api'}
+{'__name__':'http_requests','job':'crawler','region':'eu'}
+3	3
+-- and its samples are returned once
+4	10
+3	10
+-- the tags registered for timeSeriesIdToTags
+2	2
+-- the time range
+6
+{'__name__':'up'}
+-- an array of one selector, an empty array
+2
+0
+0
+-- the selectors given by name, and as a constant expression
+2
+3
+-- wrong selectors
+-- a table with bucketed tags
+{'__name__':'m','host':'h1'}
+{'__name__':'n','host':'h2'}
+{'__name__':'m','host':'h1'}
+3	6

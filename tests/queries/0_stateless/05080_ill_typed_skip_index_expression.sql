@@ -71,6 +71,8 @@ CREATE TABLE t_lc_nullable (c0 LowCardinality(Nullable(String)), c1 Int8, INDEX 
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_nullable', 't_lc_nullable');
 
 SELECT 'H an index the server generates itself never fails a user statement';
+-- The always-failing alias is the point of this section: it makes the generated index unevaluable.
+SET allow_default_expressions_that_always_fail = 1;
 CREATE TABLE t_implicit (c0 String, c1 Int8, a UInt8 ALIAS c0 = c1) ENGINE = MergeTree ORDER BY c1
     SETTINGS add_minmax_index_for_numeric_columns = 1;
 SELECT count() FROM system.data_skipping_indices
