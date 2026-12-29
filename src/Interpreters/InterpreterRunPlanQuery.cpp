@@ -220,6 +220,9 @@ PlanDocumentQueryPlan buildPlanOf(
     /// The settings of the query are the ones of a query in SQL that runs in the same way, so they say nothing about a
     /// document to a server that gets a part of the plan.
     query_context->setSetting("make_distributed_plan", Field(is_distributed));
+    /// Parallel replicas would replace a read or an aggregation of the document with other operators.
+    query_context->setSetting("enable_parallel_replicas", Field(0));
+    query_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
     PlanDocumentQueryPlan result{
         .plan = importPlanDocument(plan_document, makePlanningContext(query_context), result_filter),
