@@ -7,7 +7,6 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/UnionNode.h>
 
 #include <Parsers/ASTFunction.h>
@@ -189,9 +188,6 @@ struct BoundNames
     /// The name binds a bare, one-part expression identifier: as the alias of an expression, or as
     /// a column a subquery in the join tree exposes.
     bool expression = false;
-    /// The name would bind a bare identifier, but a `SEMI`/`ANTI JOIN` hides the column behind it from
-    /// the query level. It is visible only in the `ON` expressions of the joins it is an operand of.
-    bool hidden_expression = false;
     /// The name binds only the first part of a compound identifier: as the alias of a table
     /// expression or the name of a CTE. Once column lookup misses,
     /// `IdentifierResolver::tryBindIdentifierToTableExpression` rejects a one-part expression
@@ -202,17 +198,20 @@ struct BoundNames
 /// The names of the columns a subquery in a join tree exposes to the query that selects from
 /// it. They are bound names at that query level, even though the expressions behind them live
 /// in another scope. Only names that are evident lexically are collected: an explicit alias, or
-/// the column name of a bare identifier projection. The column aliases of the table expression,
-/// `FROM (SELECT 5 AS z) AS s(y)`, replace these names (`QueryNode::resolveProjectionColumns`),
-/// so they are collected instead when set. A `UNION` exposes the column names of its
+/// the column name of a bare identifier projection. A `UNION` exposes the column names of its
 /// first query only (`UnionNode::computeProjectionColumns`), so a name that a later query
 /// aliases is not visible to the query that selects from the union and must not be collected.
-void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+///
+/// The column aliases of the table expression, `FROM (SELECT 5 AS z) AS s(y)`, replace these names
+/// (`QueryNode::resolveProjectionColumns`). They are taken into account only when the subquery is the
+/// whole join tree: next to a `JOIN` or an `ARRAY JOIN` a column is not visible in every expression of
+/// the query, e.g. in the `ON` expression of an earlier join.
+void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, bool is_whole_join_tree, BoundNames & bound_names)
 {
     if (const auto * query_node = node->as<QueryNode>())
     {
         const auto & projection_aliases_to_override = query_node->getProjectionAliasesToOverride();
-        if (!projection_aliases_to_override.empty())
+        if (is_whole_join_tree && !projection_aliases_to_override.empty())
         {
             bound_names.expression |= std::ranges::contains(projection_aliases_to_override, name);
             return;
@@ -230,7 +229,7 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
     {
         const auto & union_query_nodes = union_node->getQueries().getNodes();
         if (!union_query_nodes.empty())
-            collectProjectionNames(union_query_nodes.front(), name, bound_names);
+            collectProjectionNames(union_query_nodes.front(), name, is_whole_join_tree, bound_names);
     }
 }
 
@@ -239,7 +238,7 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
 /// expressions, which bind a bare identifier. The
 /// columns of a real table cannot be known here — that needs the catalog — which is the
 /// conservative case documented at `subqueryReferencesIdentifier`.
-void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, const ContextPtr & context, BoundNames & bound_names)
+void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names, bool is_root)
 {
     if (!node)
         return;
@@ -250,7 +249,7 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
     {
-        collectProjectionNames(node, name, bound_names);
+        collectProjectionNames(node, name, is_root /*is_whole_join_tree*/, bound_names);
         return;
     }
 
@@ -264,36 +263,12 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
             if (join_expression->hasAlias())
                 bound_names.expression |= join_expression->getAlias() == name;
 
-        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, context, bound_names);
-        return;
-    }
-
-    /// Only the operands of a join bind names, a subquery in its `ON` expression does not. With
-    /// `semi_join_include_columns_from_both_sides = 0` (or the same setting for `ANTI JOIN`) the
-    /// columns of one operand are not visible after the join.
-    if (const auto * join_node = node->as<JoinNode>())
-    {
-        const SemiAntiJoinSideChecker side_checker(
-            *join_node, join_node->getStrictness(), join_node->getKind(), context, nullptr /*resolving_join_on_expression*/);
-
-        auto collect_side = [&](const QueryTreeNodePtr & table_expression, JoinTableSide side)
-        {
-            BoundNames side_names;
-            collectNamesBoundInJoinTree(table_expression, name, context, side_names);
-
-            const bool is_hidden = side_checker.shouldSkipSide(side);
-            bound_names.expression |= side_names.expression && !is_hidden;
-            bound_names.hidden_expression |= side_names.hidden_expression || (side_names.expression && is_hidden);
-            bound_names.qualifier |= side_names.qualifier;
-        };
-
-        collect_side(join_node->getLeftTableExpressionNode(), JoinTableSide::Left);
-        collect_side(join_node->getRightTableExpressionNode(), JoinTableSide::Right);
+        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names, false /*is_root*/);
         return;
     }
 
     for (const auto & child : node->getChildren())
-        collectNamesBoundInJoinTree(child, name, context, bound_names);
+        collectNamesBoundInJoinTree(child, name, bound_names, false /*is_root*/);
 }
 
 /// Collect every name bound at the level of one query: aliases (`SELECT 1 AS x`), the names of
@@ -313,7 +288,7 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
         if (const auto * root_query_node = node->as<QueryNode>())
         {
             join_tree_node = root_query_node->getJoinTreeNode();
-            collectNamesBoundInJoinTree(join_tree_node, name, root_query_node->getContext(), bound_names);
+            collectNamesBoundInJoinTree(join_tree_node, name, bound_names, true /*is_root*/);
         }
 
         for (const auto & child : node->getChildren())
@@ -367,11 +342,7 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
 /// `ARRAY JOIN` expressions, table functions) is checked with `level_names`, the bindings of the
 /// query level added.
 bool joinTreeReferencesIdentifier(
-    const QueryTreeNodePtr & node,
-    const String & name,
-    const ContextPtr & context,
-    const BoundNames & outer_names,
-    const BoundNames & level_names)
+    const QueryTreeNodePtr & node, const String & name, const BoundNames & outer_names, const BoundNames & level_names)
 {
     checkStackSize();
 
@@ -386,31 +357,21 @@ bool joinTreeReferencesIdentifier(
         case QueryTreeNodeType::JOIN:
         {
             const auto & join_node = node->as<JoinNode &>();
-
-            /// The `ON` expression of a join sees the columns of both its operands, even the ones
-            /// that are hidden from the rest of the query level.
-            BoundNames join_names = level_names;
-            if (join_names.hidden_expression)
-            {
-                collectNamesBoundInJoinTree(join_node.getLeftTableExpressionNode(), name, context, join_names);
-                collectNamesBoundInJoinTree(join_node.getRightTableExpressionNode(), name, context, join_names);
-            }
-
-            return joinTreeReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, context, outer_names, level_names)
-                || joinTreeReferencesIdentifier(join_node.getRightTableExpressionNode(), name, context, outer_names, level_names)
-                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, join_names);
+            return joinTreeReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, outer_names, level_names)
+                || joinTreeReferencesIdentifier(join_node.getRightTableExpressionNode(), name, outer_names, level_names)
+                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, level_names);
         }
         case QueryTreeNodeType::CROSS_JOIN:
         {
             for (const auto & table_expression : node->as<CrossJoinNode &>().getTableExpressions())
-                if (joinTreeReferencesIdentifier(table_expression, name, context, outer_names, level_names))
+                if (joinTreeReferencesIdentifier(table_expression, name, outer_names, level_names))
                     return true;
             return false;
         }
         case QueryTreeNodeType::ARRAY_JOIN:
         {
             const auto & array_join_node = node->as<ArrayJoinNode &>();
-            return joinTreeReferencesIdentifier(array_join_node.getTableExpressionNode(), name, context, outer_names, level_names)
+            return joinTreeReferencesIdentifier(array_join_node.getTableExpressionNode(), name, outer_names, level_names)
                 || subqueryReferencesIdentifier(array_join_node.getJoinExpressionsNode(), name, level_names);
         }
         default:
@@ -458,7 +419,7 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             for (const auto & child : node->getChildren())
             {
                 bool is_join_tree = query_node && child == query_node->getJoinTreeNode();
-                if (is_join_tree ? joinTreeReferencesIdentifier(child, name, query_node->getContext(), bound_names, level_names)
+                if (is_join_tree ? joinTreeReferencesIdentifier(child, name, bound_names, level_names)
                                  : subqueryReferencesIdentifier(child, name, level_names))
                     return true;
             }
