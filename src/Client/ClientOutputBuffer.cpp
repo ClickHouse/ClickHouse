@@ -36,7 +36,7 @@ namespace ErrorCodes
 
 #if defined(CLIENT_OUTPUT_IS_INTERRUPTIBLE)
 
-/// Returns -1 on failure. Then a write can block after `poll`: a terminal is ready with room for one byte, a pipe can have other writers.
+/// Returns -1 on failure. A write to a terminal can block then: `poll` reports it as ready with room for one byte.
 static int openNonBlocking(int fd, const struct stat & file_stat, bool is_terminal)
 {
     static constexpr int flags = O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
@@ -83,9 +83,12 @@ ClientOutputBuffer::ClientOutputBuffer(
 
     is_terminal = ::isatty(fd);
     is_socket = S_ISSOCK(file_stat.st_mode);
-    can_block = is_terminal || is_socket || S_ISFIFO(file_stat.st_mode);
-    if (can_block && !is_socket)
+    if (is_terminal || S_ISFIFO(file_stat.st_mode))
         private_fd = openNonBlocking(fd, file_stat, is_terminal);
+
+    /// Some pipes cannot be opened again: a pipe without a name on macOS, a pipe of another user. Nothing tells how much fits
+    /// into them, and small writes would tear a message, so they get a plain `write`, which can block.
+    is_interruptible = is_terminal || is_socket || private_fd >= 0;
 #endif
 }
 
@@ -109,7 +112,7 @@ void ClientOutputBuffer::nextImpl()
         ProfileEvents::increment(ProfileEvents::WriteBufferFromFileDescriptorWrite);
 
 #if defined(CLIENT_OUTPUT_IS_INTERRUPTIBLE)
-        if (can_block)
+        if (is_interruptible)
         {
             int timeout_ms = 100;
             UInt64 deadline = 0;
@@ -126,9 +129,9 @@ void ClientOutputBuffer::nextImpl()
                 timeout_ms = now < deadline ? static_cast<int>(std::min<UInt64>(100, (deadline - now) / 1'000'000)) : 0;
             }
 
-            /// `PIPE_BUF` bytes fit into a pipe that is ready, so a blocking write does not block. For a terminal: a typed Ctrl+C
-            /// empties its queue, and a larger write would fill it again, with no room for the last messages.
-            if (is_terminal || (private_fd < 0 && !is_socket))
+            /// A typed Ctrl+C empties the queue of a terminal, and a larger write would fill it again,
+            /// with no room for the last messages.
+            if (is_terminal)
                 size = std::min<size_t>(size, PIPE_BUF);
             const int write_fd = private_fd >= 0 ? private_fd : fd;
             pollfd descriptor{.fd = write_fd, .events = POLLOUT, .revents = 0};

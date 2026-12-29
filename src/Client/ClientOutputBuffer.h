@@ -61,7 +61,8 @@ private:
 };
 
 /// The output of the client. A terminal, a pipe or a socket can block for any time if nobody reads it, and a signal does not
-/// end a `write` in another thread, so this buffer waits in `poll`. On Windows and in WebAssembly a write still blocks.
+/// end a `write` in another thread, so this buffer waits in `poll`. On Windows, in WebAssembly and to a pipe that cannot be
+/// opened again a write still blocks.
 class ClientOutputBuffer : public WriteBufferFromFileDescriptor
 {
 public:
@@ -84,7 +85,7 @@ private:
     const Mode mode;
     std::atomic<bool> * const reader_is_gone;
 
-    [[maybe_unused]] bool can_block = false;
+    [[maybe_unused]] bool is_interruptible = false;
     [[maybe_unused]] bool is_terminal = false;
     [[maybe_unused]] bool is_socket = false;
     /// `fd` opened again with `O_NONBLOCK`: on `fd` itself the flag would affect everybody who has inherited it, such as the shell.

@@ -12,6 +12,7 @@ fifo="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.fifo"
 
 function rows() { grep -o 'row_[0-9]' "$@" | paste -sd ' '; }
 
+printed=""
 for format in TSV JSONCompactEachRow PrettyCompact
 do
     # One row per block, and every row takes time, so the rows before the error reach the client.
@@ -21,10 +22,23 @@ do
         SETTINGS max_block_size = 1, max_threads = 4, output_format_parallel_formatting = 1, output_format_pretty_color = 0
         FORMAT $format"
 
-    echo "$format, pipe: $($CLICKHOUSE_CLIENT -q "$query" 2>/dev/null | (sleep 2; cat) | rows)"
-    $CLICKHOUSE_CLIENT -q "$query" >"$file" 2>/dev/null
-    echo "$format, file: $(rows "$file")"
+    query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_${format}"
+    printed+="${format}_pipe: $($CLICKHOUSE_CLIENT --query_id "${query_id}_pipe" -q "$query" 2>/dev/null | (sleep 2; cat) | rows)"$'\n'
+    $CLICKHOUSE_CLIENT --query_id "${query_id}_file" -q "$query" >"$file" 2>/dev/null
+    printed+="${format}_file: $(rows "$file")"$'\n'
 done
+
+# A row that is still in the queue of the server when the error comes is not sent. So a slow server can send less than three
+# rows, and the client must print those that it has got.
+sent=$($CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT substring(query_id, length('$CLICKHOUSE_TEST_UNIQUE_NAME') + 2) || ': '
+        || arrayStringConcat(arrayMap(i -> 'row_' || toString(i), range(least(3, intDiv(ProfileEvents['NetworkSendBytes'], 100000)))), ' ')
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query
+        AND startsWith(query_id, '$CLICKHOUSE_TEST_UNIQUE_NAME') AND type = 'ExceptionWhileProcessing'
+    ORDER BY query_start_time_microseconds")
+diff <(echo "$sent") <(echo -n "$printed") && echo "the client prints all rows that the server has sent"
 
 # What the client prints after a query that has ended without Ctrl+C waits for a late reader too. The pipe is full at first.
 rm -f "$fifo"
