@@ -9413,8 +9413,10 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             String unique_name;
             size_t & suffix = last_suffix_by_name[column.name];
             do
-                unique_name = fmt::format("{}_{}", column.name, ++suffix);
-            while (!temporary_table_column_names.insert(unique_name).second);
+            {
+                ++suffix;
+                unique_name = fmt::format("{}_{}", column.name, suffix);
+            } while (!temporary_table_column_names.insert(unique_name).second);
             column.name = std::move(unique_name);
         }
 
