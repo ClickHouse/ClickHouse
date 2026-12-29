@@ -45,8 +45,8 @@ Code: 10
 5
 -- iceberg: a retyped identity partition column is read as declared
 ['10','2']
-['ten','two']
-['ten','two']
+['ten']
+['ten']
 [2,10]
 [2]
 -- iceberg: a retyped date identity partition column reads as the date, not as its day count

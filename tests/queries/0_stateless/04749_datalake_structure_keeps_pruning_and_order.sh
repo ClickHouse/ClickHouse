@@ -33,13 +33,13 @@ batch() { ${CH} -n; }
 batch <<SQL
 SET allow_experimental_insert_into_iceberg = 1;
 SELECT '-- iceberg: a retyped filter column does not prune manifest entries by the metadata type';
--- Two files, ids 0..3 and 10..13. Under the declared String every id is below '4'; under the lake
--- Int64 only four are, so a manifest bound compared at the lake type drops the second file and the
--- four rows it holds. Needs no deletes and no explicit PREWHERE, so the whole table is the oracle.
+-- Two files, ids 0..3 and 10..13. Under the declared String six ids are below '2'; under the lake
+-- Int64 only two are, so a manifest bound compared at the lake type drops the second file and the
+-- four rows it holds. Needs no deletes and no explicit PREWHERE.
 CREATE TABLE ice22 (id Int64, data String) ENGINE = IcebergLocal('${ICE}22/', 'Parquet');
 INSERT INTO ice22 SELECT number, concat('r', toString(number)) FROM numbers(4);
 INSERT INTO ice22 SELECT number + 10, concat('r', toString(number + 10)) FROM numbers(4);
-SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}22/', 'Parquet', 'id String, data String') WHERE id < '4' ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}22/', 'Parquet', 'id String, data String') WHERE id < '2' ORDER BY id);
 -- Declaring the lake's own type instead is the pair: the bound then means what the metadata means,
 -- so the answer is the four rows below 4 rather than all eight. Whether an entry was pruned to reach
 -- it is not observable here, and is left to the counter query further down.
@@ -49,12 +49,12 @@ SELECT '-- iceberg: a retyped filter column does not prune row groups by the fil
 -- current one. An unrelated ADD COLUMN makes this file schema-evolved instead, so the two part
 -- company: the reader still prunes row groups and pages from the query filter, and a declared String
 -- bound compared against the file's Int64 statistics discards the group holding every matching row.
--- The ids are 10..13 so lexicographic and numeric order disagree against '4'; single-digit ids order
--- alike and the query could not fail.
+-- The ids are 10..13 and 20, so lexicographic and numeric order disagree against '2', and the filter
+-- still removes a row; single-digit ids order alike and the query could not fail.
 CREATE TABLE ice23 (id Int64, data String) ENGINE = IcebergLocal('${ICE}23/', 'Parquet');
-INSERT INTO ice23 SELECT number + 10, concat('r', toString(number + 10)) FROM numbers(4);
+INSERT INTO ice23 SELECT id, concat('r', toString(id)) FROM values('id Int64', 10, 11, 12, 13, 20);
 ALTER TABLE ice23 ADD COLUMN extra Nullable(String);
-SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}23/', 'Parquet', 'id String, data String, extra Nullable(String)') WHERE id < '4' ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM icebergLocal('${ICE}23/', 'Parquet', 'id String, data String, extra Nullable(String)') WHERE id < '2' ORDER BY id);
 -- A legal promotion with no declaration at all is the contrast, and it must keep pruning. Rows 0..4
 -- are written required, then the column is relaxed to optional and 5 and NULL are added, so a bound
 -- of 4 can only prune the first file. Manifest pruning would reach that file first and leave the
@@ -331,13 +331,15 @@ for data_format in ("Parquet", "ORC", "Avro"):
         json.dump(metadata, f)
 PY
 echo "-- iceberg: the default of a field that the file does not have is converted from its lake type to the declared type"
-for format in Parquet ORC Avro; do
+{ for format in Parquet ORC Avro; do
     DEFAULTS="icebergLocal('${format}/', '${format}', 'id Int32, d String, far Date, ts DateTime(\'UTC\'), s Tuple(d DateTime64(3, \'UTC\'), n String)')"
     echo "SELECT '${format}', d, ts, s FROM ${DEFAULTS};
         SELECT count() FROM ${DEFAULTS} WHERE d = '2020-03-04' AND s.d = '2020-03-04 00:00:00';
         SELECT far FROM ${DEFAULTS}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
         SELECT far FROM ${DEFAULTS} SETTINGS date_time_overflow_behavior = 'saturate';"
-done | ${CLICKHOUSE_LOCAL} -n --input_format_null_as_default 0 --session_timezone UTC
+done
+echo "SELECT s FROM icebergLocal('ORC/', 'ORC', 's Tuple(N String, D String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;"
+} | ${CLICKHOUSE_LOCAL} -n --input_format_null_as_default 0 --session_timezone UTC
 echo "-- iceberg: equal values stay equal under the declared types if one file is written before a schema change and one after it"
 for format in Parquet ORC Avro; do
     TWICE="icebergLocal('twice_${format}/', '${format}', 'd String, ts String, t DateTime(\'UTC\'), arr Array(String), st Tuple(ts String)')"

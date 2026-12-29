@@ -902,17 +902,24 @@ static DataTypePtr getTypeToRead(
         if (!lake_tuple || !lake_tuple->hasExplicitNames() || !requested_tuple->hasExplicitNames())
             return lake;
         DataTypes elements = requested_tuple->getElements();
+        /// The names of the lake: identity partition values and `initial-default` are found by them.
+        Strings names = requested_tuple->getElementNames();
         bool has_same_elements = elements.size() == lake_tuple->getElements().size();
         for (size_t i = 0; i < elements.size(); ++i)
         {
-            if (const auto position = lake_tuple->tryGetPositionByName(requested_tuple->getElementNames()[i], match_names_in_any_case))
+            if (const auto position = lake_tuple->tryGetPositionByName(names[i], match_names_in_any_case))
+            {
                 elements[i] = type_to_read(elements[i], lake_tuple->getElement(*position));
+                names[i] = lake_tuple->getElementNames()[*position];
+            }
             else
                 has_same_elements = false;
         }
-        if (!has_same_elements && !can_read_part_of_struct)
+        /// Two requested names can match one element.
+        const bool has_unique_names = NameSet(names.begin(), names.end()).size() == names.size();
+        if (!has_unique_names || (!has_same_elements && !can_read_part_of_struct))
             return lake;
-        result = make_intrusive<DataTypeTuple>(elements, requested_tuple->getElementNames());
+        result = make_intrusive<DataTypeTuple>(elements, names);
     }
     else if (const auto * requested_array = typeid_cast<const DataTypeArray *>(requested_nested.get()))
     {

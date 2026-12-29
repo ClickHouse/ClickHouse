@@ -1,5 +1,5 @@
 -- iceberg: a retyped filter column does not prune manifest entries by the metadata type
-['0','1','10','11','12','13','2','3']
+['0','1','10','11','12','13']
 [0,1,2,3]
 -- iceberg: a retyped filter column does not prune row groups by the file type on an evolved file
 ['10','11','12','13']
@@ -99,6 +99,7 @@ ORC	2020-03-04	2020-03-04 05:06:07	('2020-03-04 00:00:00.000','')
 Avro	2020-03-04	2020-03-04 05:06:07	('2020-03-04 00:00:00.000','')
 1
 2149-06-06
+('','2020-03-04')
 -- iceberg: equal values stay equal under the declared types if one file is written before a schema change and one after it
 Parquet	2020-03-04	2020-03-04 05:06:07.123456	2020-03-04 05:06:07	['2020-03-04 05:06:07.123456']	('2020-03-04 05:06:07.123456')
 2
