@@ -183,9 +183,10 @@ ColumnWithTypeAndName reduceLambdaOnArrays(
     const size_t elements = offsets.back();
     const size_t max_elements = getMaxElementsInRange(lambda, arrays, elements);
 
-    /// The result of such a lambda depends on which rows are evaluated together.
-    auto can_be_evaluated_in_ranges
-        = [](const IFunctionBase & function) { return !function.isStateful() && function.isDeterministicInScopeOfQuery(); };
+    /// A lambda with a stateful or non-deterministic function gives a result that depends on which rows are evaluated together,
+    /// and a function with observable side effects, like `sleep`, would run once per range instead of once per block.
+    auto can_be_evaluated_in_ranges = [](const IFunctionBase & function)
+    { return !function.isStateful() && function.isDeterministicInScopeOfQuery() && !function.hasObservableSideEffects(); };
 
     if (max_elements >= elements || findRangeEnd(offsets, 0, max_elements) == rows
         || !allColumnFunctions(lambda, can_be_evaluated_in_ranges))

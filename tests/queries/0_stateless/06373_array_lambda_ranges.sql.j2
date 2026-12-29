@@ -57,6 +57,7 @@ SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(40
     ("LowCardinality elements", "data", "arrayMap(x -> position(w, x), n::Array(LowCardinality(String)))"),
     ("String result", "data", "arrayMap(x -> substring(w, x + 1, 1), n)"),
     ("stateful function", "data", "arrayMap(x -> " ~ position ~ " + 0 * runningDifference(x), n)"),
+    ("function with side effects", "data", "arrayMap(x -> " ~ position ~ " + sleep(0.001 + ignore(x)), n)"),
     ("only empty arrays", "data", "arrayMap(x -> " ~ position ~ ", arrayFilter(i -> i > 5000, n))"),
 ] -%}
 

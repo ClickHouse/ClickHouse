@@ -29,7 +29,8 @@
 28 LowCardinality elements	[1,0,3,0]
 29 String result	[\'0\',\'0\',\'2\',\'7\']
 30 stateful function	[1,0,3,0]
-31 only empty arrays	[]
+31 function with side effects	[1,0,3,0]
+32 only empty arrays	[]
 01 arrayMap, lazy replication 0	in ranges
 01 arrayMap, lazy replication 1	in ranges
 02 arrayFilter, lazy replication 0	in ranges
@@ -90,5 +91,7 @@
 29 String result, lazy replication 1	at once
 30 stateful function, lazy replication 0	at once
 30 stateful function, lazy replication 1	at once
-31 only empty arrays, lazy replication 0	at once
-31 only empty arrays, lazy replication 1	at once
+31 function with side effects, lazy replication 0	at once
+31 function with side effects, lazy replication 1	at once
+32 only empty arrays, lazy replication 0	at once
+32 only empty arrays, lazy replication 1	at once
