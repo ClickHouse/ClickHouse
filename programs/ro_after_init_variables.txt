@@ -108,7 +108,6 @@ jsonEachModule
 k5_authind_ad_client_ftable
 k5_mspac_ad_client_ftable
 krb5_mechanism
-ldap_int_tls_impl
 libdeflate_free_func
 libdeflate_malloc_func
 malloc_impl
