@@ -69,6 +69,7 @@ namespace Setting
 {
     extern const SettingsMap additional_table_filters;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
@@ -234,11 +235,11 @@ private:
     std::vector<ColumnInSourceSet> stack;
 };
 
-using NodeToSubcolumnTransformer = std::function<void(QueryTreeNodePtr &, FunctionNode &, ColumnContext &)>;
+using NodeToSubcolumnTransformer = void(*)(QueryTreeNodePtr &, FunctionNode &, ColumnContext &);
 
-using ChainedNodeToSubcolumnTransformer = std::function<void(
+using ChainedNodeToSubcolumnTransformer = void(*)(
     QueryTreeNodePtr &, FunctionNode &, ColumnContext &,
-    std::vector<FunctionNode *> & intermediate_functions)>;
+    std::vector<FunctionNode *> & intermediate_functions);
 
 /// Before columns to substream optimization, we need to make sure, that column with such name as substream does not exists, otherwise the optimize will use it instead of substream.
 bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
@@ -267,8 +268,6 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
     return false;
 }
 
-using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
-
 /// A rewrite means one specific subcolumn of the column - its array sizes, its null map, its Map
 /// keys, one Tuple element. Three independent things can make `<column>.<name>` not be it:
 ///
@@ -288,7 +287,7 @@ using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPat
 bool canOptimizeToExpectedSubcolumn(
     const ColumnContext & ctx,
     const String & subcolumn_name,
-    const SubcolumnPredicate & is_expected_subcolumn,
+    const auto & is_expected_subcolumn,
     const DataTypePtr & expected_type)
 {
     auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
@@ -579,14 +578,14 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
             return;
 
     /// ``Tuple(`t.a` UInt64, t Tuple(a UInt64))`` resolves `c.t.a` to the sibling, not to `t`.`a`.
-    SubcolumnPredicate is_expected_subcolumn;
-    if constexpr (std::is_same_v<DataType, DataTypeVariant>)
-        is_expected_subcolumn = [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
-    else
-        is_expected_subcolumn = [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
 
     if (sourceHasColumn(ctx.column_source, column.name)
-        || !canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, [&]{
+            if constexpr (std::is_same_v<DataType, DataTypeVariant>)
+                return [&](const auto & path) { return SerializationVariant::isElementSubcolumn(path, *subcolumn_name); };
+            else
+                return [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, *subcolumn_name); };
+        }(), column.type))
         return;
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
@@ -963,6 +962,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Variant, "variantElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
     },
     {
+        {TypeIndex::Variant, "tupleElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
+    },
+    {
         {TypeIndex::QBit, "tupleElement"}, optimizeElementToSubcolumn<DataTypeQBit>, /// QBit uses tupleElement for subcolumns
     },
     {
@@ -1019,6 +1021,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     {TypeIndex::Tuple, "tupleElement"},
     {TypeIndex::Nullable, "tupleElement"},
     {TypeIndex::Variant, "variantElement"},
+    {TypeIndex::Variant, "tupleElement"},
     {TypeIndex::QBit, "tupleElement"},
     {TypeIndex::Object, "arrayElement"},
 };
@@ -1052,7 +1055,7 @@ std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool 
 /// Optimizes:
 ///   tupleElement(... tupleElement(arrayElement(ColumnNode(Dynamic), N), 'f1') ..., 'fK')
 /// to:
-///   arrayElement(ColumnNode("col.:`Array(JSON)`.f1...fK", type), N)
+///   arrayElement(ColumnNode("col.:`Array(JSON)`.@`f1`" or "col.:`Array(JSON)`.f1...fK", type), N)
 ///
 /// intermediate_functions contains the chain from outermost to innermost,
 /// e.g. [inner_tupleElement_1, ..., inner_tupleElement_M, arrayElement].
@@ -1130,10 +1133,15 @@ void optimizeJSONArrayElement(
     if (!found_json_ancestor)
         return;
 
-    /// Build the new subcolumn name: "col.:`Array(JSON)`.f1.f2...fK".
+    /// Build the new subcolumn name: "col.:`Array(JSON)`.@`f1`" for one field, else "col.:`Array(JSON)`.f1.f2...fK".
+    /// The combined (`@`) subcolumn also returns a sub-object at the path, like tupleElement does, while the literal
+    /// one returns NULL for it. A longer path stays literal: a combined lookup of it would skip a scalar at f1.
     String new_col_name = ctx.column.name + ".:`Array(JSON)`";
-    for (const auto & field : field_names)
-        new_col_name += "." + field;
+    if (field_names.size() == 1)
+        new_col_name += "." + DataTypeObject::getCombinedSubcolumnName(field_names[0]);
+    else
+        for (const auto & field : field_names)
+            new_col_name += "." + field;
 
     /// Verify the subcolumn exists in storage.
     auto new_column = storage_snapshot->tryGetColumn(
@@ -1425,8 +1433,8 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     return std::make_tuple(function_node, first_argument_column_node, column_source);
 }
 
-/// Like getTypedNodesForOptimization, but walks through first-argument
-/// function chains to find the underlying ColumnNode.
+/// Like getTypedNodesForOptimization, but walks through a chain of
+/// `arrayElement` / `tupleElement` to find the underlying ColumnNode.
 /// Returns the outermost function, the underlying column, the table,
 /// and the chain of intermediate function nodes.
 std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr, std::vector<FunctionNode *>>
@@ -1447,6 +1455,11 @@ getTypedNodesForChainedOptimization(
     QueryTreeNodePtr current = function_arguments_nodes[0];
     while (auto * inner_func = current->as<FunctionNode>())
     {
+        /// Only a path of subscripts is rewritten as a whole. Any other function is matched on its own, with its own conditions.
+        const auto & inner_name = inner_func->getFunctionName();
+        if (inner_name != "arrayElement" && inner_name != "tupleElement")
+            return {};
+
         intermediates.push_back(inner_func);
         auto & inner_args = inner_func->getArguments().getNodes();
         if (inner_args.empty())
@@ -1577,7 +1590,8 @@ public:
 
         if (const auto * query_node = node->as<QueryNode>())
         {
-            if (query_node->isGroupByWithCube() || query_node->isGroupByWithRollup() || query_node->isGroupByWithGroupingSets())
+            if (query_node->isGroupByWithCube() || query_node->isGroupByWithRollup() || query_node->isGroupByWithGroupingSets()
+                || (query_node->isGroupByWithTotals() && getContext()->getSettingsRef()[Setting::group_by_use_nulls_with_totals]))
                 can_wrap_result_columns_with_nullable |= getContext()->getSettingsRef()[Setting::group_by_use_nulls];
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
@@ -1632,7 +1646,7 @@ public:
         if (can_wrap_result_columns_with_nullable)
         {
             /// Do not optimize if we have JOIN with setting join_use_null.
-            /// Do not optimize if we have GROUP BY WITH ROLLUP/CUBE/GROUPING SETS with setting group_by_use_nulls.
+            /// Do not optimize if we have GROUP BY WITH ROLLUP/CUBE/GROUPING SETS/TOTALS with setting group_by_use_nulls.
             /// It may change the behaviour if subcolumn can be converted
             /// to Nullable while the original column cannot (e.g. for Array type).
             return {};
