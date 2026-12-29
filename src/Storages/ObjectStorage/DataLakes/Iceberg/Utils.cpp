@@ -684,11 +684,12 @@ bool writeMetadataFileAndVersionHint(
     ContextPtr context,
     bool try_write_version_hint)
 {
+    /// Before the publication: the first creation of the logger allocates, and a failure after it would roll back the commit.
+    const auto log = getLogger("IcebergWrites");
     if (!writeMetadataFile(resolver, metadata_file_info, metadata_file_content, object_storage, context))
         return false;
 
-    advanceVersionHintAfterCommit(
-        resolver, metadata_file_info, version_hint_path, object_storage, context, try_write_version_hint, getLogger("IcebergWrites"));
+    advanceVersionHintAfterCommit(resolver, metadata_file_info, version_hint_path, object_storage, context, try_write_version_hint, log);
     return true;
 }
 
@@ -860,7 +861,11 @@ bool commitMetadataFile(
         advanceVersionHintAfterCommit(
             resolver, metadata_file_info, version_hint_path, object_storage, context, create_version_hint, log);
     commit_outcome_unknown = false;
-    LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
+    {
+        /// The commit is published, so a memory limit in the log must not roll it back.
+        LockMemoryExceptionInThread lock(VariableContext::Global);
+        LOG_DEBUG(log, "Metadata file {} committed", metadata_file_info.path);
+    }
     return true;
 }
 
