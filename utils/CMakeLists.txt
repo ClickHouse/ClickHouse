@@ -22,6 +22,5 @@ endif ()
 
 # Not used in packages
 if (ENABLE_UTILS)
-    add_subdirectory (corrector_utf8)
     add_subdirectory (memcpy-bench)
 endif ()

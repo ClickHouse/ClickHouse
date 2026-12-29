@@ -40,6 +40,7 @@
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
@@ -294,21 +295,24 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
@@ -641,6 +645,14 @@ void Connection::sendAddendum()
     if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
         writeVarUInt(DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION, *out);
 
+    if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.max_version, *out);
+        writeVarUInt(own.formats, *out);
+    }
+
     out->next();
 }
 
@@ -669,7 +681,7 @@ void Connection::performHandshakeForSSHAuth()
 
     writeVarUInt(Protocol::Client::SSHChallengeResponse, *out);
 
-    auto pack_string_for_ssh_sign = [&](String challenge_)
+    auto pack_string_for_ssh_sign = [&](const String & challenge_)
     {
         String message;
         message.append(std::to_string(DBMS_TCP_PROTOCOL_VERSION));
@@ -767,20 +779,35 @@ void Connection::receiveHello()
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
         {
             Settings settings;
+            Strings unknown_names;
             /// A server of another version may send values that this version rejects.
-            settings.read(*in, /* skip_invalid_values= */ true);
+            size_t num_unknown = settings.read(*in, /* skip_invalid_values= */ true, &unknown_names);
             settings_from_server = settings.changes();
+            if (num_unknown)
+                LOG_WARNING(
+                    log_wrapper.get(),
+                    "This client doesn't recognize the following server settings: {}{}. They are applied on the server.",
+                    fmt::join(unknown_names, ", "),
+                    num_unknown > unknown_names.size() ? fmt::format(" and {} more", num_unknown - unknown_names.size()) : "");
         }
 
+        server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
         if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION)
         {
-            readVarUInt(server_query_plan_serialization_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.max_version, *in);
         }
 
         worker_cluster_function_protocol_version = DBMS_CLUSTER_INITIAL_PROCESSING_PROTOCOL_VERSION;
         if (server_revision >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
         {
             readVarUInt(worker_cluster_function_protocol_version, *in);
+        }
+
+        /// The maximum version is read above.
+        if (server_revision >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+        {
+            readVarUInt(server_query_plan_serialization_capabilities.min_version, *in);
+            readVarUInt(server_query_plan_serialization_capabilities.formats, *in);
         }
     }
     else if (packet_type == Protocol::Server::Exception)
@@ -1305,18 +1332,29 @@ void Connection::releaseQueryBuffers() noexcept
 
 void Connection::sendQueryPlan(const QueryPlan & query_plan)
 {
-    writeVarUInt(Protocol::Client::QueryPlan, *out);
-
+    /// Check before anything is written, so that an error does not leave a part of a packet in the buffer.
     if (query_plan.isSerialized())
     {
-        // Use cached serialization
+        /// The parallel replicas that cannot read the cached data are excluded before the query is sent (see
+        /// `RemoteQueryExecutor`), so this is for any other path that sends a cached plan.
+        const auto choice = query_plan.getSerializedChoice();
+        if (!server_query_plan_serialization_capabilities.supports(choice))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The query plan is serialized with version {} and format {}, but the server {} supports {}",
+                choice.version, static_cast<UInt64>(choice.format), getDescription(),
+                server_query_plan_serialization_capabilities.toString());
+
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
         auto serialized_data = query_plan.getSerializedData();
         out->write(serialized_data.data(), serialized_data.size());
     }
     else
     {
-        // Fallback: serialize on-the-fly
-        query_plan.serialize(*out, server_query_plan_serialization_version);
+        /// The only write of a plan below the version of this server. The initiator has not optimized this plan, so only
+        /// the planner can make a step that an older peer cannot read. `serialize` throws `SUPPORT_IS_DISABLED` for it.
+        const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
+        writeVarUInt(Protocol::Client::QueryPlan, *out);
+        query_plan.serialize(*out, choice);
     }
 }
 
@@ -1407,6 +1445,17 @@ void Connection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRang
     response.serialize(*out, server_parallel_replicas_protocol_version, server_revision);
     out->finishChunk();
     out->next();
+}
+
+void Connection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
+{
+    if (server_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        return;
+
+    writeVarUInt(Protocol::Client::DataflowStatistics, *out);
+    statistics.serialize(*out);
+    /// Flushed with the external tables that follow.
+    out->finishChunk();
 }
 
 void Connection::sendPreparedData(ReadBuffer & input, size_t size, const String & name)
@@ -1602,6 +1651,10 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
+    /// `checkPacket` has already read the type of the next packet, and the packet may have nothing else to read.
+    if (last_input_packet_type.has_value())
+        return true;
+
     ensureConnected();
     return in->poll(timeout_microseconds);
 }
