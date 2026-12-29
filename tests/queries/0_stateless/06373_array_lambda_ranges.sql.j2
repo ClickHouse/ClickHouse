@@ -1,5 +1,5 @@
 -- A lambda that copies wide captured columns for every array element is evaluated in ranges of rows: at most 1 MiB or 16384 elements in a
--- range, if the copies take at least 16 MiB in the block. Every query is compared with itself over small blocks, which are never split.
+-- range, if the copies take at least 16 MiB in the block. Every result is compared with the one over small blocks, which are never split.
 -- `w` has 1000 bytes and the arrays have about 23000 elements in total, so a range has about 1000 elements. There are empty arrays at the
 -- start and at the end, and the array of the row 1000 is above the limit.
 -- The number of executed functions tells whether the lambda was evaluated in ranges: a query that evaluates it at once runs a few of
@@ -16,7 +16,7 @@ SELECT
     [toString(k), toString(k + 1), toString(k + 2)] AS s
 FROM numbers(2000);
 
--- 8000 rows, an array of about 650 constant bytes in the inner lambda, only constants are captured by the outer one.
+-- 8000 rows, an array of about 700 constant bytes in the inner lambda, only constants are captured by the outer one.
 CREATE VIEW many_rows AS SELECT number AS k, [toString(k), toString(k + 1), toString(k + 2), toString(k + 3)] AS s FROM numbers(8000);
 
 -- 4 arrays `fit` have exactly 16384 elements, which is the limit for a range with narrow captured data, and 4 arrays `above` have more.
@@ -28,7 +28,7 @@ SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(40
     ("arrayMap", "data", "arrayMap(x -> " ~ position ~ ", n)"),
     ("arrayFilter", "data", "arrayFilter(x -> " ~ position ~ " > 0, n)"),
     ("arrayExists", "data", "arrayExists(x -> " ~ position ~ " > 2, n)"),
-    ("arraySort", "data", "arraySort(x -> " ~ position ~ ", n)"),
+    ("arraySort", "data", "arraySort(x -> (" ~ position ~ ", x), n)"),
     ("fixed parameter", "data", "arraySlice(arrayPartialSort(x -> (" ~ position ~ ", x), 2, n), 1, 2)"),
     ("several arrays", "data", "arrayMap((x, y) -> " ~ position ~ " + y, n, arrayReverse(n))"),
     ("array of tuples", "data", "arrayMap((x, y) -> " ~ position ~ " + y, arrayZip(n, arrayReverse(n)))"),
@@ -49,7 +49,7 @@ SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(40
         "arrayMap(x -> arrayCount(y -> arrayExists(z -> position(z, toString(x + y)) > 0, [w]), [1, 2]), n)"),
     ("replicated by ARRAY JOIN", "data ARRAY JOIN [1, 2] AS j", "arrayMap(x -> " ~ position ~ " * j, n)"),
     ("constant array in a nested lambda", "many_rows",
-        "arrayFilter(x -> arrayExists(y -> position(x, y) > 0, arrayMap(i -> toString(i + 27), range(64))), s)"),
+        "arrayFilter(x -> arrayExists(y -> position(y, left(x, 1)) > 0, arrayMap(i -> repeat(toString(i + 2), 80), range(8))), s)"),
     ("arrays that fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, fit)"),
     ("arrays that do not fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, above)"),
     ("LowCardinality capture", "data", "arrayMap(x -> position(toLowCardinality(w), toString(x)), n)"),
@@ -60,29 +60,37 @@ SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(40
     ("only empty arrays", "data", "arrayMap(x -> " ~ position ~ ", arrayFilter(i -> i > 5000, n))"),
 ] -%}
 
+-- `Memory`, because an insert into `MergeTree` can replace `max_block_size` with larger blocks (`optimize_trivial_insert_select`).
+CREATE TABLE results (evaluation String, name String, k UInt64, result String) ENGINE = Memory;
+
+{% for name, source, expression in cases -%}
+{% set name = ('%02d' % loop.index) ~ ' ' ~ name -%}
+INSERT INTO results SELECT 'small blocks', '{{ name }}', k, toString({{ expression }}) FROM {{ source }}
+SETTINGS max_block_size = 50, enable_lazy_columns_replication = 0;
+{% for lazy in [0, 1] -%}
+INSERT INTO results SELECT 'lazy replication {{ lazy }}', '{{ name }}', k, toString({{ expression }}) FROM {{ source }}
+SETTINGS enable_lazy_columns_replication = {{ lazy }}, log_comment = '{{ name }}, lazy replication {{ lazy }}';
+{% endfor -%}
+{% endfor %}
+-- The three evaluations of a case give the same rows.
+SELECT DISTINCT name, result FROM results WHERE k = 27 ORDER BY ALL;
+SELECT 'different', name, k, result, countIf(evaluation = 'small blocks') AS small, countIf(evaluation = 'lazy replication 0') AS lazy_0,
+    countIf(evaluation = 'lazy replication 1') AS lazy_1
+FROM results GROUP BY name, k, result HAVING small != lazy_0 OR small != lazy_1 ORDER BY ALL LIMIT 3;
+
 {% for lazy in [0, 1] -%}
 SET enable_lazy_columns_replication = {{ lazy }};
-{% for name, source, expression in cases -%}
-
-SELECT '{{ name }}', toString({{ expression }}) FROM {{ source }} WHERE k = 27;
-SELECT 'different', * FROM
-(
-    SELECT k, toString({{ expression }}) FROM {{ source }}
-    EXCEPT ALL
-    -- In a subquery, because the settings of the last part of `EXCEPT` apply to all its parts.
-    SELECT * FROM (SELECT k, toString({{ expression }}) FROM {{ source }} SETTINGS max_block_size = 50)
-)
-ORDER BY ALL LIMIT 3;
-SELECT {{ expression }} FROM {{ source }} FORMAT Null
-SETTINGS log_comment = '{{ '%02d' % loop.index }} {{ name }}, lazy replication {{ lazy }}';
-{% endfor -%}
-
 SELECT arrayExists(x -> throwIf({{ position }} = 1 AND k = 1111), n) FROM data
 FORMAT Null; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 {% endfor -%}
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, if(ProfileEvents['FunctionExecute'] > 40, 'in ranges', 'at once')
+SELECT log_comment, if(ProfileEvents['FunctionExecute'] > 50, 'in ranges', 'at once')
 FROM system.query_log
 WHERE current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish' AND log_comment LIKE '%, lazy replication _'
 ORDER BY log_comment;
+
+DROP TABLE results;
+DROP VIEW data;
+DROP VIEW many_rows;
+DROP VIEW long_arrays;
