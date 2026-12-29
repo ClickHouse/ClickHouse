@@ -17,7 +17,7 @@ DROP TABLE IF EXISTS t_wide_on;
 
 CREATE TABLE t_compact_off (k UInt64, s String, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS force_read_through_cache_for_merges = 0,
-    min_bytes_for_wide_part = '1Gi', min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = '1Gi', min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0,
     disk = disk(type = cache, name = '06493_merges_cache', path = '06493_merges_cache/', max_size = '1Gi', cache_on_write_operations = 0, disk = 's3_disk');
 INSERT INTO t_compact_off SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
 INSERT INTO t_compact_off SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
@@ -26,7 +26,7 @@ ALTER TABLE t_compact_off UPDATE v = v + 1 WHERE 1;
 
 CREATE TABLE t_compact_on (k UInt64, s String, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS force_read_through_cache_for_merges = 1,
-    min_bytes_for_wide_part = '1Gi', min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = '1Gi', min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0,
     disk = disk(type = cache, name = '06493_merges_cache', path = '06493_merges_cache/', max_size = '1Gi', cache_on_write_operations = 0, disk = 's3_disk');
 INSERT INTO t_compact_on SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
 INSERT INTO t_compact_on SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
@@ -35,7 +35,7 @@ ALTER TABLE t_compact_on UPDATE v = v + 1 WHERE 1;
 
 CREATE TABLE t_wide_off (k UInt64, s String, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS force_read_through_cache_for_merges = 0,
-    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0,
     disk = disk(type = cache, name = '06493_merges_cache', path = '06493_merges_cache/', max_size = '1Gi', cache_on_write_operations = 0, disk = 's3_disk');
 INSERT INTO t_wide_off SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
 INSERT INTO t_wide_off SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
@@ -44,7 +44,7 @@ ALTER TABLE t_wide_off UPDATE v = v + 1 WHERE 1;
 
 CREATE TABLE t_wide_on (k UInt64, s String, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS force_read_through_cache_for_merges = 1,
-    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '',
+    min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0,
     disk = disk(type = cache, name = '06493_merges_cache', path = '06493_merges_cache/', max_size = '1Gi', cache_on_write_operations = 0, disk = 's3_disk');
 INSERT INTO t_wide_on SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
 INSERT INTO t_wide_on SELECT number, toString(cityHash64(number)), number FROM numbers(10000);
