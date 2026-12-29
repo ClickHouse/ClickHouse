@@ -249,6 +249,15 @@ def test_existing_files_are_kept(started_cluster, case):
     node.query(f"DROP DATABASE {db} SYNC")
 
 
+def test_table_directory_is_removed(started_cluster):
+    # The path of a table in an Ordinary database has no UUID, and a CREATE is refused if it exists.
+    db = create_database("Ordinary")
+    create_query = f"CREATE TABLE {db}.t (x Int32) ENGINE = Set"
+    check_create_fails(db, "t", create_query)
+    node.query(create_query)
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
 def test_time_series_with_readonly_inner_table_is_kept(started_cluster):
     db = create_database()
     create_query = f"CREATE TABLE {db}.t ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree SETTINGS table_readonly = 1"

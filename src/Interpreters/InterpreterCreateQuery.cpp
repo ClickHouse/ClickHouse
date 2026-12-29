@@ -3697,7 +3697,12 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
 
 /// Drops what the constructor of `storage` has created, like `DROP TABLE` does.
 void rollbackFailedCreate(
-    IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, const ContextPtr & context, const DatabasePtr & database = nullptr)
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    const ContextPtr & context,
+    const fs::path & table_directory,
+    const DatabasePtr & database = nullptr)
 {
     /// Only a new table owns its data: an attached or restored one and a table from a table function
     /// may reference existing external data.
@@ -3727,6 +3732,9 @@ void rollbackFailedCreate(
         drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         storage.dropInnerTableIfAny(/* sync= */ false, drop_context);
         storage.drop();
+        /// `drop` leaves the directory to the database, which does not have the table yet.
+        if (holdsNoTableData(table_directory))
+            fs::remove_all(table_directory);
     }
     catch (...)
     {
@@ -3734,7 +3742,13 @@ void rollbackFailedCreate(
     }
 }
 
-void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
+void validateStorage(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    ContextPtr context,
+    bool is_temporary,
+    const fs::path & table_directory)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
@@ -3742,7 +3756,7 @@ try
 }
 catch (...)
 {
-    rollbackFailedCreate(storage, create, mode, context);
+    rollbackFailedCreate(storage, create, mode, context, table_directory);
     throw;
 }
 
@@ -3772,7 +3786,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
-            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*table_directory=*/{});
             return res;
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
@@ -3887,6 +3901,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 "Directory for {} data {} already exists", Poco::toLower(storage_name), String(data_path));
         }
     }
+
+    /// It did not exist before this CREATE.
+    const auto table_directory = data_path.empty() ? fs::path{} : full_data_path;
 
     bool from_path = create.has_attach_from_path;
     String actual_data_path = data_path;
@@ -4054,13 +4071,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             }
             catch (...)
             {
-                rollbackFailedCreate(*res, create, mode, getContext(), database);
+                rollbackFailedCreate(*res, create, mode, getContext(), table_directory, database);
                 throw;
             }
         }
     }
 
-    validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    validateStorage(*res, create, mode, getContext(), create.isTemporary(), table_directory);
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
 
@@ -4106,7 +4123,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
     catch (...)
     {
-        rollbackFailedCreate(*res, create, mode, getContext(), database);
+        rollbackFailedCreate(*res, create, mode, getContext(), table_directory, database);
         throw;
     }
 
@@ -4628,7 +4645,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
             properties.constraints,
             mode,
             is_restore_from_backup);
-        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*table_directory=*/{});
         return res;
     };
 

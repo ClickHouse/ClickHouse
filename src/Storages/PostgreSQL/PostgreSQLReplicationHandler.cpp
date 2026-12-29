@@ -942,9 +942,13 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
         std::string query_str = fmt::format("CREATE PUBLICATION {} FOR TABLE ONLY {}", doubleQuoteStringPostgreSQL(publication_name), tables_list);
         try
         {
+            /// In one transaction, because another session can replace the publication after the commit.
+            tx.exec("BEGIN");
             tx.exec(query_str);
+            const auto oid = getPublicationOid(tx);
+            tx.exec("COMMIT");
             if (!publication_exists)
-                created_publication_oid = getPublicationOid(tx);
+                created_publication_oid = oid;
             LOG_DEBUG(log, "Created publication {} with tables list: {}", doubleQuoteString(publication_name), tables_list);
         }
         catch (Exception & e)
@@ -1056,6 +1060,35 @@ void PostgreSQLReplicationHandler::dropPublication(pqxx::nontransaction & tx)
     std::string query_str = fmt::format("DROP PUBLICATION IF EXISTS {}", doubleQuoteStringPostgreSQL(publication_name));
     tx.exec(query_str);
     LOG_DEBUG(log, "Dropped publication: {}", doubleQuoteString(publication_name));
+}
+
+
+void PostgreSQLReplicationHandler::dropCreatedPublication(postgres::Connection & connection)
+{
+    if (created_publication_oid.empty())
+        return;
+
+    try
+    {
+        pqxx::work tx(connection.getRef());
+        /// The rename locks the publication: no other session can replace it before the end of the transaction.
+        const auto locked_name = fmt::format("ch_failed_create_{}", created_publication_oid);
+        tx.exec(fmt::format("ALTER PUBLICATION {} RENAME TO {}",
+            doubleQuoteStringPostgreSQL(publication_name), doubleQuoteStringPostgreSQL(locked_name)));
+
+        if (tx.exec(fmt::format("SELECT 1 FROM pg_publication WHERE pubname = {} AND oid = {}",
+                quoteStringPostgreSQL(locked_name), created_publication_oid)).empty())
+            return; /// The destructor of `tx` rolls the rename back.
+
+        tx.exec(fmt::format("DROP PUBLICATION {}", doubleQuoteStringPostgreSQL(locked_name)));
+        tx.commit();
+        LOG_DEBUG(log, "Dropped publication: {}", doubleQuoteString(publication_name));
+    }
+    catch (...)
+    {
+        /// The replication slot must be dropped even so.
+        tryLogCurrentException(log, "Failed to drop the publication of a failed CREATE");
+    }
 }
 
 
@@ -1240,11 +1273,10 @@ void PostgreSQLReplicationHandler::shutdownFinal(bool is_failed_create)
         /// can exhaust PostgreSQL's max_replication_slots and break subsequent
         /// MaterializedPostgreSQL databases.
         postgres::Connection connection(connection_info);
-        connection.execWithRetry([&](pqxx::nontransaction & tx)
-        {
-            if (!is_failed_create || (!created_publication_oid.empty() && getPublicationOid(tx) == created_publication_oid))
-                dropPublication(tx);
-        });
+        if (!is_failed_create)
+            connection.execWithRetry([&](pqxx::nontransaction & tx){ dropPublication(tx); });
+        else
+            dropCreatedPublication(connection);
         String last_committed_lsn;
 
         if (is_materialized_postgresql_database)

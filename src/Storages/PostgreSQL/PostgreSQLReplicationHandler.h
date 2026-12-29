@@ -86,6 +86,9 @@ private:
 
     void dropPublication(pqxx::nontransaction & ntx);
 
+    /// Drops the publication only if it is still the one that this CREATE has made.
+    void dropCreatedPublication(postgres::Connection & connection);
+
     void addTableToPublication(pqxx::nontransaction & ntx, const String & table_name);
 
     void removeTableFromPublication(pqxx::nontransaction & ntx, const String & table_name);
