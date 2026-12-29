@@ -65,6 +65,7 @@ Union
       Expression ((Project names + Projection))
         Filter ((WHERE + Change column names to column identifiers))
           ReadFromSystemNumbers
+3	0
 ----------
 Expression ((Project names + Projection))
 Actions: INPUT : 0 -> sum(__table1.number) UInt64 : 0

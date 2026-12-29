@@ -9,6 +9,8 @@
 
 #include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
@@ -44,10 +46,59 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
+/// Computes the exact (or fixed-width) materialized byte size of a `ColumnReplicated`.
+/// Used only for low-row-ratio replicated sort columns and exact expanded-size accounting so
+/// skewed joins with repeated wide values stay replicated instead of spiking memory.
+size_t computeReplicatedMaterializedBytes(const ColumnReplicated & replicated)
+{
+    const size_t num_rows = replicated.size();
+    const IColumn & nested = *replicated.getNestedColumn();
+    if (num_rows == 0 || nested.size() == 0)
+        return 0;
+
+    if (nested.valuesHaveFixedSize())
+        return num_rows * nested.sizeOfValueIfFixed();
+
+    const IColumn & indexes_col = *replicated.getIndexesColumn();
+    const auto * nested_str = typeid_cast<const ColumnString *>(&nested);
+
+    auto sum_bytes = [&]<typename IndexColumn>(const IndexColumn & typed_indexes)
+    {
+        const auto & data = typed_indexes.getData();
+        size_t total = 0;
+        if (nested_str)
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                total += nested_str->byteSizeAt(data[row]);
+        }
+        else
+        {
+            for (size_t row = 0; row < num_rows; ++row)
+                total += nested.byteSizeAt(data[row]);
+        }
+        return total;
+    };
+
+    if (const auto * idx8 = typeid_cast<const ColumnUInt8 *>(&indexes_col))
+        return sum_bytes(*idx8);
+    if (const auto * idx16 = typeid_cast<const ColumnUInt16 *>(&indexes_col))
+        return sum_bytes(*idx16);
+    if (const auto * idx32 = typeid_cast<const ColumnUInt32 *>(&indexes_col))
+        return sum_bytes(*idx32);
+    if (const auto * idx64 = typeid_cast<const ColumnUInt64 *>(&indexes_col))
+        return sum_bytes(*idx64);
+
+    const ColumnIndex & indexes = replicated.getIndexes();
+    size_t total = 0;
+    for (size_t row = 0; row < num_rows; ++row)
+        total += nested.byteSizeAt(indexes.getIndexAt(row));
+    return total;
+}
+
 }
 
 MergeSorter::MergeSorter(
-    SharedHeader header, Chunks chunks_, const SortDescription & description,
+    SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
     size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
     : chunks(std::move(chunks_))
     , max_merged_block_size(max_merged_block_size_)
@@ -61,7 +112,7 @@ MergeSorter::MergeSorter(
 
     sort_column_positions.reserve(description.size());
     for (const auto & column_desc : description)
-        sort_column_positions.push_back(header->getPositionByName(column_desc.column_name));
+        sort_column_positions.push_back(column_desc.column_number);
 
     VectorWithMemoryTracking<UInt8> replicated_sort_columns(description.size(), 0);
     VectorWithMemoryTracking<size_t> replicated_rows_total(description.size(), 0);
@@ -77,9 +128,8 @@ MergeSorter::MergeSorter(
         if (chunk.getNumRows() == 0)
             continue;
 
-        /// Materialize sparse columns to avoid searching their offsets during comparisons.
+        /// Skip sparse columns for now, because we don't have a good way to handle them in MergeSorter.
         convertToFullIfSparse(chunk);
-
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
@@ -104,15 +154,35 @@ MergeSorter::MergeSorter(
         nonempty_chunks.emplace_back(std::move(chunk));
     }
 
-    /// Only keep a sort column replicated when it achieves at least 2x row deduplication.
-    /// Low-ratio replication pays double indirection and loses JIT / single-column sort cursors.
+    /// Only keep a sort column replicated when it achieves at least 2x row deduplication, OR when
+    /// a low-row-ratio replicated column still expands bytes by more than 1.5x (e.g. skewed joins
+    /// that repeat wide strings many times among mostly unrepeated short strings).
     VectorWithMemoryTracking<UInt8> materialize_low_ratio_columns(description.size(), 0);
+    VectorWithMemoryTracking<UInt8> use_exact_expanded_bytes(description.size(), 0);
     bool has_low_ratio_replicated = false;
     for (size_t i = 0; i < sort_column_positions.size(); ++i)
     {
         if (!replicated_sort_columns[i])
             continue;
-        if (replicated_rows_total[i] < 2 * replicated_nested_rows_total[i])
+        if (replicated_rows_total[i] >= 2 * replicated_nested_rows_total[i])
+        {
+            has_replicated_sort_column = true;
+            continue;
+        }
+
+        size_t compact_bytes = 0;
+        size_t materialized_bytes = 0;
+        for (const auto & chunk : nonempty_chunks)
+        {
+            const IColumn & col = *chunk.getColumns()[sort_column_positions[i]];
+            if (!col.isReplicated())
+                continue;
+            const auto & replicated = assert_cast<const ColumnReplicated &>(col);
+            compact_bytes += replicated.byteSize();
+            materialized_bytes += computeReplicatedMaterializedBytes(replicated);
+        }
+
+        if (materialized_bytes <= compact_bytes || materialized_bytes - compact_bytes <= compact_bytes / 2)
         {
             replicated_sort_columns[i] = 0;
             materialize_low_ratio_columns[i] = 1;
@@ -121,6 +191,7 @@ MergeSorter::MergeSorter(
         else
         {
             has_replicated_sort_column = true;
+            use_exact_expanded_bytes[i] = 1;
         }
     }
 
@@ -151,7 +222,7 @@ MergeSorter::MergeSorter(
         }
     }
 
-    SortDescription effective_description = description;
+    PositionalSortDescription effective_description = description;
     if (has_replicated_sort_column)
     {
         /// JIT sort description operates on raw contiguous buffers and does not support `ColumnReplicated`.
@@ -188,7 +259,7 @@ MergeSorter::MergeSorter(
     chunks.swap(nonempty_chunks);
     cursors.reserve(chunks.size());
     for (size_t chunk_index = 0; chunk_index < chunks.size(); ++chunk_index)
-        cursors.emplace_back(*header, chunks[chunk_index].getColumns(), chunks[chunk_index].getNumRows(), effective_description, chunk_index);
+        cursors.emplace_back(chunks[chunk_index].getColumns(), chunks[chunk_index].getNumRows(), effective_description, chunk_index);
 
     queue_variants = SortQueueVariants(*header, effective_description, has_replicated_sort_column);
 
@@ -223,14 +294,21 @@ MergeSorter::MergeSorter(
                     continue;
 
                 const auto & replicated = assert_cast<const ColumnReplicated &>(col);
-                const auto & nested = replicated.getNestedColumn();
-                const size_t nested_size = nested->size();
-                const size_t num_rows = col.size();
                 size_t expanded_bytes = 0;
-                if (nested_size)
+                if (use_exact_expanded_bytes[i])
                 {
-                    const size_t nested_bytes = nested->byteSize();
-                    expanded_bytes = (nested_bytes / nested_size) * num_rows + ((nested_bytes % nested_size) * num_rows) / nested_size;
+                    expanded_bytes = computeReplicatedMaterializedBytes(replicated);
+                }
+                else
+                {
+                    const auto & nested = replicated.getNestedColumn();
+                    const size_t nested_size = nested->size();
+                    const size_t num_rows = col.size();
+                    if (nested_size)
+                    {
+                        const size_t nested_bytes = nested->byteSize();
+                        expanded_bytes = (nested_bytes / nested_size) * num_rows + ((nested_bytes % nested_size) * num_rows) / nested_size;
+                    }
                 }
 
                 const size_t current_bytes = col.allocatedBytes();
@@ -673,7 +751,7 @@ void MergeSorterSource::cancel(CancelReason reason) noexcept
 
 SortingTransform::SortingTransform(
     SharedHeader header,
-    const SortDescription & description_,
+    const PositionalSortDescription & description_,
     size_t max_merged_block_size_,
     UInt64 limit_,
     bool increase_sort_description_compile_attempts)
@@ -686,44 +764,39 @@ SortingTransform::SortingTransform(
 
     /// Remove constants from header and map old indexes to new.
     size_t num_columns = sample.columns();
-    ColumnNumbers map(num_columns, num_columns);
+    positions_without_constants.assign(num_columns, num_columns);
     const_columns_to_remove.assign(num_columns, true);
     for (size_t pos = 0; pos < num_columns; ++pos)
     {
         const auto & column = sample.getByPosition(pos);
         if (!(column.column && isColumnConst(*column.column)))
         {
-            map[pos] = header_without_constants.columns();
+            positions_without_constants[pos] = header_without_constants.columns();
             header_without_constants.insert(column);
             const_columns_to_remove[pos] = false;
         }
     }
 
+    description = removeConstantsFromDescription(description);
+
     DataTypes sort_description_types;
     sort_description_types.reserve(description.size());
-
-    /// Remove constants from column_description and remap positions.
-    SortDescription description_without_constants;
-    description_without_constants.reserve(description.size());
-    for (const auto & column_description : description)
-    {
-        auto old_pos = header->getPositionByName(column_description.column_name);
-        auto new_pos = map[old_pos];
-
-        if (new_pos < num_columns)
-        {
-            sort_description_types.emplace_back(sample.safeGetByPosition(old_pos).type);
-            description_without_constants.push_back(column_description);
-        }
-    }
-
-    description.swap(description_without_constants);
+    for (const auto & column : description)
+        sort_description_types.emplace_back(header_without_constants.getByPosition(column.column_number).type);
 
     if (SortQueueVariants(sort_description_types, description).variantSupportJITCompilation())
         compileSortDescriptionIfNeeded(description, sort_description_types, increase_sort_description_compile_attempts /*increase_compile_attempts*/);
 }
 
 SortingTransform::~SortingTransform() = default;
+
+PositionalSortDescription SortingTransform::removeConstantsFromDescription(PositionalSortDescription sort_description) const
+{
+    std::erase_if(sort_description, [&](const auto & column) { return const_columns_to_remove.at(column.column_number); });
+    for (auto & column : sort_description)
+        column.column_number = positions_without_constants[column.column_number];
+    return sort_description;
+}
 
 IProcessor::Status SortingTransform::prepare()
 {

@@ -146,3 +146,46 @@ SELECT 'frac_limit_with_ties_1', s FROM (
 
 DROP TABLE t_replicated_contract_l;
 DROP TABLE t_replicated_contract_r;
+
+-- Regression test: skewed JOIN with low row ratio (~1.10x) where a few 4 KiB strings repeat 100x.
+-- Must keep the sort key replicated based on byte expansion and succeed within 128 MiB.
+DROP TABLE IF EXISTS t_replicated_skewed_l;
+DROP TABLE IF EXISTS t_replicated_skewed_r;
+
+CREATE TABLE t_replicated_skewed_l (k UInt64, b UInt8, title String) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_replicated_skewed_r (k UInt8, x UInt64) ENGINE = MergeTree ORDER BY k;
+
+INSERT INTO t_replicated_skewed_l
+SELECT
+    number,
+    if(number % 1000 = 0, 0, 1),
+    if(number % 1000 = 0, repeat('z', 4096), toString(number))
+FROM numbers(600000);
+INSERT INTO t_replicated_skewed_r SELECT 0, number FROM numbers(100);
+INSERT INTO t_replicated_skewed_r VALUES (1, 0);
+
+SELECT 'skewed_low_ratio_lazy_1', count(), min(title) < max(title)
+FROM
+(
+    SELECT l.title AS title
+    FROM t_replicated_skewed_l AS l
+    INNER JOIN t_replicated_skewed_r AS r ON l.b = r.k
+    ORDER BY l.title
+    LIMIT 100000
+)
+SETTINGS
+    enable_lazy_columns_replication = 1,
+    query_plan_join_swap_table = 0,
+    query_plan_optimize_join_order_limit = 1,
+    join_algorithm = 'hash',
+    max_threads = 1,
+    max_block_size = 65536,
+    max_joined_block_size_rows = 65536,
+    use_top_k_dynamic_filtering = 0,
+    max_bytes_before_remerge_sort = 50000000,
+    max_bytes_before_external_sort = 0,
+    max_bytes_ratio_before_external_sort = 0,
+    max_memory_usage = '128Mi';
+
+DROP TABLE t_replicated_skewed_l;
+DROP TABLE t_replicated_skewed_r;
