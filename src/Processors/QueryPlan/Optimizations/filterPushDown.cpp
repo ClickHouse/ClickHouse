@@ -47,6 +47,7 @@
 #include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -1907,6 +1908,16 @@ static bool hasStepSensitiveToEvaluationCount(const QueryPlan::Node * node)
         if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get());
             filter && isSensitiveToEvaluationCount(filter->getExpression()))
             return true;
+
+        /// a prewhere and a row policy are inside the source
+        if (const auto * source = dynamic_cast<const SourceStepWithFilterBase *>(node->step.get()))
+        {
+            const auto prewhere = source->getPrewhereInfo();
+            const auto row_filter = source->getRowLevelFilter();
+            if ((prewhere && isSensitiveToEvaluationCount(prewhere->prewhere_actions))
+                || (row_filter && isSensitiveToEvaluationCount(row_filter->actions)))
+                return true;
+        }
     }
     return false;
 }
