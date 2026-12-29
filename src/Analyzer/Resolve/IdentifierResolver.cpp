@@ -362,6 +362,14 @@ static bool isTableMetadataVisible(const TableNode & table_node, const ContextPt
             table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), context);
 }
 
+/// `replaceStorageInQueryTree` swaps the view source in for such a table, so the query does not read the table itself.
+static bool isReplacedByViewSource(const StorageID & storage_id, const ContextPtr & context, const StoragePtr & replaced_storage)
+{
+    const auto view_source = context->getViewSource();
+    return view_source && view_source == replaced_storage && !context->isViewInnerQuery()
+        && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted();
+}
+
 /// Try resolve table identifier from database catalog
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
@@ -427,7 +435,8 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     if (!isTableMetadataVisible(*result, context))
         context->checkAccess(AccessType::SELECT, result->getStorageID());
 
-    result->getStorage()->checkAccessToReadSources(context);
+    if (!isReplacedByViewSource(result->getStorageID(), context, replaced_storage))
+        result->getStorage()->checkAccessToReadSources(context);
     return result;
 }
 
@@ -532,12 +541,10 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// A snapshot from `getStorageSnapshot` can be shared by every read of the table in the query,
     /// so only a copy gets the view source's types.
     StorageSnapshotPtr storage_snapshot;
-    if (auto view_source = context->getViewSource();
-        view_source && view_source == replaced_storage && !context->isViewInnerQuery()
-        && view_source->getStorageID().getFullNameNotQuoted() == storage_id.getFullNameNotQuoted())
+    if (isReplacedByViewSource(storage_id, context, replaced_storage))
     {
         storage_snapshot = storage->getStorageSnapshotWithoutData(metadata_snapshot, context);
-        auto view_source_metadata = view_source->getInMemoryMetadataPtr(context, false);
+        auto view_source_metadata = replaced_storage->getInMemoryMetadataPtr(context, false);
         storage_snapshot = storage_snapshot->clone(view_source_metadata, storage_snapshot->data);
     }
     else
