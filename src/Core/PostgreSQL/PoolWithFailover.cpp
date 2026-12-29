@@ -56,6 +56,7 @@ auto PoolWithFailover::connectionReestablisher(std::weak_ptr<PoolHolder> pool, s
                 connection->connect();
                 shared_pool->online = true;
                 LOG_INFO(logger, "Reestablishing connection to {} has succeeded.", connection->getInfoForLog());
+                shared_pool->pool->returnObject(std::move(connection));
             }
             catch (const pqxx::broken_connection & pqxx_error)
             {
