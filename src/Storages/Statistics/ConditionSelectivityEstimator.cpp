@@ -916,16 +916,20 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     }
 
     /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
-    /// estimator assumes every distinct value carries the same share of rows, so at most
-    /// `set_size / cardinality` of them do. Only when the cardinality is measured - without a uniq
+    /// estimator assumes every distinct value carries the same share of the non-NULL rows, so at most
+    /// `set_size / cardinality` of those do. Only when the cardinality is measured - without a uniq
     /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
     /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
     /// evidence.
     const UInt64 cardinality = it->second.estimateCardinality();
     if (cardinality && it->second.stats->hasCardinality())
     {
-        selectivity.true_sel
-            = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+        const Float64 cap = (1.0 - selectivity.null_sel) * static_cast<Float64>(set_size) / static_cast<Float64>(cardinality);
+        if (cap <= selectivity.true_sel)
+        {
+            selectivity.true_sel = cap;
+            selectivity.uses_default = false;
+        }
         bounded = true;
     }
 
@@ -1362,8 +1366,7 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
             /// Under OR, `IS NOT NULL` dominates any range predicate on the same column,
             /// because non-NULL rows where the range is FALSE still satisfy IS NOT NULL.
             estimate_results[column_name].true_sel = cur_selectivity;
-            if (cur_uses_default)
-                estimate_results[column_name].uses_default = true;
+            estimate_results[column_name].uses_default = cur_uses_default;
         }
         else
         {

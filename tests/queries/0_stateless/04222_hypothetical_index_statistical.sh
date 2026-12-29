@@ -135,9 +135,62 @@ explain_whatif t_hypo_rng "minmax" "(s != 1 OR s != 2) AND t = 'x'" "s, t"
 explain_whatif t_hypo_rng_null "minmax" "NOT (s = 1 AND s = 2) AND t = 'x'" "s, t"
 explain_whatif t_hypo_rng_null "minmax" "(s != 1 OR s != 2) AND t = 'x'" "s, t"
 
+# A measured value that replaces the default is printed.
+explain_whatif t_hypo_tok_null "minmax" "s IS NOT NULL"
+explain_whatif t_hypo_tok_null "minmax" "s > 'a' OR s IS NOT NULL"
+explain_whatif t_hypo_tok_null_uniq "minmax" "s > 'a' OR s IS NOT NULL"
+
+# `IN` estimated from its size (the setting is below the set size) agrees with `IN` estimated from its elements.
+$CLICKHOUSE_CLIENT -n -q "
+    SET allow_experimental_statistics = 1;
+    SET materialize_statistics_on_insert = 1;
+
+    DROP TABLE IF EXISTS t_hypo_set;
+    CREATE TABLE t_hypo_set
+    (
+        a UInt64,
+        v Int64 STATISTICS(uniq),
+        n Nullable(String) STATISTICS(basic, uniq),
+        u Nullable(String) STATISTICS(uniq)
+    )
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+
+    INSERT INTO t_hypo_set
+    SELECT number, number % 100, if(number < 100, toString(number), NULL), if(number < 100, toString(number), NULL)
+    FROM numbers(1000);
+"
+echo "--- t_hypo_set: statistics ---"
+$CLICKHOUSE_CLIENT -q "
+    SELECT DISTINCT column, statistics, estimates.null_count
+    FROM system.parts_columns
+    WHERE database = currentDatabase() AND table = 't_hypo_set' AND column != 'a' AND active
+    ORDER BY column"
+for max_set_size in 0 2
+do
+    settings="SETTINGS statistics_max_set_size_for_exact_selectivity_estimation = ${max_set_size}"
+    explain_whatif t_hypo_set "minmax" "v IN (1, 3, 5) ${settings}" "v"
+    explain_whatif t_hypo_set "minmax" "n IN ('1', '3', '5') ${settings}" "n"
+    explain_whatif t_hypo_set "minmax" "u IN ('1', '3', '5') ${settings}" "u"
+done
+
+echo "--- t_hypo_set: queries that estimated IN from the size of the set ---"
+$CLICKHOUSE_CLIENT -n -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT
+        extract(query, 'selectivity_estimation = ([0-9]+)') AS max_set_size,
+        count(),
+        countIf(ProfileEvents['SelectivityEstimatorInSetEstimatedFromSize'] > 0)
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+        AND query_kind = 'Explain' AND max_set_size != ''
+    GROUP BY max_set_size
+    ORDER BY max_set_size"
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_none"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null_uniq"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng_null"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_set"
