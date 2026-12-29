@@ -1,5 +1,5 @@
 -- Tags: no-msan
--- no-msan: about 260 s under MSan (up to 490 s) against 3 s in a debug build, about 1 s for each of its ~300 statements;
+-- no-msan: too slow under MSan: about 260 s (up to 490 s) with a statement for each case, against 3 s in a debug build;
 -- 05446 runs the same check under MSan, and this test still runs under ASan, UBSan and TSan.
 
 -- The optimized JSON-to-JSON conversion must give the same result as format+parse. Every case runs with
@@ -10,17 +10,12 @@
 SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS results;
-CREATE TABLE results (optimized UInt8, name String, result String) ENGINE = Memory;
+CREATE TABLE results (optimized UInt8, name String, id UInt32, result String) ENGINE = Memory;
 
+{# check() only collects a case, the statements that run the cases are at the end of the file. -#}
+{% set cases = [] -%}
 {% macro check(name, src, dst, rows, settings='') -%}
-{% for optimized in [1, 0] -%}
-INSERT INTO results
-SELECT {{ optimized }}, '{{ name }}', arrayStringConcat(arrayMap(x -> x.2, arraySort(groupArray((id,
-    concat(toString(j), ' ', toString(JSONDynamicPathsWithTypes(j)), ' ', toString(JSONSharedDataPathsWithTypes(j))))))), '; ')
-FROM (SELECT id, CAST(CAST(json AS {{ src }}) AS {{ dst }}) AS j
-      FROM values('id UInt32, json String', {% for row in rows %}({{ loop.index }}, '{{ row }}'){{ ', ' if not loop.last }}{% endfor %}))
-SETTINGS json_use_optimized_type_conversion = {{ optimized }}{{ ', ' ~ settings if settings }};
-{% endfor -%}
+{% set _ = cases.append((name, src, dst, rows, settings)) -%}
 {%- endmacro %}
 
 -- The parser infers Int64 for an integer that fits it and UInt64 only above that range.
@@ -149,7 +144,7 @@ SETTINGS json_use_optimized_type_conversion = {{ optimized }}{{ ', ' ~ settings 
 -- NULL of `a`. The destination gets its default for the NULL, not the hidden value.
 {% for optimized in [1, 0] -%}
 INSERT INTO results
-SELECT {{ optimized }}, 'changed Nullable(UInt8) to UInt8 with a value under a NULL', toString(j::JSON(a UInt8))
+SELECT {{ optimized }}, 'changed Nullable(UInt8) to UInt8 with a value under a NULL', 1, toString(j::JSON(a UInt8))
 FROM format(Native, 'j JSON(a Nullable(UInt8))', unhex('0101016a174a534f4e2861204e756c6c61626c652855496e74382929030000000000000000012a'))
 SETTINGS json_use_optimized_type_conversion = {{ optimized }}, input_format_null_as_default = 1;
 {% endfor %}
@@ -159,11 +154,11 @@ SETTINGS json_use_optimized_type_conversion = {{ optimized }}, input_format_null
 -- dropped on conversion under partial match.
 {% for optimized in [1, 0] -%}
 INSERT INTO results
-SELECT {{ optimized }}, 'inherited regexp under a different match mode', toString(j::JSON(b Int64, SKIP REGEXP 'secret'))
+SELECT {{ optimized }}, 'inherited regexp under a different match mode', 1, toString(j::JSON(b Int64, SKIP REGEXP 'secret'))
 FROM (SELECT CAST('{"secret_key":1,"b":2}' AS JSON(SKIP REGEXP 'secret')) AS j SETTINGS type_json_use_partial_match_to_skip_paths_by_regexp = 0)
 SETTINGS json_use_optimized_type_conversion = {{ optimized }}, type_json_use_partial_match_to_skip_paths_by_regexp = 1;
 INSERT INTO results
-SELECT {{ optimized }}, 'inherited regexp under a different match mode in shared data', toString(j::JSON(max_dynamic_paths = 0, SKIP REGEXP 'secret'))
+SELECT {{ optimized }}, 'inherited regexp under a different match mode in shared data', 1, toString(j::JSON(max_dynamic_paths = 0, SKIP REGEXP 'secret'))
 FROM (SELECT CAST('{"secret_key":1,"b":2}' AS JSON(max_dynamic_paths = 0, SKIP REGEXP 'secret')) AS j SETTINGS type_json_use_partial_match_to_skip_paths_by_regexp = 0)
 SETTINGS json_use_optimized_type_conversion = {{ optimized }}, type_json_use_partial_match_to_skip_paths_by_regexp = 1;
 {% endfor %}
@@ -207,8 +202,27 @@ SETTINGS json_use_optimized_type_conversion = {{ optimized }}, type_json_use_par
 {{ check(name ~ ' with skipped nulls', src, dst, rows, 'type_json_skip_null_typed_paths = 1, input_format_null_as_default = 0') }}
 {% endfor %}
 
-SELECT name, optimized, result FROM results
-WHERE name IN (SELECT name FROM results GROUP BY name HAVING uniqExact(result) > 1)
+-- Cases with the same settings share a statement, and the CAST is not in a subquery: a sanitizer build spends most
+-- of the time on analyzing and planning these queries, not on the conversions.
+{% for settings, group in cases | groupby(4) -%}
+{% for batch in group | batch(12) -%}
+{% for optimized in [1, 0] -%}
+INSERT INTO results
+SETTINGS json_use_optimized_type_conversion = {{ optimized }}{{ ', ' ~ settings if settings }}
+{% for name, src, dst, rows, _ in batch -%}
+SELECT {{ optimized }}, '{{ name }}', id, concat(toString(CAST(CAST(json AS {{ src }}) AS {{ dst }}) AS j), ' ',
+    toString(JSONDynamicPathsWithTypes(j)), ' ', toString(JSONSharedDataPathsWithTypes(j)))
+FROM values('id UInt32, json String', {% for row in rows %}({{ loop.index }}, '{{ row }}'){{ ', ' if not loop.last }}{% endfor %})
+{{ 'UNION ALL' if not loop.last else ';' }}
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+
+SELECT name, optimized, arrayStringConcat(arrayMap(x -> x.2, arraySort(groupArray((id, result)))), '; ') AS case_result
+FROM results
+GROUP BY name, optimized
+QUALIFY uniqExact(case_result) OVER (PARTITION BY name) > 1
 ORDER BY name, optimized DESC;
 
 DROP TABLE results;
