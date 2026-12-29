@@ -179,7 +179,7 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
             continue;
 
         /// A merge calculates the sorting key before the TTL, so the block may have a separate column named after a subcolumn,
-        /// with the value from before `SET`. The subcolumn is extracted from the stored column instead.
+        /// with the value from before `SET`.
         auto dag = expression->getActionsDAG().clone();
         auto extracting_subcolumns_dag
             = createSubcolumnsExtractionActions(stored_columns, dag.getRequiredColumnsNames(), context, &storage_columns);
