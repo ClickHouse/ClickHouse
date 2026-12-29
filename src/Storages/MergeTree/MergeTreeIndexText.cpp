@@ -12,6 +12,8 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -60,7 +62,6 @@
 #include <fmt/ranges.h>
 
 #include <limits>
-#include <map>
 #include <numeric>
 
 namespace ProfileEvents
@@ -898,10 +899,141 @@ std::shared_ptr<TextIndexHeader> loadHeader(
     return condition_text.headerCache()->getOrSet(header_hash, load_header);
 }
 
-/// Returns the indices of the found tokens in the dictionary block and the tokens absent from it.
-std::pair<std::vector<size_t>, NameSet> matchTokens(const ColumnString & all_tokens, std::vector<std::string_view> needed_tokens)
+using TokenViews = VectorWithMemoryTracking<std::string_view>;
+
+/// Tokens split by their entries in the tokens cache.
+struct CachedTokens
 {
-    NameSet missing_tokens;
+    VectorWithMemoryTracking<std::pair<std::string_view, TokenPostingsInfoPtr>> found;
+    /// Tokens cached as absent from the dictionary.
+    TokenViews missing;
+    /// Tokens without an entry, which have to be read from the dictionary.
+    std::vector<String> to_read;
+};
+
+CachedTokens findTokensInCache(
+    const MergeTreeIndexConditionText & condition_text, const String & index_id_for_caches, const std::vector<String> & tokens)
+{
+    const bool use_negative_tokens_cache = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache];
+
+    std::vector<TextIndexTokensCache::Key> keys;
+    keys.reserve(tokens.size());
+
+    for (const auto & token : tokens)
+        keys.emplace_back(TextIndexTokensCache::hash(index_id_for_caches, token));
+
+    auto cached_infos = condition_text.tokensCache()->getMany(keys);
+    CachedTokens result;
+
+    for (size_t i = 0; i < tokens.size(); ++i)
+    {
+        const auto & cached_info = cached_infos[i];
+
+        /// A different cache-entry kind cannot satisfy a token lookup.
+        if (cached_info && !TextIndexTokensCache::isPatternBypass(cached_info))
+        {
+            if (!TextIndexTokensCache::isNotFound(cached_info))
+            {
+                result.found.emplace_back(tokens[i], cached_info);
+                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheHits);
+                continue;
+            }
+
+            if (use_negative_tokens_cache)
+            {
+                result.missing.emplace_back(tokens[i]);
+                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeHits);
+                continue;
+            }
+        }
+
+        result.to_read.emplace_back(tokens[i]);
+        ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheMisses);
+    }
+
+    return result;
+}
+
+void cacheMissingTokens(const MergeTreeIndexConditionText & condition_text, const String & index_id_for_caches, const TokenViews & missing_tokens)
+{
+    if (!condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache])
+        return;
+
+    auto tokens_cache = condition_text.tokensCache();
+    for (const auto & token : missing_tokens)
+    {
+        tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
+        ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
+    }
+}
+
+struct DictionaryBlockTokens
+{
+    size_t block_idx = 0;
+    TokenViews tokens;
+};
+
+/// Groups tokens by the dictionary block that may hold them. The blocks are in the order of their first tokens in `tokens`.
+/// Also returns the tokens that sort before the first token of the dictionary, so they are absent from it.
+std::pair<VectorWithMemoryTracking<DictionaryBlockTokens>, TokenViews> groupTokensByDictionaryBlock(
+    const DictionarySparseIndex & sparse_index, const std::vector<String> & tokens)
+{
+    VectorWithMemoryTracking<DictionaryBlockTokens> blocks;
+    UnorderedMapWithMemoryTracking<size_t, size_t> block_positions;
+    TokenViews missing_tokens;
+
+    for (const auto & token : tokens)
+    {
+        size_t upper_bound = sparse_index.upperBound(token);
+        if (upper_bound == 0)
+        {
+            missing_tokens.emplace_back(token);
+            continue;
+        }
+
+        size_t block_idx = upper_bound - 1;
+        auto [it, inserted] = block_positions.try_emplace(block_idx, blocks.size());
+        if (inserted)
+            blocks.push_back({.block_idx = block_idx, .tokens = {}});
+
+        blocks[it->second].tokens.emplace_back(token);
+    }
+
+    return {std::move(blocks), std::move(missing_tokens)};
+}
+
+/// Reads the tokens of a dictionary block and leaves the stream at their infos (see `readTokenInfos`).
+/// Returns null if the decoded tokens take more than `max_decoded_bytes`.
+ColumnPtr readDictionaryBlockTokens(
+    MergeTreeIndexReaderStream & dictionary_stream,
+    const DictionarySparseIndex & sparse_index,
+    size_t block_idx,
+    size_t max_decoded_bytes = std::numeric_limits<size_t>::max())
+{
+    dictionary_stream.seekToMark({sparse_index.getOffsetInFile(block_idx), 0});
+    auto * data_buffer = dictionary_stream.getDataBuffer();
+
+    ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+    ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
+    return TextIndexSerialization::deserializeTokens(*data_buffer, max_decoded_bytes).first;
+}
+
+/// Reads the infos of the matched tokens of a dictionary block, whose tokens have just been read.
+/// They are checked here, before they are cached, so the infos from the cache need no check.
+std::vector<TokenPostingsInfoPtr> readTokenInfos(
+    MergeTreeIndexReaderStream & dictionary_stream, size_t num_tokens, const std::vector<size_t> & matched_indices, size_t part_rows)
+{
+    auto infos = TextIndexSerialization::deserializeTokenInfos(*dictionary_stream.getDataBuffer(), num_tokens, matched_indices);
+    for (const auto & info : infos)
+        checkTokenRowsInPart(*info, part_rows);
+
+    return infos;
+}
+
+/// Returns the indices of the found tokens in the dictionary block and the tokens absent from it.
+std::pair<std::vector<size_t>, TokenViews> matchTokens(const ColumnString & all_tokens, TokenViews needed_tokens)
+{
+    TokenViews missing_tokens;
     std::vector<size_t> matched_indices;
     matched_indices.reserve(needed_tokens.size());
 
@@ -926,7 +1058,7 @@ std::pair<std::vector<size_t>, NameSet> matchTokens(const ColumnString & all_tok
         if (idx_in_block < num_tokens && all_tokens.getDataAt(idx_in_block) == token)
             matched_indices.emplace_back(idx_in_block);
         else
-            missing_tokens.insert(String(token));
+            missing_tokens.emplace_back(token);
     }
 
     return {std::move(matched_indices), std::move(missing_tokens)};
@@ -1021,57 +1153,45 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         return;
 
     const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*state.condition);
+    const size_t part_rows = state.part_info.getRowCount();
+    auto tokens_cache = condition_text.tokensCache();
     auto cardinalities_cache = condition_text.cardinalitiesCache();
-    auto tokens_to_read = fillTokensFromCache(state);
+
+    auto cached_tokens = findTokensInCache(condition_text, index_id_for_caches, condition_text.getAllSearchTokens());
+    auto & tokens_to_read = cached_tokens.to_read;
+
+    for (const auto & token : cached_tokens.missing)
+        analyzer->addMissingToken(token);
+
+    for (const auto & [token, token_info] : cached_tokens.found)
+        analyzer->addTokenInfo(token, token_info);
 
     if (tokens_to_read.empty() || analyzer->alwaysFalse())
     {
-        cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
+        cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), part_rows);
         return;
     }
 
-    auto tokens_cache = condition_text.tokensCache();
-    const bool use_negative_tokens_cache = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache];
     cardinalities_cache->sortTokens(tokens_to_read);
 
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
 
-    auto record_missing_token = [&](std::string_view token)
+    auto add_missing_tokens = [&](const TokenViews & missing_tokens)
     {
-        if (use_negative_tokens_cache)
-        {
-            tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-            ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-        }
-        analyzer->addMissingToken(token);
+        cacheMissingTokens(condition_text, index_id_for_caches, missing_tokens);
+        for (const auto & token : missing_tokens)
+            analyzer->addMissingToken(token);
     };
 
-    /// Collect blocks ids in the same order as tokens are sorted by cardinality.
-    std::vector<size_t> blocks_ids_to_read;
-    std::unordered_map<size_t, std::vector<std::string_view>> block_id_to_tokens;
+    /// The blocks are read in the order of the tokens, which are sorted by cardinality.
+    auto [blocks_to_read, tokens_below_minimum] = groupTokensByDictionaryBlock(sparse_index, tokens_to_read);
+    add_missing_tokens(tokens_below_minimum);
 
-    for (const auto & token : tokens_to_read)
+    for (auto & [block_idx, needed_tokens] : blocks_to_read)
     {
-        size_t idx = sparse_index.upperBound(token);
-        if (idx == 0)
-        {
-            /// The first token in the sparse index is the dictionary minimum.
-            record_missing_token(token);
-            continue;
-        }
-        --idx;
-
-        auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
-        if (inserted)
-            blocks_ids_to_read.emplace_back(idx);
-
-        it->second.emplace_back(token);
-    }
-
-    for (const auto & block_idx : blocks_ids_to_read)
-    {
-        auto & needed_tokens = block_id_to_tokens[block_idx];
+        if (analyzer->alwaysFalse())
+            break;
 
         std::erase_if(needed_tokens, [&](const auto & token)
         {
@@ -1081,48 +1201,24 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         if (needed_tokens.empty())
             continue;
 
-        /// Seek to the dictionary block and deserialize tokens.
-        UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
-        dictionary_stream.seekToMark({offset_in_file, 0});
-        auto * data_buffer = dictionary_stream.getDataBuffer();
-
-        ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
-        ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
-        auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
+        auto tokens_column = readDictionaryBlockTokens(dictionary_stream, sparse_index, block_idx);
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
-
-        for (const auto & token : missing_tokens)
-            record_missing_token(token);
+        add_missing_tokens(missing_tokens);
 
         if (analyzer->alwaysFalse())
-        {
-            cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
-            return;
-        }
+            break;
 
-        /// Deserialize only the token infos for matched tokens.
-        auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, block_tokens.size(), matched_indices);
-
+        auto infos = readTokenInfos(dictionary_stream, block_tokens.size(), matched_indices, part_rows);
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
-            /// Checked before caching, so the token infos from the cache need no check.
-            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
-
-            String token(block_tokens.getDataAt(matched_indices[i]));
-            auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
-            tokens_cache->set(token_hash, infos[i]);
+            auto token = block_tokens.getDataAt(matched_indices[i]);
+            tokens_cache->set(TextIndexTokensCache::hash(index_id_for_caches, token), infos[i]);
             analyzer->addTokenInfo(token, infos[i]);
-        }
-
-        if (analyzer->alwaysFalse())
-        {
-            cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
-            return;
         }
     }
 
-    cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
+    cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), part_rows);
 }
 
 void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
@@ -1206,13 +1302,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             }
 
             /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
-            UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
-            dictionary_stream.seekToMark({offset_in_file, 0});
-            auto * data_buffer = dictionary_stream.getDataBuffer();
-
-            ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
-            ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
-            auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer, scan_budget.max_decoded_bytes - decoded_bytes).first;
+            auto tokens_column = readDictionaryBlockTokens(dictionary_stream, sparse_index, block_idx, scan_budget.max_decoded_bytes - decoded_bytes);
             if (!tokens_column)
             {
                 /// The decoded tokens exceed the budget: matching them costs more than filtering the readable rows.
@@ -1290,12 +1380,10 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             }
 
             /// Deserialize only the token infos for matched tokens.
-            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
+            auto infos = readTokenInfos(dictionary_stream, num_tokens, matched_indices, state.part_info.getRowCount());
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
-                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
-
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
@@ -1315,55 +1403,6 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                 return;
         }
     }
-}
-
-std::vector<String> MergeTreeIndexGranuleText::fillTokensFromCache(MergeTreeIndexDeserializationState & state)
-{
-    const auto & condition_text = typeid_cast<const MergeTreeIndexConditionText &>(*state.condition);
-    const auto & all_search_tokens = condition_text.getAllSearchTokens();
-    auto tokens_cache = condition_text.tokensCache();
-    const bool use_negative_tokens_cache
-        = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache];
-
-    std::vector<TextIndexTokensCache::Key> keys;
-    keys.reserve(all_search_tokens.size());
-
-    for (const auto & token : all_search_tokens)
-        keys.emplace_back(TextIndexTokensCache::hash(index_id_for_caches, token));
-
-    auto cached_infos = tokens_cache->getMany(keys);
-    std::vector<String> tokens_to_read;
-
-    for (size_t i = 0; i < all_search_tokens.size(); ++i)
-    {
-        if (cached_infos[i])
-        {
-            if (TextIndexTokensCache::isPatternBypass(cached_infos[i]))
-            {
-                /// A different cache-entry kind cannot satisfy a token lookup.
-            }
-            else if (TextIndexTokensCache::isNotFound(cached_infos[i]))
-            {
-                if (use_negative_tokens_cache)
-                {
-                    analyzer->addMissingToken(all_search_tokens[i]);
-                    ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeHits);
-                    continue;
-                }
-            }
-            else
-            {
-                analyzer->addTokenInfo(all_search_tokens[i], cached_infos[i]);
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheHits);
-                continue;
-            }
-        }
-
-        tokens_to_read.emplace_back(all_search_tokens[i]);
-        ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheMisses);
-    }
-
-    return tokens_to_read;
 }
 
 PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
@@ -1444,6 +1483,7 @@ TextIndexTokensLookup lookupTextIndexTokens(
     const std::vector<String> & tokens,
     const MergeTreeReaderSettings & reader_settings)
 {
+    chassert(std::ranges::is_sorted(tokens));
     const auto index_id_for_caches = makeIndexIdForCaches(part_info, index);
 
     auto index_stream = makeTextIndexInputStream(
@@ -1460,47 +1500,14 @@ TextIndexTokensLookup lookupTextIndexTokens(
     if (sparse_index.empty())
         return result;
 
-    auto tokens_cache = condition_text.tokensCache();
-    const bool use_negative_tokens_cache = condition_text.getContext()->getSettingsRef()[Setting::use_text_index_negative_tokens_cache];
+    auto cached_tokens = findTokensInCache(condition_text, index_id_for_caches, tokens);
+    for (const auto & [token, token_info] : cached_tokens.found)
+        result.token_infos.emplace(token, token_info);
 
-    std::vector<TextIndexTokensCache::Key> keys;
-    keys.reserve(tokens.size());
+    auto [blocks_to_read, tokens_below_minimum] = groupTokensByDictionaryBlock(sparse_index, cached_tokens.to_read);
+    cacheMissingTokens(condition_text, index_id_for_caches, tokens_below_minimum);
 
-    for (const auto & token : tokens)
-        keys.emplace_back(TextIndexTokensCache::hash(index_id_for_caches, token));
-
-    auto cached_infos = tokens_cache->getMany(keys);
-
-    /// The tokens to read from the dictionary, grouped by the block that may hold them, in the order of the blocks in the file.
-    std::map<size_t, std::vector<std::string_view>> tokens_by_block;
-
-    for (size_t i = 0; i < tokens.size(); ++i)
-    {
-        const auto & cached_info = cached_infos[i];
-
-        /// A different cache-entry kind cannot satisfy a token lookup.
-        if (cached_info && !TextIndexTokensCache::isPatternBypass(cached_info))
-        {
-            if (!TextIndexTokensCache::isNotFound(cached_info))
-            {
-                result.token_infos.emplace(tokens[i], cached_info);
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheHits);
-                continue;
-            }
-
-            if (use_negative_tokens_cache)
-            {
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeHits);
-                continue;
-            }
-        }
-
-        size_t block_idx = sparse_index.upperBound(tokens[i]);
-        tokens_by_block[block_idx != 0 ? block_idx - 1 : 0].emplace_back(tokens[i]);
-        ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheMisses);
-    }
-
-    if (tokens_by_block.empty())
+    if (blocks_to_read.empty())
         return result;
 
     auto dictionary_stream = makeTextIndexInputStream(
@@ -1510,32 +1517,20 @@ TextIndexTokensLookup lookupTextIndexTokens(
         reader_settings,
         dictionary_buffer_size);
 
-    for (auto & [block_idx, needed_tokens] : tokens_by_block)
+    auto tokens_cache = condition_text.tokensCache();
+    for (auto & [block_idx, needed_tokens] : blocks_to_read)
     {
-        dictionary_stream->seekToMark({sparse_index.getOffsetInFile(block_idx), 0});
-        auto * data_buffer = dictionary_stream->getDataBuffer();
-
-        ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
-        auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
+        auto tokens_column = readDictionaryBlockTokens(*dictionary_stream, sparse_index, block_idx);
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
+        cacheMissingTokens(condition_text, index_id_for_caches, missing_tokens);
 
-        if (use_negative_tokens_cache)
-        {
-            for (const auto & token : missing_tokens)
-            {
-                tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-            }
-        }
-
-        auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, block_tokens.size(), matched_indices);
-
+        auto infos = readTokenInfos(*dictionary_stream, block_tokens.size(), matched_indices, part_info.getRowCount());
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
-            String token(block_tokens.getDataAt(matched_indices[i]));
+            auto token = block_tokens.getDataAt(matched_indices[i]);
             tokens_cache->set(TextIndexTokensCache::hash(index_id_for_caches, token), infos[i]);
-            result.token_infos.emplace(std::move(token), std::move(infos[i]));
+            result.token_infos.emplace(token, infos[i]);
         }
     }
 
@@ -1662,6 +1657,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
     if (need_weights)
     {
         const auto weights_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::SegmentWeights));
+
         postings_cache->getOrSet(weights_key, [&]
         {
             return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<PostingListSegmentWeights>(readPostingListSegmentWeights(stream, *segment)));
