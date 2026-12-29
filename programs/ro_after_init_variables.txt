@@ -3,7 +3,8 @@
 #
 # This is a symbol ordering file of the linker (`--symbol-ordering-file`): the linker places the variables at
 # the start of `.data` and of `.bss`, in the order of the file. The first two and the last two lines are the
-# markers of the ranges, the rest is in any order. A name that is not a symbol of the build is ignored.
+# markers of the ranges and have to stay there, the rest is in any order. A name that is not a symbol of the
+# build is ignored.
 #
 # The list was found by observation (see `utils/ro-after-init/README.md`): these variables hold pointers to
 # functions and did not change after the startup of the server while it ran the stateless tests.

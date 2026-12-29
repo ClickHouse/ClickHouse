@@ -24,7 +24,9 @@
 /// The linker places the variables of `programs/ro_after_init_variables.txt` at the start of `.data` and
 /// of `.bss`, in the order of the file. The file starts with the `begin` markers and ends with the `end`
 /// markers, so in each of the two sections the variables are between its markers. The markers are aligned
-/// to the largest page size of the platform, so there are whole pages between them.
+/// to the largest page size of the platform, and a `begin` marker occupies a whole page of that size.
+/// So the variables are on whole pages, from the end of the `begin` marker to the `end` marker, and
+/// in a binary that is linked without the list there is nothing between the two.
 #if defined(__aarch64__)
 static constexpr size_t ro_after_init_alignment = 65536;
 #else
@@ -34,9 +36,9 @@ static constexpr size_t ro_after_init_alignment = 4096;
 extern "C"
 {
 /// A nonzero initializer puts a variable into `.data`.
-alignas(ro_after_init_alignment) char clickhouse_ro_after_init_data_begin[1] = {1};
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_data_begin[ro_after_init_alignment] = {1};
 alignas(ro_after_init_alignment) char clickhouse_ro_after_init_data_end[1] = {1};
-alignas(ro_after_init_alignment) char clickhouse_ro_after_init_bss_begin[1];
+alignas(ro_after_init_alignment) char clickhouse_ro_after_init_bss_begin[ro_after_init_alignment];
 alignas(ro_after_init_alignment) char clickhouse_ro_after_init_bss_end[1];
 }
 #endif
@@ -73,60 +75,63 @@ Event events[max_events];
 std::atomic<size_t> num_events{0};
 std::atomic<size_t> num_writes{0};
 
-/// The two ranges of the variables, in `.data` and in `.bss`, while they are read-only, otherwise zeros.
-/// The handler reads only these.
+/// The two ranges of the variables, in `.data` and in `.bss`; zeros until the variables become read-only
+/// for the first time. The handler reads only these. They are never reset: a write can fault right before
+/// the pages become writable again, and its handler, which runs later, still has to recognize the address.
 struct Range
 {
+    const char * begin_marker_name;
+    char * begin_marker;
+    char * end_marker;
     std::atomic<uintptr_t> begin{0};
     std::atomic<uintptr_t> end{0};
 };
-Range sealed_ranges[2];
+Range ranges[2] = {
+    {"clickhouse_ro_after_init_data_begin", clickhouse_ro_after_init_data_begin, clickhouse_ro_after_init_data_end},
+    {"clickhouse_ro_after_init_bss_begin", clickhouse_ro_after_init_bss_begin, clickhouse_ro_after_init_bss_end},
+};
 std::atomic<uintptr_t> page_size{4096};
 
-/// Finds the ranges between the markers and stores them for the handler. A range that has nothing but its
-/// `begin` marker is skipped: this is the case in a binary that is linked without the list.
-/// Returns the total size of the ranges.
+/// Finds the ranges between the markers and stores them for the handler. Returns their total size.
 size_t findRanges()
 {
-    /// The writes through `volatile` keep the compiler from deciding that a marker never changes
-    /// and from moving it to the read-only data.
-    for (char * marker : {clickhouse_ro_after_init_data_begin, clickhouse_ro_after_init_data_end,
-                          clickhouse_ro_after_init_bss_begin, clickhouse_ro_after_init_bss_end})
-        *static_cast<volatile char *>(marker) = 1;
-
     size_t bytes = 0;
-    size_t num_ranges = 0;
-    for (auto [begin, end] : {std::pair{clickhouse_ro_after_init_data_begin, clickhouse_ro_after_init_data_end},
-                              std::pair{clickhouse_ro_after_init_bss_begin, clickhouse_ro_after_init_bss_end}})
+    for (Range & range : ranges)
     {
-        if (end <= begin + ro_after_init_alignment)
+        /// The writes through `volatile` keep the compiler from deciding that a marker never changes
+        /// and from moving it to the read-only data. The markers are outside of the ranges.
+        *static_cast<volatile char *>(range.begin_marker) = 1;
+        *static_cast<volatile char *>(range.end_marker) = 1;
+
+        char * begin = range.begin_marker + ro_after_init_alignment;
+        if (range.end_marker <= begin)
             continue;
-        sealed_ranges[num_ranges].begin.store(reinterpret_cast<uintptr_t>(begin));
-        sealed_ranges[num_ranges].end.store(reinterpret_cast<uintptr_t>(end));
-        ++num_ranges;
-        bytes += end - begin;
+        range.begin.store(reinterpret_cast<uintptr_t>(begin));
+        range.end.store(reinterpret_cast<uintptr_t>(range.end_marker));
+        bytes += range.end_marker - begin;
     }
     return bytes;
 }
 
-void forgetRanges()
-{
-    for (Range & range : sealed_ranges)
-    {
-        range.begin.store(0);
-        range.end.store(0);
-    }
-}
-
 void protect(int protection)
 {
-    for (const Range & range : sealed_ranges)
+    for (const Range & range : ranges)
     {
         const uintptr_t begin = range.begin.load();
         const uintptr_t end = range.end.load();
         if (begin != end && 0 != mprotect(reinterpret_cast<void *>(begin), end - begin, protection))
             throw ErrnoException(ErrorCodes::CANNOT_MPROTECT, "Cannot change the protection of the global variables that are read-only after startup");
     }
+}
+
+/// A description of an address that is not inside a symbol. Not the address itself: the log must not
+/// tell where the binary is loaded.
+String describeUnknownAddress(uintptr_t address)
+{
+    for (const Range & range : ranges)
+        if (address >= range.begin.load() && address < range.end.load())
+            return fmt::format("<unknown, at offset {} from `{}`>", address - reinterpret_cast<uintptr_t>(range.begin_marker), range.begin_marker_name);
+    return "<unknown>";
 }
 
 }
@@ -138,7 +143,7 @@ bool handleWriteToReadOnlyAfterInit(int sig, const siginfo_t & info, const ucont
 
     const uintptr_t address = reinterpret_cast<uintptr_t>(info.si_addr);
     bool found = false;
-    for (const Range & range : sealed_ranges)
+    for (const Range & range : ranges)
     {
         if (address >= range.begin.load(std::memory_order_relaxed) && address < range.end.load(std::memory_order_relaxed))
             found = true;
@@ -241,7 +246,7 @@ struct ReadOnlyAfterInitMonitor::Impl
             if (!event.ready.load(std::memory_order_acquire))
                 break;
 
-            String variable = fmt::format("<unknown, at address {:#x}>", event.address);
+            String variable;
             const auto & symbol_index = SymbolIndex::instance();
             if (const auto * symbol = symbol_index.findSymbolByAddress(reinterpret_cast<const void *>(event.address)))
             {
@@ -250,6 +255,11 @@ struct ReadOnlyAfterInitMonitor::Impl
                 /// Writes to different addresses of one variable are one finding.
                 if (!reported_variables.insert(variable).second)
                     continue;
+            }
+            else
+            {
+                /// For example, the padding between two variables.
+                variable = describeUnknownAddress(event.address);
             }
 
             /// The `Fatal` level makes the tests in CI fail, although the server continues to work.
@@ -309,7 +319,6 @@ ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
         /// Stop the thread first: it would make the variables read-only again.
         impl->stopThread();
         protect(PROT_READ | PROT_WRITE);
-        forgetRanges();
         impl->report();
     }
     catch (...)
