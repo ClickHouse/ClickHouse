@@ -33,9 +33,8 @@ constexpr ITransformingStep::Traits getTraits()
 
 }
 
-CommonSubplanStep::CommonSubplanStep(const SharedHeader & header_, CommonSubplanResult planned_result_)
+CommonSubplanStep::CommonSubplanStep(const SharedHeader & header_)
     : ITransformingStep(header_, header_, getTraits())
-    , planned_result(planned_result_)
 {}
 
 void CommonSubplanStep::transformPipeline(QueryPipelineBuilder &, const BuildQueryPipelineSettings &)

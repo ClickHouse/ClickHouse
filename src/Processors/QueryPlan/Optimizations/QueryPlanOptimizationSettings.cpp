@@ -1,7 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 
 #include <Core/ServerSettings.h>
-#include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/Cluster.h>
@@ -384,13 +383,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     enable_full_text_index = from[Setting::enable_full_text_index];
     const auto & through_join = from[Setting::query_plan_read_in_order_through_join];
     read_in_order_through_join = through_join.is_keyword ? 2 : through_join.base.value;
-    /// Without the server configuration a distributed plan cannot know if the storage for temporary files
-    /// exists, so it copies the subplans; the constructor from a context decides with the configuration.
-    correlated_subqueries_result = from[Setting::correlated_subqueries_use_in_memory_buffer]
-            && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-            && !from[Setting::make_distributed_plan]
-        ? CommonSubplanResult::MemoryBuffer
-        : CommonSubplanResult::Copies;
+    correlated_subqueries_use_in_memory_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]
+        && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT;
 
     optimize_use_implicit_projections = optimize_projection && from[Setting::optimize_use_implicit_projections];
     force_use_projection = optimize_projection && from[Setting::force_optimize_projection];
@@ -559,7 +553,10 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
                 max_parallel_replicas = std::min<size_t>(nodes, max_parallel_replicas);
     }
 
-    correlated_subqueries_result = correlatedSubqueriesResult(from->getSettingsRef(), from->getConfigRefSlow());
+    /// Checked before the exchange kind is selected below: only a kind forced by the user forbids the `Persisted` exchange.
+    distributed_plan_can_share_subplan_results = enable_cascades_optimizer
+        && distributed_plan_force_exchange_kind != "Streaming"
+        && (distributed_plan_execute_locally || from->getConfigRefSlow().has("distributed_query.temporary_files_storage"));
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is
@@ -597,21 +594,4 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         && from->getSettingsRef()[Setting::parallel_replicas_plan_based]
         && !ClusterProxy::hasForeignShardScope(from);
 }
-
-CommonSubplanResult QueryPlanOptimizationSettings::correlatedSubqueriesResult(const Settings & settings, const Poco::Util::AbstractConfiguration & config)
-{
-    if (!settings[Setting::correlated_subqueries_use_in_memory_buffer]
-        || settings[Setting::correlated_subqueries_default_join_kind] != DecorrelationJoinKind::RIGHT)
-        return CommonSubplanResult::Copies;
-    if (!settings[Setting::make_distributed_plan])
-        return CommonSubplanResult::MemoryBuffer;
-    /// A distributed plan keeps the result in temporary files, which a forced streaming transport does not allow.
-    if (settings[Setting::distributed_plan_force_exchange_kind].value == "Streaming")
-        return CommonSubplanResult::Copies;
-    if (settings[Setting::enable_cascades_optimizer]
-        && (settings[Setting::distributed_plan_execute_locally] || config.has("distributed_query.temporary_files_storage")))
-        return CommonSubplanResult::Files;
-    return CommonSubplanResult::Copies;
-}
-
 }

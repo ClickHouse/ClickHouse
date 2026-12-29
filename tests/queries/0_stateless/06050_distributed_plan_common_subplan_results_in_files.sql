@@ -74,27 +74,15 @@ SELECT count() FROM t_outer o WHERE NOT EXISTS (SELECT 1 FROM t_empty i WHERE i.
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1;
 
 SELECT 'Fallback to local execution';
--- `extremes` makes the distributed plan fall back to local execution after the planner made copies of the input.
--- Without the planner's decision in the plan, the local plan would read the buffer before it is written.
+-- `extremes` makes the distributed plan fall back to local execution, which keeps the input in memory. The planner must
+-- use a hash join whatever `join_algorithm` is, otherwise the local plan would read the buffer before it is written.
 SELECT o.number, l.v FROM numbers(3) o LEFT JOIN LATERAL (SELECT max(i.number) AS v FROM numbers(2) i WHERE i.number < o.number) l ON true
 ORDER BY o.number
 SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 0, extremes = 1, join_algorithm = 'full_sorting_merge';
 
-SELECT 'A sort-merge join with a shared input';
--- Only an input in memory needs a hash join. With a hash join, `max_rows_in_join` would stop these queries. The
--- second query falls back to local execution because of `extremes`, and then each use gets a copy of the input.
-SELECT o.k, l.v FROM t_three AS o LEFT JOIN LATERAL (SELECT max(i.k) AS v FROM t_three AS i WHERE i.k < o.k) AS l ON true
-ORDER BY o.k
-SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
-    distributed_plan_workers_num = 1, join_algorithm = 'full_sorting_merge', max_rows_in_join = 2;
-SELECT o.k, l.v FROM t_three AS o LEFT JOIN LATERAL (SELECT max(i.k) AS v FROM t_three AS i WHERE i.k < o.k) AS l ON true
-ORDER BY o.k
-SETTINGS enable_lateral_join = 1, make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
-    distributed_plan_workers_num = 1, join_algorithm = 'full_sorting_merge', max_rows_in_join = 2, extremes = 1;
-
-SELECT 'Fallback to local execution with a hash join';
--- `values` makes the distributed plan fall back to local execution. With a hash join the planner made the plan for a
--- buffer in memory, so each use reads the buffer. A copy of the input is not possible: its read step cannot be cloned.
+SELECT 'Fallback to local execution with an input that cannot be copied';
+-- `values` makes the distributed plan fall back to local execution. Each use must read the buffer in memory, because
+-- the read step of the input cannot be cloned.
 SELECT r.v, EXISTS (SELECT 1 FROM values('a Nullable(Int32)', (NULL), (1)) t WHERE isNotDistinctFrom(t.a, r.v))
 FROM values('v Nullable(Int32)', (NULL), (1), (2)) r
 ORDER BY r.v NULLS LAST

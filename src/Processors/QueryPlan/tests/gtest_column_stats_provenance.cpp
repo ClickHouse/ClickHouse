@@ -1231,7 +1231,7 @@ TEST(ColumnStatsProvenance, JoinEstimatesOfEveryKindAreUnmodeled)
 TEST(ColumnStatsProvenance, PassThroughStepsKeepFactsAndProvenance)
 {
     const auto header = makeHeader();
-    CommonSubplanStep common_subplan(header, CommonSubplanResult::Copies);
+    CommonSubplanStep common_subplan(header);
     ExtremesStep extremes(header);
     SaveSubqueryResultToBufferStep save_to_buffer(header, {"k"}, {});
 
@@ -1256,7 +1256,7 @@ TEST(ColumnStatsProvenance, CommonSubplanReferenceSeesThroughCommonSubplanStep)
     QueryPlan::Node source;
     source.step = std::make_unique<TestSystemOneStep>(header);
     QueryPlan::Node common_subplan;
-    common_subplan.step = std::make_unique<CommonSubplanStep>(header, CommonSubplanResult::Copies);
+    common_subplan.step = std::make_unique<CommonSubplanStep>(header);
     common_subplan.children = {&source};
     QueryPlan::Node reference;
     reference.step = std::make_unique<CommonSubplanReferenceStep>(header, &common_subplan, ColumnIdentifiers{"k"});
