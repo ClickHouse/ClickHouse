@@ -33,6 +33,7 @@ parallel_settings = {
     "enable_parallel_replicas": 2,
     "max_parallel_replicas": 3,
     "cluster_for_parallel_replicas": cluster_name,
+    "parallel_replicas_plan_based": 1,
     "parallel_replicas_mark_segment_size": 128,
     "merge_tree_min_read_task_size": 1,
     "merge_tree_min_rows_for_concurrent_read": 0,
@@ -76,7 +77,9 @@ def follower_read_rows(node, query_id):
     )
 
 
-def test_replicated_patch_part_lag(start_cluster):
+@pytest.mark.parametrize("plan_based", [1, 0])
+def test_replicated_patch_part_lag(start_cluster, plan_based):
+    settings = {**parallel_settings, "parallel_replicas_plan_based": plan_based}
     table = "t_patch_lag"
     zk_path = f"/clickhouse/tables/{table}_{uuid.uuid4().hex}"
     try:
@@ -109,27 +112,27 @@ def test_replicated_patch_part_lag(start_cluster):
         )
 
         assert (
-            nodes[0].query(query.format(table=table), settings=parallel_settings)
+            nodes[0].query(query.format(table=table), settings=settings)
             == updated
         )
         assert (
-            nodes[1].query(query.format(table=table), settings=parallel_settings)
+            nodes[1].query(query.format(table=table), settings=settings)
             == not_updated
         )
         assert (
-            nodes[2].query(query.format(table=table), settings=parallel_settings)
+            nodes[2].query(query.format(table=table), settings=settings)
             == updated
         )
         assert nodes[0].query(
             query.format(table=table),
-            settings={**parallel_settings, "parallel_replicas_local_plan": 0},
+            settings={**settings, "parallel_replicas_local_plan": 0},
         ) in (updated, not_updated)
 
         # The in-sync replica keeps reading, the lagging one does not, with both coordinators.
         query_id = f"patch_lag_{uuid.uuid4().hex}"
         assert (
             nodes[0].query(
-                query.format(table=table), settings=parallel_settings, query_id=query_id
+                query.format(table=table), settings=settings, query_id=query_id
             )
             == updated
         )
@@ -139,7 +142,7 @@ def test_replicated_patch_part_lag(start_cluster):
         assert (
             nodes[0].query(
                 in_order_query.format(table=table),
-                settings={**parallel_settings, "optimize_read_in_order": 1},
+                settings={**settings, "optimize_read_in_order": 1},
                 query_id=query_id,
             )
             == updated
