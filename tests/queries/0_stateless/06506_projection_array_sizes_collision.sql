@@ -1,7 +1,7 @@
 -- The sizes of an array or a map are stored in a file named by the column up to the first dot. A projection stores an expression in a column named
 -- by its text, so two expressions such as `arrayDistinct(n.a)` and `arrayDistinct(n.b)` would share this file. Such a projection is refused.
 
-SET enable_parallel_replicas = 0;
+SET enable_parallel_replicas = 0, optimize_use_projections = 1;
 
 CREATE TABLE t_split (host String, ver String,
     PROJECTION p (SELECT splitByChar('.', host), splitByChar('.', ver), count() GROUP BY splitByChar('.', host), splitByChar('.', ver)))
