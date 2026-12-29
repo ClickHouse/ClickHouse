@@ -37,6 +37,25 @@ tuple	1	100000
 tuple	1	100000
 dotted	10000
 dotted	10000
+toStartOfMonth	40000
+toYYYYMM	30000
+toMonday	20000
+toDate	20000
+toStartOfHour	10000
+toDate reader time zone	200000
+toDate	10800	1108074600
+toDate	10800	1108074600
+toStartOfMonth	31000	2340484500
+toStartOfMonth	31000	2340484500
+date default	1
+date default pruned	10000
+timestamp default	1
+timestamp default pruned	10000
+date column default	1
+timestamp column default	1
+epoch	2500	1970-01-01 00:00:00.000000000	1970-01-01 00:00:00.000800000
+epoch	2500	1970-01-01 00:00:00.000000000	1970-01-01 00:00:00.000800000
+epoch read	6000
 tuple	10000
 dotted	10000
 struct nulls	10
