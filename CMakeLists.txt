@@ -438,8 +438,11 @@ endif()
 # when the startup is finished (see `programs/ro_after_init_variables.txt` and `src/Common/ReadOnlyAfterInit.h`).
 # The list of the variables is a symbol ordering file, which relies on `lld`. The sanitizers add their own data
 # to global variables.
-if (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
-    set (ENABLE_READ_ONLY_AFTER_INIT 1)
+option (ENABLE_READ_ONLY_AFTER_INIT "Place the global variables that are written only during startup next to each other, so that the server can make them read-only" ON)
+if (NOT (OS_LINUX AND (ARCH_AMD64 OR ARCH_AARCH64) AND LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE))
+    set (ENABLE_READ_ONLY_AFTER_INIT OFF)
+endif ()
+if (ENABLE_READ_ONLY_AFTER_INIT)
     if (ARCH_AARCH64)
         # For AArch64, the compiler merges the global variables of a translation unit into one section at `-O3`,
         # and the linker places a section as a whole: a listed variable would bring its neighbours with it.
