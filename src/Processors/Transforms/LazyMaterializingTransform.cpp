@@ -388,11 +388,9 @@ void LazyMaterializingTransform::prepareMainChunk()
     }
     else
     {
-        /// Here we create a block with one column with empty name, and sort description with empty name.
-        /// It just works.
         Block block({{index_col, make_intrusive<DataTypeUInt64>(), {}}});
-        SortDescription descr;
-        descr.emplace_back(std::string{});
+        PositionalSortDescription descr;
+        descr.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
         Stopwatch permutation_watch;
         stableGetPermutation(block, descr, permutation);
