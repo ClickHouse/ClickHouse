@@ -458,10 +458,11 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
 /// Whether every column `LIMIT WITH TIES` compares rows by is a key of the sorting below it.
 static bool sortKeysContainTiesColumns(const LimitStep & limit_step, const SortingStep & sorting_step)
 {
-    const auto & sort_description = sorting_step.getSortDescription();
-    return std::ranges::all_of(limit_step.getTiesDescription(), [&](const auto & column)
+    /// The sorting is the input of the limit, so both have positions in the same header.
+    return std::ranges::all_of(limit_step.getPositionalTiesDescription(), [&](const auto & column)
     {
-        return std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name);
+        return std::ranges::contains(
+            sorting_step.getPositionalSortDescription(), column.column_number, &PositionalSortColumnDescription::column_number);
     });
 }
 
