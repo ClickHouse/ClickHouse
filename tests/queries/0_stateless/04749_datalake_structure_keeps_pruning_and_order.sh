@@ -341,7 +341,7 @@ done
 echo "SELECT s FROM icebergLocal('ORC/', 'ORC', 's Tuple(N String, D String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;"
 } | ${CLICKHOUSE_LOCAL} -n --input_format_null_as_default 0 --session_timezone UTC
 echo "-- iceberg: equal values stay equal under the declared types if one file is written before a schema change and one after it"
-for format in Parquet ORC Avro; do
+{ for format in Parquet ORC Avro; do
     TWICE="icebergLocal('twice_${format}/', '${format}', 'd String, ts String, t DateTime(\'UTC\'), arr Array(String), st Tuple(ts String)')"
     ROW="'2020-03-04', '2020-03-04 05:06:07.123456', '2020-03-04 05:06:07.123456', ['2020-03-04 05:06:07.123456'], tuple('2020-03-04 05:06:07.123456')"
     echo "SET allow_experimental_insert_into_iceberg = 1;
@@ -351,6 +351,11 @@ for format in Parquet ORC Avro; do
         INSERT INTO twice_${format} (d, ts, t, arr, st) VALUES (${ROW});
         SELECT DISTINCT '${format}', d, ts, t, arr, st FROM ${TWICE};
         SELECT count() FROM ${TWICE} WHERE d = '2020-03-04' AND ts = '2020-03-04 05:06:07.123456' AND st.ts = ts;"
-done | ${CLICKHOUSE_LOCAL} -n --session_timezone UTC
+done
+echo "SELECT '-- iceberg: an element with the same name is preferred to one in another case';
+    CREATE TABLE cases (st Tuple(C String, c Int32)) ENGINE = IcebergLocal('cases/', 'ORC');
+    INSERT INTO cases VALUES (('upper', 42));
+    SELECT st FROM icebergLocal('cases/', 'ORC', 'st Tuple(c String)') SETTINGS input_format_orc_case_insensitive_column_matching = 1;"
+} | ${CLICKHOUSE_LOCAL} -n --session_timezone UTC
 cd "${CUR_DIR}" || exit 1
 rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31" "${ICE}_defaults"

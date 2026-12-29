@@ -905,19 +905,18 @@ static DataTypePtr getTypeToRead(
         /// The names of the lake: identity partition values and `initial-default` are found by them.
         Strings names = requested_tuple->getElementNames();
         bool has_same_elements = elements.size() == lake_tuple->getElements().size();
+        const auto positions = lake_tuple->matchElementsByName(*requested_tuple, match_names_in_any_case);
         for (size_t i = 0; i < elements.size(); ++i)
         {
-            if (const auto position = lake_tuple->tryGetPositionByName(names[i], match_names_in_any_case))
+            if (positions[i])
             {
-                elements[i] = type_to_read(elements[i], lake_tuple->getElement(*position));
-                names[i] = lake_tuple->getElementNames()[*position];
+                elements[i] = type_to_read(elements[i], lake_tuple->getElement(*positions[i]));
+                names[i] = lake_tuple->getElementNames()[*positions[i]];
             }
             else
                 has_same_elements = false;
         }
-        /// Two requested names can match one element.
-        const bool has_unique_names = NameSet(names.begin(), names.end()).size() == names.size();
-        if (!has_unique_names || (!has_same_elements && !can_read_part_of_struct))
+        if (!has_same_elements && !can_read_part_of_struct)
             return lake;
         result = make_intrusive<DataTypeTuple>(elements, names);
     }
