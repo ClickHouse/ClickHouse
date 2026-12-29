@@ -42,6 +42,8 @@ ${CLICKHOUSE_CLIENT} --query "
         SELECT if(number % 7 = 0, '', concat('prefix__', ${DATA})), number FROM numbers(100000) SETTINGS ${WRITE};
     INSERT INTO FUNCTION file('${DIR}/06016_sorted.parquet', Parquet, 's String, n UInt64')
         SELECT concat('prefix__', leftPad(toString(number), 6, '0')), number FROM numbers(12000) SETTINGS ${WRITE};
+    INSERT INTO FUNCTION file('${DIR}/06016_ties.parquet', Parquet, 's String, n UInt64')
+        SELECT if(number < 20000, 'a', 'z'), number FROM numbers(100000) SETTINGS ${WRITE};
     DROP TABLE IF EXISTS t_06016_defaults;
     CREATE TABLE t_06016_defaults (s String, n UInt64, d UInt64 DEFAULT if(getSettingOrDefault('custom_06016_shift', 0) = 0, n, 11999 - n))
         ENGINE = File(Parquet, '${DIR}/06016_sorted.parquet');"
@@ -85,7 +87,8 @@ for query in \
     "nulls|SELECT s FROM file('${DIR}/06016_nulls.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls_first|SELECT s FROM file('${DIR}/06016_nulls.parquet') ORDER BY s DESC NULLS FIRST LIMIT 10" \
     "poison|SELECT s FROM t_06016 WHERE s > 'c' ORDER BY s LIMIT 10" \
-    "nofilter_desc|SELECT s FROM t_06016 ORDER BY s DESC LIMIT 10"
+    "nofilter_desc|SELECT s FROM t_06016 ORDER BY s DESC LIMIT 10" \
+    "ties|SELECT s FROM file('${DIR}/06016_ties.parquet') ORDER BY s LIMIT 10"
 do
     run_case "${query%%|*}" "${query#*|}"
 done
@@ -104,14 +107,15 @@ ${CLICKHOUSE_CLIENT} --query "
 
 # A rerun skips the row groups through the cache, and reads a few of the 100 row groups, except over the file with
 # NULLs, where no row group has a range of the sort column, over the glob with an unsettled file, and with a filter on a
-# column with a `DEFAULT`. Only the queries above: the test runner gives the other queries of this test its file name as
-# log_comment, which starts with 06016_ as well.
+# column with a `DEFAULT`. The reruns of `ties` still visit the 20 row groups equal to the threshold: overlapping runs
+# may keep different ones of them, and would together exclude them all. Only the queries above: the test runner gives
+# the other queries of this test its file name as log_comment, which starts with 06016_ as well.
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT log_comment, max(ProfileEvents['QueryConditionCacheHits'] > 0), max(ProfileEvents['ParquetReadRowGroups'] < 10)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|long_prefix_desc|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers|defaults)_[12]\$')
+        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|long_prefix_desc|nulls|nulls_first|poison|nofilter_desc|ties|unsettled_peer|settled_peers|defaults)_[12]\$')
     GROUP BY log_comment
     ORDER BY log_comment;
     DROP TABLE t_06016;
