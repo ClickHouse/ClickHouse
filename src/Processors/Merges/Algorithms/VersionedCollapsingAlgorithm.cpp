@@ -11,7 +11,7 @@ static const size_t MAX_ROWS_IN_MULTIVERSION_QUEUE = 8192;
 VersionedCollapsingAlgorithm::VersionedCollapsingAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    SortDescription description_,
+    PositionalSortDescription description_,
     const String & sign_column_,
     size_t max_block_size_rows_,
     size_t max_block_size_bytes_,
@@ -89,7 +89,8 @@ void VersionedCollapsingAlgorithm::insertBufferedInvalidSignRow()
 
     merged_data->insertRow(raw_columns, next_invalid_sign_row, invalid_sign_block_sizes[next_invalid_sign_row]);
 
-    if (++next_invalid_sign_row == invalid_sign_block_sizes.size())
+    ++next_invalid_sign_row;
+    if (next_invalid_sign_row == invalid_sign_block_sizes.size())
     {
         invalid_sign_columns.clear();
         invalid_sign_block_sizes.clear();

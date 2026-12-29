@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
-# Tag zookeeper: the invalidation records are znodes under <transaction_log.zookeeper_path>/invalid_tids.
+# Tag zookeeper: the invalidation records are znodes under <transaction_log.zookeeper_path>/invalid_jobs.
 # Tag no-ordinary-database: transactions need an Atomic database.
 # Tag no-replicated-database: a Replicated database turns MergeTree into ReplicatedMergeTree, and
 #   transactions do not support it.
 # Tag no-parallel: SYSTEM ENABLE/DISABLE FAILPOINT is system-global, and the test writes a znode by
-#   hand into the system-global invalid_tids path.
+#   hand into the system-global invalid_jobs path.
 # Tag no-fasttest: a test that arms a fail point must be no-parallel, and the fast test keeps the
 #   tests that run alone out (ci/jobs/check_style.py, check_failpoint_tests_are_isolated).
 
@@ -30,7 +30,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CUR_DIR"/transactions.lib
 
-INVALID_TIDS="/test/clickhouse/txn/invalid_tids"
+INVALID_TIDS="/test/clickhouse/txn/invalid_jobs"
 POLL_INTERVAL=0.1
 POLL_TRIES=100
 # FP_FORCE is on only around the rollbacks: it would record every unrelated background one too.

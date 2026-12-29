@@ -969,7 +969,7 @@ void ZooKeeper::sendThread()
 
     try
     {
-        while (!requests_queue.isFinished())
+        while (!requests_queue.isFinishedAndEmpty())
         {
             auto prev_bytes_sent = out->count();
 
@@ -1109,10 +1109,9 @@ void ZooKeeper::sendThread()
                     /// with no callback): receiveEvent() or finalize() will satisfy it. Disarm the guard.
                     callback_registered = true;
 
-                    if (requests_queue.isFinished() && info.request->xid != close_xid)
-                    {
-                        break;
-                    }
+                    /// keeper could apply it after we reconnect, so only close still goes out
+                    if (isExpired() && info.request->xid != close_xid)
+                        continue;
 
                     info.request->probably_sent = true;
                     info.request->write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
@@ -1666,19 +1665,13 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
             }
         }
 
-        /// Mark session expired before joining send thread.
-        /// This is critical: isExpired() (which checks requests_queue.isFinished()) must return true
-        /// as soon as possible so that other threads calling getZooKeeper() can establish a new session
-        /// immediately, rather than waiting for the send thread to exit. The send thread may be blocked
-        /// in a socket write for minutes (e.g. if the Keeper server closed the connection but
-        /// SO_SNDTIMEO is ineffective due to signal interruptions resetting the timer — see #96601).
-        /// Without this, all Keeper-dependent operations hang until the send thread happens to unblock.
+        /// notify before the join, the send thread can hang in a socket write for minutes, see #96601
         expire_session_if_not_expired();
 
         if (!error_send)
         {
             /// Send thread will exit because:
-            /// 1. requests_queue is now finished (checked in sendThread's while loop), or
+            /// 1. requests_queue is now finished and gets drained (checked in sendThread's while loop), or
             /// 2. The close request was sent and close_xid breaks the loop, or
             /// 3. The socket write fails with an error
             send_thread.join();
@@ -1707,6 +1700,34 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
         if (!error_receive)
             receive_thread.join();
+
+        /// a watch gets registered on the response, so nobody else fires it for an unanswered request
+        auto expire_watches_of_request = [this](const RequestInfo & request_info)
+        {
+            auto expire_watch = [this](const WatchCallbackPtrOrEventPtr & watch)
+            {
+                if (!watch)
+                    return;
+
+                WatchResponse response;
+                response.type = SESSION;
+                response.state = EXPIRED_SESSION;
+                response.error = Error::ZSESSIONEXPIRED;
+                try
+                {
+                    triggerWatchCallback(watch, response);
+                }
+                catch (...)
+                {
+                    deferException(std::current_exception(), "Exception in unanswered ZooKeeper watch callback during session finalization");
+                }
+            };
+
+            expire_watch(request_info.watch);
+            if (const auto * multi_request = dynamic_cast<const ZooKeeperMultiRequest *>(request_info.request.get()))
+                for (const auto & subrequest : multi_request->requests)
+                    expire_watch(subrequest->watch_callback);
+        };
 
         {
             std::lock_guard lock(operations_mutex);
@@ -1751,6 +1772,8 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     /// We must continue to all other callbacks, because the user is waiting for them.
                     deferException(std::current_exception(), "Exception while preparing ZooKeeper operation callback during session finalization");
                 }
+
+                expire_watches_of_request(request_info);
             }
 
             CurrentMetrics::sub(CurrentMetrics::ZooKeeperRequest, operations.size());
@@ -1825,21 +1848,7 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     }
                 }
             }
-            if (info.watch)
-            {
-                WatchResponse response;
-                response.type = SESSION;
-                response.state = EXPIRED_SESSION;
-                response.error = Error::ZSESSIONEXPIRED;
-                try
-                {
-                    triggerWatchCallback(info.watch, response);
-                }
-                catch (...)
-                {
-                    deferException(std::current_exception(), "Exception in queued ZooKeeper watch callback during session finalization");
-                }
-            }
+            expire_watches_of_request(info);
         }
     }
     catch (...)
@@ -1853,6 +1862,10 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
 void ZooKeeper::pushRequest(RequestInfo && info)
 {
+    /// the queue itself stays open until close gets a place in it
+    if (isExpired())
+        throw Exception::fromMessage(Error::ZSESSIONEXPIRED, "Session expired");
+
     /// Lower-bound pre-check (chroot/tracing added later, exact check in `sendThread`); outside the try below so an oversize fails alone, not the session.
     if (const size_t request_size = info.request->requestSize(use_xid_64); !checkRequestSize(request_size))
     {
