@@ -39,7 +39,7 @@ bool tryEstimateWithStatistics(
             return false;
 
     ConditionSelectivityEstimatorBuilder builder(context);
-    bool has_any_stats = false;
+    NameSet columns_with_statistics;
 
     auto statistics_cache = context->getStatisticsCache();
     for (const auto & part : parts)
@@ -48,15 +48,14 @@ bool tryEstimateWithStatistics(
         /// even without statistics for the filter columns
         builder.incrementRowCount(part.data_part->rows_count);
         auto stats = part.data_part->loadStatistics(filter_input_columns, statistics_cache.get());
-        if (!stats.empty())
+        for (const auto & [column_name, stat] : stats)
         {
-            for (const auto & [column_name, stat] : stats)
-                builder.addStatistics(column_name, stat);
-            has_any_stats = true;
+            builder.addStatistics(column_name, stat);
+            columns_with_statistics.insert(column_name);
         }
     }
 
-    if (!has_any_stats)
+    if (columns_with_statistics.empty())
         return false;
 
     auto estimator = builder.getEstimator();
@@ -65,10 +64,13 @@ bool tryEstimateWithStatistics(
 
     auto profile = estimator->estimateRelationProfile(metadata, filter_node);
 
-    /// Statistics that miss some of the selected rows say nothing about the rest.
-    for (const auto & [_, column_stats] : profile.column_stats)
-        if (column_stats.range_provenance.has(PartialStatisticsCoverage))
+    /// Statistics that are outdated or miss some of the selected rows say nothing about the rest.
+    for (const auto & column_name : columns_with_statistics)
+    {
+        auto it = profile.column_stats.find(column_name);
+        if (it == profile.column_stats.end() || it->second.range_provenance.has(PartialStatisticsCoverage))
             return false;
+    }
 
     auto unfiltered = estimator->estimateRelationProfile(metadata);
     if (unfiltered.rows == 0)
