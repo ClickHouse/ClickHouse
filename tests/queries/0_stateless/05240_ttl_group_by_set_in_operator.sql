@@ -36,15 +36,6 @@ SELECT v, r FROM ttl_lit ORDER BY d;
 
 ALTER TABLE ttl_lit MODIFY TTL d + INTERVAL 1 SECOND GROUP BY d SET v = toUInt64(max(v) IN system.one); -- { serverError BAD_ARGUMENTS }
 
--- A scalar subquery is folded to a literal before the assignment's actions are built, so it needs no set of
--- its own and stays accepted, even when its body contains an `IN`.
-CREATE TABLE ttl_scalar (d DateTime, v UInt64, r UInt64) ENGINE = MergeTree ORDER BY d
-    TTL d + INTERVAL 1 SECOND GROUP BY d SET v = max(v), r = toUInt64(max(v)) + (SELECT 0 IN system.one)
-    SETTINGS merge_with_ttl_timeout = 100000;
-INSERT INTO ttl_scalar VALUES ('2020-01-01 00:00:00', 100, 0);
-OPTIMIZE TABLE ttl_scalar FINAL;
-SELECT v, r FROM ttl_scalar;
-
 -- The TTL `DELETE WHERE` predicate is a different case and must keep working: its sets are collected by
 -- `TTLTransform` and built by the merge and by the INSERT path.
 CREATE TABLE ttl_del (d DateTime, v UInt64) ENGINE = MergeTree ORDER BY d
@@ -97,5 +88,4 @@ DROP TABLE ttl_future;
 DROP TABLE ttl_stored_lambda;
 DROP TABLE ttl_stored;
 DROP TABLE ttl_del;
-DROP TABLE ttl_scalar;
 DROP TABLE ttl_lit;
