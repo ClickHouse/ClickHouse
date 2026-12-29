@@ -38,7 +38,7 @@ union AggregateStateSlot
     /// `LIMIT BY` stores a group index. Adding one reserves zero for an empty cell.
     static AggregateStateSlot fromGroupIndex(size_t index)
     {
-        AggregateStateSlot slot;
+        AggregateStateSlot slot{};
         slot.inline_value = index + 1;
         return slot;
     }
