@@ -185,6 +185,9 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 /// `_part_offset`): that read cannot apply patch parts, and a table column with such a name takes the address's place.
 bool canReadSelectedRowsByAddress(ReadFromMergeTree * reading);
 
+/// A rewrite that finds its columns by names cannot tell two columns of one name apart.
+bool hasDuplicatedNames(const Block & header);
+
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
 {
