@@ -88,6 +88,13 @@ SELECT count() FROM t_match_shadow WHERE `j.k` = 'hit';
 SELECT count() FROM t_match_shadow WHERE j.other::String = 'miss' SETTINGS force_data_skipping_indices = 'i_token,i_text,i_bloom';
 DROP TABLE t_match_shadow;
 
+-- A typed `JSON` path is a `JSON` column of its own, not a dynamic path of its parent.
+DROP TABLE IF EXISTS t_match_typed_json;
+CREATE TABLE t_match_typed_json (j JSON(a JSON), INDEX i JSONAllValues(j.a) TYPE text(tokenizer = 'array') GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_match_typed_json VALUES ('{"a":{"b":"foo bar"}}');
+SELECT count() FROM t_match_typed_json WHERE hasAnyTokens(j.a.b::String, ['foo bar']) SETTINGS force_data_skipping_indices = 'i';
+DROP TABLE t_match_typed_json;
+
 -- Only the comparison on `s` can be rewritten to `notEmpty`.
 DROP TABLE IF EXISTS t_match_enum;
 CREATE TABLE t_match_enum
