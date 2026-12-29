@@ -471,7 +471,8 @@ void StorageBuffer::read(
         /// Any grant on the destination implies `SHOW_TABLES` on it, so this denies a user with no access to the
         /// destination before the refresh below, which could otherwise cost them remote I/O or show them its errors.
         /// The column-level check needs the destination's metadata, so it is done once the snapshot is taken.
-        local_context->checkAccess(AccessType::SHOW_TABLES, destination->getStorageID());
+        /// By the name in the definition: a concurrent `EXCHANGE TABLES` changes the current name.
+        local_context->checkAccess(AccessType::SHOW_TABLES, destination_id);
 
         /// The analyzer refreshes only the `Buffer`, so a data lake destination would keep the snapshot of its last direct query.
         resolveStorageProxy(destination)->updateExternalDynamicMetadataIfExists(local_context);
@@ -481,9 +482,9 @@ void StorageBuffer::read(
         auto destination_metadata_snapshot = destination->getInMemoryMetadataPtr(local_context, false);
         local_context->checkAccess(
             AccessType::SELECT,
-            destination->getStorageID(),
+            destination_id,
             destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
-                column_names, local_context, destination->getStorageID()));
+                column_names, local_context, destination_id));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 

@@ -619,7 +619,8 @@ void StorageMaterializedView::readImpl(
         context->checkAccess(
             AccessType::SELECT, select_table_id, storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, select_table_id));
 
-    auto storage_id = storage->getStorageID();
+    /// The name in the definition: a concurrent `EXCHANGE TABLES` changes the current name.
+    auto storage_id = getTargetTableId();
 
     /// TODO: remove sql_security_type check after we turn `ignore_empty_sql_security_in_create_view_query=false`
     /// We don't need to check access if the inner table was created automatically.

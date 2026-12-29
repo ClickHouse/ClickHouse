@@ -1,9 +1,12 @@
-buf_exchange ok
-mv_exchange ok
-rmv_exchange ok
-buf_mv_exchange ok
-buf_replace ok
-mv_replace ok
-buf_merge ok
-mv_merge ok
+buf_exchange old rows
+mv_exchange old rows
+rmv_exchange old rows
+buf_mv_exchange old rows
+buf_replace old rows
+mv_replace old rows
+buf_merge old rows
+mv_merge old rows
+buf_grant old rows
+mv_grant old rows
+rmv_refresh old rows
 3
