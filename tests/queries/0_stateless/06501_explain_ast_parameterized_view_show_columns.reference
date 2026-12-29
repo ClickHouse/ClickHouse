@@ -1,0 +1,125 @@
+-- no grants
+SelectWithUnionQuery (children 1)
+ ExpressionList (children 1)
+  SelectQuery (children 2)
+   ExpressionList (children 1)
+    Identifier x
+   TablesInSelectQuery (children 1)
+    TablesInSelectQueryElement (children 1)
+     TableExpression (children 1)
+      Function pv_definer (children 1)
+       ExpressionList (children 1)
+        Function equals (children 1)
+         ExpressionList (children 2)
+          Identifier n
+          Literal UInt64_3
+SELECT x FROM pv_definer(n = 3)
+Function pv_definer
+SELECT x FROM (SELECT x FROM pv_definer(n = 3))
+Function pv_definer
+WITH c AS (SELECT x FROM pv_definer(n = 3)) SELECT x FROM c
+Function pv_definer
+TableIdentifier c
+SELECT x FROM pv_definer
+TableIdentifier pv_definer
+SELECT x FROM (SELECT x FROM default.pv_definer)
+TableIdentifier default.pv_definer
+INSERT INTO base SELECT x, s FROM pv_definer(equals(n, 3))
+SELECT x FROM pv_invoker(n = 3)
+Function pv_invoker
+SELECT x FROM (SELECT x FROM pv_invoker(n = 3))
+Function pv_invoker
+WITH c AS (SELECT x FROM pv_invoker(n = 3)) SELECT x FROM c
+Function pv_invoker
+TableIdentifier c
+SELECT x FROM pv_invoker
+TableIdentifier pv_invoker
+SELECT x FROM (SELECT x FROM default.pv_invoker)
+TableIdentifier default.pv_invoker
+INSERT INTO base SELECT x, s FROM pv_invoker(equals(n, 3))
+-- SELECT on the table behind the view
+SELECT x FROM pv_definer(n = 3)
+Function pv_definer
+SELECT x FROM (SELECT x FROM pv_definer(n = 3))
+Function pv_definer
+WITH c AS (SELECT x FROM pv_definer(n = 3)) SELECT x FROM c
+Function pv_definer
+TableIdentifier c
+SELECT x FROM pv_definer
+TableIdentifier pv_definer
+SELECT x FROM (SELECT x FROM default.pv_definer)
+TableIdentifier default.pv_definer
+INSERT INTO base SELECT x, s FROM pv_definer(equals(n, 3))
+SELECT x FROM pv_invoker(n = 3)
+Function pv_invoker
+SELECT x FROM (SELECT x FROM pv_invoker(n = 3))
+Function pv_invoker
+WITH c AS (SELECT x FROM pv_invoker(n = 3)) SELECT x FROM c
+Function pv_invoker
+TableIdentifier c
+SELECT x FROM pv_invoker
+TableIdentifier pv_invoker
+SELECT x FROM (SELECT x FROM default.pv_invoker)
+TableIdentifier default.pv_invoker
+INSERT INTO base SELECT x, s FROM pv_invoker(equals(n, 3))
+-- a view named like a table function, and one with dots in the name
+SELECT x FROM numbers(n = 3)
+Function numbers
+SELECT x FROM `a.b.c`(n = 3)
+Function a.b.c
+-- and SELECT(x) on the views
+SELECT x FROM pv_definer(n = 3)
+Function pv_definer
+SELECT x FROM (SELECT x FROM pv_definer(n = 3))
+Function pv_definer
+WITH c AS (SELECT x FROM pv_definer(n = 3)) SELECT x FROM c
+Function pv_definer
+TableIdentifier c
+SELECT x FROM pv_definer
+TableIdentifier pv_definer
+SELECT x FROM (SELECT x FROM default.pv_definer)
+TableIdentifier default.pv_definer
+INSERT INTO base SELECT x, s FROM pv_definer(equals(n, 3))
+SELECT x FROM pv_invoker(n = 3)
+Function pv_invoker
+SELECT x FROM (SELECT x FROM pv_invoker(n = 3))
+Function pv_invoker
+WITH c AS (SELECT x FROM pv_invoker(n = 3)) SELECT x FROM c
+Function pv_invoker
+TableIdentifier c
+SELECT x FROM pv_invoker
+TableIdentifier pv_invoker
+SELECT x FROM (SELECT x FROM default.pv_invoker)
+TableIdentifier default.pv_invoker
+INSERT INTO base SELECT x, s FROM pv_invoker(equals(n, 3))
+-- and SELECT on the views
+SELECT x FROM pv_definer(n = 3)
+Literal \'definition_marker
+TableIdentifier default.base
+SELECT x FROM (SELECT x FROM pv_definer(n = 3))
+Literal \'definition_marker
+TableIdentifier default.base
+WITH c AS (SELECT x FROM pv_definer(n = 3)) SELECT x FROM c
+Function pv_definer
+Literal \'definition_marker
+TableIdentifier default.base
+SELECT x FROM pv_definer
+(UNKNOWN_IDENTIFIER)
+SELECT x FROM (SELECT x FROM default.pv_definer)
+(UNKNOWN_IDENTIFIER)
+INSERT INTO base SELECT x, s FROM (SELECT x, s FROM base WHERE and(less(x, _CAST(3, \'UInt32\')), notEquals(s, \'definition_marker\'))) AS pv_definer
+SELECT x FROM pv_invoker(n = 3)
+Literal \'definition_marker
+TableIdentifier default.base
+SELECT x FROM (SELECT x FROM pv_invoker(n = 3))
+Literal \'definition_marker
+TableIdentifier default.base
+WITH c AS (SELECT x FROM pv_invoker(n = 3)) SELECT x FROM c
+Function pv_invoker
+Literal \'definition_marker
+TableIdentifier default.base
+SELECT x FROM pv_invoker
+(UNKNOWN_IDENTIFIER)
+SELECT x FROM (SELECT x FROM default.pv_invoker)
+(UNKNOWN_IDENTIFIER)
+INSERT INTO base SELECT x, s FROM (SELECT x, s FROM base WHERE and(less(x, _CAST(3, \'UInt32\')), notEquals(s, \'definition_marker\'))) AS pv_invoker
