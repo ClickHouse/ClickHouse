@@ -106,12 +106,14 @@ public:
             sums_total = std::numeric_limits<UInt64>::max();
     }
 
-    /// Counts the records whose values `addSum` took, and gives the bins up once they show that they cannot prune: after
-    /// four records per bin on average, when the largest bin is below eight times the mean bin.
-    void countPositiveSumRecords(size_t records)
+    /// After four records per bin on average, a largest bin below eight times the mean suggests
+    /// that the sums are too uniform to separate the top groups. Even uniform bins can prune when
+    /// their mean is below the `HAVING` bound, so keep collecting them in that case.
+    void countPositiveSumRecords(size_t records, UInt64 having_rank = 0, bool signed_keys = false)
     {
         sums_records += records;
-        if (sums_records >= 4 * adaptive_count_bins && UInt64{sums_max_bin} * adaptive_count_bins / 8 < sums_total)
+        if (sums_records >= 4 * adaptive_count_bins && UInt64{sums_max_bin} * adaptive_count_bins / 8 < sums_total
+            && adaptiveSumBoundToKey(sums_total / adaptive_count_bins, signed_keys) >= having_rank)
             giveUpPositiveSums();
     }
 
