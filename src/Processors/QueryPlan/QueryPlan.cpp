@@ -27,6 +27,7 @@
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/Profiling/Analysis/AnalyzePlanStats.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -1540,13 +1541,29 @@ QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPla
     result.nodes.emplace_back(Node{ .step = {}, .children = {} });
     auto * subplan_copy_root = &result.nodes.back();
 
-    /// Serialization skips these steps, see `QueryPlan::serialize`.
-    const auto skip_delayed_steps = [](const Node & node)
+    /// Serialization skips the delayed steps, see `QueryPlan::serialize`. `BuildRuntimeFilterStep` does nothing on the receiver,
+    /// because it is sent without its key.
+    const auto skip_steps = [](const Node & node)
     {
         return typeid_cast<const DelayedCreatingSetsStep *>(node.step.get())
-            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get());
+            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get())
+            || typeid_cast<const BuildRuntimeFilterStep *>(node.step.get());
     };
-    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_delayed_steps);
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_steps);
+
+    /// So the conditions on these filters would pass every row there. The receiver adds its own runtime filters.
+    for (auto & node : result.nodes)
+    {
+        auto * filter_step = typeid_cast<FilterStep *>(node.step.get());
+        if (!filter_step || !filter_step->removeJoinRuntimeFilterConditions())
+            continue;
+
+        /// There is nothing to filter by, but the step can still compute columns.
+        auto expression_step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(filter_step->getExpression()));
+        expression_step->setStepDescription(*filter_step);
+        node.step = std::move(expression_step);
+    }
+
     result.root = subplan_copy_root;
     result.max_threads = source_plan.max_threads;
     result.concurrency_control = source_plan.concurrency_control;

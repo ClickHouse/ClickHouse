@@ -4378,14 +4378,11 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     auto collect_side_conjunctions_in_written_order = [&](const NodeRawConstPtrs & side_allowed_conjunctions, bool keep_runtime_filters_out)
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
         for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
-            if (!keep_runtime_filters_out || !is_runtime_filter(conjunct))
+            if (!keep_runtime_filters_out || !dependsOnJoinRuntimeFilter(conjunct))
                 remaining.insert(conjunct);
 
         NodeRawConstPtrs ordered;
@@ -4617,6 +4614,27 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     result.is_filter_const_after_all_push_downs = removeUnusedConjunctions(std::move(rejected_conjunctions), predicate, removes_filter);
 
     return result;
+}
+
+bool ActionsDAG::dependsOnJoinRuntimeFilter(const Node * condition)
+{
+    return anyReachableNode({condition}, [](const Node * node) { return node->is_runtime_filter_id; });
+}
+
+bool ActionsDAG::removeJoinRuntimeFilterConditions(const std::string & filter_name, bool removes_filter)
+{
+    Node * predicate = const_cast<Node *>(&findInOutputs(filter_name));
+    if (!dependsOnJoinRuntimeFilter(predicate))
+        return false;
+
+    /// The filter column can be an alias of the conjunction.
+    auto conditions = extractConjunctionAtomsInWrittenOrder(predicate->getWithoutAlias());
+    std::erase_if(conditions, dependsOnJoinRuntimeFilter);
+
+    /// `removeUnusedConjunctions` returns whether an output of the filter column's name remains, which is not what the caller needs.
+    const bool no_other_conditions = conditions.empty();
+    removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
+    return no_other_conditions;
 }
 
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)

@@ -4352,13 +4352,34 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
 {
     if (!indexes)
     {
-        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
-        auto dag = ActionsDAG::buildFilterActionsDAG(added_filter_nodes.nodes, node_name_to_input);
-        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
-
+        /// The filters of a plan fragment of parallel replicas have join runtime filters already, while a plan optimized once
+        /// gets them after this analysis. They are useless here, and with them the query condition cache would never be used.
+        ActionsDAG::NodeRawConstPtrs filter_nodes;
         filter_actions_dag_conditions.clear();
         for (const auto * node : added_filter_nodes.nodes)
-            filter_actions_dag_conditions.insert(node->result_name);
+        {
+            /// The name of an alias would get into the key of the query condition cache. An alias also keeps the name of the whole
+            /// condition after a part of it was removed.
+            const auto * filter_node = node->getWithoutAlias();
+            if (!ActionsDAG::dependsOnJoinRuntimeFilter(filter_node))
+            {
+                filter_nodes.push_back(filter_node);
+                filter_actions_dag_conditions.insert(node->result_name);
+                continue;
+            }
+
+            for (const auto * condition : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
+            {
+                if (ActionsDAG::dependsOnJoinRuntimeFilter(condition))
+                    continue;
+                filter_nodes.push_back(condition);
+                filter_actions_dag_conditions.insert(condition->result_name);
+            }
+        }
+
+        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
+        auto dag = ActionsDAG::buildFilterActionsDAG(filter_nodes, node_name_to_input);
+        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
 
         /// NOTE: Currently we store two DAGs for analysis:
         /// (1) SourceStepWithFilter::filter_nodes, (2) query_info.filter_actions_dag. Make sure they are consistent.
