@@ -1373,6 +1373,15 @@ public:
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
+    /// Throws if two streams of the columns of a projection have the same file name, unless the old metadata with the old
+    /// settings (null for `CREATE`) has the same collision.
+    static void checkProjectionColumnFilenamesForCollision(
+        const StorageInMemoryMetadata & new_metadata,
+        const MergeTreeSettings & new_settings,
+        const StorageInMemoryMetadata * old_metadata,
+        const MergeTreeSettings * old_settings,
+        const ContextPtr & context_);
+
     /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
@@ -2859,6 +2868,10 @@ private:
         SelectQueryInfo & query_info) const;
 
     void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
+
+    /// The projections that two streams of their columns collide in, with a description of the collision.
+    static std::map<String, String> findProjectionColumnFilenamesCollisions(
+        const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, const ContextPtr & context_);
 
     bool isReadonlySetting(const std::string & setting_name) const;
 

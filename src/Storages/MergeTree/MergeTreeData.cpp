@@ -1265,6 +1265,9 @@ MergeTreeData::MergeTreeData(
     }
 
     checkColumnFilenamesForCollision(metadata_.getColumns(), *settings, sanity_checks);
+    /// `CREATE` and `ALTER` refuse such a projection, but an existing table must be loaded and restored with it.
+    for (const auto & [projection_name, message] : findProjectionColumnFilenamesCollisions(metadata_, *settings, getContext()))
+        LOG_ERROR(log, "Table definition is incorrect. {}", message);
     checkTTLExpressions(metadata_, metadata_);
 
     /// UNIQUE KEY — sidecar lifecycle helper. Constructed unconditionally;
@@ -9284,6 +9287,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay)
+        checkProjectionColumnFilenamesForCollision(
+            new_metadata, *alter_effective_settings, &old_metadata, settings_from_storage.get(), local_context);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
         checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
 
@@ -16229,6 +16235,7 @@ struct StreamFileNameCollision
 /// File names are rendered as they would be for a part written with the given serialization versions.
 std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
+    const NameSet & columns_with_own_sizes,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
     MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
@@ -16263,9 +16270,13 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
         std::unordered_map<String, String> column_streams;
         std::optional<StreamFileNameCollision> collision;
 
+        ISerialization::StreamFileNameSettings name_settings(settings);
+        if (columns_with_own_sizes.contains(column.name))
+            name_settings.share_nested_offsets = false;
+
         auto callback = [&](const auto & substream_path)
         {
-            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(settings));
+            auto full_stream_name = ISerialization::getFileNameForStream(column, substream_path, name_settings);
             String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, settings, nullptr);
             auto [it, inserted] = column_streams.emplace(stream_name, full_stream_name);
             /// Keep the first one: which later collision gets reported would depend on the enumeration order.
@@ -16295,22 +16306,95 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     return {};
 }
 
+/// The columns by which the streams are written: the members of a flattened Nested that share array sizes are one column.
+/// `columns_with_own_sizes` are never members, see `StorageInMemoryMetadata::projection_expression_columns`.
+NamesAndTypesList getColumnsWithCollectedNested(
+    const NamesAndTypesList & physical_columns, const NameSet & columns_with_own_sizes, const MergeTreeSettings & settings)
+{
+    if (!settings[MergeTreeSetting::share_nested_offsets])
+        return physical_columns;
+
+    auto columns_list = Nested::collect(physical_columns, columns_with_own_sizes);
+
+    /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
+    auto collected_names = columns_list.getNameSet();
+    for (const auto & column : physical_columns)
+        if (isNested(column.type) && !collected_names.contains(column.name))
+            columns_list.push_back(column);
+
+    return columns_list;
+}
+
+/// Describes a collision of the stream file names of the columns, if there is one.
+std::optional<String> findColumnFilenamesCollision(
+    const NamesAndTypesList & columns_list, const NameSet & columns_with_own_sizes, const MergeTreeSettings & settings)
+{
+    /// A part may be written with any combination of these versions: the `Map` version depends on whether the part is
+    /// inserted or merged, the JSON shared data version on the size of the part. A collision under any
+    /// combination corrupts the parts written with it. Checked separately, as parts of different configurations never
+    /// share a file.
+    std::set<MergeTreeMapSerializationVersion> map_versions{
+        settings[MergeTreeSetting::map_serialization_version],
+        settings[MergeTreeSetting::map_serialization_version_for_zero_level_parts]};
+    std::set<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
+        settings[MergeTreeSetting::object_shared_data_serialization_version],
+        settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
+
+    /// Some types have different streams in Wide and Compact parts.
+    std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
+
+    std::optional<StreamFileNameCollision> collision;
+    for (auto map_version : map_versions)
+    {
+        for (auto shared_data_version : shared_data_versions)
+        {
+            for (auto part_type : part_types)
+            {
+                collision = findStreamFileNameCollision(columns_list, columns_with_own_sizes, settings, map_version, shared_data_version, part_type);
+                if (collision)
+                    break;
+            }
+            if (collision)
+                break;
+        }
+        if (collision)
+            break;
+    }
+
+    if (!collision)
+        return {};
+
+    String message = collision->other_column.has_value()
+        ? fmt::format(
+            "Columns '{} {}' and '{} {}' have streams ({} and {}) with collision in file name {}",
+            collision->column.name, collision->column.type->getName(),
+            collision->other_column->name, collision->other_column->type->getName(),
+            collision->full_stream_name, collision->other_full_stream_name, collision->stream_name)
+        : fmt::format(
+            "Column '{} {}' has two streams ({} and {}) with collision in file name {}",
+            collision->column.name, collision->column.type->getName(),
+            collision->full_stream_name, collision->other_full_stream_name, collision->stream_name);
+
+    /// Identical full names collide on their own; only distinct ones can have been merged by hashing.
+    if (collision->full_stream_name != collision->other_full_stream_name && settings[MergeTreeSetting::replace_long_file_name_to_hash])
+        message += collision->other_column.has_value()
+            ? ". It may be a collision between a filename for one column and a hash of filename for another column"
+              " (see setting 'replace_long_file_name_to_hash')"
+            : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
+              " (see setting 'replace_long_file_name_to_hash')";
+
+    return message;
+}
+
 }
 
 void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
 {
-    auto columns_list = columns.getAllPhysical();
+    const auto physical_columns = columns.getAllPhysical();
+    const auto columns_list = getColumnsWithCollectedNested(physical_columns, /*columns_with_own_sizes=*/ {}, settings);
+
     if (settings[MergeTreeSetting::share_nested_offsets])
     {
-        auto physical_columns = std::move(columns_list);
-        columns_list = Nested::collect(physical_columns);
-
-        /// `Nested::collect` drops a non-flattened Nested whose name prefix is a flattened Nested group, but its streams are still written.
-        auto collected_names = columns_list.getNameSet();
-        for (const auto & column : physical_columns)
-            if (isNested(column.type) && !collected_names.contains(column.name))
-                columns_list.push_back(column);
-
         /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
         /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
         auto physical_names = physical_columns.getNameSet();
@@ -16335,64 +16419,54 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
         }
     }
 
-    /// A part may be written with any combination of these versions: the `Map` version depends on whether the part is
-    /// inserted or merged, the JSON shared data version on the size of the part. A collision under any
-    /// combination corrupts the parts written with it. Checked separately, as parts of different configurations never
-    /// share a file.
-    std::set<MergeTreeMapSerializationVersion> map_versions{
-        settings[MergeTreeSetting::map_serialization_version],
-        settings[MergeTreeSetting::map_serialization_version_for_zero_level_parts]};
-    std::set<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
-        settings[MergeTreeSetting::object_shared_data_serialization_version],
-        settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
-
-    /// Some types have different streams in Wide and Compact parts.
-    std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
-
-    std::optional<StreamFileNameCollision> collision;
-    for (auto map_version : map_versions)
-    {
-        for (auto shared_data_version : shared_data_versions)
-        {
-            for (auto part_type : part_types)
-            {
-                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, part_type);
-                if (collision)
-                    break;
-            }
-            if (collision)
-                break;
-        }
-        if (collision)
-            break;
-    }
-
-    if (!collision)
+    auto message = findColumnFilenamesCollision(columns_list, /*columns_with_own_sizes=*/ {}, settings);
+    if (!message)
         return;
 
-    String message = collision->other_column.has_value()
-        ? fmt::format(
-            "Columns '{} {}' and '{} {}' have streams ({} and {}) with collision in file name {}",
-            collision->column.name, collision->column.type->getName(),
-            collision->other_column->name, collision->other_column->type->getName(),
-            collision->full_stream_name, collision->other_full_stream_name, collision->stream_name)
-        : fmt::format(
-            "Column '{} {}' has two streams ({} and {}) with collision in file name {}",
-            collision->column.name, collision->column.type->getName(),
-            collision->full_stream_name, collision->other_full_stream_name, collision->stream_name);
-
-    /// Identical full names collide on their own; only distinct ones can have been merged by hashing.
-    if (collision->full_stream_name != collision->other_full_stream_name && settings[MergeTreeSetting::replace_long_file_name_to_hash])
-        message += collision->other_column.has_value()
-            ? ". It may be a collision between a filename for one column and a hash of filename for another column"
-              " (see setting 'replace_long_file_name_to_hash')"
-            : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
-              " (see setting 'replace_long_file_name_to_hash')";
-
     if (throw_on_error)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *message);
 
-    LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
+    LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", *message);
+}
+
+std::map<String, String> MergeTreeData::findProjectionColumnFilenamesCollisions(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, const ContextPtr & context_)
+{
+    std::map<String, String> res;
+    for (const auto & projection : metadata.projections)
+    {
+        /// The same settings the parts of the projection are written with.
+        MergeTreeSettings projection_settings(settings);
+        projection_settings.applyChanges(projection.settings_changes, context_, /*is_loading_from_existing_metadata=*/ true);
+
+        const auto & own_sizes = projection.metadata->projection_expression_columns;
+        const auto columns_list = getColumnsWithCollectedNested(projection.metadata->getColumns().getAllPhysical(), own_sizes, projection_settings);
+        if (auto message = findColumnFilenamesCollision(columns_list, own_sizes, projection_settings))
+            res.emplace(projection.name, fmt::format(
+                "Projection {} is incorrect. {}. Change the expressions of the projection or drop it",
+                backQuote(projection.name), *message));
+    }
+    return res;
+}
+
+void MergeTreeData::checkProjectionColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & new_metadata,
+    const MergeTreeSettings & new_settings,
+    const StorageInMemoryMetadata * old_metadata,
+    const MergeTreeSettings * old_settings,
+    const ContextPtr & context_)
+{
+    const auto collisions = findProjectionColumnFilenamesCollisions(new_metadata, new_settings, context_);
+    if (collisions.empty())
+        return;
+
+    std::map<String, String> old_collisions;
+    if (old_metadata)
+        old_collisions = findProjectionColumnFilenamesCollisions(*old_metadata, *old_settings, context_);
+
+    for (const auto & [projection_name, message] : collisions)
+        if (auto it = old_collisions.find(projection_name); it == old_collisions.end() || it->second != message)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
 }
 
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
