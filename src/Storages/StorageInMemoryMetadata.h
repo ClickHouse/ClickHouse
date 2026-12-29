@@ -51,6 +51,9 @@ struct StorageInMemoryMetadata
     ProjectionsDescription projections;
     /// Table minmax_count projection. Currently supported for MergeTree only.
     std::optional<ProjectionDescription> minmax_count_projection;
+    /// For the metadata of a projection: its columns that the table does not have, such as `arrayDistinct(n.a)`.
+    /// They are never members of a `Nested`, whatever dots their names have. Not serialized.
+    NameSet projection_expression_columns;
     /// PARTITION BY expression. Currently supported for MergeTree only.
     KeyDescription partition_key;
     /// PRIMARY KEY expression. If absent, than equal to order_by_ast.

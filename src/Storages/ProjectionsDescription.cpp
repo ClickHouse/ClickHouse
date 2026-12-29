@@ -660,6 +660,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
         else
         {
+            if (!columns.has(column_with_type_name.name))
+                metadata.projection_expression_columns.insert(column_with_type_name.name);
+
             ColumnDescription column_description(column_with_type_name.name, column_with_type_name.type);
             /// Carry over the parent column's DEFAULT so a column missing from a projection part written
             /// before the column was added reads the table default, not the column type's default.

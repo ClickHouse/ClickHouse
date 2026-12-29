@@ -4500,6 +4500,49 @@ std::optional<String> IMergeTreeDataPart::getStreamNameOrHashResolved(const Stri
     return getStreamNameOrHash(stream_name, extension, getDataPartStorage());
 }
 
+namespace
+{
+
+/// `column` is the name of a column or its name with the type, `files` are the checksums or the storage of the part.
+template <typename Column, typename Files>
+std::optional<String> findStreamNameForColumn(
+    const Column & column,
+    const ISerialization::SubstreamPath & substream_path,
+    const String & extension,
+    const Files & files,
+    const MergeTreeSettings & settings)
+{
+    ISerialization::StreamFileNameSettings stream_file_name_settings(settings);
+    auto stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
+
+    /// The array sizes of an expression column of a projection have a name of their own, except in older parts.
+    if (stream_file_name_settings.share_nested_offsets && ISerialization::isPossibleOffsetsOfNested(substream_path))
+    {
+        auto own_name_settings = stream_file_name_settings;
+        own_name_settings.share_nested_offsets = false;
+        auto own_stream_name = ISerialization::getFileNameForStream(column, substream_path, own_name_settings);
+        if (own_stream_name != stream_name)
+        {
+            if (auto result_stream_name = IMergeTreeDataPart::getStreamNameOrHash(own_stream_name, extension, files))
+                return result_stream_name;
+        }
+    }
+
+    if (auto result_stream_name = IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, files))
+        return result_stream_name;
+
+    /// To be able to read old parts after changes in stream file name settings, try to change settings and try to find it again.
+    if (ISerialization::tryToChangeStreamFileNameSettingsForNotFoundStream(substream_path, stream_file_name_settings))
+    {
+        stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
+        return IMergeTreeDataPart::getStreamNameOrHash(stream_name, extension, files);
+    }
+
+    return std::nullopt;
+}
+
+}
+
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const String & column_name,
     const ISerialization::SubstreamPath & substream_path,
@@ -4507,19 +4550,7 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const Checksums & checksums_,
     const MergeTreeSettingsPtr & settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
-    auto stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
-    if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, checksums_))
-        return result_stream_name;
-
-    /// To be able to read old parts after changes in stream file name settings, try to change settings and try to find it again.
-    if (ISerialization::tryToChangeStreamFileNameSettingsForNotFoundStream(substream_path, stream_file_name_settings))
-    {
-        stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
-        return getStreamNameOrHash(stream_name, extension, checksums_);
-    }
-
-    return std::nullopt;
+    return findStreamNameForColumn(column_name, substream_path, extension, checksums_, *settings);
 }
 
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
@@ -4529,19 +4560,7 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const Checksums & checksums_,
     const MergeTreeSettingsPtr & settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
-    auto stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
-    if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, checksums_))
-        return result_stream_name;
-
-    /// To be able to read old parts after changes in stream file name settings, try to change settings and try to find it again.
-    if (ISerialization::tryToChangeStreamFileNameSettingsForNotFoundStream(substream_path, stream_file_name_settings))
-    {
-        stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
-        return getStreamNameOrHash(stream_name, extension, checksums_);
-    }
-
-    return std::nullopt;
+    return findStreamNameForColumn(column, substream_path, extension, checksums_, *settings);
 }
 
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
@@ -4551,19 +4570,7 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const IDataPartStorage & storage_,
     const MergeTreeSettingsPtr & settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
-    auto stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
-    if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, storage_))
-        return result_stream_name;
-
-    /// To be able to read old parts after changes in stream file name settings, try to change settings and try to find it again.
-    if (ISerialization::tryToChangeStreamFileNameSettingsForNotFoundStream(substream_path, stream_file_name_settings))
-    {
-        stream_name = ISerialization::getFileNameForStream(column_name, substream_path, stream_file_name_settings);
-        return getStreamNameOrHash(stream_name, extension, storage_);
-    }
-
-    return std::nullopt;
+    return findStreamNameForColumn(column_name, substream_path, extension, storage_, *settings);
 }
 
 std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
@@ -4573,19 +4580,7 @@ std::optional<String> IMergeTreeDataPart::getStreamNameForColumn(
     const IDataPartStorage & storage_,
     const MergeTreeSettingsPtr & settings)
 {
-    ISerialization::StreamFileNameSettings stream_file_name_settings(*settings);
-    auto stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
-    if (auto result_stream_name = getStreamNameOrHash(stream_name, extension, storage_))
-        return result_stream_name;
-
-    /// To be able to read old parts after changes in stream file name settings, try to change settings and try to find it again.
-    if (ISerialization::tryToChangeStreamFileNameSettingsForNotFoundStream(substream_path, stream_file_name_settings))
-    {
-        stream_name = ISerialization::getFileNameForStream(column, substream_path, stream_file_name_settings);
-        return getStreamNameOrHash(stream_name, extension, storage_);
-    }
-
-    return std::nullopt;
+    return findStreamNameForColumn(column, substream_path, extension, storage_, *settings);
 }
 
 void IMergeTreeDataPart::markProjectionPartAsBroken(const String & projection_name, const String & message, int code) const

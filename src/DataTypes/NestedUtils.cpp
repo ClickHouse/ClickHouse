@@ -468,7 +468,7 @@ namespace
 
 using NameToDataType = std::map<String, DataTypePtr>;
 
-NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types)
+NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types, const NameSet & not_members)
 {
     std::unordered_map<String, NamesAndTypesList> nested;
     /// A subcolumn entry's `type_in_storage` is the type in metadata, while a plain entry carries the
@@ -479,6 +479,9 @@ NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types)
         /// Group by the column in storage so a subcolumn contributes its member and never itself:
         /// `c2.null` as an element name would build an invalid Nested type.
         auto name_in_storage = name_type.getNameInStorage();
+        if (not_members.contains(name_in_storage))
+            continue;
+
         const auto & type_in_storage = name_type.getTypeInStorage();
 
         const auto * type_arr = typeid_cast<const DataTypeArray *>(type_in_storage.get());
@@ -524,15 +527,15 @@ NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types)
 
 }
 
-NamesAndTypesList collect(const NamesAndTypesList & names_and_types)
+NamesAndTypesList collect(const NamesAndTypesList & names_and_types, const NameSet & not_members)
 {
     NamesAndTypesList res;
-    auto nested_types = getSubcolumnsOfNested(names_and_types);
+    auto nested_types = getSubcolumnsOfNested(names_and_types, not_members);
 
     for (const auto & name_type : names_and_types)
     {
         auto split = splitName(name_type.name);
-        if (!isArray(name_type.type) || split.second.empty() || !nested_types.contains(split.first))
+        if (!isArray(name_type.type) || split.second.empty() || !nested_types.contains(split.first) || not_members.contains(name_type.name))
             res.push_back(name_type);
     }
 
@@ -542,14 +545,14 @@ NamesAndTypesList collect(const NamesAndTypesList & names_and_types)
     return res;
 }
 
-NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types)
+NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types, const NameSet & not_members)
 {
-    auto nested_types = getSubcolumnsOfNested(names_and_types);
+    auto nested_types = getSubcolumnsOfNested(names_and_types, not_members);
     auto res = names_and_types;
 
     for (auto & name_type : res)
     {
-        if (!isArray(name_type.type))
+        if (!isArray(name_type.type) || not_members.contains(name_type.getNameInStorage()))
             continue;
 
         auto split = splitName(name_type.name);

@@ -254,6 +254,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
     const UInt64 table_max_compress_block_size = std::min<UInt64>(settings.max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
 
     NameSet column_stream_names;
+    const auto name_settings = getStreamFileNameSettings(name_and_type.name);
 
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
@@ -263,7 +264,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
             return;
 
-        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, name_settings);
 
         /// Types that are known only from the data, like the variants of `Dynamic`, are not checked for collisions
         /// at `CREATE`, and two streams of one column with the same file name would be written into one file.
@@ -370,7 +371,7 @@ MergeTreeDataPartWriterWide::ColumnStreamNames & MergeTreeDataPartWriterWide::ge
     if (inserted)
     {
         it->second.column_name = &it->first;
-        it->second.settings = ISerialization::StreamFileNameSettings(*storage_settings);
+        it->second.settings = getStreamFileNameSettings(column.name);
         it->second.prefix = ISerialization::getStreamFileNamePrefix(column.getNameInStorage(), it->second.settings);
     }
     return it->second;

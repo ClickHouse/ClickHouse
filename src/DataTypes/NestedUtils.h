@@ -93,10 +93,12 @@ namespace Nested
     Columns reconstructTupleColumnsRecursive(const Block & header, const Columns & flattened_columns);
 
     /// Collect Array columns in a form of `column_name.element_name` to single Nested column.
-    NamesAndTypesList collect(const NamesAndTypesList & names_and_types);
+    /// The columns `not_members` are left as they are.
+    NamesAndTypesList collect(const NamesAndTypesList & names_and_types, const NameSet & not_members = {});
 
     /// Convert old-style nested (single arrays with same prefix, `n.a`, `n.b`...) to subcolumns of data type Nested.
-    NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types);
+    /// The columns `not_members` and their subcolumns are left as they are.
+    NamesAndTypesList convertToSubcolumns(const NamesAndTypesList & names_and_types, const NameSet & not_members = {});
 
     /// Unwrap Nullable(Tuple(...)) into Tuple(...) by propagating the struct-level null map
     /// to each element. Scalar elements become Nullable(T), already-Nullable elements get merged

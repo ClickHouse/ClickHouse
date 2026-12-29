@@ -752,6 +752,15 @@ void MergeTreeDataPartWriterOnDisk::initStreamsIfNeeded()
     streams_initialized = true;
 }
 
+ISerialization::StreamFileNameSettings MergeTreeDataPartWriterOnDisk::getStreamFileNameSettings(const String & column_name) const
+{
+    ISerialization::StreamFileNameSettings name_settings(*storage_settings);
+    if (index_granularity_info.mark_type.part_type == MergeTreeDataPartType::Wide
+        && metadata_snapshot->projection_expression_columns.contains(column_name))
+        name_settings.share_nested_offsets = false;
+    return name_settings;
+}
+
 void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
 {
     if (columns_substreams.getTotalSubstreams())
@@ -771,9 +780,10 @@ void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
     for (const auto & name_and_type : columns_list)
     {
         columns_substreams.addColumn(name_and_type.name);
+        const auto name_settings = getStreamFileNameSettings(name_and_type.name);
         serialize_settings.getter = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            columns_substreams.addSubstreamToLastColumn(ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings)));
+            columns_substreams.addSubstreamToLastColumn(ISerialization::getFileNameForStream(name_and_type, substream_path, name_settings));
             return &buf;
         };
         serialize_settings.stream_mark_getter = [&](const ISerialization::SubstreamPath &){ return MarkInCompressedFile(); };
