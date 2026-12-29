@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Functions/FunctionsMiscellaneous.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -61,16 +60,11 @@ size_t trySplitFilter(QueryPlan::Node * node, QueryPlan::Nodes & nodes, const Op
     /// `tryPushDownVolumeReducingFunction` moves these functions below the filter so that the wide
     /// argument column is not copied by the filter. Keeping them in the filter part here prevents
     /// the two optimizations from moving the same nodes in opposite directions forever.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes_below_filter;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> volume_reducing_functions;
     if (settings.push_down_volume_reducing_functions)
-        nodes_below_filter = collectVolumeReducingFunctionsToKeepBelow(expr, {filter_dag_node}, /*is_filter=*/ true);
+        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expr, {filter_dag_node}, /*is_filter=*/ true);
 
-    /// e.g. blockSize must see the block before the filter
-    for (const auto & dag_node : expr.getNodes())
-        if (!allNodeFunctions(dag_node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); }))
-            nodes_below_filter.insert(&dag_node);
-
-    auto split = expr.splitActionsForFilter(filter_column_name, std::move(nodes_below_filter));
+    auto split = expr.splitActionsForFilter(filter_column_name, std::move(volume_reducing_functions));
 
     if (split.second.trivial())
         return 0;
