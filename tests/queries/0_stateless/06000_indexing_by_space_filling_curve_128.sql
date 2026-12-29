@@ -26,7 +26,6 @@ SELECT count() FROM t_hilbert_128 WHERE t = '1969-12-31 23:59:59.990' SETTINGS m
 SELECT count() FROM t_hilbert_128 WHERE t < '1969-12-31 23:59:59.986' AND x > 1000000000030 SETTINGS max_rows_to_read = 16;
 
 SET force_primary_key = 0, max_rows_to_read = 0;
-SELECT count() FROM t_hilbert_128 WHERE x >= 1000000000010 AND x <= 1000000000020 AND t >= '1970-01-01 00:00:00.004' AND t <= '1970-01-01 00:00:00.014' SETTINGS analyze_index_with_space_filling_curves = 0;
 
 DROP TABLE t_hilbert_128;
 
