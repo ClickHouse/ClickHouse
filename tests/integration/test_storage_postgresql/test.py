@@ -2001,6 +2001,69 @@ def test_postgres_strict_query_local_only_column(started_cluster):
     started_cluster.postgres_conn.commit()
 
 
+def test_postgres_float_special_values(started_cluster):
+    # `real` and `double precision` values are parsed by ClickHouse, which must accept everything
+    # PostgreSQL prints for them: `NaN`, `Infinity`, `-Infinity`, `-0` and subnormal numbers.
+    cursor = started_cluster.postgres_conn.cursor()
+    table_name = "test_float_special_values"
+    cursor.execute(f"DROP TABLE IF EXISTS {table_name}")
+    cursor.execute(
+        f"CREATE TABLE {table_name} (id integer, f real, d double precision, fa real[], da double precision[])"
+    )
+    cursor.execute(
+        f"INSERT INTO {table_name} VALUES "
+        "(1, 'NaN', 'Infinity', '{-Infinity, 1e-45}', '{NaN, 5e-324, -0}'), "
+        "(2, '1e-45', '5e-324', '{}', '{-Infinity, 1.7976931348623157e308}')"
+    )
+    started_cluster.postgres_conn.commit()
+
+    result = node1.query(
+        f"SELECT f, d, fa, da FROM postgresql('postgres1:5432', 'postgres', '{table_name}', 'postgres', '{pg_pass}') ORDER BY id"
+    )
+    assert result == (
+        "nan\tinf\t[-inf,1e-45]\t[nan,5e-324,-0]\n"
+        "1e-45\t5e-324\t[]\t[-inf,1.7976931348623157e308]\n"
+    )
+
+    # A finite value out of range of the declared ClickHouse type must fail instead of becoming
+    # an infinity or a zero, for scalars and arrays.
+    cursor.execute(f"DROP TABLE {table_name}")
+    cursor.execute(
+        f"CREATE TABLE {table_name} (d double precision, n numeric, da double precision[], "
+        "u double precision, un numeric, ua double precision[])"
+    )
+    cursor.execute(
+        f"INSERT INTO {table_name} VALUES "
+        "(1e39, 0, '{Infinity}', 1e-100, 0, '{0}'), "
+        "('-Infinity', 1e400, '{0}', 0, 1e-400, '{-0}'), "
+        "(0, 0, '{0, -1e39}', '-0', 0, '{0, 1e-100}')"
+    )
+    started_cluster.postgres_conn.commit()
+
+    node1.query("DROP TABLE IF EXISTS test_float_out_of_range")
+    node1.query(
+        "CREATE TABLE test_float_out_of_range (d Float32, n Float64, da Array(Float32), "
+        "u Float32, un Float64, ua Array(Float32)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', '{table_name}', 'postgres', '{pg_pass}')"
+    )
+    for column, value in [
+        ("d", "1e+39"),
+        ("n", "1" + "0" * 400),
+        ("da", "-1e+39"),
+        ("u", "1e-100"),
+        ("un", "0." + "0" * 399 + "1"),
+        ("ua", "1e-100"),
+    ]:
+        error = node1.query_and_get_error(
+            f"SELECT {column} FROM test_float_out_of_range"
+        )
+        assert "BAD_ARGUMENTS" in error and f"Value '{value}' is out of range" in error
+
+    node1.query("DROP TABLE test_float_out_of_range")
+    cursor.execute(f"DROP TABLE {table_name}")
+    started_cluster.postgres_conn.commit()
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
