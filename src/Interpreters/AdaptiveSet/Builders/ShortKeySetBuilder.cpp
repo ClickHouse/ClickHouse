@@ -35,6 +35,9 @@ public:
 
     void consumeImpl(size_t stream_index, Chunk chunk) override
     {
+        if (!chunk.getNumRows())
+            return;
+
         /// The table is allocated by the thread of the stream, which is the first to write its cells.
         std::optional<Values> & stream_values = streams[stream_index].values;
         if (!stream_values)
@@ -61,8 +64,8 @@ public:
                 values.emplace(unalignedLoad<Key>(data + row * sizeof(Key)), it, inserted);
         }
 
-        /// The merged set contains at least the distinct keys of this stream.
-        set->checkSizeLimits(values.size(), 0);
+        /// The merged table takes the same number of bytes and contains at least the distinct keys of this stream.
+        set->checkSizeLimits(values.size(), values.getBufferSizeInBytes());
     }
 
     void finishStream(size_t /*stream*/) override {}
