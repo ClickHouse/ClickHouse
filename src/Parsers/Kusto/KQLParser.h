@@ -188,6 +188,8 @@ private:
     VectorWithMemoryTracking<KQLSortItem> parseSortItems();
     VectorWithMemoryTracking<KQLNamedExpression> parseNamedExpressionList();
     KQLNamedExpression parseNamedExpression();
+    /// Keep the original KQL aggregate name after lowering to ClickHouse AST.
+    [[nodiscard]] String defaultAggregateAlias(const ASTPtr & expression, size_t expression_start) const;
 
     /// Expressions, loosest binding first.
     ASTPtr parseExpression();

@@ -84,7 +84,12 @@ namespace MockS3
 class Sequencer
 {
 public:
-    size_t next() { return counter++; }
+    size_t next()
+    {
+        const size_t res = counter;
+        ++counter;
+        return res;
+    }
     std::string next_id()
     {
         std::stringstream ss;
@@ -301,7 +306,7 @@ struct Client : DB::S3::Client
     {}
 
     static std::shared_ptr<Client> CreateClient(
-        String bucket = "mock-s3-bucket",
+        const String & bucket = "mock-s3-bucket",
         bool is_s3express_bucket = false,
         std::string_view endpoint = {},
         const DB::HTTPHeaderEntries & extra_headers = {})
@@ -699,7 +704,9 @@ struct CompleteMPUInvalidPartOnceIngection : InjectionModel
 
     std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & /*request*/) override
     {
-        if (calls++ >= fail_times)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls >= fail_times)
             return std::nullopt;
         return Aws::Client::AWSError<Aws::Client::CoreErrors>(
             Aws::Client::CoreErrors::UNKNOWN,
@@ -747,7 +754,9 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.GetIfNoneMatch());
         seen_if_match.emplace_back(request.GetIfMatch());
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         if (store_first_attempt)
@@ -787,7 +796,9 @@ struct PutObjectLostResponseThenOverwriteRefused : InjectionModel
         const std::string data = readRequestBody(request.GetBody(), request.GetContentLength() + 1);
         EXPECT_TRUE(request.GetBody()->fail());
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         store->GetBucketStore(request.GetBucket()).PutObject(request.GetKey(), data, metadata, request.GetContentType());
@@ -857,7 +868,9 @@ struct CompleteMPULostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.GetIfNoneMatch());
         seen_if_match.emplace_back(request.GetIfMatch());
 
-        if (calls++ > 0)
+        const size_t previous_calls = calls;
+        ++calls;
+        if (previous_calls > 0)
             return makePreconditionFailedError();
 
         std::vector<std::string> etags;
@@ -1038,7 +1051,7 @@ public:
     }
 
     std::unique_ptr<WriteBufferFromS3> getWriteBuffer(
-        String file_name = "file",
+        const String & file_name = "file",
         const WriteSettings & write_settings = {},
         std::optional<ObjectAttributes> object_metadata = std::nullopt)
     {
@@ -3135,7 +3148,7 @@ TEST_P(SyncAsync, StrictUploadPartSize) {
     }
 }
 
-[[maybe_unused]] static String fillStringWithPattern(String pattern, int n)
+[[maybe_unused]] static String fillStringWithPattern(const String & pattern, int n)
 {
     String data;
     for (int i = 0; i < n; ++i)
