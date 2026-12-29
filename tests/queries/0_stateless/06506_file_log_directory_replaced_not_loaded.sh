@@ -30,6 +30,12 @@ function select_directly()
     done | $CLICKHOUSE_CLIENT --send_logs_level=fatal
 }
 
+# A background task that has not run yet would load the new directory at once.
+for _ in {1..300}; do
+    [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.background_schedule_pool WHERE database = currentDatabase() AND startsWith(table, 'fl_') AND delayed") == 2 ]] && break
+    sleep 0.1
+done
+
 for t in reset select; do
     mv "$dir/$t" "$dir/$t.old"
     echo '{"a":2}' > "$dir/$t.new/f.log"
@@ -37,8 +43,8 @@ for t in reset select; do
 done
 
 select_directly select
-# A RESET of all files starts the load at once. Not if the SELECT has read a row: it would be read again.
-[[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM dst") == 0 ]] && $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_select"
+# A RESET of all files starts the load at once.
+$CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_select"
 for _ in {1..100}; do
     error=$($CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset FILE 'f.log' TO END" 2>&1) && error= && break
     $CLICKHOUSE_CLIENT -q "SYSTEM RESET FILELOG fl_reset"
