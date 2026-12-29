@@ -7742,15 +7742,16 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         SCOPE_EXIT(scope.resolving_join_on_expression = previous_resolving_join_on_expression);
         resolveExpressionNode(join_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
-        /// The planner takes the keys and the inequality of an `ASOF JOIN` from the operands of the `and` in its `ON`, even if that `and`
-        /// was replaced by a constant. Put it back, so that the columns of its operands are collected.
-        if (join_node_typed.getStrictness() == JoinStrictness::Asof)
+        /// The keys and the inequality of an `ASOF JOIN` are lost if the `and` in its `ON` was replaced by the constant false. No row can match
+        /// then, so an ordinary join returns the same rows, and it does not need them.
+        if (join_node_typed.getStrictness() == JoinStrictness::Asof && isInnerOrLeft(join_node_typed.getKind()))
         {
             const auto * constant_node = join_expression->as<ConstantNode>();
             const QueryTreeNodePtr source_expression = constant_node ? constant_node->getSourceExpression() : nullptr;
             const auto * source_function = source_expression ? source_expression->as<FunctionNode>() : nullptr;
-            if (source_function && source_function->getFunctionName() == "and")
-                join_expression = source_expression;
+            const auto condition = tryExtractConstantFromConditionNode(join_expression);
+            if (source_function && source_function->getFunctionName() == "and" && condition && !*condition)
+                join_node_typed.setStrictness(JoinStrictness::All);
         }
 
         join_node_typed.getJoinExpression() = std::move(join_expression);
