@@ -163,7 +163,6 @@ public:
         return strictness;
     }
 
-    /// Set join strictness
     void setStrictness(JoinStrictness strictness_value)
     {
         strictness = strictness_value;

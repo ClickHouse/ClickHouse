@@ -7742,8 +7742,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         SCOPE_EXIT(scope.resolving_join_on_expression = previous_resolving_join_on_expression);
         resolveExpressionNode(join_expression, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
-        /// The keys and the inequality of an `ASOF JOIN` are lost if the `and` in its `ON` was replaced by the constant false. No row can match
-        /// then, so an ordinary join returns the same rows, and it does not need them.
+        /// No row matches an always-false `ON`, so an ordinary join returns the same rows, and it needs no keys and no inequality.
         if (join_node_typed.getStrictness() == JoinStrictness::Asof && isInnerOrLeft(join_node_typed.getKind()))
         {
             const auto * constant_node = join_expression->as<ConstantNode>();
