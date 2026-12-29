@@ -2097,7 +2097,6 @@ The server successfully detected this situation and will download merged part fr
     M(VortexScanSkippedBuckets, "Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
-    M(VortexUsedBytes, "Number of bytes of the segments that Vortex scans used. `VortexReadBytes` also has the footer and the gaps between segments that were read in one request", ValueType::Bytes) \
     M(VortexFooterReadMicroseconds, "Time spent reading and parsing the footers of Vortex files that were not in the cache", ValueType::Microseconds) \
     M(VortexDecodeMicroseconds, "Time spent decoding and filtering the data of Vortex files, including `VortexConvertMicroseconds`", ValueType::Microseconds) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \

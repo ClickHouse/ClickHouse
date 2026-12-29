@@ -63,7 +63,6 @@ extern const Event VortexPrewhereStepRows;
 extern const Event VortexScanEmptySplits;
 extern const Event VortexPrunedFiles;
 extern const Event VortexPrunedSplits;
-extern const Event VortexUsedBytes;
 extern const Event VortexDecodeMicroseconds;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
@@ -593,7 +592,6 @@ void VortexBlockInputFormat::closeReader()
             ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits, usage.empty_splits);
             ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, usage.pruned_splits);
             ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, usage.file_pruned);
-            ProfileEvents::increment(ProfileEvents::VortexUsedBytes, usage.used_bytes);
             vortex_ffi_scan_free(scan);
             scan = nullptr;
         }

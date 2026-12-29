@@ -261,8 +261,6 @@ struct FFI_VortexScanUsage
     uint64_t empty_splits;
     /// The empty splits that the statistics of the zones ruled out.
     uint64_t pruned_splits;
-    /// The bytes of the segments the scan used, without the gaps between merged reads.
-    uint64_t used_bytes;
 };
 
 /// Consumes `length` bytes of the file being written. Returns zero on success.

@@ -23,8 +23,7 @@ report_events() {
                 events['VortexPrunedFiles'] AS pruned_files,
                 events['VortexScanSplits'] AS splits,
                 events['VortexScanEmptySplits'] >= 2 AS has_empty_splits,
-                events['VortexPrunedSplits'] = events['VortexScanEmptySplits'] AS all_empty_splits_are_pruned,
-                events['VortexUsedBytes'] > 0 AS has_used_bytes
+                events['VortexPrunedSplits'] = events['VortexScanEmptySplits'] AS all_empty_splits_are_pruned
             FORMAT TSKV"
     done
 }

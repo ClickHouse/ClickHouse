@@ -746,8 +746,11 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
             let usage = Arc::new(ScanUsage::default());
-            let file = reader.file.clone().with_usage(usage.clone());
-            let mut builder = file.scan().map_err(|e| e.to_string())?;
+            let mut builder = reader
+                .file
+                .scan()
+                .map_err(|e| e.to_string())?
+                .with_usage(usage.clone());
 
             let mut schema = reader.schema.clone();
             let mut max_splits_in_flight = DEFAULT_MAX_SPLITS_IN_FLIGHT;
@@ -1054,20 +1057,16 @@ pub struct FFI_VortexScanUsage {
     pub empty_splits: u64,
     /// The empty splits that the statistics of the zones ruled out.
     pub pruned_splits: u64,
-    /// The bytes of the segments the scan used, without the gaps between merged reads.
-    pub used_bytes: u64,
 }
 
 /// Returns the counters of the scan. They are final when the queues are no longer driven.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_scan_usage(scan: *const FFI_VortexScan) -> FFI_VortexScanUsage {
     let scan = unsafe { &*scan };
-    let usage = scan.usage.snapshot();
     FFI_VortexScanUsage {
         file_pruned: scan.file_pruned,
         empty_splits: scan.empty_splits.load(Ordering::Relaxed),
-        pruned_splits: usage.splits_pruned,
-        used_bytes: usage.bytes_requested,
+        pruned_splits: scan.usage.snapshot().splits_pruned,
     }
 }
 
