@@ -51,7 +51,9 @@ static void renameLowerCasedColumns(QueryPlan & plan, const Block & header, cons
                 source_positions.emplace_back();
                 continue;
             }
-            const size_t occurrence = occurrences[it->first]++;
+            size_t & num_occurrences = occurrences[it->first];
+            const size_t occurrence = num_occurrences;
+            ++num_occurrences;
             const size_t position = it->second[std::min(occurrence, it->second.size() - 1)];
             source_positions.emplace_back(position);
             if (plan_header.getByPosition(position).name != elem.name)
