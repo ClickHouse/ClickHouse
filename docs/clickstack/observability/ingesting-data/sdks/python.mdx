@@ -25,7 +25,7 @@ pip install opentelemetry-distro opentelemetry-exporter-otlp
 opentelemetry-bootstrap -a install
 ```
 
-The bootstrap command installs instrumentation for your application's installed dependencies. Run it after installing those dependencies.
+The bootstrap command installs instrumentation for your application's installed dependencies. Run it after installing those dependencies. For manual instrumentation, use the [Python SDK documentation](https://opentelemetry.io/docs/languages/python/instrumentation/).
 
 ## Configure your destination {#configure-destination}
 
@@ -44,8 +44,6 @@ export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_INGESTION_API_KEY
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_SERVICE_NAME='my-python-app'
 ```
-
-`%20` encodes the space between `Bearer` and the key in the header variable.
 
 </Tab>
 <Tab title="Self-managed">
