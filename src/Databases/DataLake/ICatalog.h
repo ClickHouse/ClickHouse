@@ -6,7 +6,7 @@
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
 #include <Parsers/StorageID.h>
-#include <Databases/DataLake/StorageCredentials.h>
+#include <Databases/DataLake/CatalogCredentialsProvider.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Poco/JSON/Object.h>
@@ -224,7 +224,6 @@ class ICatalog : public std::enable_shared_from_this<ICatalog>
 {
 public:
     using Namespaces = std::vector<std::string>;
-    using CredentialsRefreshCallback = std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>>;
 
     explicit ICatalog(const std::string & warehouse_) : warehouse(warehouse_) {}
 
@@ -354,16 +353,19 @@ public:
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
 
-    virtual CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & /*storage_id*/, const TableMetadata & /*table_metadata*/)
+    /// The provider of the credentials that `table_metadata` has, which asks the catalog for new ones when the storage rejects them.
+    /// `nullptr` if there are none, or if the catalog cannot give new ones.
+    virtual CredentialsProviderPtr getCredentialsProvider(
+        const DB::StorageID & /*storage_id*/, const TableMetadata & /*table_metadata*/) const
     {
-        return std::nullopt;
+        return nullptr;
     }
 
-    virtual CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & /*storage_id*/)
-    {
-        return std::nullopt;
-    }
+    /// Whether the catalog vends separate credentials for writes.
+    virtual bool supportsWriteCredentials() const { return false; }
+
+    /// Asks the catalog for write credentials. `nullptr` if it gives none.
+    virtual CredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & /*storage_id*/) const { return nullptr; }
 
     /// Result of `prepareSettingsChanges`: the new catalog state built off to the side,
     /// ready to be published by `commitSettingsChanges`.

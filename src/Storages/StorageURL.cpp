@@ -3922,7 +3922,7 @@ void registerStorageURL(StorageFactory & factory)
 
             return std::make_shared<StorageObjectStorage>(
                 configuration,
-                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
+                configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, /* credentials_provider */ nullptr),
                 context_copy,
                 args.table_id,
                 args.columns,

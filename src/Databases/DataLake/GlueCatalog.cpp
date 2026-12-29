@@ -537,19 +537,14 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
     }
 }
 
-ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
+CredentialsProviderPtr GlueCatalog::getCredentialsProvider(
+    const DB::StorageID & storage_id, const TableMetadata & table_metadata) const
 {
-    /// The AWS SDK credentials provider chain (instance profile, STS assume-role,
-    /// web-identity, etc.) refreshes its cached credentials internally before
-    /// expiry. The bug we are fixing is that `setCredentials` captures the result
-    /// of `GetAWSCredentials` once at table-load time and embeds the access key,
-    /// secret, and session token as static literals in the storage args, so the
-    /// S3 client is pinned to a snapshot that goes stale on long reads. This
-    /// callback re-asks the same provider for current credentials each time
-    /// `ReadBufferFromS3` reports an `ExpiredToken`, letting the read recover.
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id]() -> std::shared_ptr<IStorageCredentials>
+    /// The AWS SDK credentials provider chain (instance profile, STS assume-role, web-identity, etc.) refreshes its
+    /// cached credentials internally before expiry, but `setCredentials` captures them once at table-load time.
+    /// So when S3 rejects the captured ones in a long query, the same chain is asked for the current ones.
+    /// `self` keeps the catalog alive while the S3 client holds the provider.
+    return makeCredentialsProvider(table_metadata.getStorageCredentials(), [this, self = shared_from_this(), storage_id]() -> std::shared_ptr<IStorageCredentials>
     {
         LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
         auto credentials = credentials_provider->GetAWSCredentials();
@@ -557,7 +552,7 @@ ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCal
             credentials.GetAWSAccessKeyId(),
             credentials.GetAWSSecretKey(),
             credentials.GetSessionToken());
-    };
+    });
 }
 
 bool GlueCatalog::empty() const

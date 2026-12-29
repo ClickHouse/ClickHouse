@@ -84,11 +84,12 @@ public:
         return table_metadata.getTableFormat();
     }
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
+    CredentialsProviderPtr getCredentialsProvider(
+        const DB::StorageID & table_id, const TableMetadata & table_metadata) const override;
 
     /// Delta tables only: Iceberg tables get write credentials from the Iceberg REST catalog.
-    ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;
+    bool supportsWriteCredentials() const override { return true; }
+    CredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & table_id) const override;
 
     /// Iceberg tables go through the Iceberg REST endpoint, which commits atomically.
     /// Without this, a write would leave metadata files in the table location before failing.
@@ -199,8 +200,6 @@ private:
     /// Asks the catalog for temporary credentials for Delta tables, `operation` is `READ` or `READ_WRITE`.
     std::shared_ptr<IStorageCredentials> getDeltaCredentials(
         const std::string & table_id, StorageType storage_type, const std::string & operation) const;
-
-    ICatalog::CredentialsRefreshCallback getDeltaCredentialsCallback(const std::string & unity_table_id, const std::string & operation);
 
     /// Return `nullptr` when the response carries no credentials of that kind.
     std::shared_ptr<IStorageCredentials> parseS3Credentials(const Poco::JSON::Object::Ptr & response) const;

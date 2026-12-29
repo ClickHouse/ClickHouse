@@ -103,12 +103,15 @@ private:
         const std::string & table_name,
         TableMetadata & result) const;
 
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
+    /// Only for S3.
+    CredentialsProviderPtr getCredentialsProvider(
+        const DB::StorageID & table_id, const TableMetadata & table_metadata) const override;
 
-    ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;
+    bool supportsWriteCredentials() const override { return true; }
+    CredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & table_id) const override;
 
-    ICatalog::CredentialsRefreshCallback getCredentialsCallbackForOperation(const String & unity_table_id, const String & operation);
+    /// `operation` is `READ` or `READ_WRITE`.
+    std::shared_ptr<IStorageCredentials> fetchS3Credentials(const String & unity_table_id, const String & operation) const;
 };
 
 }

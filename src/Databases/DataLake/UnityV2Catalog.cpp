@@ -764,7 +764,7 @@ bool UnityV2Catalog::tryGetDeltaTableMetadata(
         result.setSchema(schema);
     }
 
-    /// The UUID is what `getCredentialsConfigurationCallback` uses to refresh expired credentials.
+    /// The UUID is what `getCredentialsProvider` uses to refresh expired credentials.
     if (hasValueAndItsNotNone("table_id", object))
         result.setTableUUID(object->get("table_id").extract<String>());
 
@@ -826,58 +826,51 @@ std::shared_ptr<IStorageCredentials> UnityV2Catalog::parseAzureCredentials(const
     return std::make_shared<AzureCredentials>(creds_object->get("sas_token").extract<String>());
 }
 
-/// Only S3 refreshes credentials: `StorageAzureConfiguration::createObjectStorage` discards the callback.
-ICatalog::CredentialsRefreshCallback UnityV2Catalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & table_id, const TableMetadata & table_metadata)
+/// Only for S3: `StorageAzureConfiguration::createObjectStorage` does not refresh credentials.
+CredentialsProviderPtr UnityV2Catalog::getCredentialsProvider(
+    const DB::StorageID & table_id, const TableMetadata & table_metadata) const
 {
+    /// `self` keeps the catalog alive while the S3 client holds the provider.
+
     /// Iceberg credentials are vended by the Iceberg REST catalog.
     if (table_metadata.getTableFormat() == DataLakeTableFormat::ICEBERG)
-    {
-        /// `self` keeps catalog alive while S3 client holds this callback.
-        return [this, self = shared_from_this(), table_id, table_metadata]() -> std::shared_ptr<IStorageCredentials>
-        {
-            /// Resolved per call, because refreshing the token replaces `iceberg_rest_catalog`.
-            return requestWithRetry([&](bool force_refresh) -> std::shared_ptr<IStorageCredentials>
+        return makeCredentialsProvider(
+            table_metadata.getStorageCredentials(),
+            [this, self = shared_from_this(), table_id]
             {
-                auto rest_catalog = getIcebergRestCatalog(force_refresh);
-                auto refresh = rest_catalog->getCredentialsConfigurationCallback(table_id, table_metadata);
-                return refresh ? (*refresh)() : nullptr;
+                /// Resolved per call, because refreshing the token replaces `iceberg_rest_catalog`.
+                return requestWithRetry([&](bool force_refresh) -> std::shared_ptr<IStorageCredentials>
+                {
+                    return getIcebergRestCatalog(force_refresh)->fetchVendedCredentials(table_id);
+                });
             });
-        };
-    }
 
     /// Delta tables refresh using table_uuid and the TEMPORARY_TABLE_CREDENTIALS endpoint.
     const auto table_uuid = table_metadata.getTableUUID();
     if (!table_uuid)
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials refresh callback for `{}`: the catalog returned no table_id",
+            "Cannot build a Unity credentials provider for `{}`: the catalog returned no table_id",
             table_id.getNameForLogs());
 
-    return getDeltaCredentialsCallback(*table_uuid, "READ");
+    return makeCredentialsProvider(
+        table_metadata.getStorageCredentials(),
+        [this, self = shared_from_this(), id = *table_uuid] { return getDeltaCredentials(id, StorageType::S3, "READ"); });
 }
 
 /// `StorageID::uuid` of a `DataLakeCatalog` table is the `table_id` returned by Unity.
-ICatalog::CredentialsRefreshCallback UnityV2Catalog::getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id)
+CredentialsProviderPtr UnityV2Catalog::getWriteCredentialsProvider(const DB::StorageID & table_id) const
 {
     if (table_id.uuid == DB::UUIDHelpers::Nil)
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials refresh callback for `{}`: the table has no UUID",
+            "Cannot build a Unity credentials provider for `{}`: the table has no UUID",
             table_id.getNameForLogs());
 
-    return getDeltaCredentialsCallback(DB::toString(table_id.uuid), "READ_WRITE");
-}
-
-ICatalog::CredentialsRefreshCallback UnityV2Catalog::getDeltaCredentialsCallback(const std::string & unity_table_id, const std::string & operation)
-{
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), unity_table_id, operation]() -> std::shared_ptr<IStorageCredentials>
-    {
-        LOG_DEBUG(log, "Update {} credentials in the catalog", operation);
-
-        return getDeltaCredentials(unity_table_id, StorageType::S3, operation);
-    };
+    const auto id = DB::toString(table_id.uuid);
+    return makeCredentialsProvider(
+        getDeltaCredentials(id, StorageType::S3, "READ_WRITE"),
+        [this, self = shared_from_this(), id] { return getDeltaCredentials(id, StorageType::S3, "READ_WRITE"); });
 }
 
 std::shared_ptr<RestCatalog> UnityV2Catalog::getIcebergRestCatalog(bool force_refresh) const

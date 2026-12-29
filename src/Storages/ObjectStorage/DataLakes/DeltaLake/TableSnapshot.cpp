@@ -286,21 +286,21 @@ public:
 
         /// Two paths can yield fresh credentials:
         ///   1. Catalog-vended providers (Glue / Unity / REST) — `refreshCredentials`
-        ///      explicitly swaps the underlying S3 client.
+        ///      asks the catalog for new ones.
         ///   2. Rotating S3 providers (assume-role, web-identity, IMDS) — the C++ SDK
         ///      auto-refreshes its cached session on `getCredentials` when the cached
         ///      session expiry has passed. In that case the fingerprint changes versus
-        ///      what we captured at engine-build time, without any callback firing.
-        const bool refreshed_via_callback = helper->refreshCredentials();
+        ///      what we captured at engine-build time.
+        const bool refreshed_by_provider = helper->refreshCredentials();
         const DB::UInt128 post_fingerprint = helper->getCredentialsFingerprint();
         const bool fingerprint_drifted = post_fingerprint != captured_credentials_fingerprint;
 
-        if (!refreshed_via_callback && !fingerprint_drifted)
+        if (!refreshed_by_provider && !fingerprint_drifted)
         {
             LOG_INFO(
                 log,
                 "Delta kernel reported stale credentials during scan iteration, but neither "
-                "a catalog refresh callback nor SDK-side credential rotation produced fresh "
+                "a catalog credentials provider nor SDK-side credential rotation produced fresh "
                 "credentials. Propagating exception.");
             return false;
         }
@@ -308,8 +308,8 @@ public:
         LOG_INFO(
             log,
             "Delta kernel reported stale credentials during scan iteration; rebuilding "
-            "scan state (refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
-            refreshed_via_callback, fingerprint_drifted, msg);
+            "scan state (refreshed by the catalog provider: {}, fingerprint drifted: {}). Original error: {}",
+            refreshed_by_provider, fingerprint_drifted, msg);
 
         kernel_snapshot_state = std::make_shared<KernelSnapshotState>(
             *helper,
@@ -929,7 +929,7 @@ private:
     std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;
     /// Fingerprint of the credentials embedded in `kernel_snapshot_state` at build time.
     /// Used by the retry path to detect SDK-side auto-refresh of rotating S3 providers
-    /// (assume-role, web-identity, IMDS) — those have no `credentials_refresh_callback`,
+    /// (assume-role, web-identity, IMDS) — `helper->refreshCredentials()` does nothing for those,
     /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
     /// reflects any refresh the SDK performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
@@ -1196,17 +1196,17 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     if (!stale_credentials_error)
         return false;
 
-    const bool refreshed_via_callback = helper->refreshCredentials();
+    const bool refreshed_by_provider = helper->refreshCredentials();
     const auto post_fingerprint = helper->getCredentialsFingerprint();
     const bool fingerprint_drifted = post_fingerprint != pre_fingerprint;
-    if (!refreshed_via_callback && !fingerprint_drifted)
+    if (!refreshed_by_provider && !fingerprint_drifted)
         return false;
 
     LOG_INFO(
         log,
         "Delta kernel reported stale credentials during {}; rebuilding "
-        "(refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
-        context_for_log, refreshed_via_callback, fingerprint_drifted, msg);
+        "(refreshed by the catalog provider: {}, fingerprint drifted: {}). Original error: {}",
+        context_for_log, refreshed_by_provider, fingerprint_drifted, msg);
     return true;
 }
 

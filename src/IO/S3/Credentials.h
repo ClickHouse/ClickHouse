@@ -304,6 +304,10 @@ struct CredentialsConfiguration
     /// empty, so STS is called in `us-east-1` for them. The `region` of their client configuration cannot be used
     /// instead: they do not set it, and it is what the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
     std::string s3_client_region{};
+
+    /// When set, the credentials come only from this provider, or are the base for `role_arn`. It can get new ones after
+    /// `SetNeedRefresh`, so the client calls it and repeats the request when S3 rejects the credentials.
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider{};
 };
 
 class GeneralHTTPCredentialsProvider : public Aws::Auth::GeneralHTTPCredentialsProvider
@@ -418,14 +422,17 @@ public:
             uint64_t expiration_window_seconds_,
             std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
             const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-            std::string_view sts_endpoint_override = {});
+            std::string_view sts_endpoint_override = {},
+            bool refresh_base_credentials = false);
 
+    /// If `refreshable_base_provider_` is set, `SetNeedRefresh` also refreshes the credentials that sign the `AssumeRole` request.
     AwsAuthSTSAssumeRoleCredentialsProvider(
             Aws::String role_arn_,
             Aws::String session_name_,
             Aws::String external_id_,
             uint64_t expiration_window_seconds_,
-            std::shared_ptr<AWSAssumeRoleClient> client_);
+            std::shared_ptr<AWSAssumeRoleClient> client_,
+            std::shared_ptr<Aws::Auth::AWSCredentialsProvider> refreshable_base_provider_ = nullptr);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
     void SetNeedRefresh() override;
@@ -451,6 +458,7 @@ private:
     Aws::String external_id;
     uint64_t expiration_window_seconds;
     std::shared_ptr<AWSAssumeRoleClient> client;
+    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> refreshable_base_provider;
     Aws::Auth::AWSCredentials credentials;
     LoggerPtr logger;
     std::mutex get_aws_credentials_mutex;

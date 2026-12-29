@@ -95,12 +95,9 @@ public:
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
-    /// Returns a callback that re-vends fresh AWS credentials from the configured
-    /// credentials provider chain. Invoked by `ReadBufferFromS3` when an S3 call
-    /// fails with `ExpiredToken`, so that a long-running read can recover without
-    /// the user having to restart the query.
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
+    /// The new credentials come from the credentials provider chain of the catalog.
+    CredentialsProviderPtr getCredentialsProvider(
+        const DB::StorageID & storage_id, const TableMetadata & table_metadata) const override;
 
     /// Converts top-level Iceberg fields to Glue columns with Hive types and `iceberg.field.*` parameters.
     static Aws::Vector<Aws::Glue::Model::Column> glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);

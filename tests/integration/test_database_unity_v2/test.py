@@ -629,11 +629,11 @@ def test_expired_vended_credentials_are_refreshed_mid_scan(started_cluster, use_
             node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
         node.query("SYSTEM FLUSH LOGS query_log")
-        read_errors = node.query(
-            "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+        refreshes = node.query(
+            "SELECT ProfileEvents['S3RefreshableCredentialsRefreshes'] FROM system.query_log "
             f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
         )
-        assert int(read_errors) >= 1
+        assert int(refreshes) >= 1
         assert len(json.loads(proxy_control(node, "credential_operations"))) > requests_without_refresh
 
 
@@ -736,11 +736,11 @@ def test_vended_credentials_rotated_in_the_middle_of_a_query(started_cluster, us
             vend_credentials(node)
 
         node.query("SYSTEM FLUSH LOGS query_log")
-        read_errors = node.query(
-            "SELECT ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+        refreshes = node.query(
+            "SELECT ProfileEvents['S3RefreshableCredentialsRefreshes'] FROM system.query_log "
             f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
         )
-        assert int(read_errors) >= 1
+        assert int(refreshes) >= 1
         assert "READ" in json.loads(proxy_control(node, "credential_operations"))
 
 

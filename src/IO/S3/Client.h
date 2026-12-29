@@ -256,6 +256,9 @@ public:
 
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
 
+    /// The client gets new credentials from the provider and repeats the request when S3 rejects the current ones.
+    bool hasRefreshableCredentials() const { return client_configuration.has_refreshable_credentials; }
+
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
 
@@ -341,6 +344,8 @@ private:
 
     /// Returns true if a specified error means that the credentials used are expired or may have changed.
     bool checkIfCredentialsChanged(const Aws::S3::S3Error & error) const;
+    /// For a client with refreshable credentials: marks them for refresh if `error` may mean that S3 rejected them.
+    bool refreshCredentialsIfRejected(const Aws::S3::S3Error & error) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;

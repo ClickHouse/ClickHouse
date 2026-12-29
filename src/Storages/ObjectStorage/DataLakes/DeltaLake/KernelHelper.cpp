@@ -56,6 +56,7 @@ namespace DB::S3AuthSetting
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_credentials_fingerprint_drift[];
+    extern const char delta_kernel_force_credentials_refresh_success[];
 }
 
 namespace DeltaLake
@@ -246,7 +247,14 @@ public:
 
     bool refreshCredentials() override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        fiu_do_on(DB::FailPoints::delta_kernel_force_credentials_refresh_success, { return true; });
+
+        /// The kernel has its own S3 client, so `S3::Client` does not see that S3 rejected the credentials.
+        const auto client = object_storage->getS3StorageClient();
+        if (!client->hasRefreshableCredentials())
+            return false;
+        client->getCredentialsProvider()->SetNeedRefresh();
+        return true;
     }
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override

@@ -126,7 +126,7 @@ public:
 
     void check(ContextPtr context) override;
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, DataLake::CredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args,

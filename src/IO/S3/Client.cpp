@@ -14,6 +14,7 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -112,6 +113,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_REDIRECTS;
+}
+
+namespace FailPoints
+{
+    extern const char s3_send_request_throw_expired_token[];
 }
 
 namespace S3
@@ -427,6 +433,30 @@ bool Client::checkIfCredentialsChanged(const Aws::S3::S3Error & error) const
     return error.GetExceptionName() == "AuthenticationRequired" || error.GetExceptionName() == "ExpiredToken";
 }
 
+bool Client::refreshCredentialsIfRejected(const Aws::S3::S3Error & error) const
+{
+    if (!hasRefreshableCredentials())
+        return false;
+
+    const auto type = error.GetErrorType();
+    const auto code = error.GetResponseCode();
+    const auto & name = error.GetExceptionName();
+
+    const bool is_access_error = type == Aws::S3::S3Errors::ACCESS_DENIED || type == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID
+        || type == Aws::S3::S3Errors::INVALID_SIGNATURE || type == Aws::S3::S3Errors::SIGNATURE_DOES_NOT_MATCH
+        || code == Aws::Http::HttpResponseCode::UNAUTHORIZED
+        || name == "ExpiredToken" || name == "InvalidToken" || name == "TokenRefreshRequired";
+    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
+    const bool is_unknown_bad_request = code == Aws::Http::HttpResponseCode::BAD_REQUEST && name.empty();
+    if (!is_access_error && !is_unknown_bad_request)
+        return false;
+
+    LOG_INFO(log, "S3 rejected the credentials (HTTP status {}, error '{}'), refreshing them and repeating the request",
+        static_cast<int>(code), name);
+    credentials_provider->SetNeedRefresh();
+    return true;
+}
+
 bool Client::checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const
 {
     if (detect_region)
@@ -485,6 +515,8 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
     /// One exit for all attempts (initial, wrong-region, redirected), so a killed query is reported
     /// as a cancellation instead of the stale S3/network outcome.
     auto outcome = headObjectInternal(request);
+    if (!outcome.IsSuccess() && refreshCredentialsIfRejected(outcome.GetError()))
+        outcome = headObjectInternal(request);
     if (!outcome.IsSuccess())
         CurrentThread::checkIfNotCancelled();
     return outcome;
@@ -639,7 +671,19 @@ Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) cons
 Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](Model::GetObjectRequest & req) -> Model::GetObjectOutcome
+        {
+            /// Simulates `ExpiredToken` from S3 for all kinds of reads.
+            fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+            {
+                return Aws::Client::AWSError<Aws::S3::S3Errors>(
+                    Aws::S3::S3Errors::UNKNOWN,
+                    "ExpiredToken",
+                    "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.",
+                    /*isRetryable*/ false);
+            });
+            return GetObject(req);
+        }));
 }
 
 Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
@@ -908,10 +952,12 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
+    /// New credentials may not help, e.g. with `AccessDenied`, so they are requested only once for a request.
+    bool credentials_refreshed = false;
     for (size_t attempt = 0; ; ++attempt)
     {
-        chassert(attempt >= expired_token_retries);
-        const size_t effective_redirect_attempt = attempt - expired_token_retries;
+        chassert(attempt >= expired_token_retries + credentials_refreshed);
+        const size_t effective_redirect_attempt = attempt - expired_token_retries - credentials_refreshed;
         if (effective_redirect_attempt > max_redirects)
             break;
 
@@ -931,7 +977,13 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         const auto & error = result.GetError();
 
-        if (checkIfCredentialsChanged(error))
+        if (!credentials_refreshed && refreshCredentialsIfRejected(error))
+        {
+            credentials_refreshed = true;
+            continue;
+        }
+
+        if (!hasRefreshableCredentials() && checkIfCredentialsChanged(error))
         {
             if (error.GetExceptionName() != "ExpiredToken")
             {
@@ -1715,6 +1767,8 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     /// The web identity credentials provider calls STS in the region of this S3 client,
     /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
     credentials_configuration.s3_client_region = client_configuration.region;
+
+    client_configuration.has_refreshable_credentials = credentials_configuration.credentials_provider != nullptr;
 
     auto credentials_provider = getCredentialsProvider(client_configuration, credentials, credentials_configuration);
 

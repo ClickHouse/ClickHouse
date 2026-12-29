@@ -1492,12 +1492,20 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> AwsAuthSTSAssumeRoleCredentia
     uint64_t expiration_window_seconds_,
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
     const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-    std::string_view sts_endpoint_override)
+    std::string_view sts_endpoint_override,
+    bool refresh_base_credentials)
 {
     auto client = AWSAssumeRoleClient::create(credentials_provider, client_configuration, sts_endpoint_override);
     Aws::String role_arn(role_arn_);
     Aws::String session_name(session_name_.empty() ? "ClickHouseSession" : session_name_);
     Aws::String external_id(external_id_);
+
+    /// Not cached: the base credentials change, and the cache would keep their source (e.g. a catalog) alive.
+    if (refresh_base_credentials)
+        return Aws::MakeShared<AwsAuthSTSAssumeRoleCredentialsProvider>("S3Credentials",
+            std::move(role_arn), std::move(session_name), std::move(external_id), expiration_window_seconds_, std::move(client),
+            std::move(credentials_provider));
+
     return CredentialsProviderCache::instance().getOrSet(
         AwsAuthSTSAssumeRoleCredentialsProvider::CacheKey{
             role_arn, session_name, external_id, client->getEndpoint().GetURL(), credentials_provider->GetAWSCredentials()},
@@ -1513,12 +1521,14 @@ AwsAuthSTSAssumeRoleCredentialsProvider::AwsAuthSTSAssumeRoleCredentialsProvider
     Aws::String session_name_,
     Aws::String external_id_,
     uint64_t expiration_window_seconds_,
-    std::shared_ptr<AWSAssumeRoleClient> client_)
+    std::shared_ptr<AWSAssumeRoleClient> client_,
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> refreshable_base_provider_)
     : role_arn(std::move(role_arn_))
     , session_name(session_name_.empty() ? "ClickHouseSession" : std::move(session_name_))
     , external_id(std::move(external_id_))
     , expiration_window_seconds(expiration_window_seconds_)
     , client(std::move(client_))
+    , refreshable_base_provider(std::move(refreshable_base_provider_))
     , logger(getLogger("AwsAuthSTSAssumeRoleCredentialsProvider"))
 {}
 
@@ -1534,6 +1544,8 @@ Aws::Auth::AWSCredentials AwsAuthSTSAssumeRoleCredentialsProvider::GetAWSCredent
 
 void AwsAuthSTSAssumeRoleCredentialsProvider::SetNeedRefresh()
 {
+    if (refreshable_base_provider)
+        refreshable_base_provider->SetNeedRefresh();
     /// Wait for an ongoing refresh so its completion cannot clear this invalidation.
     std::lock_guard lock(get_aws_credentials_mutex);
     AWSCredentialsProvider::SetNeedRefresh();
@@ -1687,9 +1699,13 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     }
 
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+    if (credentials_configuration.credentials_provider)
+    {
+        credentials_provider = credentials_configuration.credentials_provider;
+    }
     /// Match `gcp_oauth` case-insensitively (as PocoHTTPClientFactory does), so a differently-cased value
     /// cannot build the AWS provider chain here while the HTTP layer still sends a GCP OAuth token.
-    if (credentials_configuration.no_sign_request || force_anonymous_fallback || boost::iequals(configuration.http_client, "gcp_oauth"))
+    else if (credentials_configuration.no_sign_request || force_anonymous_fallback || boost::iequals(configuration.http_client, "gcp_oauth"))
     {
         credentials_provider = Aws::MakeShared<Aws::Auth::AnonymousAWSCredentialsProvider>("S3Credentials");
     }
@@ -1712,7 +1728,8 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
             credentials_configuration.expiration_window_seconds,
             std::move(credentials_provider),
             configuration,
-            credentials_configuration.sts_endpoint_override);
+            credentials_configuration.sts_endpoint_override,
+            /* refresh_base_credentials = */ credentials_configuration.credentials_provider != nullptr);
     }
 
     return credentials_provider;

@@ -2753,63 +2753,67 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
     return {nullptr, ""};
 }
 
-ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
+CredentialsProviderPtr RestCatalog::getCredentialsProvider(
+    const DB::StorageID & storage_id, const TableMetadata & table_metadata) const
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), storage_id] () -> std::shared_ptr<IStorageCredentials>
+    /// `self` keeps the catalog alive while the S3 client holds the provider.
+    return makeCredentialsProvider(
+        table_metadata.getStorageCredentials(),
+        [this, self = shared_from_this(), storage_id] { return fetchVendedCredentials(storage_id); });
+}
+
+std::shared_ptr<IStorageCredentials> RestCatalog::fetchVendedCredentials(const DB::StorageID & storage_id) const
+{
+    LOG_DEBUG(log, "Update credentials in the catalog");
+
+    DB::HTTPHeaderEntries headers;
+    headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+
+    const auto state_snapshot = state.get();
+    const auto & table = storage_id.getTableName();
+    auto [namespace_name, table_name] = DataLake::parseTableName(table);
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+    auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+
+    if (buf->eof())
     {
-        LOG_DEBUG(log, "Update credentials in the catalog");
+        LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
+        return nullptr;
+    }
 
-        DB::HTTPHeaderEntries headers;
-        headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
+    String json_str;
+    readJSONObjectPossiblyInvalid(json_str, *buf);
 
-        const auto state_snapshot = state.get();
-        const auto & table = storage_id.getTableName();
-        auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
-        auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    Poco::JSON::Parser parser;
+    Poco::Dynamic::Var json = parser.parse(json_str);
+    const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-        if (buf->eof())
-        {
-            LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
-            return nullptr;
-        }
+    if (!object->has("config"))
+    {
+        LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
+        return nullptr;
+    }
 
-        String json_str;
-        readJSONObjectPossiblyInvalid(json_str, *buf);
+    auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
+    if (!config_object)
+    {
+        LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
+        return nullptr;
+    }
 
-        Poco::JSON::Parser parser;
-        Poco::Dynamic::Var json = parser.parse(json_str);
-        const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
+    std::string location;
+    if (object->has("metadata-location"))
+    {
+        location = object->get("metadata-location").extract<String>();
+        LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
+    }
+    else
+    {
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot read table {}, because no 'metadata-location' in response", table_name);
+    }
 
-        if (!object->has("config"))
-        {
-            LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
-            return nullptr;
-        }
-
-        auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
-        if (!config_object)
-        {
-            LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
-            return nullptr;
-        }
-
-        std::string location;
-        if (object->has("metadata-location"))
-        {
-            location = object->get("metadata-location").extract<String>();
-            LOG_DEBUG(log, "Location for table {}: {}", table_name, location);
-        }
-        else
-        {
-            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Cannot read table {}, because no 'metadata-location' in response", table_name);
-        }
-
-        auto [new_credentials, _] = getCredentialsAndEndpoint(config_object, location);
-        return new_credentials;
-    };
+    auto [new_credentials, _] = getCredentialsAndEndpoint(config_object, location);
+    return new_credentials;
 }
 
 }

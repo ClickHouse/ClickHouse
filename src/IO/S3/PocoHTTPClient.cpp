@@ -25,6 +25,7 @@
 #include <base/sleep.h>
 #include <IO/Expect404ResponseScope.h>
 #include <IO/GCPOAuth.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
 #include <IO/copyData.h>
@@ -292,6 +293,7 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , gcs_token_provider(client_configuration.gcs_token_provider)
     , http_header_filter(client_configuration.http_header_filter)
     , headers_to_check(client_configuration.headers_to_check)
 {
@@ -541,6 +543,8 @@ void PocoHTTPClient::makeRequestInternal(
     Aws::Utils::RateLimits::RateLimiterInterface * readLimiter,
     Aws::Utils::RateLimits::RateLimiterInterface * writeLimiter) const
 {
+    if (gcs_token_provider)
+        request.SetHeaderValue("Authorization", awsFormat("Bearer {}", gcs_token_provider->getToken()));
     makeRequestInternalImpl(request, response, readLimiter, writeLimiter);
 }
 

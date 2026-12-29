@@ -669,15 +669,6 @@ public:
     }
 #endif
 
-    /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
-    /// data-lake tables) and atomically swaps the internal S3 client to one signed with the
-    /// fresh credentials. Returns true if the callback was present and a new client was
-    /// installed. Used by delta-kernel's `ExpiredToken` recovery path, which bypasses the
-    /// `ReadBufferFromS3` / `getObjectMetadata` error handlers that normally invoke this.
-    virtual bool tryRefreshCredentialsViaCallback() { return false; }
-
-    [[nodiscard]] virtual bool hasCredentialsRefreshCallback() const { return false; }
-
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     /// Assign tag on objects
     virtual void tagObjects( /// NOLINT

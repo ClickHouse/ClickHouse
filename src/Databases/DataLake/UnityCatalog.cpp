@@ -600,43 +600,42 @@ UnityCatalog::UnityCatalog(
 {
 }
 
-/// getCredentialsConfigurationCallback method is supported only for S3 storage
-ICatalog::CredentialsRefreshCallback UnityCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & table_id, const TableMetadata & table_metadata)
+CredentialsProviderPtr UnityCatalog::getCredentialsProvider(
+    const DB::StorageID & table_id, const TableMetadata & table_metadata) const
 {
     const auto table_uuid = table_metadata.getTableUUID();
     if (!table_uuid)
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials refresh callback for `{}`: the catalog returned no table_id",
+            "Cannot build a Unity credentials provider for `{}`: the catalog returned no table_id",
             table_id.getNameForLogs());
 
-    return getCredentialsCallbackForOperation(*table_uuid, "READ");
+    /// `self` keeps the catalog alive while the S3 client holds the provider.
+    return makeCredentialsProvider(
+        table_metadata.getStorageCredentials(),
+        [this, self = shared_from_this(), id = *table_uuid] { return fetchS3Credentials(id, "READ"); });
 }
 
 /// `StorageID::uuid` of a `DataLakeCatalog` table is the `table_id` returned by Unity.
-ICatalog::CredentialsRefreshCallback UnityCatalog::getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id)
+CredentialsProviderPtr UnityCatalog::getWriteCredentialsProvider(const DB::StorageID & table_id) const
 {
     if (table_id.uuid == DB::UUIDHelpers::Nil)
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials refresh callback for `{}`: the table has no UUID",
+            "Cannot build a Unity credentials provider for `{}`: the table has no UUID",
             table_id.getNameForLogs());
 
-    return getCredentialsCallbackForOperation(DB::toString(table_id.uuid), "READ_WRITE");
+    const auto id = DB::toString(table_id.uuid);
+    return makeCredentialsProvider(
+        fetchS3Credentials(id, "READ_WRITE"),
+        [this, self = shared_from_this(), id] { return fetchS3Credentials(id, "READ_WRITE"); });
 }
 
-ICatalog::CredentialsRefreshCallback UnityCatalog::getCredentialsCallbackForOperation(const String & unity_table_id, const String & operation)
+std::shared_ptr<IStorageCredentials> UnityCatalog::fetchS3Credentials(const String & unity_table_id, const String & operation) const
 {
-    /// `self` keeps catalog alive while S3 client holds this callback.
-    return [this, self = shared_from_this(), unity_table_id, operation] () -> std::shared_ptr<IStorageCredentials>
-    {
-        LOG_DEBUG(log, "Update {} credentials in the catalog", operation);
-
-        return parseS3Credentials(requestCredentials(unity_table_id, operation));
-    };
+    LOG_DEBUG(log, "Update {} credentials in the catalog", operation);
+    return parseS3Credentials(requestCredentials(unity_table_id, operation));
 }
-
 
 }
 

@@ -1049,6 +1049,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             {
                 LOG_DEBUG(log, "Has credentials");
                 storage_credentials->addCredentialsToEngineArgs(result.args);
+                result.catalog_credentials_applied = true;
             }
             else
             {
@@ -1059,7 +1060,6 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         {
             LOG_TRACE(log, "Using static credentials from database settings");
             static_credentials->addCredentialsToEngineArgs(result.args);
-            result.static_credentials_applied = true;
         }
         /// HDFS authenticates (e.g. with Kerberos) through the server's `hdfs` configuration, not through engine arguments.
         else if (!lightweight && table_metadata.requiresCredentials() && !catalogConfiguresStorageAccess(catalog)
@@ -1650,7 +1650,6 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     auto table_engine_args = buildTableEngineArgs(settings, *catalog, table_metadata, lightweight);
     ASTs & args = table_engine_args.args;
     const auto storage_type = table_engine_args.storage_type;
-    const bool static_credentials_applied = table_engine_args.static_credentials_applied;
 
     const auto columns = ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
 
@@ -1774,22 +1773,15 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     }
 #endif
 
-    /// When we applied static credentials from database settings, they are authoritative:
-    /// do not let a catalog-vended refresh callback (e.g. Unity/REST `requestCredentials`)
-    /// silently re-fetch credentials and override them. The same holds when the user disabled
-    /// `vended_credentials` and no static credentials were applied (e.g. relying on default or
-    /// environment S3 auth): the object storage layer invokes the refresh callback after an
-    /// auth error, so a catalog-vended callback would silently fall back to vended credentials
-    /// and defeat the setting. Provider-chain refresh callbacks (e.g. Glue STS/role) are not
-    /// credential vending, so they remain active regardless of the `vended_credentials` setting
-    /// to keep refreshing temporary credentials on long reads.
-    auto get_credentials_refresh_callback = [&](const StorageID & storage_id) -> DataLake::ICatalog::CredentialsRefreshCallback
+    /// Only the credentials that came from the catalog are refreshed. Static credentials, from the database settings or from the
+    /// engine arguments, are authoritative: the catalog must not replace them after an auth error.
+    /// The same holds when the user disabled `vended_credentials`, unless the catalog takes the credentials from its own
+    /// provider chain (e.g. Glue STS/role), which is not credential vending.
+    const bool use_credentials_provider
+        = table_engine_args.catalog_credentials_applied && (with_vended_credentials || catalog_manages_provider_chain);
+    auto get_credentials_provider = [&](const StorageID & storage_id) -> DataLake::CredentialsProviderPtr
     {
-        if (static_credentials_applied)
-            return std::nullopt;
-        if (!with_vended_credentials && !catalog_manages_provider_chain)
-            return std::nullopt;
-        return catalog->getCredentialsConfigurationCallback(storage_id, table_metadata);
+        return use_credentials_provider ? catalog->getCredentialsProvider(storage_id, table_metadata) : nullptr;
     };
 
     if (can_use_parallel_replicas && !is_secondary_query && !context_->isSQLSecurityOverriddenBody())
@@ -1798,7 +1790,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         auto storage_cluster = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,
             configuration,
-            configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_refresh_callback(storage_id)),
+            configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_provider(storage_id)),
             storage_id,
             columns,
             ConstraintsDescription{},
@@ -1819,7 +1811,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     auto result_storage = std::make_shared<StorageObjectStorage>(
         configuration,
-        configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_refresh_callback(StorageID(getDatabaseName(), name, table_uuid))),
+        configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_provider(StorageID(getDatabaseName(), name, table_uuid))),
         context_copy,
         StorageID(getDatabaseName(), name, table_uuid),
         /* columns */columns,
