@@ -1222,10 +1222,9 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
     }
 }
 
-/// The texts of the plans printed by remote servers, one row per line.
 using ExplainTexts = VectorWithMemoryTracking<ColumnPtr>;
 
-/// A server returns its plan in one block. Several replicas of a shard can answer in one pipe, each with its own plan.
+/// One text per plan: a server returns its plan in one block, and several replicas of a shard can answer in one pipe.
 static ExplainTexts readExplainTexts(Pipes pipes)
 {
     ExplainTexts texts;
@@ -1244,7 +1243,6 @@ static ExplainTexts readExplainTexts(Pipes pipes)
     return texts;
 }
 
-/// Draws the plans as children of the current step, as `QueryPlan::explainPlan` draws a nested plan.
 static void formatExplainTextsPretty(IQueryPlanStep::FormatSettings & settings, const ExplainTexts & texts)
 {
     for (size_t i = 0; i < texts.size(); ++i)
