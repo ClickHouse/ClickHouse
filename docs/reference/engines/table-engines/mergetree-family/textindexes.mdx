@@ -1064,6 +1064,9 @@ Patterns without a complete token, such as `'%clickhouse%'`, and all patterns wi
 Access [operator[]](/reference/operators/index#access-operators) can be used with the text index to filter out keys and values.
 The text index is utilized if it uses a [`keyValuePairs`](#tokenizer-key-value-pairs) tokenizer on top of the `Map` column, or if it is built on a `mapKeys(map)` or `mapValues(map)` index expression.
 In the former case (`keyValuePairs` tokenizer), direct read can be used, otherwise direct read with hint.
+For `hasToken`, `hasAnyTokens`, `hasAllTokens` and `hasPhrase` on `map['key']`, the tokenizer and postprocessor of a `mapValues(map)` index apply.
+A `mapKeys(map)` index does not change how the value is searched, it only excludes granules and rows without the key.
+The same holds for `JSONAllValues` and `JSONAllPaths` indexes on a JSON path.
 A `keyValuePairs` index also answers `IN` on a map element, as one index lookup per value of the list.
 
 Example:
