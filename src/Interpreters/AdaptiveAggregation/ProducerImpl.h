@@ -485,7 +485,7 @@ namespace adaptive_producer_detail
         size_t row = row_begin;
         if (tails.startBlock())
         {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.holdsRowCounts() ? &adaptive.count_bins : nullptr;
+            AdaptiveTopKBins * const count_bins = adaptive.top_k_bins.holdsRowCounts() ? &adaptive.top_k_bins : nullptr;
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
             bool open = true;

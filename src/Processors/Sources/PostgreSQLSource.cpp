@@ -320,6 +320,11 @@ Chunk PostgreSQLSource<T>::generate()
                     throw;
                 }
             }
+            else if (description.types[idx].second)
+            {
+                /// The sample holds the default of a dictionary attribute, which is only for a missing key.
+                columns[idx]->insertDefault();
+            }
             else
             {
                 insertDefaultPostgreSQLValue(*columns[idx], *sample.column);
