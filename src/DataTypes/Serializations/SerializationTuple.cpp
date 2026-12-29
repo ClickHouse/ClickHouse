@@ -22,8 +22,8 @@ namespace ErrorCodes
 {
     extern const int SIZES_OF_COLUMNS_IN_TUPLE_DOESNT_MATCH;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
+    extern const int CORRUPTED_DATA;
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
 }
 
@@ -95,26 +95,26 @@ void SerializationTuple::serializeForHashCalculation(const IColumn & column, siz
 }
 
 
+static void restoreElements(size_t num_elems, IColumn & column, size_t old_size)
+{
+    for (size_t i = 0; i < num_elems; ++i)
+    {
+        auto & element_column = extractElementColumn(column, i);
+        if (element_column.size() > old_size)
+        {
+            chassert(element_column.size() - old_size == 1);
+            element_column.popBack(1);
+        }
+    }
+}
+
+/// `old_size` is the size of the tuple before `impl` appended to its elements.
 template <typename ReturnType, typename F>
-static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
+static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl, size_t old_size)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    /// We use the assumption that tuples of zero size do not exist.
-    size_t old_size = column.size();
-
-    auto restore_elements = [&]()
-    {
-        for (size_t i = 0; i < num_elems; ++i)
-        {
-            auto & element_column = extractElementColumn(column, i);
-            if (element_column.size() > old_size)
-            {
-                chassert(element_column.size() - old_size == 1);
-                element_column.popBack(1);
-            }
-        }
-    };
+    auto restore_elements = [&]() { restoreElements(num_elems, column, old_size); };
 
     try
     {
@@ -159,9 +159,21 @@ static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
     return ReturnType(true);
 }
 
-void SerializationTuple::readElementsSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
+template <typename ReturnType, typename F>
+static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
 {
-    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [&](){ read_func(); return true; });
+    /// We use the assumption that tuples of zero size do not exist.
+    return addElementSafe<ReturnType>(num_elems, column, std::forward<F>(impl), column.size());
+}
+
+void SerializationTuple::restoreElementsAfterFailedRead(IColumn & column, size_t old_size)
+{
+    restoreElements(assert_cast<ColumnTuple &>(column).getColumns().size(), column, old_size);
+}
+
+void SerializationTuple::finishElementsRead(IColumn & column, size_t old_size)
+{
+    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [] { return true; }, old_size);
 }
 
 SerializationTuple::SerializationTuple(ElementSerializations elems_, DataTypes elem_types_, bool has_explicit_names_)
@@ -854,6 +866,8 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
+        /// The stream of an empty tuple is enumerated by `ISerialization::enumerateStreams`, so its path ends with `Regular`.
+        settings.path.push_back(Substream::Regular);
         if (WriteBuffer * stream = settings.getter(settings.path))
         {
             size_t size = column.size();
@@ -864,6 +878,7 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
             for (size_t i = 0; i < limit; ++i)
                 stream->write('0');
         }
+        settings.path.pop_back();
 
         return;
     }
@@ -886,6 +901,8 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
 {
     if (elems.empty())
     {
+        /// As in `serializeBinaryBulkWithMultipleStreams`.
+        settings.path.push_back(Substream::Regular);
         if (insertDataFromSubstreamsCacheIfAny(cache, settings, column))
         {
             /// Data was inserted from substreams cache.
@@ -897,6 +914,7 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
             typeid_cast<ColumnTuple &>(column).addSize(ignored_size);
             addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), column.size() - prev_size);
         }
+        settings.path.pop_back();
 
         return;
     }
@@ -920,7 +938,7 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
     for (size_t i = 1; i < elems.size(); ++i)
     {
         if (const_column_tuple.getColumn(i).size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::CORRUPTED_DATA, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
     }
 
     column_tuple.addSize(expected_size);

@@ -119,6 +119,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "title": "AWS PrivateLink setup for MongoDB ClickPipes",
+      "description": "How to connect ClickPipes privately to MongoDB Atlas, Amazon DocumentDB, or self-hosted MongoDB on AWS using AWS PrivateLink.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "category": "Cloud",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "cloud-services/aws-privatelink-setup-for-msk-clickpipes",
       "title": "AWS PrivateLink setup to expose MSK for ClickPipes",
       "description": "Setup steps to expose a private MSK via MSK multi-VPC connectivity to ClickPipes.",
@@ -708,6 +719,18 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "tables-schema/change-table-or-database-engine",
+      "title": "How to change the engine of a table or database",
+      "description": "ALTER TABLE and ALTER DATABASE cannot change an engine. How to move a table or a database to another engine, convert between MergeTree and ReplicatedMergeTree, and restore a backup into another engine.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/change-table-or-database-engine",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Server Admin"
       ]
     },
     {

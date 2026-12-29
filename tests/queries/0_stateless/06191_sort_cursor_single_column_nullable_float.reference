@@ -1,0 +1,9 @@
+f asc nulls last	1
+f asc nulls first	1
+f desc nulls last	1
+f desc nulls first	1
+u asc	1
+u desc nulls first	1
+v desc	1
+w asc	1
+w desc	1

@@ -330,7 +330,7 @@ ActionsDAG serializeAndDeserializeCompiling(const ActionsDAG & dag)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    dag.serialize(out, serialized_sets);
+    dag.serialize(out, ActionsDAGSerializationVersion(), serialized_sets);
 
     auto context = Context::createCopy(getContext().context);
     context->setSetting("compile_expressions", Field(true));
@@ -338,7 +338,7 @@ ActionsDAG serializeAndDeserializeCompiling(const ActionsDAG & dag)
 
     ReadBufferFromString in(out.str());
     DeserializedSetsRegistry deserialized_sets;
-    return ActionsDAG::deserialize(in, deserialized_sets, context);
+    return ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(), deserialized_sets, context);
 }
 
 }

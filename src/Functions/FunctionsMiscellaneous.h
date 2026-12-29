@@ -187,6 +187,11 @@ inline bool isLambdaBodyDeterministicInScopeOfQuery(const ExpressionActions & ex
     return allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 }
 
+inline bool isLambdaBodyDependentOnArgumentNames(const ExpressionActions & expression_actions)
+{
+    return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.dependsOnArgumentNames(); });
+}
+
 inline bool isLambdaBodyStateful(const ExpressionActions & expression_actions)
 {
     return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.isStateful(); });
@@ -303,6 +308,7 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
+    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
     bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
@@ -379,7 +385,9 @@ public:
         /// Consequently, it allows to treat higher order functions with constant arrays and constant captured columns
         /// as constant expressions.
         /// Consequently, it allows its usage in contexts requiring constants, such as the right hand side of IN.
+        /// A body that is not suitable for constant folding is not folded here either, like in `FunctionCapture`.
         bool constant_folding = capture->allow_constant_folding
+            && isLambdaBodySuitableForConstantFolding(*expression_actions)
             && std::all_of(arguments.begin(), arguments.end(),
             [](const auto & arg) { return arg.column->isConst(); });
 
@@ -454,6 +462,7 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
+    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
 
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }

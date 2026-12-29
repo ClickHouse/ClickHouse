@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -49,10 +51,27 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
     if (lower == upper)
         return static_cast<Float64>(values[lower]);
 
+    /// Halving each sample separately can underflow for subnormals. `std::midpoint` also avoids overflow for large samples.
+    const Float64 weight = rank - static_cast<Float64>(lower);
+    if (weight == 0.5)
+        return std::midpoint(static_cast<Float64>(values[lower]), static_cast<Float64>(values[upper]));
+
     /// The weighted form of Prometheus (`lower * (1 - weight) + upper * weight`) rather than `lower + weight * (upper - lower)`,
     /// so that infinite samples give the infinity instead of `Inf - Inf = NaN`.
-    const Float64 weight = rank - static_cast<Float64>(lower);
     return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
+}
+
+/// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their
+/// positions in the order of `less`, in O(n) instead of sorting.
+template <typename ValueType, typename Less>
+void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & values, Float64 phi, Less less)
+{
+    /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
+    const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
+    const auto lower = values.begin() + static_cast<size_t>(std::floor(rank));
+    ::nth_element(values.begin(), lower, values.end(), less);
+    if (std::ceil(rank) != std::floor(rank))
+        std::iter_swap(lower + 1, std::min_element(lower + 1, values.end(), less));
 }
 
 /// The quantile of unsorted values: only the values `calculateTimeseriesQuantileOfSorted` reads are put in their sorted
@@ -62,13 +81,8 @@ std::optional<Float64> calculateTimeseriesQuantile(VectorWithMemoryTracking<Valu
 {
     if (!values.empty() && phi >= 0.0 && phi <= 1.0)
     {
-        /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
-        const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
-        const auto lower = values.begin() + static_cast<size_t>(std::floor(rank));
-        const auto less = AggregateFunctionTimeseriesSortedValues<ValueType>::less;
-        ::nth_element(values.begin(), lower, values.end(), less);
-        if (std::ceil(rank) != std::floor(rank))
-            std::iter_swap(lower + 1, std::min_element(lower + 1, values.end(), less));
+        auto less = [](ValueType lhs, ValueType rhs) { return AggregateFunctionTimeseriesSortedValues<ValueType>::less(lhs, rhs); };
+        selectTimeseriesQuantilePositions(values, phi, less);
     }
     return calculateTimeseriesQuantileOfSorted(values, phi);
 }
@@ -144,7 +158,7 @@ Float64 calculateTimeseriesMadOfSorted(const VectorWithMemoryTracking<ValueType>
         return calculateTimeseriesKthSmallestDeviation</* with_next = */ false>(values.data(), count, median, middle);
 
     const auto [lower_deviation, upper_deviation] = calculateTimeseriesKthSmallestDeviation</* with_next = */ true>(values.data(), count, median, middle);
-    return lower_deviation * 0.5 + upper_deviation * 0.5;
+    return std::midpoint(lower_deviation, upper_deviation);
 }
 
 /// `calculateTimeseriesMadOfSorted` of non-empty unsorted values: both medians are selected instead of sorting.
@@ -154,7 +168,9 @@ Float64 calculateTimeseriesMad(VectorWithMemoryTracking<ValueType> values)
     if (std::any_of(values.begin(), values.end(), [](ValueType value) { return isNaN(value); }))
         return std::numeric_limits<Float64>::quiet_NaN();
 
-    const Float64 median = *calculateTimeseriesQuantile(values, 0.5);
+    /// No value is NaN, so `<` orders them like `AggregateFunctionTimeseriesSortedValues::less`.
+    selectTimeseriesQuantilePositions(values, 0.5, std::less<ValueType>{});
+    const Float64 median = *calculateTimeseriesQuantileOfSorted(values, 0.5);
     if (!std::isfinite(median))
         return std::numeric_limits<Float64>::quiet_NaN();
 
@@ -165,7 +181,7 @@ Float64 calculateTimeseriesMad(VectorWithMemoryTracking<ValueType> values)
         ::nth_element(deviations.begin(), deviations.begin() + middle, deviations.end());
         if (deviations.size() % 2 == 1)
             return deviations[middle];
-        return deviations[middle] * 0.5 + *std::min_element(deviations.begin() + middle + 1, deviations.end()) * 0.5;
+        return std::midpoint(deviations[middle], *std::min_element(deviations.begin() + middle + 1, deviations.end()));
     };
 
     /// `Float64` deviations, as in `calculateTimeseriesKthSmallestDeviation`: in place for `Float64` values, in a buffer
