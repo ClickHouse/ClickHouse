@@ -12,6 +12,7 @@ CREATE TABLE t_txn_no_pr (key UInt64) ENGINE = MergeTree ORDER BY key;
 INSERT INTO t_txn_no_pr SELECT number FROM numbers(100000);
 
 SET enable_parallel_replicas = 1,
+    automatic_parallel_replicas_mode = 0,
     parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'parallel_replicas';
