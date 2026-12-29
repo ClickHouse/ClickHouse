@@ -15,6 +15,10 @@ columns to sum
 row policies
 1	[1]	[1]	1
 1	0	[1]
+1	0	[1]
+2	0	[1]
+1	[1]
+0
 no members
 share_nested_offsets = 0
 p	n.a	n.b

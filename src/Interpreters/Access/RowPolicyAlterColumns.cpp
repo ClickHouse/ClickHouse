@@ -19,6 +19,7 @@
 #include <base/range.h>
 
 #include <algorithm>
+#include <span>
 
 namespace DB
 {
@@ -77,14 +78,30 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
     return Nested::getNestedGroupMembers(columns, name);
 }
 
+/// the names of the columns that the commands create
+Names createdColumns(std::span<const AlterCommand> commands)
+{
+    Names created;
+    for (const auto & command : commands)
+    {
+        if (command.ignore)
+            continue;
+        if (command.type == AlterCommand::RENAME_COLUMN)
+            created.push_back(command.rename_to);
+        if (command.type != AlterCommand::ADD_COLUMN)
+            continue;
+        created.push_back(command.column_name);
+        /// a nested column also creates the names of its elements
+        if (command.data_type && isNested(command.data_type))
+            for (const auto & element : typeid_cast<const DataTypeNestedCustomName &>(*command.data_type->getCustomName()).getNames())
+                created.push_back(Nested::concatenateName(command.column_name, element));
+    }
+    return created;
+}
+
 /// only the first binding counts, a later one would read another column
 bool mentions(const String & name, const StorageID & table_id, const AlterCommand & command, const ColumnsDescription & columns, const Names & created)
 {
-    /// the members of a nested group go away together
-    auto removed = [&](const String & storage_column)
-    {
-        return command.nested_group ? command.nested_group->members.contains(storage_column) : storage_column == command.column_name;
-    };
     for (const auto & qualifier : {String(), table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
     {
         if (!name.starts_with(qualifier))
@@ -95,9 +112,12 @@ bool mentions(const String & name, const StorageID & table_id, const AlterComman
             /// a column that the same alter creates under this name keeps it
             const bool kept = std::ranges::any_of(created, [&](const auto & column_name)
             {
-                return column_name == command.getColumnNameInQuery() || column_name == candidate || column_name.starts_with(candidate + ".");
+                return column_name == command.column_name || column_name == candidate || column_name.starts_with(candidate + ".");
             });
-            return !kept && std::ranges::all_of(read, removed);
+            /// the members of a nested group go away together, also those that `columns` does not have yet
+            const bool drops_group = command.nested_group && command.nested_group->name == candidate;
+            return !kept
+                && (drops_group || std::ranges::all_of(read, [&](const auto & storage_column) { return storage_column == command.column_name; }));
         }
     }
     return false;
@@ -110,17 +130,6 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
     /// row policies are local to a server, so a replica must apply what its initiator already committed
     if (isSecondaryDDLReplay(context) || std::ranges::none_of(commands, removesColumn))
         return;
-
-    Names created;
-    for (const auto & command : commands)
-        if (!command.ignore && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::RENAME_COLUMN))
-            created.push_back(command.type == AlterCommand::ADD_COLUMN ? command.column_name : command.rename_to);
-
-    /// a nested column also creates the names of its elements
-    for (const auto & command : commands)
-        if (!command.ignore && command.type == AlterCommand::ADD_COLUMN && command.data_type && isNested(command.data_type))
-            for (const auto & element : typeid_cast<const DataTypeNestedCustomName &>(*command.data_type->getCustomName()).getNames())
-                created.push_back(Nested::concatenateName(command.column_name, element));
 
     const auto & access_control = context->getAccessControl();
     for (const auto & id : access_control.findAll<RowPolicy>())
@@ -152,10 +161,14 @@ void checkRowPoliciesBeforeAlter(const StorageID & table_id, const ColumnsDescri
             collectNames(ast, names);
         }
 
-        for (const auto & command : commands)
+        for (size_t i = 0; i < commands.size(); ++i)
         {
-            if (!removesColumn(command)
-                || std::ranges::none_of(names, [&](const auto & name) { return mentions(name, table_id, command, columns, created); }))
+            const auto & command = commands[i];
+            if (!removesColumn(command))
+                continue;
+            /// the drop of a nested group also removes the members that an earlier command creates
+            const Names created = createdColumns(std::span<const AlterCommand>(commands).subspan(command.nested_group ? i + 1 : 0));
+            if (std::ranges::none_of(names, [&](const auto & name) { return mentions(name, table_id, command, columns, created); }))
                 continue;
             throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                 "Cannot {} column {}: row policy {} mentions it. Change or drop the policy first",
