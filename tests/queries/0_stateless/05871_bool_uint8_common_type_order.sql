@@ -66,3 +66,7 @@ SELECT toTypeName(x), toUInt8(x), x = true FROM (SELECT toUInt8(2) AS x UNION AL
 SELECT toTypeName(x) FROM (SELECT anySimpleState(s) AS x FROM (SELECT anySimpleState(true) AS s) UNION ALL SELECT false);
 SELECT toTypeName(k), toUInt8(k) FROM (SELECT anySimpleState(s) AS k FROM (SELECT anySimpleState(true) AS s)) a FULL JOIN (SELECT toUInt8(2) AS k) b USING k ORDER BY toUInt8(k);
 SELECT toTypeName([anyState(s2), anyState(toUInt8(2))]), toTypeName([anyState(toUInt8(2)), anyState(s2)]) FROM (SELECT anySimpleState(s) AS s2 FROM (SELECT anySimpleState(true) AS s));
+SELECT x, toUInt8(x.1), x.1 = true FROM (SELECT tuple(true, '{"a" : 1}'::JSON(a Decimal(5, 0))) AS x UNION ALL SELECT tuple(toUInt8(2), '{"a" : 1}'::JSON(a UInt8))) ORDER BY toUInt8(x.1);
+SELECT x, toUInt8(x.1), x.1 = true FROM (SELECT tuple(toUInt8(2), '{"a" : 1}'::JSON(a UInt8)) AS x UNION ALL SELECT tuple(true, '{"a" : 1}'::JSON(a Decimal(5, 0)))) ORDER BY toUInt8(x.1);
+SELECT x, toTypeName(x) FROM (SELECT CAST(tuple(true), 'Tuple(`1` Bool)') AS x UNION ALL SELECT tuple(toUInt8(2))) ORDER BY toUInt8(x.1) FORMAT JSONCompactEachRow;
+SELECT x, toTypeName(x) FROM (SELECT tuple(toUInt8(2)) AS x UNION ALL SELECT CAST(tuple(true), 'Tuple(`1` Bool)')) ORDER BY toUInt8(x.1) FORMAT JSONCompactEachRow;

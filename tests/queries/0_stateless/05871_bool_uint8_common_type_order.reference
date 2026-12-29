@@ -108,3 +108,11 @@ SimpleAggregateFunction(any, SimpleAggregateFunction(any, Bool))
 UInt8	1
 UInt8	2
 Array(AggregateFunction(any, UInt8))	Array(AggregateFunction(any, UInt8))
+(1,'{"a":1}')	1	1
+(2,'{"a":1}')	2	0
+(1,'{"a":1}')	1	1
+(2,'{"a":1}')	2	0
+[[1], "Tuple(UInt8)"]
+[[2], "Tuple(UInt8)"]
+[[1], "Tuple(UInt8)"]
+[[2], "Tuple(UInt8)"]
