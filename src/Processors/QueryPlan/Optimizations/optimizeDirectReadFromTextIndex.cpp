@@ -1503,7 +1503,7 @@ void applyTextIndexTransforms(
         output_names.push_back(output->result_name);
 
     TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
-    if (!replacer.replace(context, /*filter_column_name=*/ {}))
+    if (!replacer.replace(context, /*filter_column_name=*/ {}, /*removes_filter_column=*/ false))
         return;
 
     /// `replace` gives a rewritten function output a new name.
