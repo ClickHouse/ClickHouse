@@ -88,7 +88,7 @@ void checkMemoryLimitInPrepare(size_t num_processed_infos)
 /// holds only 8 bytes per such file, and only until it returns.
 void assignDataFileIndices(const std::vector<BackupFileInfo *> & file_infos_sorted_by_name)
 {
-    const auto has_own_data = [](const BackupFileInfo & info) { return info.reference_target.empty() && info.size != info.base_size; };
+    const auto has_own_data = [](const BackupFileInfo & info) { return !info.isReference() && info.size != info.base_size; };
 
     size_t num_files_with_own_data = 0;
     for (const auto * info : file_infos_sorted_by_name)
@@ -164,8 +164,8 @@ void BackupCoordinationFileInfos::prepare() const
     std::unordered_set<std::string_view> reference_targets;
     for (const auto * info : file_infos_for_all_hosts)
     {
-        if (!info->reference_target.empty())
-            reference_targets.emplace(info->reference_target);
+        if (info->isReference())
+            reference_targets.emplace(info->referenceTarget());
     }
     std::unordered_map<std::string_view, BackupFileInfo *> file_name_to_info;
     file_name_to_info.reserve(reference_targets.size());
@@ -179,7 +179,7 @@ void BackupCoordinationFileInfos::prepare() const
                     ErrorCodes::LOGICAL_ERROR,
                     "Couldn't resolve reference {} with target {}",
                     reference->file_name,
-                    reference->reference_target);
+                    reference->referenceTarget());
         }
     };
 
@@ -187,13 +187,13 @@ void BackupCoordinationFileInfos::prepare() const
     {
         const auto try_resolve_reference = [&](BackupFileInfo & reference)
         {
-            auto it = file_name_to_info.find(reference.reference_target);
+            auto it = file_name_to_info.find(reference.referenceTarget());
 
             if (it == file_name_to_info.end())
                 return false;
 
             auto & target_info = it->second;
-            target_info->data_file_copies.push_back(reference.file_name);
+            target_info->addDataFileCopy(reference.file_name);
             copyFileInfoToReference(*target_info, reference);
             size_of_entries += reference.size;
             return true;
@@ -209,9 +209,9 @@ void BackupCoordinationFileInfos::prepare() const
             info.data_file_index = i;
             info.base_size = 0; /// Base backup must not be used while creating a plain backup.
             info.base_checksum = 0;
-            info.data_file_copies.clear(); /// `try_resolve_reference` fills it only after this iteration of the target.
+            info.clearDataFileCopies(); /// `try_resolve_reference` fills it only after this iteration of the target.
 
-            if (info.reference_target.empty())
+            if (!info.isReference())
             {
                 if (reference_targets.contains(info.file_name))
                     file_name_to_info.emplace(info.file_name, &info);
@@ -231,7 +231,7 @@ void BackupCoordinationFileInfos::prepare() const
     {
         const auto try_resolve_reference = [&](BackupFileInfo & reference)
         {
-            auto it = file_name_to_info.find(reference.reference_target);
+            auto it = file_name_to_info.find(reference.referenceTarget());
 
             if (it == file_name_to_info.end())
                 return false;
@@ -252,7 +252,7 @@ void BackupCoordinationFileInfos::prepare() const
 
             auto & info = *(file_infos_for_all_hosts[i]);
 
-            if (!info.reference_target.empty())
+            if (info.isReference())
             {
                 if (!try_resolve_reference(info))
                     unresolved_references.push_back(&info);
@@ -310,7 +310,7 @@ void BackupCoordinationFileInfos::assignPacks() const
     {
         auto & info = *(file_infos_for_all_hosts[i]);
         /// References keep pack_id -1: they carry no bytes, and restore reads them through the target's data_file_name.
-        if (!info.reference_target.empty() || info.data_file_index == static_cast<size_t>(-1))
+        if (info.isReference() || info.data_file_index == static_cast<size_t>(-1))
             continue;
 
         /// A duplicate is written with its representative, which comes first.
