@@ -6,6 +6,7 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -13,8 +14,10 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <base/Decimal.h>
+#include <base/unaligned.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -22,6 +25,7 @@
 #include <Common/isValidUTF8.h>
 
 #include <cmath>
+#include <unordered_set>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -308,7 +312,8 @@ static void extendSchemaForPartitions(
     String & schema,
     const std::vector<String> & partition_columns,
     const DataTypes & partition_types,
-    const Poco::JSON::Array::Ptr & partition_spec_fields)
+    const Poco::JSON::Array::Ptr & partition_spec_fields,
+    const ColumnMapper::FieldIds & binary_field_ids)
 {
     /// Iceberg projects the manifest `partition` values onto the spec by field-id, so reuse
     /// the persisted spec ids. A legacy v1 spec may omit them; there the spec assigns partition
@@ -333,10 +338,18 @@ static void extendSchemaForPartitions(
             ? partition_spec_fields->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_field_id)
             : static_cast<Int32>(1000 + i);
 
+        bool is_binary = false;
+        if (partition_spec_fields && partition_spec_fields->size() == partition_columns.size())
+        {
+            const auto spec_field = partition_spec_fields->getObject(static_cast<UInt32>(i));
+            is_binary = spec_field->has(Iceberg::f_source_id)
+                && binary_field_ids.contains(spec_field->getValue<Int64>(Iceberg::f_source_id));
+        }
+
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
         field->set(Iceberg::f_field_id, field_id);
         field->set(Iceberg::f_name, partition_columns[i]);
-        field->set(Iceberg::f_type, Iceberg::getAvroType(partition_types[i], field_id));
+        field->set(Iceberg::f_type, Iceberg::getAvroType(partition_types[i], field_id, is_binary));
         partition_fields->add(field);
     }
 
@@ -510,7 +523,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         for (size_t i = 0; i < field_ids.size(); ++i)
             field_id_to_column_index[field_ids[i]] = i;
 
-        auto dump_fields = [&](size_t field_id, Field value)
+        auto dump_fields = [&](size_t field_id, const Field & value)
         { return dumpFieldToBytes(value, sample_block->getDataTypes()[field_id_to_column_index.at(field_id)]); };
 
         auto lower_statistics
@@ -610,6 +623,8 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                 case Field::Types::String:
                 {
                     const auto & value = partition_values[i].safeGet<String>();
+                    if (value_schema->type() == avro::AVRO_BYTES)
+                        return avro::GenericDatum(std::vector<uint8_t>(value.begin(), value.end()));
                     /// Avro strings must be UTF-8.
                     if (value_schema->type() == avro::AVRO_STRING
                         && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
@@ -627,6 +642,16 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
                 case Field::Types::Decimal64:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
+                case Field::Types::UUID:
+                {
+                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order.
+                    const auto & uuid = partition_values[i].safeGet<UUID>();
+                    avro::GenericDatum datum(value_schema);
+                    auto & bytes = datum.value<avro::GenericFixed>().value();
+                    unalignedStoreBigEndian<UInt64>(bytes.data(), UUIDHelpers::getHighBytes(uuid));
+                    unalignedStoreBigEndian<UInt64>(bytes.data() + sizeof(UInt64), UUIDHelpers::getLowBytes(uuid));
+                    return datum;
+                }
                 default:
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
@@ -745,7 +770,11 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported iceberg format-version {}", version);
 
-    extendSchemaForPartitions(schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields));
+    Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
+    const auto binary_field_ids
+        = IcebergSchemaProcessor::collectIcebergFieldIdsOfType(schema_object_to_write->getArray(Iceberg::f_fields), Iceberg::f_binary);
+    extendSchemaForPartitions(
+        schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields), binary_field_ids);
     auto avro_schema = avro::compileJsonSchemaFromString(schema_representation);
 
     const avro::NodePtr & root_schema = avro_schema.root(); // NOLINT
@@ -753,7 +782,6 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
     if (root_schema->type() != avro::AVRO_RECORD)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg manifest file schema must be record");
 
-    Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
     std::string json_representation = stringifyJSON(schema_object_to_write, 4);
 
     auto adapter = std::make_unique<OutputStreamWriteBufferAdapter>(buf);
