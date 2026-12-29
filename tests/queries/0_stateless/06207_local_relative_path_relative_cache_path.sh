@@ -54,6 +54,32 @@ $CLICKHOUSE_LOCAL --config-file config_external_cache_disk.yaml --path data --qu
     SELECT name FROM system.disks WHERE name = 'b_cache'
 "
 
+# An explicit relative `filesystem_caches_path` is resolved against the working directory, not against `--path`.
+cat > config_relative_caches_path.yaml <<EOF
+filesystem_caches_path: 'cache/'
+filesystem_caches:
+    cache:
+        path: 'relative_cache'
+        max_size: '1G'
+storage_configuration:
+    disks:
+        a_local:
+            type: object_storage
+            object_storage_type: local
+            path: '${WORK_DIR}/blobs/'
+        b_cache:
+            type: cache
+            disk: a_local
+            path: '${WORK_DIR}/cache/external/'
+            max_size: '1G'
+EOF
+
+$CLICKHOUSE_LOCAL --config-file config_relative_caches_path.yaml --path data --query "
+    SELECT name FROM system.disks WHERE name = 'b_cache';
+    SELECT cache_name, match(path, '^/.+/cache/relative_cache/?$') AND path NOT LIKE '%/data/cache/%'
+    FROM system.filesystem_cache_settings WHERE cache_name = 'cache'
+"
+
 # A relative `custom_cached_disks_base_directory` is resolved against the working directory.
 cat > config_relative_custom_cached_disks.yaml <<EOF
 custom_cached_disks_base_directory: 'rel_custom/'
