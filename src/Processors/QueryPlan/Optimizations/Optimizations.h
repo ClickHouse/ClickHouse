@@ -18,6 +18,7 @@ namespace DB
 class AggregatingStep;
 class JoinStepLogical;
 class JoinActionRef;
+struct JoinOperator;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
 struct MergeTreeSettings;
@@ -168,13 +169,10 @@ size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, co
 /// May split FilterStep and push down only part of it.
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
-/// The equal same-typed (left, right) keys `tryPushDownFilter` substitutes over the `JoinStepLogical` at `join_node`,
-/// including those made equal by its equivalence classes of keys, which also span the inner joins below.
+/// The equal same-typed (left, right) keys `tryPushDownFilter` substitutes over the `JoinStepLogical` at `join_node`: those
+/// of the join itself, and also those made equal by its equivalence classes of keys, which span the inner joins below.
+VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getJoiningKeysForJoinStep(const JoinOperator & join_operator);
 VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquivalentJoinKeys(const QueryPlan::Node & join_node);
-
-/// `IDataType::equals` ignores the time zone of `DateTime` and custom names such as `Bool`, but functions
-/// over the key do not, so one key can stand in for another only if the full type names match.
-bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs);
 
 /// Fuse a FilterStep directly above an ArrayJoinStep: element-only conjuncts become the ArrayJoinStep's
 /// element filter, applied before expansion so filtered elements are never expanded or replicated.

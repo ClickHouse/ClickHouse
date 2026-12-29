@@ -18,6 +18,7 @@ key next to a stateful key	1
 key equal to a key of a larger input below	2
 key of a smaller input below	1
 key equal to a key of a larger input below in another time zone	1
+floating-point key equal to a key of a larger input below	1
 key equal to two keys of an input below	1
 key equal to a key and an expression of an input below	1
 key equal to a key and an expression of another type	2
@@ -34,3 +35,6 @@ column next to ARRAY JOIN	2
 array joined column	1
 aggregation of a larger table	1
 aggregation of a smaller table	0
+aggregation key next to a non-deterministic key	0
+aggregation key next to a non-deterministic column	0
+key next to a non-deterministic key	3

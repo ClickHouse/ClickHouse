@@ -135,6 +135,11 @@ FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JO
 SELECT 'key equal to a key of a larger input below in another time zone' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
 FROM (EXPLAIN SELECT count() FROM key_path_p_tz p JOIN key_path_b_tz b ON p.x = b.x JOIN key_path_s_tz s ON b.x = s.y);
 
+-- A floating-point key is not replaced: equal keys can differ in the sign of zero.
+SELECT 'floating-point key equal to a key of a larger input below' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
+FROM (EXPLAIN SELECT count() FROM (SELECT toFloat64(x) AS x FROM key_path_p) p JOIN (SELECT toFloat64(x) AS x FROM key_path_b) b ON p.x = b.x
+      JOIN key_path_s s ON b.x = toFloat64(s.y));
+
 -- A key equal to two keys or expressions of the other input is not followed, as it is not known which of them the filter is
 -- pushed down with.
 SELECT 'key equal to two keys of an input below' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
@@ -208,6 +213,16 @@ FROM (EXPLAIN SELECT count() FROM (SELECT k, count() AS c FROM key_path_a GROUP 
 
 SELECT 'aggregation of a smaller table' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
 FROM (EXPLAIN SELECT count() FROM (SELECT x, count() AS c FROM key_path_b GROUP BY x) t JOIN key_path_b b ON t.x = b.x);
+
+-- A filter stays above an aggregation if another key of the join is not deterministic.
+SELECT 'aggregation key next to a non-deterministic key' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
+FROM (EXPLAIN SELECT count() FROM (SELECT k FROM key_path_a GROUP BY k) t JOIN key_path_s s ON t.k = s.y AND t.k + rand() = s.z);
+
+SELECT 'aggregation key next to a non-deterministic column' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
+FROM (EXPLAIN SELECT count() FROM (SELECT k, toInt32(rand() % 5) AS r FROM key_path_a GROUP BY k) t JOIN key_path_s s ON t.k = s.y AND t.r = s.z);
+
+SELECT 'key next to a non-deterministic key' AS label, countIf(explain LIKE '%BuildRuntimeFilter%') AS installed
+FROM (EXPLAIN SELECT count() FROM key_path_p p JOIN key_path_b b ON p.x = b.x JOIN key_path_s s ON p.y = s.y AND p.x + rand() = s.z);
 
 DROP TABLE small_probe;
 DROP TABLE large_probe;

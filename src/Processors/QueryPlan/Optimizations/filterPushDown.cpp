@@ -402,7 +402,9 @@ struct JoinActionRefPairHash
     }
 };
 
-bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
+/// `IDataType::equals` ignores the time zone of `DateTime` and custom names such as `Bool`, but functions
+/// over the key do not, so one key can stand in for another only if the full type names match.
+static bool areTypesIdentical(const IDataType & lhs, const IDataType & rhs)
 {
     return lhs.getName() == rhs.getName();
 }
@@ -431,7 +433,7 @@ static void forEachEquiJoinKey(const JoinOperator & join_operator, Callback && c
     }
 }
 
-static VectorWithMemoryTracking<JoinActionRefPair> getJoiningKeysForJoinStep(const JoinOperator & join_operator)
+VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getJoiningKeysForJoinStep(const JoinOperator & join_operator)
 {
     VectorWithMemoryTracking<JoinActionRefPair> joining_keys;
     forEachEquiJoinKey(join_operator, [&](const JoinActionRef & lhs, const JoinActionRef & rhs)

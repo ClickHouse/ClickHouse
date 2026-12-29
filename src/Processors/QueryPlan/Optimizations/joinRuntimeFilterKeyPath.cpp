@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/joinRuntimeFilterKeyPath.h>
 
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -21,7 +20,6 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -79,13 +77,6 @@ std::optional<NameSet> getSourceColumns(const ActionsDAG::NodeRawConstPtrs & roo
     return columns;
 }
 
-bool isStateful(const ActionsDAG::Node * node)
-{
-    static constexpr auto is_stateful = [](const IFunctionBase & function) { return function.isStateful(); };
-    return (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && is_stateful(*node->function_base))
-        || ActionsDAG::hasUnsafeHiddenLambdaBody(*node, is_stateful);
-}
-
 bool hasColumns(const QueryPlan::Node & node, const NameSet & columns)
 {
     const auto & header = *node.step->getOutputHeader();
@@ -98,7 +89,8 @@ bool isEstimatedAbove(QueryPlan::Node & node, const QueryPlanOptimizationSetting
     return rows && *rows > settings.join_runtime_filter_min_probe_rows;
 }
 
-bool filterReachesInputAbove(QueryPlan::Node * node, NameSet columns, bool rows_known, const QueryPlanOptimizationSettings & settings);
+bool filterReachesInputAbove(
+    QueryPlan::Node * node, NameSet columns, bool depends_on_its_block, bool rows_known, const QueryPlanOptimizationSettings & settings);
 
 /// `filterReachesInputAbove` for the join at `node`.
 bool filterReachesJoinInputAbove(
@@ -147,27 +139,13 @@ bool filterReachesJoinInputAbove(
             equal_keys[1].emplace(rhs.getColumnName(), lhs.getColumnName());
         };
 
-        size_t equalities = 0;
-        for (const auto & condition : join_operator.expression)
-        {
-            auto [predicate_op, lhs, rhs] = condition.asBinaryPredicate();
-            if (predicate_op != JoinConditionOperator::Equals && predicate_op != JoinConditionOperator::NullSafeEquals)
-                continue;
-            if (lhs.fromRight() && rhs.fromLeft())
-                std::swap(lhs, rhs);
-            else if (!lhs.fromLeft() || !rhs.fromRight())
-                continue;
-            if (!areTypesIdentical(*lhs.getType(), *rhs.getType()))
-                continue;
-            add_equal_keys(lhs, rhs);
-            ++equalities;
-        }
-
         /// With one equality, the other keys of its equivalence class are equal through the inner joins below, which pass a
         /// filter to the same inputs whichever of them it reads.
-        if (equalities > 1)
-            for (const auto & [lhs, rhs] : getEquivalentJoinKeys(node))
-                add_equal_keys(lhs, rhs);
+        auto joining_keys = getJoiningKeysForJoinStep(join_operator);
+        if (joining_keys.size() > 1)
+            joining_keys = getEquivalentJoinKeys(node);
+        for (const auto & [lhs, rhs] : joining_keys)
+            add_equal_keys(lhs, rhs);
 
         for (const size_t side : {0, 1})
             for (const auto & key : ambiguous_keys[side])
@@ -201,15 +179,18 @@ bool filterReachesJoinInputAbove(
         if (auto rows = join.getInputRowsEstimation(side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
             rows && *rows > settings.join_runtime_filter_min_probe_rows)
             return true;
-        if (filterReachesInputAbove(&input, std::move(input_columns), /*rows_known=*/ true, settings))
+        /// Only the conditions that are deterministic within the query are pushed below a join.
+        if (filterReachesInputAbove(&input, std::move(input_columns), /*depends_on_its_block=*/ false, /*rows_known=*/ true, settings))
             return true;
     }
     return !pushed_down && !rows_known && isEstimatedAbove(node, settings);
 }
 
 /// The input columns of the single-input step at `node` that a filter on `columns` of its output reads once
-/// `tryPushDownFilter` pushes it below the step, or nothing if it does not.
-std::optional<NameSet> getColumnsBelowStep(const QueryPlan::Node & node, NameSet columns, const QueryPlanOptimizationSettings & settings)
+/// `tryPushDownFilter` pushes it below the step, or nothing if it does not. Updates `depends_on_its_block`, see
+/// `filterReachesInputAbove`.
+std::optional<NameSet> getColumnsBelowStep(
+    const QueryPlan::Node & node, NameSet columns, bool & depends_on_its_block, const QueryPlanOptimizationSettings & settings)
 {
     const IQueryPlanStep * step = node.step.get();
 
@@ -224,6 +205,7 @@ std::optional<NameSet> getColumnsBelowStep(const QueryPlan::Node & node, NameSet
     {
         if (dag->hasStatefulFunctions() || dag->hasArrayJoin())
             return {};
+        depends_on_its_block |= dag->hasNonDeterministicOrStatefulFunctions();
 
         NameSet columns_below;
         ActionsDAG::NodeRawConstPtrs outputs;
@@ -253,6 +235,11 @@ std::optional<NameSet> getColumnsBelowStep(const QueryPlan::Node & node, NameSet
         return std::move(columns);
     };
 
+    if (depends_on_its_block
+        && (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step)
+            || typeid_cast<const LimitByStep *>(step) || typeid_cast<const DistinctStep *>(step)))
+        return {};
+
     /// The keys, except for GROUPING SETS.
     if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
         return aggregating->isGroupingSets() ? std::nullopt : if_reads_only(aggregating->getParams().keys);
@@ -265,18 +252,6 @@ std::optional<NameSet> getColumnsBelowStep(const QueryPlan::Node & node, NameSet
         if (!settings.filter_push_down_below_limit_by || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0)
             return {};
         return if_reads_only(limit_by->getColumns());
-    }
-
-    /// The columns that are not aggregate function states, without HAVING.
-    if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(step))
-    {
-        if (totals_having->getActions())
-            return {};
-        Names keys;
-        for (const auto & column : *totals_having->getInputHeaders().front())
-            if (!typeid_cast<const DataTypeAggregateFunction *>(column.type.get()))
-                keys.push_back(column.name);
-        return if_reads_only(keys);
     }
 
     /// The columns that are not array joined.
@@ -298,9 +273,12 @@ std::optional<NameSet> getColumnsBelowStep(const QueryPlan::Node & node, NameSet
 }
 
 /// Whether a filter on `columns` of the output of `node`, pushed down into `node`, is applied to an input estimated above
-/// `join_runtime_filter_min_probe_rows`. `rows_known`: the rows of `node` are those of the probe side or a join input,
-/// compared already. Below a step that changes the number of rows, the step the filter stays above is estimated instead.
-bool filterReachesInputAbove(QueryPlan::Node * node, NameSet columns, bool rows_known, const QueryPlanOptimizationSettings & settings)
+/// `join_runtime_filter_min_probe_rows`. `depends_on_its_block`: the filter step may also compute a function that is not
+/// deterministic within the query, which keeps the whole filter above an aggregation, DISTINCT and LIMIT BY.
+/// `rows_known`: the rows of `node` are those of the probe side or a join input, compared already. Below a step that changes
+/// the number of rows, the step the filter stays above is estimated instead.
+bool filterReachesInputAbove(
+    QueryPlan::Node * node, NameSet columns, bool depends_on_its_block, bool rows_known, const QueryPlanOptimizationSettings & settings)
 {
     auto stays_above_node = [&] { return !rows_known && isEstimatedAbove(*node, settings); };
 
@@ -319,7 +297,8 @@ bool filterReachesInputAbove(QueryPlan::Node * node, NameSet columns, bool rows_
             if (!std::ranges::all_of(union_step->getInputHeaders(), [&](const auto & input) { return blocksHaveEqualStructure(*input, output); }))
                 return stays_above_node();
             return std::ranges::any_of(
-                node->children, [&](QueryPlan::Node * input) { return filterReachesInputAbove(input, columns, rows_known, settings); });
+                node->children,
+                [&](QueryPlan::Node * input) { return filterReachesInputAbove(input, columns, depends_on_its_block, rows_known, settings); });
         }
 
         /// The filter is pushed down to the first input, the others build sets.
@@ -332,7 +311,7 @@ bool filterReachesInputAbove(QueryPlan::Node * node, NameSet columns, bool rows_
         if (node->children.size() != 1)
             return stays_above_node();
 
-        auto columns_below = getColumnsBelowStep(*node, std::move(columns), settings);
+        auto columns_below = getColumnsBelowStep(*node, std::move(columns), depends_on_its_block, settings);
         if (!columns_below)
             return stays_above_node();
 
@@ -351,36 +330,35 @@ bool runtimeFilterReachesInputAbove(
     const auto & join_operator = assert_cast<const JoinStepLogical &>(*join_node.step).getJoinOperator();
 
     /// The probe-side key of each filter, as `JoinStepLogical::preCalculateKeys` takes it.
-    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> filter_keys;
+    VectorWithMemoryTracking<JoinActionRef> keys;
     for (const auto & condition : join_operator.expression)
     {
         auto [predicate_op, lhs, rhs] = condition.asBinaryPredicate();
         if (predicate_op != JoinConditionOperator::Equals)
             continue;
         if (lhs.fromLeft() && rhs.fromRight())
-            filter_keys.push_back({lhs.getNode()});
+            keys.push_back(lhs);
         else if (lhs.fromRight() && rhs.fromLeft())
-            filter_keys.push_back({rhs.getNode()});
+            keys.push_back(rhs);
     }
 
     /// The filters are merged with the step that computes all the keys, and a stateful filter is not pushed down.
-    if (std::ranges::any_of(filter_keys, [](const auto & keys) { return anyReachableNode(keys, isStateful); }))
+    const auto keys_dag = JoinExpressionActions::getSubDAG(keys);
+    if (keys_dag.hasStatefulFunctions())
         return false;
+    const bool depends_on_its_block = keys_dag.hasNonDeterministicOrStatefulFunctions();
+
+    auto reaches_input_above = [&](const ActionsDAG::NodeRawConstPtrs & filter_keys)
+    {
+        auto columns = getSourceColumns(filter_keys);
+        return columns
+            && filterReachesInputAbove(join_node.children[0], std::move(*columns), depends_on_its_block, /*rows_known=*/ true, settings);
+    };
 
     /// A LEFT ANTI JOIN on several keys gets one filter on the tuple of them, see `tryAddJoinRuntimeFilter`.
-    if (check_left_does_not_contain && filter_keys.size() > 1)
-    {
-        ActionsDAG::NodeRawConstPtrs all_keys;
-        for (const auto & keys : filter_keys)
-            all_keys.append_range(keys);
-        filter_keys = {std::move(all_keys)};
-    }
-
-    return std::ranges::any_of(filter_keys, [&](const ActionsDAG::NodeRawConstPtrs & keys)
-    {
-        auto columns = getSourceColumns(keys);
-        return columns && filterReachesInputAbove(join_node.children[0], std::move(*columns), /*rows_known=*/ true, settings);
-    });
+    if (check_left_does_not_contain)
+        return reaches_input_above(keys_dag.getOutputs());
+    return std::ranges::any_of(keys_dag.getOutputs(), [&](const auto * key) { return reaches_input_above({key}); });
 }
 
 void checkRuntimeFiltersKeptForKeyPath(
