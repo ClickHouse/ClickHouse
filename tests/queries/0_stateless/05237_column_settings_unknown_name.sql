@@ -92,6 +92,13 @@ FROM system.tables WHERE database = currentDatabase() AND name = 't_column_setti
 DROP TABLE t_column_settings_ignored;
 SET throw_on_unknown_storage_setting = DEFAULT;
 
+-- Each of the five accepted statements above warns, and warns about a name once.
+SYSTEM FLUSH LOGS query_log, text_log;
+SELECT uniqExact(query_id) >= 5, count() = uniqExact(query_id, message) FROM system.text_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'MergeTreeColumnSettings'
+    AND query_id IN (SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase());
+
 SET compatibility = '26.9';
 CREATE TABLE t_column_settings_compat (x UInt64 SETTINGS (not_a_setting = DEFAULT)) ENGINE = MergeTree ORDER BY x;
 DROP TABLE t_column_settings_compat;

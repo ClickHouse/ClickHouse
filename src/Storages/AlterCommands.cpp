@@ -181,13 +181,16 @@ void parseModifyColumnSettings(const ASTSetQuery & set_query, AlterCommand & com
 }
 
 /// A server re-executing a definition another server already judged must not refuse it: it would retry its queue entry forever.
-void validateColumnSettingsNames(const auto & names, const ContextPtr & context)
+void validateColumnSettingsNames(const auto & names, const ContextPtr & context, NameSet & warned_names)
 {
+    if (names.empty())
+        return;
     if (isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata())
         return;
     const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
     for (const auto & name : names)
-        MergeTreeColumnSettings::validateName(name, throw_on_unknown);
+        if (throw_on_unknown || warned_names.insert(name).second)
+            MergeTreeColumnSettings::validateName(name, throw_on_unknown);
 }
 
 /// Rebuilds the implicit minmax indices from the `SETTINGS` clause. A setting dropped from it falls
@@ -885,7 +888,7 @@ void AlterCommand::apply(
             column.settings = settings_changes;
         }
 
-        validateColumnSettingsNames(settings_names_to_check, context);
+        validateColumnSettingsNames(settings_names_to_check, context, warned_settings_names);
 
         /// The declared statistics are transferred like in CREATE (the types are validated against the
         /// column data type by the storage in `checkAlterIsPossible`).
@@ -947,8 +950,8 @@ void AlterCommand::apply(
             return;
         if (to_remove == RemoveProperty::NO_PROPERTY)
         {
-            validateColumnSettingsNames(settings_resets, context);
-            validateColumnSettingsNames(settings_names_to_check, context);
+            validateColumnSettingsNames(settings_resets, context, warned_settings_names);
+            validateColumnSettingsNames(settings_names_to_check, context, warned_settings_names);
         }
         metadata.columns.modify(target_column, after_column, first, [&](ColumnDescription & column)
         {
