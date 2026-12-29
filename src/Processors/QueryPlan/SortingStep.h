@@ -110,6 +110,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] UInt64 getLimit() const { return limit; }
+    [[nodiscard]] UInt64 getLimitWithTies() const { return limit_with_ties; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
     /// the step above needs only the first rows and the rows equal to the last of them
@@ -118,6 +119,10 @@ public:
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+
+    [[nodiscard]] bool canRemoveUnusedColumns() const override { return type == Type::Full; }
+    [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
@@ -170,7 +175,7 @@ public:
     static void fullSortStreams(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
@@ -230,22 +235,22 @@ private:
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         UInt64 read_ahead_limit);
     void finishSorting(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & input_sort_desc,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & input_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_);
     void fullSort(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
         bool skip_partial_sort = false);
