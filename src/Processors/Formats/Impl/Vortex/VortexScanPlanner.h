@@ -57,7 +57,7 @@ struct VortexScanPlan
     size_t filter_conjuncts_total = 0;
     size_t filter_conjuncts_pushed = 0;
 
-    /// The row policy, then PREWHERE.
+    /// The row policy, `additional_table_filters`, then PREWHERE.
     VectorWithMemoryTracking<VortexFilterStep> filter_steps;
     /// The inputs of `filter_steps` that are not in the header. They are read and removed after the steps.
     NamesAndTypesList step_inputs;
