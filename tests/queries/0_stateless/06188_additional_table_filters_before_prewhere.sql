@@ -6,6 +6,8 @@
 
 DROP TABLE IF EXISTS t_06188;
 DROP TABLE IF EXISTS t_06188_policy;
+DROP TABLE IF EXISTS t_06188_flag;
+DROP TABLE IF EXISTS t_06188_flag_memory;
 DROP TABLE IF EXISTS t_06188_memory;
 DROP TABLE IF EXISTS t_06188_memory_default;
 DROP TABLE IF EXISTS t_06188_child_1;
@@ -21,7 +23,7 @@ DROP TABLE IF EXISTS t_06188_stateful;
 DROP TABLE IF EXISTS t_06188_qcc;
 DROP TABLE IF EXISTS t_06188_parquet;
 DROP VIEW IF EXISTS v_06188;
-DROP ROW POLICY IF EXISTS policy_06188 ON t_06188, t_06188_policy, t_06188_memory, t_06188_child_1, t_06188_child_memory, t_06188_buffer, t_06188_final, t_06188_projection, t_06188_stateful, t_06188_parquet;
+DROP ROW POLICY IF EXISTS policy_06188 ON t_06188, t_06188_policy, t_06188_flag, t_06188_flag_memory, t_06188_memory, t_06188_child_1, t_06188_child_memory, t_06188_buffer, t_06188_final, t_06188_projection, t_06188_stateful, t_06188_parquet;
 
 CREATE TABLE t_06188 (id UInt32, tenant_value String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_06188 VALUES (0, '0'), (424242, 'TENANT2_API_KEY_SK_LIVE_2026'), (424243, 'HIDDEN_BY_POLICY');
@@ -68,6 +70,18 @@ SELECT count() FROM t_06188_policy SETTINGS additional_table_filters = {'t_06188
 SELECT count() FROM t_06188_policy SETTINGS additional_table_filters = {'t_06188_policy': 'throwIf(id = 424242) = 0'}, short_circuit_function_evaluation = 'disable';
 SELECT count() FROM t_06188_policy PREWHERE id >= 0 SETTINGS additional_table_filters = {'t_06188_policy': 'throwIf(id = 424242) = 0'}, short_circuit_function_evaluation = 'disable';
 DROP ROW POLICY policy_06188 ON t_06188_policy;
+
+SELECT 'row policy that is a column, additional_table_filters over the same column';
+CREATE TABLE t_06188_flag (id UInt32, allowed UInt8) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_06188_flag_memory (id UInt32, allowed UInt8) ENGINE = Memory;
+INSERT INTO t_06188_flag VALUES (0, 0), (1, 1), (2, 2);
+INSERT INTO t_06188_flag_memory VALUES (0, 0), (1, 1), (2, 2);
+CREATE ROW POLICY policy_06188 ON t_06188_flag, t_06188_flag_memory USING allowed TO CURRENT_USER;
+SELECT count() FROM t_06188_flag SETTINGS additional_table_filters = {'t_06188_flag': 'allowed > 0'};
+SELECT groupArray((id, allowed)) FROM t_06188_flag PREWHERE id > 0 SETTINGS additional_table_filters = {'t_06188_flag': 'allowed > 1'};
+SELECT count() FROM t_06188_flag_memory SETTINGS additional_table_filters = {'t_06188_flag_memory': 'allowed > 0'};
+SELECT groupArray((id, allowed)) FROM t_06188_flag_memory PREWHERE id > 0 SETTINGS additional_table_filters = {'t_06188_flag_memory': 'allowed > 1'};
+DROP ROW POLICY policy_06188 ON t_06188_flag, t_06188_flag_memory;
 
 SELECT 'Memory';
 CREATE TABLE t_06188_memory (id UInt32, tenant_value String) ENGINE = Memory;
@@ -189,6 +203,8 @@ DROP ROW POLICY policy_06188 ON t_06188_parquet;
 DROP VIEW v_06188;
 DROP TABLE t_06188;
 DROP TABLE t_06188_policy;
+DROP TABLE t_06188_flag;
+DROP TABLE t_06188_flag_memory;
 DROP TABLE t_06188_memory;
 DROP TABLE t_06188_memory_default;
 DROP TABLE t_06188_merge;

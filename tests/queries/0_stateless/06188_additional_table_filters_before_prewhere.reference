@@ -20,6 +20,11 @@ row policy, then throwing additional_table_filters
 2
 2
 2
+row policy that is a column, additional_table_filters over the same column
+2
+[(2,2)]
+2
+[(2,2)]
 Memory
 1
 1

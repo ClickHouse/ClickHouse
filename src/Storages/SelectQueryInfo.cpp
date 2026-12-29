@@ -173,9 +173,12 @@ CombinedRowLevelFilters combineRowLevelFilters(
     auto first_dag = first.actions.clone();
     const auto & first_filter = first_dag.findInOutputs(first.column_name);
     const auto & first_alias = first_dag.addAlias(first_filter, make_unique_name());
-    for (auto & output : first_dag.getOutputs())
-        if (output == &first_filter)
-            output = &first_alias;
+    auto & first_outputs = first_dag.getOutputs();
+    std::erase(first_outputs, &first_filter);
+    first_outputs.insert(first_outputs.begin(), &first_alias);
+    /// `merge` connects the inputs of `second` to these outputs by name.
+    if (first_filter.type == ActionsDAG::ActionType::INPUT)
+        first_outputs.push_back(&first_filter);
     const String first_column_name = first_alias.result_name;
 
     auto dag = ActionsDAG::merge(std::move(first_dag), second.actions.clone());
