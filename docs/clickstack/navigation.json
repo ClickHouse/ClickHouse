@@ -206,6 +206,7 @@
                     "clickstack/observability/integration-examples/traefik",
                     "clickstack/observability/integration-examples/istio",
                     "clickstack/observability/integration-examples/argo-workflows",
+                    "clickstack/observability/integration-examples/circleci",
                     "clickstack/observability/integration-examples/cloudflare",
                     "clickstack/observability/integration-examples/kafka-logs",
                     "clickstack/observability/integration-examples/supabase",
