@@ -249,15 +249,14 @@ String canonicalizeTypeSpacing(const String & s)
     return result;
 }
 
-/// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
+/// Resolve the names catalogs report instead of the spec ones in a type string with canonical spacing: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
 /// Also resolve `bigint` to `long`, write the geography algorithm in lower case and drop it when it is the default `spherical`,
 /// resolve the geo types that spell out the default CRS to the short name, and write the length of `fixed[N]`
 /// as a plain integer (`fixed[04]` is `fixed[4]`).
-String canonicalizeTypeName(const String & s)
+String canonicalizeSpacedTypeName(String result)
 {
-    String result = canonicalizeTypeSpacing(s);
     if (result == f_varbyte || (result.starts_with("varbyte(") && result.ends_with(')')))
         return f_binary;
     if (result == f_timestamp_with_local_time_zone)
@@ -280,6 +279,11 @@ String canonicalizeTypeName(const String & s)
     if (result == "geometry(OGC:CRS84)" || result == "geography(OGC:CRS84)")
         return result.substr(0, result.find('('));
     return result;
+}
+
+String canonicalizeTypeName(const String & s)
+{
+    return canonicalizeSpacedTypeName(canonicalizeTypeSpacing(s));
 }
 
 /// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected; the column keeps its old type and is read without a cast.
@@ -605,7 +609,7 @@ Field parseIcebergDefaultValue(
                 throwInvalidDefault(value, iceberg_type, field_name);
             return Field(value.convert<bool>());
         }
-        if (type_name == f_int || type_name == f_long || type_name == f_bigint)
+        if (type_name == f_int || type_name == f_long)
         {
             if (!is_number || !value.isInteger() || !value.isSigned())
                 throwInvalidDefault(value, iceberg_type, field_name);
@@ -888,7 +892,7 @@ std::optional<String> findTypeViolation(
         const String written = type.isString() ? canonicalizeTypeSpacing(type.extract<String>()) : type.toString();
         if (auto violation = findGeoTypeViolation(written))
             return fmt::format("field '{}': {}", path, *violation);
-        index[id] = {type.isString() ? canonicalizeTypeName(written) : written, required, parent, path};
+        index[id] = {type.isString() ? canonicalizeSpacedTypeName(written) : written, required, parent, path};
         return {};
     }
 
@@ -1624,7 +1628,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         return DataTypeFactory::instance().get("Bool");
     if (type_name == f_int)
         return make_intrusive<DataTypeInt32>();
-    if (type_name == f_long || type_name == f_bigint)
+    if (type_name == f_long)
         return make_intrusive<DataTypeInt64>();
     if (type_name == f_float)
         return make_intrusive<DataTypeFloat32>();
