@@ -43,7 +43,6 @@
 #include <Common/likePatternToRegexp.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeMap.h>
@@ -1780,150 +1779,55 @@ Block KeyCondition::getBlockWithConstants(
     return result;
 }
 
-static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
+KeyCondition::KeyStructure KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
 {
-    NameSet names;
-    for (const auto & action : key_expr.getActions())
-        names.insert(action.node->result_name);
-
-    return names;
-}
-
-static std::unique_ptr<ActionsDAGStructuralClasses> classifyKey(const ActionsDAG & key_dag)
-{
-    /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
-    auto classes = std::make_unique<ActionsDAGStructuralClasses>(
-        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
-
-    classes->addNodes(key_dag);
-    return classes;
-}
-
-std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
-{
-    auto result = std::make_shared<KeyStructure>();
+    KeyStructure result;
     const auto & key_dag = key_expr.getActionsDAG();
-    result->classes = classifyKey(key_dag);
+    /// Old partition keys use `moduloLegacy` where the predicate uses `modulo`.
+    result.classes = std::make_unique<ActionsDAGStructuralClasses>(
+        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
+    result.classes->addNodes(key_dag);
     /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
     /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
     for (const auto & node : key_dag.getNodes())
     {
-        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+        auto & nodes = result.key_nodes_by_class[*result.classes->tryGetClass(&node)];
         if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
             nodes.push_back(&node);
     }
 
     for (const auto * output : key_dag.getOutputs())
         if (key_columns.contains(output->result_name))
-            result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
+            result.key_column_by_class.try_emplace(*result.classes->tryGetClass(output), output->result_name);
 
     return result;
-}
-
-static auto collectNodes(const ActionsDAG::Node & root)
-{
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes;
-    ActionsDAG::NodeRawConstPtrs stack{&root};
-    while (!stack.empty())
-    {
-        const auto * node = stack.back();
-        stack.pop_back();
-        if (!nodes.insert(node).second)
-            continue;
-
-        stack.append_range(node->children);
-        /// indexHint keeps its arguments in a separate dag
-        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node->function_base.get()))
-            if (const auto * hint = typeid_cast<const FunctionIndexHint *>(adaptor->getFunction().get()))
-                stack.append_range(hint->getActions().getOutputs());
-    }
-    return nodes;
-}
-
-static Names getInputNames(const auto & nodes)
-{
-    return nodes
-        | std::views::filter([](const auto * node) { return node->type == ActionsDAG::ActionType::INPUT; })
-        | std::views::transform(&ActionsDAG::Node::result_name)
-        | std::ranges::to<Names>();
-}
-
-/// only a column with a name like f(x) can be taken for an expression
-static bool isNamedLikeExpression(const ActionsDAG::Node * node)
-{
-    return node->type == ActionsDAG::ActionType::INPUT && node->result_name.contains('(');
-}
-
-/// the columns read every column of the key node, maybe as a subcolumn
-static bool readColumnsOf(const Names & columns, const ActionsDAG::Node & key_node)
-{
-    auto is_read = [&](const String & key_column)
-    {
-        return std::ranges::any_of(columns, [&](const String & column) { return column == key_column || column.starts_with(key_column + "."); });
-    };
-    return std::ranges::all_of(getInputNames(collectNodes(key_node)), is_read);
-}
-
-static bool hasNameOfOtherKeyNode(const RPNBuilderTreeNode & node, const ActionsDAG & key_dag, ActionsDAGStructuralClasses & classes)
-{
-    const Names names{node.getColumnName(), node.getColumnNameWithModuloLegacy()};
-    return std::ranges::any_of(key_dag.getNodes(), [&](const ActionsDAG::Node & key_node)
-    {
-        if (!std::ranges::contains(names, key_node.result_name))
-            return false;
-
-        const auto key_class = classes.tryGetClass(&key_node);
-        return classes.addSubtree(node.getDAGNode()) != key_class && classes.tryGetSubstituteClass(node.getDAGNode()) != key_class;
-    });
-}
-
-bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key)
-{
-    const auto nodes = collectNodes(*atom.getDAGNode());
-    if (std::ranges::none_of(nodes, isNamedLikeExpression) && std::ranges::none_of(key_dag.getInputs(), isNamedLikeExpression))
-        return false;
-
-    /// a derived name like mapKeys(m) from m['key'] has no node in the atom
-    const auto columns = getInputNames(nodes);
-    if (derived_key && !columns.empty() && !readColumnsOf(columns, *derived_key))
-        return true;
-
-    const auto classes = classifyKey(key_dag);
-    return std::ranges::any_of(nodes, [&](const auto * node)
-    {
-        return hasNameOfOtherKeyNode(RPNBuilderTreeNode(node, atom.getContext()), key_dag, *classes);
-    });
 }
 
 void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
 {
     /// So far the only supported function is mortonEncode and hilbertEncode (Morton and Hilbert curves).
 
-    for (const auto & action : info.key_expr->getActions())
+    for (const auto * output : info.key_expr->getActionsDAG().getOutputs())
     {
-        if (action.node->type == ActionsDAG::ActionType::FUNCTION
-            && action.node->children.size() >= 2
-            && space_filling_curve_name_to_type.contains(action.node->function_base->getName()))
+        const auto * node = output->getWithoutAlias();
+        if (node->type == ActionsDAG::ActionType::FUNCTION
+            && node->children.size() >= 2
+            && space_filling_curve_name_to_type.contains(node->function_base->getName()))
         {
-            /// A curve is only usable here through its key column position, so a curve that is
-            /// an intermediate value of the key expression rather than a key column is skipped.
-            auto it = key_columns.find(action.node->result_name);
+            auto it = key_columns.find(output->result_name);
             if (it == key_columns.end())
                 continue;
 
             SpaceFillingCurveDescription curve;
-            curve.function_name = action.node->function_base->getName();
+            curve.function_name = node->function_base->getName();
             curve.type = space_filling_curve_name_to_type.at(curve.function_name);
             curve.key_column_pos = it->second;
-            for (const auto & child : action.node->children)
+            for (const auto & child : node->children)
             {
                 /// All arguments should be regular input columns.
                 if (child->type == ActionsDAG::ActionType::INPUT)
                 {
-                    std::optional<size_t> structural_class;
-                    if (info.key_structure)
-                        structural_class = info.key_structure->classes->tryGetClass(child);
-                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
+                    curve.arguments.push_back({child->result_type, *info.key_structure.classes->tryGetClass(child)});
                 }
                 else
                 {
@@ -1997,18 +1901,14 @@ KeyCondition::KeyCondition(
     }
 
     /// The same name of such a key expression does not give the same value, so no condition can use it.
-    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
     for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
-    {
         key_columns.erase(name);
-        key_subexpr_names.erase(name);
-    }
 
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = std::move(key_subexpr_names),
-        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        .key_structure = makeKeyStructure(*key_expr_, key_columns),
+        .require_matching_names = !match_by_structure,
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
@@ -3060,56 +2960,43 @@ KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildI
     /// Deterministic transforms look up that spelling as well. Monotonic constant transforms
     /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
     /// for such a match. For negative values, the substitution can filter more partitions than needed.
-    if (!info.key_structure)
-    {
-        String expr_name = node.getColumnName();
-        if (info.key_subexpr_names.contains(expr_name))
-            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
-
-        if (!allow_modulo_legacy)
-            return {};
-
-        expr_name = node.getColumnNameWithModuloLegacy();
-        if (info.key_subexpr_names.contains(expr_name))
-            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
-
-        return {};
-    }
-
-    auto & key_structure = *info.key_structure;
-    auto find_key_nodes = [&](std::optional<size_t> node_class) -> std::optional<KeySubexpression>
+    const auto & key_structure = info.key_structure;
+    auto find_key_nodes = [&](std::optional<size_t> node_class, bool legacy) -> std::optional<KeySubexpression>
     {
         if (!node_class)
             return {};
-
         auto it = key_structure.key_nodes_by_class.find(*node_class);
         if (it == key_structure.key_nodes_by_class.end())
             return {};
 
-        return KeySubexpression{.name = it->second.front()->result_name, .nodes = it->second};
+        auto nodes = it->second;
+        if (info.require_matching_names)
+        {
+            const auto name = legacy ? node.getColumnNameWithModuloLegacy() : node.getColumnName();
+            std::erase_if(nodes, [&](const auto * key_node) { return key_node->result_name != name; });
+            if (nodes.empty())
+                return {};
+        }
+        return KeySubexpression{.name = nodes.front()->result_name, .nodes = std::move(nodes)};
     };
 
     const auto * dag_node = node.getDAGNode();
-    if (auto result = find_key_nodes(key_structure.classes->addSubtree(dag_node)))
+    if (auto result = find_key_nodes(key_structure.classes->addSubtree(dag_node), false))
         return result;
 
     if (!allow_modulo_legacy)
         return {};
 
-    return find_key_nodes(key_structure.classes->tryGetSubstituteClass(dag_node));
+    return find_key_nodes(key_structure.classes->tryGetSubstituteClass(dag_node), true);
 }
 
 String KeyCondition::findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const
 {
-    if (!info.key_structure)
-    {
-        String name = node.getColumnName();
-        return key_columns.contains(name) ? name : String{};
-    }
-
-    auto & key_structure = *info.key_structure;
+    const auto & key_structure = info.key_structure;
     auto it = key_structure.key_column_by_class.find(key_structure.classes->addSubtree(node.getDAGNode()));
-    return it == key_structure.key_column_by_class.end() ? String{} : it->second;
+    if (it == key_structure.key_column_by_class.end() || (info.require_matching_names && it->second != node.getColumnName()))
+        return {};
+    return it->second;
 }
 
 std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantByMonotonicKeyFunctions(
@@ -3207,14 +3094,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
     const auto & dag = info.key_expr->getActionsDAG();
     const auto & sample_block = info.key_expr->getSampleBlock();
 
-    std::vector<const ActionsDAG::Node *> expr_nodes;
-    for (const auto & node : dag.getNodes())
-        if (key_subexpression.contains(node))
-            expr_nodes.push_back(&node);
-
-    if (expr_nodes.empty())
-        return {};
-
+    const auto & expr_nodes = key_subexpression.nodes;
     const ActionsDAG::Node * rename_node = expr_nodes.front();
     const String & expr_name = rename_node->result_name;
 
@@ -3226,11 +3106,6 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
     /// comparison matches. Every sub-DAG reads `expr_name` with this type.
     if (typeHasValueCarriers(*rename_node->result_type))
         return {};
-
-    std::unordered_set<const ActionsDAG::Node *> expr_set;
-    expr_set.reserve(expr_nodes.size());
-    for (const auto * node : expr_nodes)
-        expr_set.insert(node);
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> projection_inputs;
     projection_inputs.reserve(expr_nodes.size());
@@ -3251,7 +3126,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
             if (!visited.insert(node).second)
                 continue;
 
-            if (expr_set.contains(node))
+            if (projection_inputs.contains(node))
             {
                 uses_expr = true;
                 continue;
@@ -3272,21 +3147,21 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
     std::vector<DeterministicKeyDag> result;
 
-    for (const auto & key_node : dag.getNodes())
+    for (const auto * key_node : dag.getOutputs())
     {
         /// An input depends only on itself. Reject unrelated inputs before allocating traversal
         /// state, which otherwise adds one dependency walk per key column for every predicate.
-        if (key_node.type == ActionsDAG::ActionType::INPUT && !expr_set.contains(&key_node))
+        if (key_node->type == ActionsDAG::ActionType::INPUT && !projection_inputs.contains(key_node))
             continue;
 
-        auto it = key_columns.find(key_node.result_name);
+        auto it = key_columns.find(key_node->result_name);
         if (it == key_columns.end())
             continue;
 
-        if (!can_fold_from_expr_only(&key_node))
+        if (!can_fold_from_expr_only(key_node))
             continue;
 
-        ActionsDAG sub = ActionsDAG::foldActionsByProjection(projection_inputs, {&key_node});
+        ActionsDAG sub = ActionsDAG::foldActionsByProjection(projection_inputs, {key_node});
 
         const auto required = sub.getRequiredColumns();
         if (required.size() != 1 || required.front().name != expr_name)
@@ -3297,13 +3172,13 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
         DeterministicKeyTransformDag transform_dag;
         transform_dag.actions = std::make_shared<ExpressionActions>(std::move(sub));
-        transform_dag.output_name = key_node.result_name;
+        transform_dag.output_name = key_node->result_name;
         transform_dag.input_type = required.front().type;
         transform_dag.input_name = required.front().name;
 
         result.push_back(DeterministicKeyDag{
             .key_column_num = it->second,
-            .key_column_type = sample_block.getByName(key_node.result_name).type,
+            .key_column_type = sample_block.getByName(key_node->result_name).type,
             .dag = std::move(transform_dag)});
 
         if (first_match_only)
@@ -5337,19 +5212,12 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
         /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
-        auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
-        {
-            if (!info.key_structure)
-                return argument.name == node.getColumnName();
-            return argument.structural_class
-                && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
-        };
-
+        const auto node_class = info.key_structure.classes->addSubtree(node.getDAGNode());
         for (const auto & curve : key_space_filling_curves)
         {
             for (size_t i = 0, size = curve.arguments.size(); i < size; ++i)
             {
-                if (is_curve_argument(curve.arguments[i]))
+                if (curve.arguments[i].structural_class == node_class)
                 {
                     out_key_column_num = curve.key_column_pos;
                     out_argument_num_of_space_filling_curve = i;
@@ -5473,14 +5341,14 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
     std::vector<KeyWrappingChain> result;
 
-    for (const auto & node : info.key_expr->getNodes())
+    for (const auto * node : info.key_expr->getActionsDAG().getOutputs())
     {
-        auto it = key_columns.find(node.result_name);
+        auto it = key_columns.find(node->result_name);
         if (it != key_columns.end())
         {
             std::stack<const ActionsDAG::Node *> chain;
 
-            const auto * cur_node = &node;
+            const auto * cur_node = node;
             bool is_valid_chain = true;
 
             while (is_valid_chain)
@@ -6081,10 +5949,7 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
     /// The structural classes of the nodes of the leaf are not kept, because the leaf can be in a temporary DAG (see below).
-    SCOPE_EXIT({
-        if (info.key_structure)
-            info.key_structure->classes->clearTemporaryNodes();
-    });
+    SCOPE_EXIT({ info.key_structure.classes->clearTemporaryNodes(); });
 
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
@@ -6147,9 +6012,6 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;
     }
-
-    if (!info.key_structure && node_dag && hasKeyNameCollision(node, info.key_expr->getActionsDAG()))
-        return;
 
     /// A key expression is never non-deterministic, so a predicate that calls `rand` or `blockSize` (also inside a
     /// lambda body) is not computed by a key column with the same name.

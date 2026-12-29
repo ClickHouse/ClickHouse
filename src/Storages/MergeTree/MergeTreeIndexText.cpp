@@ -26,12 +26,14 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
@@ -3107,10 +3109,8 @@ void normalizeColumnExpression(ASTPtr & ast)
     ast = makeASTFunction(function->name == "equals" ? "empty" : "notEmpty", expression);
 }
 
-/// Queries are analyzed with `optimize_empty_string_comparisons`, index expressions are not, so an index such as
-/// `arrayFilter(s -> s != '', arr)` is never matched by name (issue #111788). Returns the name of the index
-/// expression after the same rewrite, or `std::nullopt` if it does not change.
-std::optional<String> getNormalizedIndexColumnName(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
+/// The query optimizer also rewrites comparisons inside lambdas, e.g. `arrayFilter(s -> s != '', arr)`.
+ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
 {
     /// A text index is always defined on a single expression.
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
@@ -3119,11 +3119,10 @@ std::optional<String> getNormalizedIndexColumnName(const IndexDescription & inde
     ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
     normalizeColumnExpression(normalized);
 
-    String name = normalized->getColumnName();
-    if (index.sample_block.has(name))
+    if (index.sample_block.has(normalized->getColumnName()))
         return {};
 
-    return name;
+    return analyzeExpressionToActions(normalized, index.expression->getRequiredColumnsWithTypes(), Context::getGlobalContextInstance(), /*add_aliases=*/ true);
 }
 
 }
@@ -3140,7 +3139,7 @@ MergeTreeIndexText::MergeTreeIndexText(
     , posting_list_codec(std::move(posting_list_codec_))
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
-    , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
+    , normalized_index_expression(getNormalizedIndexExpression(index_, *preprocessor))
 {
 }
 
@@ -3211,8 +3210,8 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, index.expression, normalized_index_column_name, tokenizer.get(),
-        preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
+        predicate, context, index.sample_block, index.expression, normalized_index_expression, tokenizer.get(),
+        preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), getJSONSubcolumnShadowingCheck(),
         automaton_budget);
 }
 

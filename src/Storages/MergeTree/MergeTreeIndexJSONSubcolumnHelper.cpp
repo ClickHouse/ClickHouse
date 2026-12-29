@@ -13,18 +13,23 @@
 namespace DB
 {
 
-JSONIndexArgumentTypes collectJSONIndexArgumentTypes(const ExpressionActions & index_expression)
+JSONIndexColumns collectJSONIndexColumns(const ExpressionActions & index_expression)
 {
-    JSONIndexArgumentTypes result;
+    JSONIndexColumns result;
 
     const auto & outputs = index_expression.getActionsDAG().getOutputs();
     for (size_t position = 0; position < outputs.size(); ++position)
     {
-        const auto * node = outputs[position];
-        if (!node || node->type != ActionsDAG::ActionType::FUNCTION || node->children.empty())
+        const auto * node = outputs[position]->getWithoutAlias();
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->children.size() != 1)
             continue;
 
-        const auto & argument_type = node->children.front()->result_type;
+        const auto * argument = node->children.front()->getWithoutAlias();
+        const auto & function = node->function_base->getName();
+        if ((function != "JSONAllPaths" && function != "JSONAllValues") || argument->type != ActionsDAG::ActionType::INPUT)
+            continue;
+
+        const auto & argument_type = argument->result_type;
         if (!argument_type)
             continue;
 
@@ -32,7 +37,7 @@ JSONIndexArgumentTypes collectJSONIndexArgumentTypes(const ExpressionActions & i
         /// adapter for `NULL`, and its subcolumns resolve like those of a plain `JSON` column.
         auto object_type = removeLowCardinalityAndNullable(argument_type);
         if (typeid_cast<const DataTypeObject *>(object_type.get()))
-            result.emplace(position, object_type);
+            result.push_back({function, argument->result_name, object_type, position});
     }
 
     return result;
@@ -93,59 +98,28 @@ static bool isPrefixedSubcolumn(std::string_view subcolumn_name, char prefix)
 
 std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     const String & column_name,
-    const Block & header,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
+    const JSONIndexColumns & index_columns,
+    std::string_view json_function_name,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
-    return tryMatchJSONSubcolumnToIndex(column_name, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn);
-}
-
-std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
-    const String & column_name,
-    const Names & index_columns,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
-{
-    /// Scan the index columns, not the dot positions of the name: the name can embed a folded
-    /// constant, so its length is unbounded while `index_columns` is not.
-    const std::string_view name = column_name;
-    const size_t json_column_offset = json_function_name.size() + 1;
-
-    std::string_view matched_json_column;
-    std::string_view matched_subcolumn;
-    size_t matched_position = 0;
-    bool matched = false;
-
-    for (size_t position = 0; position < index_columns.size(); ++position)
+    const JSONIndexColumn * matched = nullptr;
+    for (const auto & index : index_columns)
     {
-        const std::string_view entry = index_columns[position];
-
-        /// Entry must be `json_function_name(X)` with a non-empty X.
-        if (entry.size() < json_column_offset + 2 || entry.back() != ')' || !entry.starts_with(json_function_name)
-            || entry[json_function_name.size()] != '(')
+        if (index.function_name != json_function_name)
             continue;
 
-        const std::string_view json_column = entry.substr(json_column_offset, entry.size() - json_column_offset - 1);
-
-        /// The name must be `X.<non-empty subcolumn>`.
-        if (json_column.size() + 1 >= name.size() || !name.starts_with(json_column) || name[json_column.size()] != '.')
+        const auto & column = index.column_name;
+        if (column_name.size() <= column.size() + 1 || !column_name.starts_with(column) || column_name[column.size()] != '.')
             continue;
 
-        /// Shortest X wins, ties resolve to the first entry: several entries can match one name.
-        if (matched && json_column.size() >= matched_json_column.size())
-            continue;
-
-        matched_json_column = json_column;
-        matched_subcolumn = name.substr(json_column.size() + 1);
-        matched_position = position;
-        matched = true;
+        if (!matched || column.size() < matched->column_name.size())
+            matched = &index;
     }
 
-    if (!matched || (is_shadowing_subcolumn && is_shadowing_subcolumn(name, matched_json_column)))
+    if (!matched || (is_shadowing_subcolumn && is_shadowing_subcolumn(column_name, matched->column_name)))
         return std::nullopt;
 
+    const auto matched_subcolumn = std::string_view(column_name).substr(matched->column_name.size() + 1);
     /// Sub-object (^) and combined literal+sub-object (@) access cannot use the index: such
     /// subcolumn is not NULL when the path has only sub-paths, so the presence of the path
     /// itself is not an equivalent condition.
@@ -158,46 +132,38 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
         return std::nullopt;
 
     /// The index knows nothing about what is stored inside a declared typed path.
-    if (auto it = json_argument_types.find(matched_position); it != json_argument_types.end() && pathIsInsideTypedPath(it->second, path))
+    if (pathIsInsideTypedPath(matched->type, path))
         return std::nullopt;
 
     return JSONSubcolumnIndexInfo{
-        .json_column_name = String(matched_json_column),
+        .json_column_name = matched->column_name,
         .path = std::move(path),
-        .header_position = matched_position,
+        .header_position = matched->position,
     };
 }
 
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const RPNBuilderTreeNode & node,
-    const Block & header,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
+    const JSONIndexColumns & index_columns,
+    std::string_view json_function_name,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
-    return tryMatchNodeToJSONIndex(node, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn);
-}
+    if (index_columns.empty())
+        return std::nullopt;
 
-std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
-    const RPNBuilderTreeNode & node,
-    const Names & index_columns,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
-{
-    auto json_info = tryMatchJSONSubcolumnToIndex(node.getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
-
-    /// Try CAST unwrapping: CAST(json.path, 'Type') or _CAST(json.path, 'Type')
-    if (!json_info && node.isFunction())
+    auto column = node;
+    if (node.isFunction())
     {
         auto func = node.toFunctionNode();
         auto fname = func.getFunctionName();
         if ((fname == "CAST" || fname == "_CAST") && func.getArgumentsSize() == 2)
-            json_info = tryMatchJSONSubcolumnToIndex(
-                func.getArgumentAt(0).getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
+            column = func.getArgumentAt(0);
     }
 
-    return json_info;
+    const auto * input = column.getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT)
+        return std::nullopt;
+    return tryMatchJSONSubcolumnToIndex(input->result_name, index_columns, json_function_name, is_shadowing_subcolumn);
 }
 
 static ColumnPtr createDefaultColumn(const DataTypePtr & type)

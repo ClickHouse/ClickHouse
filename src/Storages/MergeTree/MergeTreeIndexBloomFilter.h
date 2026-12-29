@@ -79,7 +79,7 @@ public:
         const Block & header_,
         size_t hash_functions_,
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
-        JSONIndexArgumentTypes json_argument_types_,
+        JSONIndexColumns json_index_columns_,
         IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_,
         ActionsDAG::NodeRawConstPtrs index_nodes_);
 
@@ -99,13 +99,10 @@ private:
     const Block & header;
     const size_t hash_functions;
     const IsShadowingColumn is_column_shadowing_map_subcolumn;
-    /// Argument types of the JSON index functions of this index, by position in `header`.
-    const JSONIndexArgumentTypes json_argument_types;
+    const JSONIndexColumns json_index_columns;
     const IsShadowingJSONSubcolumn is_shadowing_json_subcolumn;
     /// By position in `header`.
     const ActionsDAG::NodeRawConstPtrs index_nodes;
-    /// Names of `header`, with all but `JSONAllPaths` of a table column left empty.
-    const Names json_index_columns;
     const bool validate_enum_literals_in_operators;
     std::vector<RPNElement> rpn;
 

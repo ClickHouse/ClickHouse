@@ -49,9 +49,6 @@ struct ActionsDAGWithInversionPushDown
     explicit ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context);
 };
 
-/// a predicate node has the name of a key node but does not compute the same values
-bool hasKeyNameCollision(const RPNBuilderTreeNode & atom, const ActionsDAG & key_dag, const ActionsDAG::Node * derived_key = nullptr);
-
 struct DeterministicKeyTransformDag
 {
     ExpressionActionsPtr actions;
@@ -625,7 +622,7 @@ private:
         RPN atoms;
     };
 
-    /// The classes of the nodes of the key and of the filter when they match by structure (`analyze_index_match_key_by_structure`).
+    /// The structural classes of the key and filter nodes.
     struct KeyStructure
     {
         /// The key nodes are added when the condition is built, the filter nodes when they are looked up.
@@ -641,13 +638,11 @@ private:
     {
         /// The name of one of the key nodes.
         String name;
-        /// The key nodes with the same structure as the filter node. Empty if the nodes match by name: then all the key nodes
-        /// named `name`.
         std::vector<const ActionsDAG::Node *> nodes;
 
         [[nodiscard]] bool contains(const ActionsDAG::Node & key_node) const
         {
-            return nodes.empty() ? key_node.result_name == name : std::ranges::find(nodes, &key_node) != nodes.end();
+            return std::ranges::contains(nodes, &key_node);
         }
     };
 
@@ -656,10 +651,9 @@ private:
     {
         /// Expression which is used for key condition.
         const ExpressionActionsPtr key_expr;
-        /// All intermediate columns are used to calculate key_expr.
-        const NameSet key_subexpr_names;
-        /// Set if the filter matches the key by structure, not by names.
-        const std::shared_ptr<KeyStructure> key_structure;
+        const KeyStructure key_structure;
+        /// Legacy matching also requires equal names. A name alone cannot distinguish a column from a function.
+        const bool require_matching_names;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
@@ -828,7 +822,7 @@ private:
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
     /// The classes of the key nodes for the matching by structure.
-    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+    static KeyStructure makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
 
     /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
     /// a `moduloLegacy` of a partition key.
@@ -1090,10 +1084,8 @@ private:
 
     struct SpaceFillingCurveArgument
     {
-        String name;
         DataTypePtr type;
-        /// The class of the input node of the key expression, if the key matches by structure.
-        std::optional<size_t> structural_class;
+        size_t structural_class;
     };
 
     struct SpaceFillingCurveDescription

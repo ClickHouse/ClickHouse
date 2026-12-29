@@ -162,13 +162,14 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
     const ActionsDAG::Node * predicate,
     ContextPtr context,
     const Block & index_sample_block,
-    const ActionsDAG & index_dag,
+    ExpressionActionsPtr index_expression_,
     const BloomFilterParameters & params_,
     TokenizerPtr token_extactor_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
-    JSONIndexArgumentTypes json_argument_types_)
-    : index_columns(index_sample_block.getNames())
-    , json_argument_types(std::move(json_argument_types_))
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_)
+    : index_expression(std::move(index_expression_))
+    , json_index_columns(collectJSONIndexColumns(*index_expression))
+    , is_shadowing_json_subcolumn(std::move(is_shadowing_json_subcolumn_))
     , index_data_types(index_sample_block.getNamesAndTypesList().getTypes())
     , params(params_)
     , owned_tokenizer(token_extactor_ && token_extactor_->isStateful() ? token_extactor_->clone() : nullptr)
@@ -187,11 +188,6 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
         [&](const RPNBuilderTreeNode & node, RPNElement & out)
         {
             if (!extractAtomFromTree(node, out))
-                return false;
-            /// only a comparison derives a key name, IN matches its operands by name
-            const auto * derived_key = out.set_key_position.empty() && out.function != RPNElement::ALWAYS_TRUE && out.function != RPNElement::ALWAYS_FALSE
-                ? &index_dag.findInOutputs(index_columns.at(out.key_column)) : nullptr;
-            if (hasKeyNameCollision(node, index_dag, derived_key))
                 return false;
             out.cannot_reject_granule = !canRejectSomeGranule(out);
             return true;
@@ -402,10 +398,13 @@ bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexG
     return rpn_stack[0].can_be_true;
 }
 
-std::optional<size_t> MergeTreeConditionBloomFilterText::getKeyIndex(const std::string & key_column_name)
+std::optional<size_t> MergeTreeConditionBloomFilterText::getKeyIndex(const IndexExpressionMatcher & operand, std::string_view function) const
 {
-    const auto it = std::ranges::find(index_columns, key_column_name);
-    return it == index_columns.end() ? std::nullopt : std::make_optional<size_t>(std::ranges::distance(index_columns.cbegin(), it));
+    const auto & outputs = index_expression->getActionsDAG().getOutputs();
+    for (size_t i = 0; i < outputs.size(); ++i)
+        if (operand.matches(*outputs[i], function))
+            return i;
+    return std::nullopt;
 }
 
 /// The granule tokenizes the raw bytes of the indexed column, so a probe must be built from bytes of
@@ -507,7 +506,7 @@ bool MergeTreeConditionBloomFilterText::extractAtomFromTree(const RPNBuilderTree
         if (function_name == "isNotNull" && arguments_size == 1)
         {
             auto arg = function_node.getArgumentAt(0);
-            if (auto json_info = tryMatchNodeToJSONIndex(arg, index_columns, "JSONAllPaths", json_argument_types))
+            if (auto json_info = tryMatchNodeToJSONIndex(arg, json_index_columns, "JSONAllPaths", is_shadowing_json_subcolumn))
             {
                 /// Where a missing path does not read NULL, e.g. for a non-Nullable type, isNotNull holds there.
                 auto missing_path_column = createMissingJSONPathColumn(arg);
@@ -678,7 +677,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// but we tokenize the *path* string against the JSONAllPaths index, not the value.
     if (function_name == "equals")
     {
-        if (auto json_info = tryMatchNodeToJSONIndex(key_node, index_columns, "JSONAllPaths", json_argument_types))
+        if (auto json_info = tryMatchNodeToJSONIndex(key_node, json_index_columns, "JSONAllPaths", is_shadowing_json_subcolumn))
         {
             if (!isJSONPathFilterSafe(key_node, value_field, value_type))
                 return false;
@@ -714,10 +713,10 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             return false;
     }
 
-    const auto column_name = key_node.getColumnName();
-    auto key_index = getKeyIndex(column_name);
-    const auto map_key_index = getKeyIndex(fmt::format("mapKeys({})", column_name));
-    const auto map_value_index = getKeyIndex(fmt::format("mapValues({})", column_name));
+    const IndexExpressionMatcher operand(key_node);
+    auto key_index = getKeyIndex(operand);
+    const auto map_key_index = getKeyIndex(operand, "mapKeys");
+    const auto map_value_index = getKeyIndex(operand, "mapValues");
     bool reads_map_element_against_values_index = false;
 
     if (key_node.isFunction())
@@ -738,8 +737,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                 return false;
 
             auto first_argument = key_function_node.getArgumentAt(0);
-            const auto map_column_name = first_argument.getColumnName();
-            if (const auto map_keys_index = getKeyIndex(fmt::format("mapKeys({})", map_column_name)))
+            const IndexExpressionMatcher map_operand(first_argument);
+            if (const auto map_keys_index = getKeyIndex(map_operand, "mapKeys"))
             {
                 auto second_argument = key_function_node.getArgumentAt(1);
                 DataTypePtr const_type;
@@ -759,7 +758,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                     return false;
                 }
             }
-            else if (const auto map_values_exists = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
+            else if (const auto map_values_exists = getKeyIndex(map_operand, "mapValues"))
             {
                 key_index = map_values_exists;
                 reads_map_element_against_values_index = true;
@@ -772,24 +771,25 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     }
 
     /// Try to parse map subcolumn reference like `map.key_<serialized_key>`.
-    if (!key_index)
+    if (!key_index && key_node.getDAGNode()->getWithoutAlias()->type == ActionsDAG::ActionType::INPUT)
     {
-        if (auto parsed = tryParseMapSubcolumnName(column_name, is_column_shadowing_map_subcolumn))
+        if (auto parsed = tryParseMapSubcolumnName(operand.getName(), is_column_shadowing_map_subcolumn))
         {
             auto & [map_column_name, serialized_key] = *parsed;
+            const IndexExpressionMatcher map_operand(map_column_name);
 
             /// Same as arrayElement: skip when comparing with default value because
             /// the subcolumn returns default for keys that don't exist in the map.
             if (const_value == value_type->getDefault())
                 return false;
 
-            if (const auto map_keys_index = getKeyIndex(fmt::format("mapKeys({})", map_column_name)))
+            if (const auto map_keys_index = getKeyIndex(map_operand, "mapKeys"))
             {
                 key_index = map_keys_index;
                 const_value = serialized_key;
                 const_source_type = make_intrusive<DataTypeString>();
             }
-            else if (const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
+            else if (const auto map_values_idx = getKeyIndex(map_operand, "mapValues"))
             {
                 key_index = map_values_idx;
                 reads_map_element_against_values_index = true;
@@ -809,14 +809,14 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         return false;
 
     const auto is_has_token_case_insensitive = function_name.starts_with("hasTokenCaseInsensitive");
-    auto lowercase_key_index = getKeyIndex(fmt::format("lower({})", column_name));
+    auto lowercase_key_index = getKeyIndex(operand, "lower");
     /// `lowerUTF8` folds ASCII letters as `hasTokenCaseInsensitive` does but non-ASCII ones differently (e.g. final sigma),
     /// so an index on it can only be used for an ASCII needle. Only for `tokenbf_v1`: `lowerUTF8` can change the byte
     /// length of characters, which shifts the n-grams of invalid UTF-8 in `ngrambf_v1`.
     if (is_has_token_case_insensitive && !lowercase_key_index && tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha
         && original_needle.getType() == Field::Types::String
         && std::ranges::all_of(original_needle.safeGet<String>(), [](char c) { return isASCII(c); }))
-        lowercase_key_index = getKeyIndex(fmt::format("lowerUTF8({})", column_name));
+        lowercase_key_index = getKeyIndex(operand, "lowerUTF8");
     if (const auto is_case_insensitive_scenario = is_has_token_case_insensitive && lowercase_key_index;
         function_name.starts_with("hasToken") && ((!is_has_token_case_insensitive && key_index) || is_case_insensitive_scenario))
     {
@@ -1067,11 +1067,11 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
 
         for (size_t i = 0; i < left_argument_function_node_arguments_size; ++i)
         {
-            if (const auto key = getKeyIndex(unwrapLosslessConversion(left_argument_function_node.getArgumentAt(i)).getColumnName()))
+            if (const auto key = getKeyIndex(IndexExpressionMatcher(unwrapLosslessConversion(left_argument_function_node.getArgumentAt(i)))))
                 key_tuple_mapping.emplace_back(i, *key);
         }
     }
-    else if (const auto key = getKeyIndex(unwrapLosslessConversion(left_argument).getColumnName()))
+    else if (const auto key = getKeyIndex(IndexExpressionMatcher(unwrapLosslessConversion(left_argument))))
         key_tuple_mapping.emplace_back(0, *key);
 
     if (key_tuple_mapping.empty())
@@ -1160,8 +1160,8 @@ MergeTreeIndexConditionPtr MergeTreeIndexBloomFilterText::createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeConditionBloomFilterText>(
-        predicate, context, index.sample_block, index.expression->getActionsDAG(), params, tokenizer.get(),
-        getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression));
+        predicate, context, index.sample_block, index.expression, params, tokenizer.get(),
+        getMapSubcolumnShadowingCheck(), getJSONSubcolumnShadowingCheck());
 }
 
 MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)

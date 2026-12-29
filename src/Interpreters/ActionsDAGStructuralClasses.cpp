@@ -70,6 +70,14 @@ ActionsDAGStructuralClasses::ActionsDAGStructuralClasses(Options options_)
 {
 }
 
+bool ActionsDAGStructuralClasses::areEquivalent(const Node & lhs, const Node & rhs, Options options)
+{
+    ActionsDAGStructuralClasses classes(std::move(options));
+    Scope scope{.node_classes = classes.node_classes, .keep = true};
+    const auto lhs_class = classes.addSubtree(&lhs, scope);
+    return lhs_class == classes.addSubtree(&rhs);
+}
+
 void ActionsDAGStructuralClasses::addNodes(const ActionsDAG & dag)
 {
     Scope scope{.node_classes = node_classes, .keep = true};
@@ -153,28 +161,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
 
     /// A folded function is a constant too: a key can have `toUInt128(1)` where a predicate has the constant `1_UInt128`.
     if (const auto * data = tryGetConstantData(node))
-    {
-        const ColumnFunction * column_function = nullptr;
-        if (const auto * expression = tryGetFoldedLambda(*data, column_function))
-        {
-            std::vector<ClassId> captured_classes;
-            for (const auto & captured : column_function->getCapturedColumns())
-            {
-                const auto * captured_const = typeid_cast<const ColumnConst *>(captured.column.get());
-                const IColumn & captured_data = captured_const ? captured_const->getDataColumn() : *captured.column;
-                if (captured_data.size() != 1)
-                    return {.main = createClass(), .substitute = {}};
-                captured_classes.push_back(getConstantClass(captured.type, captured_data, scope.keep));
-            }
-
-            return {
-                .main = getLambdaClass(
-                    expression->getCapture(), expression->getActionsDAGForSemanticAnalysis(), std::move(captured_classes), node.result_type, scope),
-                .substitute = {}};
-        }
-
-        return {.main = getConstantClass(node.result_type, *data, scope.keep), .substitute = {}};
-    }
+        return {.main = getConstantClass(node.result_type, *data, scope), .substitute = {}};
 
     /// A set (`IN`) has no value to compare. A function that reads a set is in a class of its own too, because the class of
     /// the set is unique.
@@ -232,8 +219,25 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getInputClass(
     return inputs.back().class_id;
 }
 
-ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantClass(const DataTypePtr & type, const IColumn & data, bool keep)
+ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantClass(const DataTypePtr & type, const IColumn & data, const Scope & scope)
 {
+    /// A folded lambda can itself be a constant capture of another lambda.
+    const ColumnFunction * column_function = nullptr;
+    if (const auto * expression = tryGetFoldedLambda(data, column_function))
+    {
+        std::vector<ClassId> captured_classes;
+        for (const auto & captured : column_function->getCapturedColumns())
+        {
+            const auto * captured_const = typeid_cast<const ColumnConst *>(captured.column.get());
+            const IColumn & captured_data = captured_const ? captured_const->getDataColumn() : *captured.column;
+            if (captured_data.size() != 1)
+                return createClass();
+            captured_classes.push_back(getConstantClass(captured.type, captured_data, scope));
+        }
+
+        return getLambdaClass(expression->getCapture(), expression->getActionsDAGForSemanticAnalysis(), std::move(captured_classes), type, scope);
+    }
+
     /// A value does not depend on `Nullable` and `LowCardinality`. A NULL keeps its type.
     DataTypePtr value_type = type;
     ColumnPtr value = data.convertToFullColumnIfLowCardinality();
@@ -257,7 +261,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
             if (isSameTypeWithTimeZones(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
                 return constant.class_id;
 
-    if (!keep)
+    if (!scope.keep)
         return createClass();
 
     auto & constants = constants_by_hash[hash];

@@ -42,6 +42,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsMiscellaneous.h>
 
+#include <Interpreters/ActionsDAGStructuralClasses.h>
 #include <Interpreters/Context.h>
 
 #include <functional>
@@ -529,6 +530,36 @@ RPNBuilderTreeNode::RPNBuilderTreeNode(const ActionsDAG::Node * dag_node_, const
     , dag_node(dag_node_)
 {
     chassert(dag_node);
+}
+
+IndexExpressionMatcher::IndexExpressionMatcher(const RPNBuilderTreeNode & operand)
+    : name(operand.getColumnName()), node(operand.getDAGNode()->getWithoutAlias())
+{
+}
+
+IndexExpressionMatcher::IndexExpressionMatcher(const String & column_name) : name(column_name)
+{
+}
+
+bool IndexExpressionMatcher::matches(const ActionsDAG::Node & output, std::string_view function) const
+{
+    const auto * key = output.getWithoutAlias();
+    if (!function.empty())
+    {
+        if (key->type != ActionsDAG::ActionType::FUNCTION || key->children.size() != 1 || key->function_base->getName() != function)
+            return false;
+        key = key->children.front()->getWithoutAlias();
+    }
+    else if (output.result_name != name)
+        return false;
+
+    if (!node || node->type == ActionsDAG::ActionType::INPUT)
+        return key->type == ActionsDAG::ActionType::INPUT && key->result_name == name;
+    if (key->type == ActionsDAG::ActionType::INPUT)
+        return false;
+
+    return ActionsDAGStructuralClasses::areEquivalent(
+        *key, *node, {.function_substitutions = {}, .compare_function_state = false, .match_inputs_by_name = true});
 }
 
 std::string RPNBuilderTreeNode::getColumnName() const

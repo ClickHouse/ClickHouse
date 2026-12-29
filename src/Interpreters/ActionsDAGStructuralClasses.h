@@ -80,6 +80,9 @@ public:
 
     explicit ActionsDAGStructuralClasses(Options options_);
 
+    /// Compare two subtrees without classifying unrelated outputs of either DAG.
+    static bool areEquivalent(const Node & lhs, const Node & rhs, Options options);
+
     /// Gives a class to every node of `dag` and keeps it. The nodes must live as long as this object.
     void addNodes(const ActionsDAG & dag);
 
@@ -168,7 +171,7 @@ private:
     ClassId addSubtree(const Node * root, Scope & scope);
     NodeClasses classify(const Node & node, Scope & scope);
     ClassId getInputClass(const Node & node, const Scope & scope);
-    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data, bool keep);
+    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data, const Scope & scope);
     /// The class of a function call. `substitute` replaces the function name and uses the substitute classes of the arguments.
     ClassId getFunctionClass(const Node & node, const Scope & scope, bool substitute);
     ClassId getLambdaClass(

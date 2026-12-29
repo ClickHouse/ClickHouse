@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Interpreters/Context_fwd.h>
@@ -132,6 +134,22 @@ bool isLosslessConversionFunction(const ActionsDAG::Node & node, bool allow_drop
 /// a top-level `String` or `FixedString`, which `Dynamic` may parse into another type.
 RPNBuilderTreeNode unwrapLosslessConversion(const RPNBuilderTreeNode & node, bool allow_drop_nullable = true);
 const ActionsDAG::Node * unwrapLosslessConversion(const ActionsDAG::Node * node, bool allow_drop_nullable = true);
+
+/// A filter operand, or the column read through a subcolumn such as `m.key_k`.
+class IndexExpressionMatcher
+{
+public:
+    explicit IndexExpressionMatcher(const RPNBuilderTreeNode & operand);
+    explicit IndexExpressionMatcher(const String & column_name);
+
+    /// A lookup on `m['k']` can use an index on `mapKeys(m)` only if the index actually calls `mapKeys` on `m`.
+    [[nodiscard]] bool matches(const ActionsDAG::Node & output, std::string_view function = {}) const;
+    [[nodiscard]] const String & getName() const { return name; }
+
+private:
+    String name;
+    const ActionsDAG::Node * node = nullptr;
+};
 
 /** RPN Builder build stack of reverse polish notation elements (RPNElements) required for index analysis.
   *
