@@ -16,6 +16,7 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/Throttler.h>
@@ -291,6 +292,8 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , http_header_filter(client_configuration.http_header_filter)
+    , headers_to_check(client_configuration.headers_to_check)
 {
 }
 
@@ -356,6 +359,11 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
+        /// Refuse a forbidden header before the `gcp_oauth` client requests its token and before a connection is made.
+        /// `makeRequestInternalImpl` checks again right before each send, as a config reload or a `307` can come in between.
+        if (http_header_filter)
+            http_header_filter->checkHeaders(headers_to_check);
+
         auto response = Aws::MakeShared<PocoHTTPResponse>("PocoHTTPClient", request);
         makeRequestInternal(*request, response, readLimiter, writeLimiter);
         return response;
@@ -689,7 +697,11 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 getTransport(group));
 
             /// In case of error this address will be written to logs
-            request.SetResolvedRemoteHost(Aws::String(session->getResolvedAddress()));
+            const std::string resolved_address = session->getResolvedAddress();
+            request.SetResolvedRemoteHost(Aws::String(resolved_address));
+
+            if (enable_s3_requests_logging)
+                LOG_TEST(log, "Send S3 request to: {} (IP: {})", target_uri.toString(), resolved_address);
 
             Poco::Net::HTTPRequest poco_request(Poco::Net::HTTPRequest::HTTP_1_1);
 
@@ -741,6 +753,20 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 if (!header.name.starts_with("x-amz-"))
                 {
                     poco_request.set(boost::algorithm::to_lower_copy(header.name), String(header.value));
+                }
+            }
+
+            if (http_header_filter)
+            {
+                try
+                {
+                    http_header_filter->checkHeaders(headers_to_check);
+                }
+                catch (...)
+                {
+                    /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+                    session->reset();
+                    throw;
                 }
             }
 
@@ -1082,10 +1108,12 @@ PocoHTTPClientGCPOAuth::BearerToken PocoHTTPClientGCPOAuth::requestBearerToken()
     request.add("metadata-flavor", "Google");
 
     auto log = getLogger("PocoHTTPClientGCPOAuth");
-    if (enable_s3_requests_logging)
-        LOG_TEST(log, "Make request to: {}", url.toString());
 
     auto session = makeHTTPSession(group, url, getCredentialAcquisitionTimeouts(timeouts), {}, nullptr, getTransport(group));
+
+    if (enable_s3_requests_logging)
+        LOG_TEST(log, "Make request to: {} (IP: {})", url.toString(), session->getResolvedAddress());
+
     sendHTTPRequest(*session, request)->finalize();
 
     Poco::Net::HTTPResponse response;

@@ -33,7 +33,7 @@ public:
     /// `external_merge_event_` counts the final merges of spilled runs for the operator that the sort serves.
     MergeSortingTransform(
         SharedHeader header,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         size_t max_merged_block_size_,
         size_t max_block_bytes,
         UInt64 limit_,
