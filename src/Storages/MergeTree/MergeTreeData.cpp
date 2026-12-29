@@ -17356,29 +17356,32 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
 
-    auto to_storage_name = [&](const String & name) -> String
+    auto to_storage_names = [&](const String & name) -> NameSet
     {
-        auto storage_name_of = [&](const String & column_name) -> std::optional<String>
-        {
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-                return column->getNameInStorage();
-            return std::nullopt;
-        };
-
-        if (auto storage_name = storage_name_of(name))
-            return *storage_name;
-
+        Names candidates{name};
         for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
             if (name.starts_with(qualifier))
-                if (auto storage_name = storage_name_of(name.substr(qualifier.size())))
-                    return *storage_name;
+                candidates.push_back(name.substr(qualifier.size()));
 
-        /// A dynamic subcolumn, such as `json.a.b`, is not in the description.
-        auto dot = name.find('.');
-        if (dot != String::npos && columns.hasPhysical(name.substr(0, dot)))
-            return name.substr(0, dot);
+        for (const auto & candidate : candidates)
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+                return {column->getNameInStorage()};
 
-        return name;
+        NameSet result{name};
+        for (const auto & candidate : candidates)
+        {
+            /// The name of a flattened `Nested` reads all its members.
+            const String nested_prefix = candidate + ".";
+            for (const auto & column : columns)
+                if (column.name.starts_with(nested_prefix))
+                    result.insert(column.name);
+
+            /// A dynamic subcolumn, such as `json.a.b`, or a subcolumn of an `ALIAS` column is not in the description.
+            for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
+                if (columns.has(candidate.substr(0, dot)))
+                    result.insert(candidate.substr(0, dot));
+        }
+        return result;
     };
 
     auto default_sources_of = [&](const String & column_name, const ASTPtr & expression) -> const NameSet &
@@ -17388,7 +17391,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         {
             NameSet sources;
             for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
-                sources.insert(to_storage_name(name));
+                sources.merge(to_storage_names(name));
             it = default_sources.emplace(column_name, std::move(sources)).first;
         }
         return it->second;
@@ -17406,13 +17409,15 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
     auto add_defaulted = [&](const String & name)
     {
-        auto storage_name = to_storage_name(name);
-        if (recalculated_columns.contains(storage_name))
-            return;
-        auto default_desc = columns.getDefault(storage_name);
-        if (default_desc && default_desc->expression
-            && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
-            read.insert(storage_name);
+        for (const auto & storage_name : to_storage_names(name))
+        {
+            if (recalculated_columns.contains(storage_name))
+                continue;
+            auto default_desc = columns.getDefault(storage_name);
+            if (default_desc && default_desc->expression
+                && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
+                read.insert(storage_name);
+        }
     };
 
     auto alter = command.ast();
@@ -17543,7 +17548,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet result;
     std::vector<String> to_expand;
     for (const auto & name : read)
-        to_expand.push_back(to_storage_name(name));
+        std::ranges::copy(to_storage_names(name), std::back_inserter(to_expand));
 
     while (!to_expand.empty())
     {

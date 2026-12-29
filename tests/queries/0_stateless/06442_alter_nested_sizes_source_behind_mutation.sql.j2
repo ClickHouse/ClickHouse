@@ -10,11 +10,12 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
 
 INSERT INTO t_sizes_mutation VALUES (1, 0, [10, 20], ''), (2, 0, [], '');
-ALTER TABLE t_sizes_mutation ADD COLUMN `n.b` Array(UInt32), ADD COLUMN d UInt64 DEFAULT length(`n.b`);
+ALTER TABLE t_sizes_mutation ADD COLUMN `n.b` Array(UInt32), ADD COLUMN d UInt64 DEFAULT length(`n.b`), ADD COLUMN al Array(UInt32) ALIAS `n.b`;
 
 SYSTEM STOP MERGES t_sizes_mutation;
 
-{% for mutation in ['UPDATE x = d WHERE 1', 'UPDATE `n.b` = [5, 6] WHERE id = 1', 'DELETE WHERE length(`n.b`) = 0'] %}
+{% for mutation in ['UPDATE x = d WHERE 1', 'UPDATE `n.b` = [5, 6] WHERE id = 1', 'UPDATE x = al.size0 WHERE 1',
+    'UPDATE x = 1 WHERE length(getSubcolumn(n, \'b\')) = 0', 'DELETE WHERE length(`n.b`) = 0'] %}
 ALTER TABLE t_sizes_mutation {{ mutation }} SETTINGS mutations_sync = 0;
 ALTER TABLE t_sizes_mutation DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_sizes_mutation CLEAR COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
