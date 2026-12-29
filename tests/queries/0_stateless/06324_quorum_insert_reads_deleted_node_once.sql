@@ -16,7 +16,7 @@ SET async_insert = 0, insert_keeper_fault_injection_probability = 0, insert_quor
 INSERT INTO t_r1 SETTINGS insert_quorum = 2 VALUES (1);
 SYSTEM FLUSH LOGS zookeeper_log, query_log;
 SELECT count() FROM system.zookeeper_log
-WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'Get' AND path LIKE '%/quorum/parallel/%'
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND op_num = 'Get' AND path LIKE '%/quorum/parallel/%'
     AND query_id = (
         SELECT query_id FROM system.query_log
         WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_kind = 'Insert' AND type = 'QueryFinish');
