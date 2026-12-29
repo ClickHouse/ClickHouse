@@ -1269,7 +1269,7 @@ Pipe ReadFromMergeTree::readFromPool(
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
-        if (i == 0)
+        if (i == 0 && !lazy_materializing_rows)
             source->addTotalRowsApprox(total_rows);
 
         pipes.emplace_back(std::move(source));
@@ -1528,7 +1528,8 @@ Pipe ReadFromMergeTree::readInOrder(
     /// If parallel replicas enabled, set total rows in progress here only on initiator with local plan
     /// Otherwise rows will counted multiple times
     const UInt64 in_order_limit = query_info.input_order_info ? query_info.input_order_info->limit : 0;
-    const bool set_total_rows_approx = !is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator();
+    const bool set_total_rows_approx
+        = !lazy_materializing_rows && (!is_parallel_reading_from_replicas || isParallelReplicasLocalPlanForInitiator());
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
