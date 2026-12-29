@@ -207,3 +207,19 @@ DROP TABLE t_in_set_order_del;
 DROP TABLE t_in_set_order_mut;
 DROP TABLE t_in_set_order_patch;
 DROP TABLE t_in_set_order;
+
+SELECT 'default number of streams';
+SET read_in_order_in_set_max_streams = DEFAULT;
+
+DROP TABLE IF EXISTS t_in_set_order_streams;
+CREATE TABLE t_in_set_order_streams (k UInt32, ts UInt64)
+ENGINE = MergeTree ORDER BY (k, ts) SETTINGS index_granularity = 16, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+-- One part with 64 granules per value.
+INSERT INTO t_in_set_order_streams SELECT number % 9, number FROM numbers(9216) SETTINGS max_insert_threads = 1, max_block_size = 65536, min_insert_block_size_rows = 1000000;
+
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, ts FROM t_in_set_order_streams WHERE k IN (0, 1, 2, 3, 4, 5, 6, 7) ORDER BY ts DESC LIMIT 10)
+WHERE explain ILIKE '%Read in order by values%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, ts FROM t_in_set_order_streams WHERE k IN (0, 1, 2, 3, 4, 5, 6, 7, 8) ORDER BY ts DESC LIMIT 10)
+WHERE explain ILIKE '%Read in order by values%';
+
+DROP TABLE t_in_set_order_streams;

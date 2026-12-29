@@ -61,3 +61,6 @@ array join and exact rows before limit
 bool
 0
 [2051,2050,2049]
+default number of streams
+1
+0
