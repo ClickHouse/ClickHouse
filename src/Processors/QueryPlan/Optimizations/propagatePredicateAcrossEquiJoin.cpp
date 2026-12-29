@@ -156,7 +156,10 @@ bool readDerivesChainBounds(const QueryPlan::Node * root)
     {
         return typeid_cast<const ReadFromMergeTree *>(n->step.get()) != nullptr;
     });
-    return read && typeid_cast<const ReadFromMergeTree &>(*read->step).getContext()->getSettingsRef()[Setting::optimize_and_compare_chain];
+    if (!read)
+        return false;
+    const auto & merge_tree = typeid_cast<const ReadFromMergeTree &>(*read->step);
+    return !merge_tree.isQueryWithFinal() && merge_tree.getContext()->getSettingsRef()[Setting::optimize_and_compare_chain];
 }
 
 using PrunableColumns = UnorderedMapWithMemoryTracking<std::string, UInt8>;

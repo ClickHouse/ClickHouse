@@ -5,7 +5,8 @@ SET optimize_and_compare_chain = 1;
 
 DROP TABLE IF EXISTS t_chain_l;
 DROP TABLE IF EXISTS t_chain_r;
-CREATE TABLE t_chain_l (k UInt64, a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
+-- ReplacingMergeTree for the case with FINAL, the keys are unique
+CREATE TABLE t_chain_l (k UInt64, a UInt64, b UInt64) ENGINE = ReplacingMergeTree ORDER BY a;
 CREATE TABLE t_chain_r (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_chain_l SELECT number % 10, number, number + 1 FROM numbers(1000);
 INSERT INTO t_chain_r SELECT number % 10, number FROM numbers(1000);
@@ -27,6 +28,8 @@ SELECT count() FROM t_chain_l AS l ANY JOIN (SELECT * FROM t_chain_r WHERE x < 5
 -- a lower bound of b does not bound a
 SELECT count() FROM (SELECT * FROM t_chain_l WHERE a < b) AS l JOIN (SELECT * FROM t_chain_r WHERE x > 950) AS r ON l.b = r.x; -- { serverError INDEX_NOT_USED }
 SELECT count() FROM t_chain_l AS l JOIN (SELECT * FROM t_chain_r WHERE x < 50) AS r ON l.k = r.k AND l.a < r.x SETTINGS optimize_and_compare_chain = 0; -- { serverError INDEX_NOT_USED }
+-- a read with FINAL does not derive bounds
+SELECT count() FROM t_chain_l AS l FINAL JOIN (SELECT * FROM t_chain_r WHERE x < 50) AS r ON l.k = r.k AND l.a < r.x; -- { serverError INDEX_NOT_USED }
 
 DROP TABLE t_chain_l;
 DROP TABLE t_chain_r;
