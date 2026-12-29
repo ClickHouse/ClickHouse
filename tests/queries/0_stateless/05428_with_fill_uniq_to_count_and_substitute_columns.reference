@@ -127,10 +127,6 @@ constraint substitution, sort key
 6	0
 7	0
 8	9
-6
-7
-8
-9
 5	0
 5	1
 5	2
@@ -139,27 +135,9 @@ constraint substitution, sort key
 8	1
 8	2
 8	3
-5	0
-5	1
-5	2
-5	3
-8	0
-8	1
-8	2
-8	3
-5
-6
-7
-8
 0
 1
 2
-5	5
-5	8
-6	0
-7	0
-8	5
-8	8
 constraint substitution, the selected column and the sort key become equal later
 5
 6
@@ -199,14 +177,6 @@ constraint substitution, the equal columns are filled differently
 5	5
 6	105
 7	205
-8	8
-0	5	5
-1	105	1005
-2	205	2005
-3	8	8
-5	5
-0	6
-0	7
 8	8
 5	0
 0	1

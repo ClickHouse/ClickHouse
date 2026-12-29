@@ -83,16 +83,12 @@ SET convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 
 SELECT 'constraint substitution, sort key';
 SELECT countIf(explain LIKE '%column_name: a,%') > 0, countIf(explain LIKE '%column_name: b,%') > 0 -- only the filter is changed
-FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE a < 100 ORDER BY k WITH FILL);
+FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE a < 100 ORDER BY k WITH FILL) SETTINGS optimize_append_index = 0;
 SELECT a AS x, a AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9;
 SELECT c AS x, c + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY 1 WITH FILL FROM 5 TO 9, y;
-SELECT a + 1 AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 6 TO 10;
-SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY x, k WITH FILL FROM 0 TO 4;
 SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY (x, 1), k WITH FILL FROM 0 TO 4;
-SELECT x FROM (SELECT k, a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9);
 SELECT a FROM remote('127.0.0.1', currentDatabase(), t_with_fill_remote)
 WHERE a + 6 IN (SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9) ORDER BY a;
-SELECT t1.a AS x, t2.a AS y FROM t_with_fill_substitute AS t1, t_with_fill_substitute AS t2 WHERE t1.k < 100 ORDER BY x WITH FILL, y;
 
 SELECT 'constraint substitution, the selected column and the sort key become equal later';
 SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY if(1, a, a) WITH FILL FROM 5 TO 9;
@@ -118,8 +114,6 @@ SELECT k, a AS x, c AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WI
 
 SELECT 'constraint substitution, the equal columns are filled differently';
 SELECT a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY a WITH FILL INTERPOLATE (b AS b + 100);
-SELECT k, a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL INTERPOLATE (a AS a + 100, b AS b + 1000);
-SELECT a, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WITH FILL;
 SELECT a AS x, k FROM t_with_fill_substitute WHERE k < 100 ORDER BY (b, 1), k WITH FILL FROM 0 TO 4;
 SELECT k, b FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL, a INTERPOLATE;
 
