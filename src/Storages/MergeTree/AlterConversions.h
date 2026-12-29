@@ -47,6 +47,7 @@ public:
     /// `name` is the name the column has in the part, not in the current metadata.
     /// Never true for a system column of a patch part (`isPatchPartSystemColumn`).
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
+    [[nodiscard]] bool hasDroppedColumns() const { return !dropped_columns.empty(); }
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);

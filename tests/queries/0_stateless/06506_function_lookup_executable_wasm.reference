@@ -1,0 +1,14 @@
+-- With the WebAssembly engine
+call	10	1
+call	11	2
+bare name	[3]
+lambda with the name of an executable function	[6]
+left by the TTL	0
+left by the TTL	1
+calls the non-deterministic function wasm_add_volatile
+-- Without the WebAssembly engine
+lambda with the name of a WebAssembly function	[12]
+executable and WebAssembly function of one name	[3]
+executable and SQL function of one name	[15]
+-- A name hidden by an alias is not a used function
+1	0
