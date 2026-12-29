@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for functions for working with time series'
 sidebarTitle: 'TimeSeries'
-slug: /sql-reference/functions/time-series-functions
 title: 'Functions for working with time series'
 doc_type: 'reference'
 ---
@@ -836,6 +835,52 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─┐
 │     1 │            2 │ {'env':'dev'}                       │
 └───────┴──────────────┴─────────────────────────────────────┘
+```
+
+## timeSeriesRemoveStaleMarkers {#timeSeriesRemoveStaleMarkers}
+
+Introduced in: v27.1.0
+
+Removes the Prometheus stale markers from an array of samples of a time series.
+
+A stale marker is the NaN with the bits `0x7ff0000000000002` which Prometheus stores as the value of a sample to mark the end of a time series.
+The function removes the samples whose value has exactly these bits. Other values, including other NaNs, are kept.
+
+The samples are passed as an array of `(timestamp, value)` tuples: for example the `samples` column of the samples table of a `TimeSeries` table
+or a result of the aggregate function `timeSeriesGroupArray`. A `Float32` value can't hold the bits of the stale marker, so an array of `Float32`
+values is returned as it is.
+
+<Note>
+This function is in private preview, enable it by setting `enable_time_series_table = 1`.
+</Note>
+    
+
+**Syntax**
+
+```sql
+timeSeriesRemoveStaleMarkers(samples)
+```
+
+**Arguments**
+
+- `samples` — Samples of a time series as `(timestamp, value)` tuples. [`Array(Tuple(T, Float64))`](/reference/data-types/array) or [`Array(Tuple(T, Float32))`](/reference/data-types/array)
+
+**Returned value**
+
+Returns the samples without the stale markers, in the same order and with the same array type as `samples`. [`Array(Tuple(T, Float64))`](/reference/data-types/array) or [`Array(Tuple(T, Float32))`](/reference/data-types/array)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT timeSeriesRemoveStaleMarkers([(100, 1.), (110, reinterpretAsFloat64(toUInt64(9218868437227405314))), (120, nan), (130, 4.)]::Array(Tuple(UInt32, Float64))) AS result
+```
+
+```response title=Response
+┌─result──────────────────────┐
+│ [(100,1),(120,nan),(130,4)] │
+└─────────────────────────────┘
 ```
 
 ## timeSeriesRemoveTag {#timeSeriesRemoveTag}
