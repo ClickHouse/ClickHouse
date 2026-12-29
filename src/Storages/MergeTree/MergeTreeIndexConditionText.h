@@ -94,6 +94,9 @@ private:
 
 using TextIndexAutomatonBudgetPtr = std::shared_ptr<TextIndexAutomatonBudget>;
 
+struct TextSearchQuery;
+using TextSearchQueryPtr = std::shared_ptr<TextSearchQuery>;
+
 /// Represents a single text-search function
 struct TextSearchQuery
 {
@@ -102,9 +105,29 @@ struct TextSearchQuery
         TextSearchMode search_mode_,
         TextIndexDirectReadMode direct_read_mode_,
         VectorWithMemoryTracking<String> tokens_,
-        std::vector<OptimizedRegularExpression> patterns_ = {},
-        VectorWithMemoryTracking<String> phrase_tokens_ = {},
-        TextIndexAutomatonBudget * automaton_budget = nullptr);
+        std::vector<OptimizedRegularExpression> patterns_,
+        VectorWithMemoryTracking<String> phrase_tokens_,
+        TextIndexAutomatonBudget * automaton_budget);
+
+    /// Searches for any or all of `tokens`.
+    static TextSearchQueryPtr fromTokens(
+        String function_name,
+        TextSearchMode search_mode,
+        TextIndexDirectReadMode direct_read_mode,
+        VectorWithMemoryTracking<String> tokens);
+
+    /// Searches for the tokens that match any of `patterns`.
+    static TextSearchQueryPtr fromPatterns(
+        String function_name,
+        TextIndexDirectReadMode direct_read_mode,
+        std::vector<OptimizedRegularExpression> patterns,
+        TextIndexAutomatonBudget * automaton_budget);
+
+    /// Searches for `phrase_tokens` in the given order, which may contain duplicates.
+    static TextSearchQueryPtr fromPhrase(
+        String function_name,
+        TextIndexDirectReadMode direct_read_mode,
+        VectorWithMemoryTracking<String> phrase_tokens);
 
     [[nodiscard]] const String & getFunctionName() const { return function_name; }
     [[nodiscard]] TextSearchMode getSearchMode() const { return search_mode; }
@@ -122,7 +145,7 @@ private:
     String function_name;
     TextSearchMode search_mode;
     TextIndexDirectReadMode direct_read_mode;
-    /// Sorted in the constructor.
+    /// Sorted in the constructor. For a phrase, the distinct tokens of `phrase_tokens`.
     VectorWithMemoryTracking<String> tokens;
     std::vector<OptimizedRegularExpression> patterns;
     /// Compiled once per query, shared by the dictionary readers of all parts.
@@ -133,8 +156,6 @@ private:
     /// Precomputed in the constructor because getHash is called on hot paths.
     UInt128 hash{};
 };
-
-using TextSearchQueryPtr = std::shared_ptr<TextSearchQuery>;
 
 class MergeTreeIndexTextPreprocessor;
 using MergeTreeIndexTextPreprocessorPtr = std::shared_ptr<MergeTreeIndexTextPreprocessor>;
@@ -252,6 +273,19 @@ private:
         bool allow_direct_read = true,
         const RPNBuilderFunctionTreeNode * condition_node = nullptr) const;
 
+    /// Answers a `LIKE` pattern by scanning the dictionary for matching tokens. A map key or value is tokenized on its own,
+    /// so it works like a string. Returns false if the pattern, the tokenizer or the settings do not allow the scan.
+    /// `allow_affix_patterns`: also accept patterns other than '%needle%', see `allow_arbitrary_patterns` of `stringLikeToPatterns`.
+    /// `allow_exact_mode`: read in `Exact` mode if the pattern allows it, otherwise the index can be used only as a hint.
+    bool trySearchLikePattern(
+        const String & function_name,
+        const Field & pattern,
+        bool case_insensitive,
+        bool ascii_case_folding,
+        bool allow_affix_patterns,
+        bool allow_exact_mode,
+        RPNElement & out) const;
+
     /// `position(haystack, 'needle')`, `countSubstrings(haystack, 'needle')` and their `UTF8` and `CaseInsensitive` variants,
     /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
     bool traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
@@ -264,6 +298,10 @@ private:
         const RPNBuilderTreeNode & index_column_node,
         const Field & const_value) const;
     bool traverseJSONSubcolumnKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
+
+    /// A row without the key reads the map value type's default, for which `mapValues` stores no term.
+    /// True when the predicate the plan runs on such a row may hold.
+    [[nodiscard]] bool absentMapValueMatches(const String & function_name, const VectorWithMemoryTracking<String> & tokens) const;
 
     /// Returns true if the node represents `arrayElement(map_col, 'key')`
     /// and there is a text index built on `mapValues(map_col)`.
