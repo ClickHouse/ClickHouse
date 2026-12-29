@@ -2778,7 +2778,8 @@ bool IMergeTreeDataPart::isColumnStoredWithGeneralPurposeCodecs(const String & c
             {
                 /// Each frame header is a read, so a file of more frames is not checked, and the column is taken as not
                 /// stored by general purpose codecs.
-                if (++frames > max_frames_to_check_codec)
+                ++frames;
+                if (frames > max_frames_to_check_codec)
                 {
                     only_general_purpose = false;
                     break;
