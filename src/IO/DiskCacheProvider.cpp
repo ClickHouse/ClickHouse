@@ -518,11 +518,13 @@ DiskCacheProvider::DiskCacheProvider(
     FileCachePtr cache_,
     const FilesystemCacheSettings & cache_settings_,
     ThrottlerPtr local_throttler_,
+    const String & storage_hash_,
     std::optional<FileCacheKey> custom_cache_key_,
     std::optional<FileCacheOriginInfo> custom_origin_)
     : cache(std::move(cache_))
     , cache_settings(cache_settings_)
     , local_throttler(std::move(local_throttler_))
+    , storage_hash(storage_hash_)
     , custom_cache_key(std::move(custom_cache_key_))
     , custom_origin(std::move(custom_origin_))
     /// 16 keep-alive anchors, untracked metrics; `EqualWeightFunction` makes the
@@ -553,7 +555,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
     if (ask_hi_obj <= ask_lo_obj)
         return out;
 
-    auto resolved_key = custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
+    auto resolved_key = custom_cache_key.value_or(FileCacheKey::fromObject(storage_hash, object.remote_path));
     auto resolved_origin = custom_origin.value_or(cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
     /// A hit over a segment's committed prefix `[seg_left, committed_end)`: a reader on that segment's

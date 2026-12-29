@@ -33,6 +33,15 @@ FileCacheKey FileCacheKey::fromPath(const std::string & path)
     return FileCacheKey(sipHash128(path.data(), path.size()));
 }
 
+FileCacheKey FileCacheKey::fromObject(const std::string & storage_hash, const std::string & path, const std::string & content_token)
+{
+    SipHash hash;
+    hash.update(storage_hash);
+    hash.update(path);
+    hash.update(content_token);
+    return FileCacheKey(hash.get128());
+}
+
 FileCacheKey FileCacheKey::fromKey(const UInt128 & key)
 {
     return FileCacheKey(key);

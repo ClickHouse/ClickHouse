@@ -124,9 +124,14 @@ public:
     void needGather();
 
     /// -- Filesystem cache stage --
-    void needFilesystemCache(FileCachePtr cache, FilesystemCacheSettings cache_settings, std::shared_ptr<FilesystemCacheLog> cache_log = nullptr);
+    void needFilesystemCache(
+        FileCachePtr cache,
+        String storage_hash,
+        FilesystemCacheSettings cache_settings,
+        std::shared_ptr<FilesystemCacheLog> cache_log = nullptr);
 
-    /// Overload with a custom cache key and origin, bypassing the default `FileCacheKey::fromPath` derivation.
+    /// Overload with a custom cache key and origin, bypassing the default
+    /// `FileCacheKey::fromObject(storage_hash, object.remote_path)` derivation.
     /// Used by `StorageObjectStorageSource` where the cache key is `SipHash(<storage hash> + path + etag)`.
     void needFilesystemCache(
         FileCachePtr cache,
@@ -213,6 +218,7 @@ private:
         FileCachePtr cache;
         std::shared_ptr<FilesystemCacheLog> cache_log;
         FilesystemCacheSettings cache_settings;
+        String storage_hash;
         std::optional<FileCacheKey> custom_cache_key;       /// Override per-object cache key
         std::optional<FileCacheOriginInfo> custom_origin;   /// Override origin
     };

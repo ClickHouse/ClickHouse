@@ -726,4 +726,7 @@ private:
 
 using ObjectStoragePtr = std::shared_ptr<IObjectStorage>;
 
+/// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
+String getObjectStorageHash(const IObjectStorage & object_storage);
+
 }

@@ -222,9 +222,6 @@ public:
     /// Remove files by `key`.
     void removeKeyIfExists(const Key & key, const UserID & user_id);
 
-    /// Removes files by `path`.
-    void removePathIfExists(const String & path, const UserID & user_id);
-
     /// Remove files by `key`.
     void removeAllReleasable(const UserID & user_id);
 

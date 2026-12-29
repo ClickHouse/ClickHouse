@@ -182,9 +182,9 @@ public:
 
     [[nodiscard]] ObjectStoragePtr cloneImpl() const override;
 
-private:
     [[nodiscard]] FileCacheKey getCacheKey(const std::string & path) const;
 
+private:
     [[nodiscard]] ReadSettings patchSettings(const ReadSettings & read_settings) const override;
     [[nodiscard]] WriteSettings patchSettings(const WriteSettings & write_settings) const override;
 

@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
+#include <Common/SipHash.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -217,6 +218,12 @@ void IObjectStorage::prepareRead(
     ReadPipeline & pipeline) const
 {
     pipeline.setSource(std::move(storage), objects, patchSettings(read_settings), read_hint);
+}
+
+String getObjectStorageHash(const IObjectStorage & object_storage)
+{
+    const String description = object_storage.getDescription();
+    return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
 }
 
 }
