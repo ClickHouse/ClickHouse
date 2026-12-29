@@ -31,16 +31,14 @@
 [1]
 []
 []
--- an index on the map element itself takes precedence over the one on mapValues
+-- an array of tokens is left to an index on the map element itself
 array	[1,2]
 array	[1,2]
 array	[1,2]
 array	[1]
-string	[1,2]
-string	[1,2]
-string	[1,2]
 array	[1,2]
 array	[1,2]
 array	[1]
-string	[1,2]
-hasToken	[1,2]
+-- an index on the map element that cannot answer the call does not disable the one on mapValues
+[1,2]
+[1,2]
