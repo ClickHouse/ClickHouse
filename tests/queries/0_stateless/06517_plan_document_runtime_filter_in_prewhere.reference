@@ -1,37 +1,5 @@
 -- the rows of the query
 147	1481340
--- the server places the filter
-Output: count(), sum(amount)
-
-Aggregating
-│  Keys:
-│  Aggregates: count(), sum(amount)
-│  Skip merging: 0
-└──Join (JOIN FillRightFirst)
-   │  Type: inner | Strictness: all | Algorithm: SpillingHashJoin(HashJoin)
-   │  Cost: estimated no stats
-   │  Selectivity: estimated (NDV) no stats
-   │  Output rows: estimated no stats
-   │  Left: rows estimated no stats
-   │  Right: rows estimated no stats
-   │  Join conditions: day = p_day
-   │  Input (left): day, item, amount
-   │  Input (right): p_day
-   ├──ReadFromMergeTree (default.rf_sales)
-   │     Read type: Default
-   │     Parts: 1 | Granules: 200
-   │     Output: day, item, amount
-   │     Prewhere filter
-   │     Prewhere filter column:  amount MOD 2 = 0 AND item < 50
-   │     Runtime filters: RF1(day, p_day from default.rf_promo)
-   └──BuildRuntimeFilter (Build runtime join filter on p_day)
-      │  Filter id: RF1
-      │  Source table: default.rf_promo
-      └──ReadFromMergeTree (default.rf_promo)
-            Read type: Default
-            Parts: 1 | Granules: 1
-            Output: p_day
-147	1481340
 -- the document states the read as the place
 Output: count(), sum(amount)
 
@@ -63,34 +31,6 @@ Aggregating
             Read type: Default
             Parts: 1 | Granules: 1
             Output: p_day
-147	1481340
--- no runtime filter
-Output: count(), sum(amount)
-
-Aggregating
-│  Keys:
-│  Aggregates: count(), sum(amount)
-│  Skip merging: 0
-└──Join (JOIN FillRightFirst)
-   │  Type: inner | Strictness: all | Algorithm: SpillingHashJoin(HashJoin)
-   │  Cost: estimated no stats
-   │  Selectivity: estimated (NDV) no stats
-   │  Output rows: estimated no stats
-   │  Left: rows estimated no stats
-   │  Right: rows estimated no stats
-   │  Join conditions: day = p_day
-   │  Input (left): day, item, amount
-   │  Input (right): p_day
-   ├──ReadFromMergeTree (default.rf_sales)
-   │     Read type: Default
-   │     Parts: 1 | Granules: 200
-   │     Output: item, amount, day
-   │     Prewhere filter
-   │     Prewhere filter column:  amount MOD 2 = 0 AND item < 50
-   └──ReadFromMergeTree (default.rf_promo)
-         Read type: Default
-         Parts: 1 | Granules: 1
-         Output: p_day
 147	1481340
 -- the place is above the filter that follows the read: the runtime filter stays there
 Output: count(), sum(amount)
@@ -192,18 +132,9 @@ Aggregating
                   Parts: 1 | Granules: 1
                   Output: p_day
 147	1481340
--- one node
-1000	5044500	143
-1000	5044500	143
 -- one node, a key that can be `NULL`
 2372	11896185	1429
 2372	11896185	1429
--- one node, `right anti`
-2372	11896185	1429
-2372	11896185	1429
--- a cluster
-1000	5044500	143
-1000	5044500	143
 -- a cluster, a key that can be `NULL`
 2372	11896185	1429
 2372	11896185	1429

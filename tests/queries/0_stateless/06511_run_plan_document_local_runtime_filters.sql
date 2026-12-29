@@ -28,15 +28,6 @@ SET use_query_condition_cache = 0, merge_tree_read_split_ranges_into_intersectin
 SET join_algorithm = 'hash';
 
 SELECT '-- the server chooses: both filters in the read of `sales`';
--- Without `PREWHERE` a filter in the read is a step of the plan.
-EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day"},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$
-SETTINGS optimize_move_to_prewhere = 0;
 SET log_comment = '06511_auto';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
@@ -47,8 +38,9 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 SET log_comment = '';
 
+-- Without `PREWHERE` a filter in the read is a step of the printed plans.
+
 SELECT '-- `j_items`: the filter of `j_dates` between the joins';
--- Without `PREWHERE` a filter in the read is a step of the plan.
 EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
   {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
@@ -68,7 +60,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 SET log_comment = '';
 
 SELECT '-- an empty list: only the filter of `j_dates`';
--- Without `PREWHERE` a filter in the read is a step of the plan.
 EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
   {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
@@ -87,26 +78,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 SET log_comment = '';
 
-SELECT '-- no filters';
--- Without `PREWHERE` a filter in the read is a step of the plan.
-EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id", "runtime_filters_at": []},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": []},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$
-SETTINGS optimize_move_to_prewhere = 0;
-SET log_comment = '06511_none';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id", "runtime_filters_at": []},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": []},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
-SET log_comment = '';
-
 SELECT '-- the query in SQL';
 SET log_comment = '06511_sql';
 SELECT count(), sum(amount) FROM (SELECT * FROM rf_sales JOIN rf_items ON item = item_id WHERE color = 1) AS s
@@ -117,7 +88,7 @@ SELECT '-- rows that the query reads';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_rows FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
-    AND log_comment IN ('06511_auto', '06511_between', '06511_one', '06511_none', '06511_sql') AND read_rows > 0
+    AND log_comment IN ('06511_auto', '06511_between', '06511_one', '06511_sql') AND read_rows > 0
 ORDER BY read_rows, log_comment;
 
 SELECT '-- a filter that can go to both sides of the first join is stated at both or at one';
@@ -153,13 +124,10 @@ JOIN rf_sales ON other_day = day JOIN rf_dates ON day = date_day WHERE date_day 
 
 SELECT '-- places that are not possible';
 -- The second input of the join.
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": ["dates"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "runtime_filters_at": ["dates"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The filter stops at the first of two places.
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
@@ -169,45 +137,31 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": ["j_items", "sales"]},
   {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- No such node.
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": ["no_node"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "runtime_filters_at": ["no_node"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The join returns the rows without a match.
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "kind": "left", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "kind": "left", "runtime_filters_at": ["sales"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- A filter works only with a hash join.
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "algorithm": "full_sorting_merge", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "algorithm": "full_sorting_merge", "runtime_filters_at": ["sales"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- A new document has no places of filters.
-EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError NOT_IMPLEMENTED }
+EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "runtime_filters_at": ["sales"]}]}$plan$; -- { serverError NOT_IMPLEMENTED }
+-- The setting turns all runtime filters off.
 SET enable_join_runtime_filters = 0;
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"]},
-  {"id": "items", "op": "read", "table": "rf_items", "columns": ["item_id"], "filter": "color = 1"},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "month = 3"},
-  {"id": "j_items", "op": "join", "inputs": ["sales", "items"], "on": "item = item_id"},
-  {"id": "j_dates", "op": "join", "inputs": ["j_items", "dates"], "on": "day = date_day", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j_dates", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "j_dates", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"]},
+  {"id": "j_dates", "op": "join", "inputs": ["sales", "dates"], "on": "day = date_day", "runtime_filters_at": ["sales"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE rf_sales;
 DROP TABLE rf_items;

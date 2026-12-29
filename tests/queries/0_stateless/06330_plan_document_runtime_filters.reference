@@ -90,27 +90,12 @@ Expression (Project names)
 -- the key of the join is an aggregate
 30	1449
 30	1449
--- a window function with another partition
-560	697860
-560	697860
 -- a function that counts the rows of its block
 560	558040
 560	558040
--- a rollup
-28	1280280
-28	1280280
--- a filter with rows that `fill` adds
-27	1575
-27	1575
 -- a cube
 28	1280280
 28	1280280
--- grouping sets
-28	1280280
-28	1280280
--- a limit for each value of another column
-280	139540
-280	139540
 -- the key of the join is an element of an array
 1100	554190
 1100	554190

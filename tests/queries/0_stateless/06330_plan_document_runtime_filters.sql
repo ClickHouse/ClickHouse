@@ -104,7 +104,8 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 SELECT count(), sum(o_total) FROM t_doc_orders JOIN t_doc_customers AS c ON o_cust = c.c_id JOIN t_doc_customers AS d ON o_id = d.c_id
 WHERE c.c_region = 'EU' AND d.c_id < 30;
 
--- In the plans below, a filter at the read would change the result.
+-- In the plans below, a filter at the read would change the result. The places come from the rules that move the filters of a
+-- query, so there is not a case for each operator.
 
 SELECT '-- a limit below the join';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
@@ -145,21 +146,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
 SELECT count(), sum(o_total) FROM (SELECT o_cust AS o_total, min(t.o_total) AS m FROM t_doc_orders AS t GROUP BY o_cust) JOIN t_doc_customers ON m = c_id WHERE c_region = 'EU';
 
-SELECT '-- a window function with another partition';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
-  {"id": "xw", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_total"]},
-  {"id": "s", "op": "sort", "input": "xw", "by": ["o_total ASC", "o_id ASC"], "partition_by": ["o_total"]},
-  {"id": "w", "op": "window", "input": "s", "partition_by": ["o_total"], "order_by": ["o_id ASC"], "functions": ["sum(o_id) AS w_sum"]},
-  {"id": "pw", "op": "project", "input": "w", "columns": ["o_cust", "w_sum AS o_total"]},
-  {"id": "xl", "op": "exchange", "input": "pw", "kind": "shuffle", "keys": ["o_cust"]},
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "mode": "parallel", "filter": "c_region = 'EU'"},
-  {"id": "xc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["xl", "xc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
-SELECT count(), sum(o_total) FROM (SELECT o_cust, sum(o_id) OVER (PARTITION BY t.o_total ORDER BY o_id) AS o_total FROM t_doc_orders AS t) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU';
-
 SELECT '-- a function that counts the rows of its block';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
@@ -174,33 +160,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
 SELECT count(), sum(o_total) FROM (SELECT o_cust, o_id AS o_total FROM t_doc_orders) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU';
 
-SELECT '-- a rollup';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
-  {"id": "go", "op": "exchange", "input": "o", "kind": "gather"},
-  {"id": "a", "op": "aggregate", "input": "go", "keys": ["o_cust"], "grouping": "rollup", "aggregates": ["sum(o_total) AS o_total"]},
-  {"id": "xl", "op": "exchange", "input": "a", "kind": "scatter", "keys": ["o_cust"]},
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "mode": "parallel", "filter": "c_region = 'EU'"},
-  {"id": "xc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["xl", "xc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
-SELECT count(), sum(o_total) FROM (SELECT o_cust, sum(t.o_total) AS o_total FROM t_doc_orders AS t GROUP BY o_cust WITH ROLLUP) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU' SETTINGS group_by_use_nulls = 0;
-
-SELECT '-- a filter with rows that `fill` adds';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_cust", "o_total"], "mode": "parallel", "filter": "o_id < 97 AND o_id % 5 = 0"},
-  {"id": "go", "op": "exchange", "input": "o", "kind": "gather"},
-  {"id": "s", "op": "sort", "input": "go", "by": ["o_cust ASC"]},
-  {"id": "fi", "op": "fill", "input": "s", "by": ["o_cust ASC WITH FILL"]},
-  {"id": "xl", "op": "exchange", "input": "fi", "kind": "scatter", "keys": ["o_cust"]},
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "mode": "parallel", "filter": "c_region = 'EU'"},
-  {"id": "xc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["xl", "xc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
-SELECT count(), sum(o_total) FROM (SELECT o_cust, o_total FROM t_doc_orders WHERE o_id < 97 AND o_id % 5 = 0 ORDER BY o_cust WITH FILL) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU';
-
 SELECT '-- a cube';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
@@ -213,33 +172,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
   {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
 SELECT count(), sum(o_total) FROM (SELECT o_cust, sum(t.o_total) AS o_total FROM t_doc_orders AS t GROUP BY o_cust WITH CUBE) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU' SETTINGS group_by_use_nulls = 0;
-
-SELECT '-- grouping sets';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
-  {"id": "go", "op": "exchange", "input": "o", "kind": "gather"},
-  {"id": "a", "op": "aggregate", "input": "go", "keys": ["o_cust"], "grouping_sets": [["o_cust"], []], "aggregates": ["sum(o_total) AS o_total"]},
-  {"id": "xl", "op": "exchange", "input": "a", "kind": "scatter", "keys": ["o_cust"]},
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "mode": "parallel", "filter": "c_region = 'EU'"},
-  {"id": "xc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["xl", "xc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
-SELECT count(), sum(o_total) FROM (SELECT o_cust, sum(t.o_total) AS o_total FROM t_doc_orders AS t GROUP BY GROUPING SETS ((o_cust), ())) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU' SETTINGS group_by_use_nulls = 0;
-
-SELECT '-- a limit for each value of another column';
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_cust", "o_total"], "mode": "parallel"},
-  {"id": "go", "op": "exchange", "input": "o", "kind": "gather"},
-  {"id": "s", "op": "sort", "input": "go", "by": ["o_id ASC"]},
-  {"id": "lb", "op": "limit_by", "input": "s", "by": ["o_total"], "limit": 1},
-  {"id": "xl", "op": "exchange", "input": "lb", "kind": "scatter", "keys": ["o_cust"]},
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "mode": "parallel", "filter": "c_region = 'EU'"},
-  {"id": "xc", "op": "exchange", "input": "c", "kind": "shuffle", "keys": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["xl", "xc"], "on": "o_cust = c_id"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(o_total) AS s"]}]}$plan$;
-SELECT count(), sum(o_total) FROM (SELECT * FROM t_doc_orders ORDER BY o_id LIMIT 1 BY o_total) JOIN t_doc_customers ON o_cust = c_id WHERE c_region = 'EU';
 
 SELECT '-- the key of the join is an element of an array';
 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [

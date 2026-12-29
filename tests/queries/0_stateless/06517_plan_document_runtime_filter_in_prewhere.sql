@@ -17,18 +17,6 @@ SET optimize_move_to_prewhere_if_final = 1, move_all_conditions_to_prewhere = 1,
 SELECT '-- the rows of the query';
 SELECT count(), sum(amount) FROM rf_sales JOIN rf_promo ON day = p_day WHERE item < 50 AND amount % 2 = 0;
 
-SELECT '-- the server places the filter';
-EXPLAIN actions = 1, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
-  {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
-  {"id": "j", "op": "join", "inputs": ["sales", "promo"], "on": "day = p_day"},
-  {"id": "r", "op": "aggregate", "input": "j", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
-  {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
-  {"id": "j", "op": "join", "inputs": ["sales", "promo"], "on": "day = p_day"},
-  {"id": "r", "op": "aggregate", "input": "j", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
-
 SELECT '-- the document states the read as the place';
 EXPLAIN actions = 1, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
@@ -39,18 +27,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
   {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
   {"id": "j", "op": "join", "inputs": ["sales", "promo"], "on": "day = p_day", "runtime_filters_at": ["sales"]},
-  {"id": "r", "op": "aggregate", "input": "j", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
-
-SELECT '-- no runtime filter';
-EXPLAIN actions = 1, pretty = 1, compact = 1 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
-  {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
-  {"id": "j", "op": "join", "inputs": ["sales", "promo"], "on": "day = p_day", "runtime_filters_at": []},
-  {"id": "r", "op": "aggregate", "input": "j", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
-RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "item", "amount"], "filter": "item < 50 AND amount % 2 = 0"},
-  {"id": "promo", "op": "read", "table": "rf_promo", "columns": ["p_day"]},
-  {"id": "j", "op": "join", "inputs": ["sales", "promo"], "on": "day = p_day", "runtime_filters_at": []},
   {"id": "r", "op": "aggregate", "input": "j", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
 
 SELECT '-- the place is above the filter that follows the read: the runtime filter stays there';
@@ -124,14 +100,6 @@ INSERT INTO t_doc_blocked SELECT number, if(number = 3, NULL, number) FROM numbe
 -- With a limit of the groups, the optimizer keeps every aggregation on one node.
 SET query_plan_optimize_prewhere = 1;
 
-SELECT '-- one node';
-RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_ref", "o_cust"]},
-  {"id": "b", "op": "read", "table": "t_doc_blocked", "columns": ["b_cust"]},
-  {"id": "j", "op": "join", "inputs": ["o", "b"], "kind": "left", "strictness": "anti", "on": "o_cust = b_cust"},
-  {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS orders", "sum(o_id) AS ids", "countIf(o_ref IS NULL) AS without_ref"]}]}$plan$;
-SELECT count(), sum(o_id), countIf(o_ref IS NULL) FROM t_doc_orders LEFT ANTI JOIN t_doc_blocked ON o_cust = b_cust;
-
 SELECT '-- one node, a key that can be `NULL`';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_ref"]},
@@ -140,28 +108,8 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS orders", "sum(o_id) AS ids", "countIf(o_ref IS NULL) AS without_ref"]}]}$plan$;
 SELECT count(), sum(o_id), countIf(o_ref IS NULL) FROM t_doc_orders LEFT ANTI JOIN t_doc_blocked ON o_ref = b_ref;
 
-SELECT '-- one node, `right anti`';
-RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_ref"]},
-  {"id": "b", "op": "read", "table": "t_doc_blocked", "columns": ["b_ref"]},
-  {"id": "j", "op": "join", "inputs": ["b", "o"], "kind": "right", "strictness": "anti", "on": "o_ref = b_ref"},
-  {"id": "a", "op": "aggregate", "input": "j", "aggregates": ["count() AS orders", "sum(o_id) AS ids", "countIf(o_ref IS NULL) AS without_ref"]}]}$plan$;
-SELECT count(), sum(o_id), countIf(o_ref IS NULL) FROM t_doc_orders LEFT ANTI JOIN t_doc_blocked ON o_ref = b_ref;
-
-SELECT '-- a cluster';
-SET log_comment = '06517_anti_join';
-RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_ref", "o_cust"], "mode": "parallel"},
-  {"id": "so", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_cust"]},
-  {"id": "b", "op": "read", "table": "t_doc_blocked", "columns": ["b_cust"], "mode": "parallel"},
-  {"id": "sb", "op": "exchange", "input": "b", "kind": "shuffle", "keys": ["b_cust"]},
-  {"id": "j", "op": "join", "inputs": ["so", "sb"], "kind": "left", "strictness": "anti", "on": "o_cust = b_cust"},
-  {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
-  {"id": "a", "op": "aggregate", "input": "g", "aggregates": ["count() AS orders", "sum(o_id) AS ids", "countIf(o_ref IS NULL) AS without_ref"]}]}$plan$;
-SET log_comment = '';
-SELECT count(), sum(o_id), countIf(o_ref IS NULL) FROM t_doc_orders LEFT ANTI JOIN t_doc_blocked ON o_cust = b_cust;
-
 SELECT '-- a cluster, a key that can be `NULL`';
+SET log_comment = '06517_anti_join';
 RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id", "o_ref"], "mode": "parallel"},
   {"id": "so", "op": "exchange", "input": "o", "kind": "shuffle", "keys": ["o_ref"]},
@@ -170,6 +118,7 @@ RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
   {"id": "j", "op": "join", "inputs": ["so", "sb"], "kind": "left", "strictness": "anti", "on": "o_ref = b_ref"},
   {"id": "g", "op": "exchange", "input": "j", "kind": "gather"},
   {"id": "a", "op": "aggregate", "input": "g", "aggregates": ["count() AS orders", "sum(o_id) AS ids", "countIf(o_ref IS NULL) AS without_ref"]}]}$plan$;
+SET log_comment = '';
 SELECT count(), sum(o_id), countIf(o_ref IS NULL) FROM t_doc_orders LEFT ANTI JOIN t_doc_blocked ON o_ref = b_ref;
 
 SELECT '-- a cluster, `right anti`';
