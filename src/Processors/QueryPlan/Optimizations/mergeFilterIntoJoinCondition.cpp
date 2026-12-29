@@ -12,8 +12,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
+#include <Functions/FunctionDynamicAdaptor.h>
+#include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -284,21 +287,31 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
     return conjuncts;
 }
 
+/// Plan optimizations see the top-level query's settings; the comparison captured the setting of its own query.
+bool comparesVariantValues(const IFunctionBase & equals)
+{
+    if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
+        return true;
+    if (const auto * adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&equals))
+    {
+        if (const auto * resolver = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&adaptor->getFunctionOverloadResolver()))
+            return resolver->useDefaultImplementationForVariant();
+    }
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&equals))
+        return adaptor->getFunction()->useDefaultImplementationForVariant();
+    return true;
+}
+
 std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     ActionsDAG & filter_dag,
-    const std::string & filter_name,
+    size_t filter_output,
     const Names & left_stream_available_columns,
     const Names & right_stream_available_columns,
     const bool allow_dynamic_type_in_join_keys,
     NameSet join_condition_names
 )
 {
-    auto * predicate = const_cast<ActionsDAG::Node *>(filter_dag.tryFindInOutputs(filter_name));
-    if (!predicate)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
-            filter_name,
-            filter_dag.dumpDAG());
+    auto * predicate = const_cast<ActionsDAG::Node *>(filter_dag.getOutputs().at(filter_output));
 
     /// If condition is constant let's do nothing.
     /// It means there is nothing to push down or optimization was already applied.
@@ -333,6 +346,13 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
             /// Dynamic type in join keys can lead to unexpected results
             if (!allow_dynamic_type_in_join_keys && (hasDynamicType(lhs->result_type) || hasDynamicType(rhs->result_type)))
+            {
+                rejected_conjuncts.push_back(conjunct);
+                continue;
+            }
+
+            /// `equals` matches `Variant` values held by different alternatives, which a JOIN key does not.
+            if ((hasVariantType(lhs->result_type) || hasVariantType(rhs->result_type)) && comparesVariantValues(*conjunct->function_base))
             {
                 rejected_conjuncts.push_back(conjunct);
                 continue;
@@ -401,9 +421,18 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
             }
         }
 
+        /// Each output that returns the predicate returns the rest of it.
+        const auto replace_predicate = [&](const ActionsDAG::Node & new_predicate)
+        {
+            const auto * old_predicate = filter_dag.getOutputs()[filter_output];
+            for (const auto * & output : filter_dag.getOutputs())
+                if (output == old_predicate)
+                    output = &new_predicate;
+        };
+
         if (rejected_conjuncts.size() == 1)
         {
-            filter_dag.addOrReplaceInOutputs(createResultPredicate(filter_dag, predicate, rejected_conjuncts.front()));
+            replace_predicate(createResultPredicate(filter_dag, predicate, rejected_conjuncts.front()));
         }
         else if (rejected_conjuncts.size() > 1)
         {
@@ -436,7 +465,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
             /// `and` of the remaining conjuncts normalizes the values itself.
             FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
-            filter_dag.addOrReplaceInOutputs(createResultPredicate(
+            replace_predicate(createResultPredicate(
                 filter_dag,
                 predicate,
                 &filter_dag.addFunction(func_builder_and, std::move(rejected_conjuncts), {})));
@@ -518,10 +547,12 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     for (const auto & condition : join_operator.expression)
         join_condition_names.insert(condition.getColumnName());
 
-    auto & filter_dag = filter_step->getExpression();
+    /// The extraction edits the predicate, so it works on a copy until it is known that a condition moves.
+    auto filter_dag = filter_step->getExpression().clone();
+    const size_t filter_output = filter_step->getFilterOutput();
     auto [equality_predicates, trivial_filter] = extractActionsForJoinCondition(
         filter_dag,
-        filter_step->getFilterColumnName(),
+        filter_output,
         left_stream_available_columns,
         right_stream_available_columns,
         allow_dynamic_type_in_join_keys,
@@ -538,12 +569,15 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     if (kind == JoinKind::Cross || kind == JoinKind::Comma)
         join_operator.kind = JoinKind::Inner;
 
+    filter_step->replaceExpressionKeepingInputs(std::move(filter_dag), filter_output);
+
     /// Remove FilterStep if filter expression is always true
     if (trivial_filter)
     {
+        auto actions = filter_step->takeExpressionWithoutFilter();
         if (filter_step->removesFilterColumn())
-            filter_dag.removeFromOutputs(filter_step->getFilterColumnName());
-        parent_node->step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(filter_dag));
+            actions.dag.removeUnusedActions(false);
+        parent_node->step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(actions));
     }
 
     return 2;

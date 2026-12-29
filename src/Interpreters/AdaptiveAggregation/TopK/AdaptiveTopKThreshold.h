@@ -14,16 +14,15 @@ namespace DB
 
 /// The threshold of a top-K that the merge threads of an adaptive aggregation share: the worst of the `limit`
 /// best ranks that the converted merge units have output, a floor for a descending order and a ceiling for an
-/// ascending one. The ranks are those of `Aggregator::Params::bucket_top_k`: a `count`, `uniqExact` or
-/// `uniqExactIf`. Every group lives in one unit, and a converted unit outputs its groups with exact ranks,
-/// because it holds every record and source cell of its keys. So a group ranked worse than the threshold has
-/// `limit` output groups ahead of it and cannot reach the top: the conversions and the count-first units drop
-/// it, and the count bins skip the bins bounded below a floor (see `AdaptiveTopKPruning`). Before the first
-/// selection, the threshold is the worst rank of the order, which drops nothing, or for a descending order a floor
-/// that the caller knows `limit` groups to reach. The merge tasks merge their first units before any of them has
-/// converted one, so without a known floor as many units as there are tasks are merged whole. Every producer finds
-/// such a floor with a threshold of its own, to which it offers the ranks of the groups of its table (see
-/// `Aggregator::finishAdaptiveProducer`), and the merge starts from the largest of them.
+/// ascending one. The ranks are those of `Aggregator::Params::bucket_top_k`. Every group lives in one
+/// unit, which holds all records and source cells of its keys and outputs their exact ranks.
+/// A group ranked worse than the threshold has `limit` output groups ahead of it. Conversions and
+/// count-first units drop it, and the merge skips bins bounded below the floor (see `AdaptiveTopKPruning`).
+///
+/// The initial threshold is the worst rank, which drops nothing, or for descending order a floor that
+/// at least `limit` groups reach. Without a floor each task merges its first unit in full before any
+/// task converts one. When partial ranks can only improve, each producer offers its table's ranks to
+/// a local threshold (see `Aggregator::accountAdaptiveTable`). The merge starts from the largest such floor.
 ///
 /// Settling: when no group can rank better than `best_possible_rank`, a threshold that reaches it means that
 /// every group the merge has not converted can at best tie with `limit` output groups. `LIMIT` may return any
@@ -48,18 +47,27 @@ namespace DB
 ///
 /// `TopKThresholdCollector` publishes the same kind of value for the sorting of `ORDER BY ... LIMIT`, but it
 /// takes sorted `IColumn` prefixes of at most 1000 rows, while a conversion outputs unsorted `UInt64` ranks
-/// and `limit` reaches `Aggregator::Params::max_bucket_top_k`.
+/// and `limit` reaches `BucketTopK::max_limit`.
 class AdaptiveTopKThreshold
 {
 public:
     /// The caller guarantees that `limit_` is positive and, when `best_possible_rank_` is set, that no group
     /// ranks better than it. `known_floor_` is a rank that at least `limit_` groups reach, 0 when none is known,
-    /// and only a descending order takes one.
-    AdaptiveTopKThreshold(size_t limit_, bool ascending_, std::optional<UInt64> best_possible_rank_, UInt64 known_floor_ = 0);
+    /// and only a descending order takes one. The bounds of partial groups can underestimate their
+    /// final ranks by at most `rounding_allowance_` rank steps.
+    AdaptiveTopKThreshold(
+        size_t limit_, bool ascending_, std::optional<UInt64> best_possible_rank_, UInt64 known_floor_ = 0, UInt64 rounding_allowance_ = 0);
 
     /// The threshold of the last selection, or before the first one the known floor or the worst rank of the
     /// order. The read takes no lock, so it can lag the offers of other threads, which only drops fewer groups.
     [[nodiscard]] ALWAYS_INLINE UInt64 current() const { return threshold.load(std::memory_order_relaxed); }
+
+    /// Compares bounds of partial averages with a looser threshold. Final ranks always use `current`.
+    [[nodiscard]] UInt64 forPruning() const
+    {
+        const UInt64 rank = current();
+        return rank > rounding_allowance ? rank - rounding_allowance : 0;
+    }
 
     /// Whether the threshold reached `best_possible_rank`, so that the merge can skip every unit left.
     [[nodiscard]] bool settled() const { return best_possible_rank && current() == *best_possible_rank; }
@@ -97,6 +105,8 @@ private:
     const size_t limit;
     const bool ascending;
     const std::optional<UInt64> best_possible_rank;
+    const UInt64 rounding_allowance;
+
     /// How many ranks past `limit` the kept ranks reach before the next selection: an eighth of `limit`, at
     /// least one.
     const size_t selection_slack;
