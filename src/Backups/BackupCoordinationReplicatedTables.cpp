@@ -6,7 +6,7 @@
 #endif
 #include <Common/Exception.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -285,7 +285,7 @@ void BackupCoordinationReplicatedTables::prepare() const
         return;
 
     size_t counter = 0;
-    for (const auto & table_info : table_infos | boost::adaptors::map_values)
+    for (const auto & table_info : table_infos | std::views::values)
     {
         try
         {
@@ -302,7 +302,8 @@ void BackupCoordinationReplicatedTables::prepare() const
             {
                 if (table_info.covered_parts_finder->isCoveredByAnotherPart(part_name))
                     continue;
-                size_t chosen_index = (counter++) % part_replicas.replica_names.size();
+                size_t chosen_index = counter % part_replicas.replica_names.size();
+                ++counter;
                 const auto & chosen_replica_name = *part_replicas.replica_names[chosen_index];
                 table_info.part_names_by_replica_name[chosen_replica_name].push_back(part_name);
             }
