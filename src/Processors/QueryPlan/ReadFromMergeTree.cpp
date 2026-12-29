@@ -4027,7 +4027,8 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
         filter_actions_dag_ ? filter_actions_dag_->getOutputs().front() : nullptr, query_context, /* boolean_context */ true);
 
     const auto & settings = query_context->getSettingsRef();
-    if (dag->predicate && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
+    /// with FINAL the filters before and after the merge see different values of a column
+    if (dag->predicate && !is_final && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
     {
         dag->predicate = &QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, *dag->predicate, query_context);
         dag->dag->getOutputs() = {dag->predicate};

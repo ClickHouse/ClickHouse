@@ -14,3 +14,5 @@ equality cycle	Condition: (a in [77, 77])
 user indexHint is not evidence	Condition: true
 OR is not a chain	Condition: true
 executed bounds	0
+final, prewhere	1	2
+final, row policy	1	2
