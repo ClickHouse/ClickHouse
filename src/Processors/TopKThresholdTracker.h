@@ -42,11 +42,19 @@ public:
     void setSharedByPlanCopies() { shared_by_plan_copies.store(true, std::memory_order_relaxed); }
     bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
 
+    /// Called with the result of each comparison of rows with the threshold.
+    void recordFilteredRows(size_t rows, size_t rows_dropped);
+    /// Whether the next `rows` rows are to be read without that comparison.
+    bool shouldSkipFilter(size_t rows);
+
 protected:
     SortColumnDescription sort_desc;
     DataTypePtr data_type;
     std::atomic<UInt64> version{0};
     std::atomic<bool> shared_by_plan_copies{false};
+    std::atomic<UInt64> filter_rows_compared{0};
+    std::atomic<UInt64> filter_rows_dropped{0};
+    std::atomic<Int64> filter_rows_to_skip{0};
 };
 
 /// Lock-free tracker for types whose values are represented in a `Field` by a plain

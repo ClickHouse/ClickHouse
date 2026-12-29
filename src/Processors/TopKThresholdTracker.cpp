@@ -75,6 +75,24 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
     return best_row;
 }
 
+/// Comparing rows with the threshold costs more than it saves while almost no row is dropped. So if both this comparison and all
+/// of them together dropped less than 10% of their rows, as many next rows as were compared so far are read without it.
+/// The rows of all threads count together: a thread that reads the best values passes all its rows while the others drop theirs.
+void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
+{
+    const UInt64 total_dropped = filter_rows_dropped.fetch_add(rows_dropped, std::memory_order_relaxed) + rows_dropped;
+    const UInt64 total_rows = filter_rows_compared.fetch_add(rows, std::memory_order_relaxed) + rows;
+    /// The heap gives up at the same ratio, see `TopKAggregationHeapBase::shouldFreeze`.
+    if (10 * rows_dropped < rows && 10 * total_dropped < total_rows)
+        filter_rows_to_skip.store(static_cast<Int64>(total_rows), std::memory_order_relaxed);
+}
+
+bool ITopKThresholdTracker::shouldSkipFilter(size_t rows)
+{
+    return filter_rows_to_skip.load(std::memory_order_relaxed) > 0
+        && filter_rows_to_skip.fetch_sub(static_cast<Int64>(rows), std::memory_order_relaxed) > 0;
+}
+
 template <typename T>
 TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
