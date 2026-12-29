@@ -1,0 +1,40 @@
+<test>
+    <!-- The left side has 1000 rows, so the queries time the build of the right side,
+         except the `RIGHT JOIN`, which also returns every right row.
+         With `collect_hash_table_stats_during_joins = 0`, each measured run builds without a cached size.
+         With 1, the unmeasured first run of the query records statistics of its hash table, such as its size, and the
+         measured runs use them. -->
+    <settings>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>threads</name>
+            <values>
+                <value>1</value>
+                <value>16</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>stats</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- `ALL` with 1M keys of 10 rows each. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number % 1000000 AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+    <!-- `OR`: one hash table for each disjunct. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l INNER JOIN (SELECT number AS k1, number + 10000000 AS k2, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k1 OR l.k = r.k2 SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+    <!-- `ASOF` with 1M keys of 10 rows each. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k, toUInt64(20000000) AS t FROM numbers(1000)) AS l ASOF LEFT JOIN (SELECT number % 1000000 AS k, number AS t, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k AND l.t >= r.t SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l RIGHT JOIN (SELECT number AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+    <!-- A `LowCardinality(String)` key with 100K values of 100 rows each. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT toLowCardinality(toString(number)) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT toLowCardinality(toString(number % 100000)) AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+    <!-- `String` keys of 32 bytes. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT hex(sipHash128(number)) AS k FROM numbers(1000)) AS l INNER JOIN (SELECT hex(sipHash128(number)) AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k SETTINGS max_threads = {threads}, collect_hash_table_stats_during_joins = {stats} FORMAT Null</query>
+</test>
