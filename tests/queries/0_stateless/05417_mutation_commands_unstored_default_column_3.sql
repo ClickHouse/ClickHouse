@@ -127,6 +127,16 @@ ALTER TABLE t_shadowed UPDATE a = -1 WHERE id = 99, UPDATE x = 100 WHERE id = 1,
 SELECT 'shadowed', id, x, y, a FROM t_shadowed ORDER BY id;
 DROP TABLE t_shadowed;
 
+-- The preprocessor of a text index applies to hasToken in the commands, not in the DEFAULT.
+DROP TABLE IF EXISTS t_text_index;
+CREATE TABLE t_text_index (id Int64, x Int64, y Int64, s String, INDEX i s TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(s)))
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_text_index VALUES (1, 0, 0, 'Foo bar'), (2, 0, 0, 'foo bar'), (3, 0, 0, 'baz');
+ALTER TABLE t_text_index ADD COLUMN a Int64 DEFAULT hasToken(s, 'foo') + x;
+ALTER TABLE t_text_index UPDATE x = 1 WHERE 1, DELETE WHERE a = 1 AND s = 'baz', UPDATE y = 10 + a WHERE hasToken(s, 'foo');
+SELECT 'text_index', id, x, y, a FROM t_text_index ORDER BY id;
+DROP TABLE t_text_index;
+
 -- A stored column is not recomputed.
 DROP TABLE IF EXISTS t_stored;
 CREATE TABLE t_stored (id Int64, x Int64, y Int64) ENGINE = MergeTree ORDER BY id;

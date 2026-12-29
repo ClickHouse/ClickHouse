@@ -33,6 +33,8 @@ queued	1	1	-1
 queued	2	2	20
 shadowed	1	100	1000	1001
 shadowed	2	3	30	31
+text_index	1	1	11	1
+text_index	2	1	12	2
 stored	0	0
 stored	1	10
 stored	2	20

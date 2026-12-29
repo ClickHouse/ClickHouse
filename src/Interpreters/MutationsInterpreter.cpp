@@ -3069,18 +3069,35 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         stage.new_actions_chain = std::make_unique<ActionsChain>(ExpressionActionsSettings(context));
         auto & actions_chain = *stage.new_actions_chain;
 
-        /// The first step of the stage starts from the computed stale columns, so all its steps see one value.
+        /// Nodes inside the default expressions. A later step must not reuse them for a command's expression of the same name.
+        NameSet default_expression_nodes;
         auto make_step_dag = [&]() -> ActionsDAG
         {
             if (actions_chain.getStepsSize() > 0)
-                return ActionsDAG(actions_chain.getLastStepAvailableOutputColumns());
+            {
+                auto step_columns = actions_chain.getLastStepAvailableOutputColumns();
+                std::erase_if(step_columns, [&](const auto & column) { return default_expression_nodes.contains(column.name); });
+                return ActionsDAG(step_columns);
+            }
+            if (stale_defaults_dag)
+                return ActionsDAG(stale_defaults_dag->getResultColumns());
+            return ActionsDAG(input_columns);
+        };
+
+        /// The first step of the stage also computes the stale columns, so all its steps see one value. They are added to
+        /// the finished step because the text index transforms do not apply to default expressions.
+        auto add_step = [&](std::shared_ptr<ActionsAndProjectInputsFlag> actions)
+        {
             if (stale_defaults_dag)
             {
-                ActionsDAG dag = std::move(*stale_defaults_dag);
+                for (const auto & node : stale_defaults_dag->getNodes())
+                    default_expression_nodes.insert(node.result_name);
+                for (const auto * output : stale_defaults_dag->getOutputs())
+                    default_expression_nodes.erase(output->result_name);
+                actions->dag = ActionsDAG::merge(std::move(*stale_defaults_dag), std::move(actions->dag));
                 stale_defaults_dag.reset();
-                return dag;
             }
-            return ActionsDAG(input_columns);
+            actions_chain.addStep(std::make_unique<ActionsChainStep>(std::move(actions)));
         };
 
         /// 4. Build filter step (combine all filter expressions with AND).
@@ -3200,8 +3217,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
             if (text_index_table)
                 QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(filter_actions)));
+            add_step(std::move(filter_actions));
         }
 
         /// 5. Build update step.
@@ -3301,8 +3317,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
             if (text_index_table && stage.has_command_assignments)
                 QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(update_actions)));
+            add_step(std::move(update_actions));
         }
 
         /// 6. Build initial step if chain is empty (needed for first stage).
@@ -3315,7 +3330,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto initial_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             if (stale_defaults_dag)
             {
-                initial_actions->dag = make_step_dag();
+                initial_actions->dag = std::move(*stale_defaults_dag);
+                stale_defaults_dag.reset();
                 std::erase_if(initial_actions->dag.getOutputs(),
                     [&](const auto * output) { return !stage.output_columns.contains(output->result_name); });
             }
@@ -3356,8 +3372,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             auto proj_actions = std::make_shared<ActionsAndProjectInputsFlag>();
             proj_actions->dag = std::move(proj_dag);
             proj_actions->project_input = true;
-            actions_chain.addStep(
-                std::make_unique<ActionsChainStep>(std::move(proj_actions)));
+            add_step(std::move(proj_actions));
         }
 
         actions_chain.finalize();
