@@ -1088,26 +1088,23 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
-        /// The expression passes through the read columns that are not its inputs, after its outputs. Consume the ones
-        /// the replaced steps did not pass through (e.g. a column read only to count rows), so that their header is kept.
+        /// The expression must give the header of the steps it replaces, but the read columns that are not its inputs pass
+        /// through after its outputs. So read them all, and return only the columns of that header, in its order.
         const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
         const auto & read_header = *projection_reading_node.step->getOutputHeader();
         const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
-        UnorderedMapWithMemoryTracking<std::string_view, Int64> to_consume;
+        auto & outputs = query.dag->getOutputs();
         for (size_t i = 0; i < read_header.columns(); ++i)
             if (read_by.passesThrough(i))
-                ++to_consume[read_header.getByPosition(i).name];
-        for (size_t i = query.dag->getOutputs().size(); i < replaced_header.columns(); ++i)
-            --to_consume[replaced_header.getByPosition(i).name];
-        for (size_t i = 0; i < read_header.columns(); ++i)
-        {
-            const auto & column = read_header.getByPosition(i);
-            if (read_by.passesThrough(i) && to_consume[column.name] > 0)
-            {
-                query.dag->addInput(column.name, column.type);
-                --to_consume[column.name];
-            }
-        }
+                outputs.push_back(&query.dag->addInput(read_header.getByPosition(i)));
+
+        const auto positions = ActionsDAG::bindInputsByNames(outputs, replaced_header);
+        ActionsDAG::NodeRawConstPtrs ordered_outputs(replaced_header.columns());
+        for (size_t i = 0; i < outputs.size(); ++i)
+            if (positions[i])
+                ordered_outputs[*positions[i]] = outputs[i];
+        std::erase(ordered_outputs, nullptr);
+        outputs = std::move(ordered_outputs);
 
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));

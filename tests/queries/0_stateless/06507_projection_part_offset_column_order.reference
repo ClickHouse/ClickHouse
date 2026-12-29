@@ -1,0 +1,19 @@
+merge()
+2	all_1_1_0
+all_1_1_0	2
+all_1_1_0	2	102
+102	2
+0	2
+2
+Merge
+2	all_1_1_0
+all_1_1_0	2
+all_1_1_0	2	102
+102	2
+0	2
+2
+PREWHERE
+all_1_1_0	2
+102	2
+some parts have no projection
+102	2
