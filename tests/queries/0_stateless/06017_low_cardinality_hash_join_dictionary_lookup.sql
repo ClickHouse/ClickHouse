@@ -3,6 +3,8 @@
 
 SET join_algorithm = 'hash';
 SET query_plan_join_swap_table = 0;
+-- With AMAC, the probe looks a key up once per dictionary value only if a value has more rows (part F).
+SET enable_amac_in_hash_join = 'off';
 
 DROP TABLE IF EXISTS lcd_l_lc;
 DROP TABLE IF EXISTS lcd_r_lc;
@@ -93,6 +95,16 @@ SELECT 'par_mixed_on', (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_lc AS l 
 SELECT 'par_or',       (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_lc AS l ALL INNER JOIN lcd_r_lc AS r ON l.k = r.k OR l.v = r.w) = (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_l_pl AS l ALL INNER JOIN lcd_r_pl AS r ON l.k = r.k OR l.v = r.w);
 SELECT 'par_distinct_keys', (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_hc_lc AS l ALL INNER JOIN lcd_r_lc AS r USING (k)) = (SELECT (count(), sum(l.v), sum(r.w)) FROM lcd_hc_pl AS l ALL INNER JOIN lcd_r_pl AS r USING (k));
 
+-- F: with AMAC, the probe looks a key up once per dictionary value from 32 rows per value. The left rows below have 10 per value,
+-- so AMAC probes all 3,000 of them.
+SELECT 'amac_all_inner', (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_lc ALL INNER JOIN lcd_r_lc USING (k)) = (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_pl ALL INNER JOIN lcd_r_pl USING (k)) SETTINGS enable_amac_in_hash_join = 'on';
+SELECT 'amac_few_rows_per_value', count(), sum(v), sum(w) FROM (SELECT * FROM lcd_l_lc WHERE v >= 10000) ALL INNER JOIN lcd_r_lc USING (k)
+SETTINGS enable_amac_in_hash_join = 'on', enable_join_runtime_filters = 0, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0,
+    log_comment = 'dictionary lookup amac rows';
+SYSTEM FLUSH LOGS query_log;
+SELECT 'amac_rows', ProfileEvents['JoinProbeAmacRows'] FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'dictionary lookup amac rows';
+
 DROP TABLE lcd_l_lc;
 DROP TABLE lcd_r_lc;
 DROP TABLE lcd_l_pl;
@@ -115,5 +127,6 @@ SELECT 'mem_parallel', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ALL INNER
 SELECT 'mem_asof', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ASOF JOIN lcd_mem_r AS r ON l.k = r.k AND l.t >= r.t SETTINGS hash_join_layout = 'serial', max_memory_usage = 30000000;
 SELECT 'mem_parallel_packed', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ALL INNER JOIN lcd_mem_r AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel', enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0, max_memory_usage = 30000000;
 SELECT 'mem_asof_packed', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ASOF JOIN lcd_mem_r AS r ON l.k = r.k AND l.t >= r.t SETTINGS hash_join_layout = 'serial', enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0, max_memory_usage = 30000000;
+SELECT 'mem_parallel_amac', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ALL INNER JOIN lcd_mem_r AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel', enable_amac_in_hash_join = 'on', max_memory_usage = 30000000;
 DROP TABLE lcd_mem_l;
 DROP TABLE lcd_mem_r;

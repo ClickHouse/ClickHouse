@@ -27,7 +27,11 @@ par_join_use_nulls	1
 par_mixed_on	1
 par_or	1
 par_distinct_keys	1
+amac_all_inner	1
+amac_few_rows_per_value	25080	288646410	31380520
+amac_rows	3000
 mem_parallel	4000	3998000	6000
 mem_asof	2000	1999000	4996
 mem_parallel_packed	4000	3998000	6000
 mem_asof_packed	2000	1999000	4996
+mem_parallel_amac	4000	3998000	6000

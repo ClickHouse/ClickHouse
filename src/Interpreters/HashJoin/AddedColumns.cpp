@@ -10,9 +10,10 @@
 namespace DB
 {
 
-size_t minRowsPerDictionaryValue(bool /*rows_use_amac*/)
+size_t minRowsPerDictionaryValue(bool rows_use_amac)
 {
-    return 2;
+    /// Break-even points of short keys, which gain the least. AMAC overlaps the cache misses of the rows, so its point is higher.
+    return rows_use_amac ? 32 : 2;
 }
 
 bool canSearchKeyByDictionary(const IColumn & key_column, size_t min_rows_per_value)
