@@ -83,6 +83,7 @@ struct QueryStatusInfo
     size_t read_rows;
     size_t read_bytes;
     size_t total_rows;
+    size_t total_bytes;
     size_t written_rows;
     size_t written_bytes;
     Int64 memory_usage;
@@ -272,6 +273,11 @@ public:
         return client_info;
     }
 
+    IAST::QueryKind getQueryKind() const
+    {
+        return query_kind;
+    }
+
     ProgressValues getProgressIn() const
     {
         return progress_in.getValues();
@@ -328,7 +334,7 @@ public:
 
     /// Cancels the current query.
     /// Optional argument `exception` allows to set an exception, a copy of which checkTimeLimit() will throw instead of "QUERY_WAS_CANCELLED".
-    CancellationCode cancelQuery(CancelReason reason, std::exception_ptr exception = nullptr);
+    CancellationCode cancelQuery(CancelReason reason, const std::exception_ptr & exception = nullptr);
 
     bool isKilled() const { return is_killed; }
 

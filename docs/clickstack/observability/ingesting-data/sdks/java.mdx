@@ -1,5 +1,4 @@
 ---
-slug: /clickstack/observability/ingesting-data/sdks/java
 description: 'Java setup and configuration for ClickHouse Observability and self-managed deployments.'
 title: 'Java'
 doc_type: 'guide'
@@ -11,15 +10,21 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Use the OpenTelemetry Java agent or SDK to send logs, metrics, and traces to ClickHouse Observability.
 
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
 
 ## Set up OpenTelemetry {#set-up-opentelemetry}
 
-Follow the official [OpenTelemetry Java agent setup instructions](https://opentelemetry.io/docs/zero-code/java/agent/getting-started/) to install instrumentation and configure your application. For manual instrumentation, use the [Java SDK documentation](https://opentelemetry.io/docs/languages/java/instrumentation/).
+Download the [OpenTelemetry Java agent](https://opentelemetry.io/docs/zero-code/java/agent/getting-started/), which instruments supported libraries and frameworks without code changes:
 
-Configure [OTLP export](https://opentelemetry.io/docs/languages/java/configuration/#properties-exporters) for the signals you want to send, using the connection settings below. Replace any example destinations from the upstream instructions, including signal-specific endpoint overrides.
+```shell
+curl -L -O https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar
+```
+
+The agent runs on Java 8 or later. For manual instrumentation, use the [Java SDK documentation](https://opentelemetry.io/docs/languages/java/instrumentation/).
 
 ## Configure your destination {#configure-destination}
 
@@ -28,12 +33,15 @@ Configure [OTLP export](https://opentelemetry.io/docs/languages/java/configurati
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-java-app'
 ```
 
 </Tab>
@@ -45,13 +53,26 @@ Use your collector's OTLP HTTP endpoint and ingestion key. Use `http://` instead
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_COLLECTOR_HOST:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-java-app'
 ```
 
 </Tab>
 </Tabs>
 
+Signal-specific variables, such as `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, take precedence over these. If your environment already sets any for traces, metrics, or logs, unset them. For other export settings, see [OTLP export](https://opentelemetry.io/docs/languages/java/configuration/#properties-exporters).
+
+## Start your application {#start-your-application}
+
+Start your application with the agent:
+
+```shell
+java -javaagent:opentelemetry-javaagent.jar -jar app.jar
+```
+
+Replace `app.jar` with your application. If you can't change the start command, set `JAVA_TOOL_OPTIONS='-javaagent:/path/to/opentelemetry-javaagent.jar'` in the application's environment instead.
+
 ## Verify ingestion {#verify-ingestion}
 
-Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and find your application's service name in Logs or Traces. If your application emits metrics, check Metrics after allowing time for export.
+Make requests to your application. In ClickHouse Observability, select a recent time range and search Logs or Traces for `my-java-app` (or the service name you configured). Metrics are exported once a minute by default.
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Java agent troubleshooting guidance](https://opentelemetry.io/docs/zero-code/java/agent/getting-started/#troubleshooting).

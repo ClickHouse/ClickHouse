@@ -28,10 +28,10 @@ services:
             - type: ${RABBITMQ_LOGS_FS:-tmpfs}
               source: ${RABBITMQ_LOGS:-}
               target: /rabbitmq_logs/
-            - /misc/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf
-            - /misc/rabbitmq/ca-cert.pem:/etc/rabbitmq/ca-cert.pem
-            - /misc/rabbitmq/server-cert.pem:/etc/rabbitmq/server-cert.pem
-            - /misc/rabbitmq/server-key.pem:/etc/rabbitmq/server-key.pem
+            - ${RABBITMQ_CONF_DIR:-/misc/rabbitmq}/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf
+            - ${RABBITMQ_CONF_DIR:-/misc/rabbitmq}/ca-cert.pem:/etc/rabbitmq/ca-cert.pem
+            - ${RABBITMQ_CONF_DIR:-/misc/rabbitmq}/server-cert.pem:/etc/rabbitmq/server-cert.pem
+            - ${RABBITMQ_CONF_DIR:-/misc/rabbitmq}/server-key.pem:/etc/rabbitmq/server-key.pem
         # https://www.rabbitmq.com/docs/monitoring#health-checks
         healthcheck:
             test: rabbitmq-diagnostics -q ping

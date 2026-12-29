@@ -1,10 +1,10 @@
 -- the last second of the year 9999 in Los Angeles, as an image: the description of the point
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 100H288M25 40H288"/>
 <path class="axis" d="M25 100H288M25 100v4M156.5 100v4"/>
-<circle class="dot s0" cx="156.5" cy="40" r="5"><title>9999-12-31 23:59:59: 1</title></circle>
+<circle class="dot s0 m0" cx="156.5" cy="40" r="5"><title>9999-12-31 23:59:59: 1</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="19" y="103.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">1</text>
@@ -56,13 +56,13 @@ y
 0000-01-01
 -- three of them as an image: the descriptions of the points
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 100H288M25 40H288"/>
 <path class="axis" d="M25 100H288M25 100v4M156.5 100v4M288 100v4"/>
-<circle class="dot s0" cx="25" cy="100" r="5"><title>0000-01-01 00:00:00: 0</title></circle>
-<circle class="dot s0" cx="156.5" cy="70" r="5"><title>0000-01-01 01:00:00: 1</title></circle>
-<circle class="dot s0" cx="288" cy="40" r="5"><title>0000-01-01 02:00:00: 2</title></circle>
+<circle class="dot s0 m0" cx="25" cy="100" r="5"><title>0000-01-01 00:00:00: 0</title></circle>
+<circle class="dot s0 m0" cx="156.5" cy="70" r="5"><title>0000-01-01 01:00:00: 1</title></circle>
+<circle class="dot s0 m0" cx="288" cy="40" r="5"><title>0000-01-01 02:00:00: 2</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="19" y="103.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">2</text>
@@ -89,12 +89,12 @@ y
 9999-12-31 23:59:59.500
 9999-12-31 23:59:59.000
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 100H288M25 40H288"/>
 <path class="axis" d="M25 100H288M25 100v4"/>
-<circle class="dot s0" cx="25" cy="100" r="5"><title>9999-12-31 23:59:59.500: 0</title></circle>
-<circle class="dot s0" cx="288" cy="40" r="5"><title>9999-12-31 23:59:59.000: 1</title></circle>
+<circle class="dot s0 m0" cx="25" cy="100" r="5"><title>9999-12-31 23:59:59.500: 0</title></circle>
+<circle class="dot s0 m0" cx="288" cy="40" r="5"><title>9999-12-31 23:59:59.000: 1</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="19" y="103.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">1</text>

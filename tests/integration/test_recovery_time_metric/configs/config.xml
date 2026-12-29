@@ -39,4 +39,8 @@
         <session_timeout_ms>20000</session_timeout_ms>
     </zookeeper>
 
+    <fail_points_active>
+        <database_replicated_pause_after_snapshot_identity_check>false</database_replicated_pause_after_snapshot_identity_check>
+    </fail_points_active>
+
 </clickhouse>
