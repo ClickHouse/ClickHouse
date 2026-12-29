@@ -305,8 +305,25 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor()
     if (!sealed_bytes)
         return;
 
-    protect(PROT_READ);
-    impl = std::make_unique<Impl>();
+    try
+    {
+        protect(PROT_READ);
+        impl = std::make_unique<Impl>();
+    }
+    catch (...)
+    {
+        /// The destructor does not run after a failed constructor, and a part of the variables can be read-only
+        /// already. They must not stay so: nothing would handle the writes to them when the server shuts down.
+        try
+        {
+            protect(PROT_READ | PROT_WRITE);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ReadOnlyAfterInit");
+        }
+        throw;
+    }
 }
 
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
