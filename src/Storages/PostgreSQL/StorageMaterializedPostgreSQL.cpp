@@ -225,17 +225,15 @@ void StorageMaterializedPostgreSQL::createNestedIfNeeded(PostgreSQLTableStructur
     {
         const auto ast_create = getCreateNestedTableQuery(std::move(table_structure), table_override);
         auto table_id = getStorageID();
-        auto tmp_nested_table_id = StorageID(table_id.database_name, getNestedTableName());
         LOG_DEBUG(log, "Creating clickhouse table for postgresql table {} (ast: {})",
                   table_id.getNameForLogs(), ast_create->formatForLogging());
 
         InterpreterCreateQuery interpreter(ast_create, nested_context);
         interpreter.execute();
-        owns_nested_table = true;
 
-        auto nested_storage = DatabaseCatalog::instance().getTable(tmp_nested_table_id, nested_context);
-        /// Save storage_id with correct uuid.
-        nested_table_id = nested_storage->getStorageID();
+        /// Not a lookup by name: another session can already have replaced the table.
+        nested_table_id = StorageID(table_id.database_name, getNestedTableName(), ast_create->as<ASTCreateQuery &>().uuid);
+        owns_nested_table = true;
     }
     catch (...)
     {
