@@ -21,6 +21,7 @@ cleanup()
     for d in "${hidden}" "${db}_col" "${db}_wild"; do
         ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${d}"
     done
+    ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ${db}.visible, ${db}.secret_name"
 }
 trap cleanup EXIT
 
