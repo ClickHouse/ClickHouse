@@ -721,18 +721,6 @@ Allow memory-efficient aggregation (see `distributed_aggregation_memory_efficien
 It may improve performance when aggregation bucket sizes are skewed by letting a replica to send buckets with higher id-s to the initiator while it is still processing some heavy buckets with lower id-s.
 The downside is potentially higher memory usage.
 
-## enable_prql_dialect {#enable_prql_dialect}
-
-<ExperimentalBadge/>
-
-**Aliases**: `allow_experimental_prql_dialect`
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_prql_dialect`."}]}, {"id": "row-2","items": [{"label": "25.1"},{"label": "0"},{"label": "A new setting"}]}]}/>
-
-Enable PRQL - an alternative to SQL.
-
 ## enable_pulsar {#enable_pulsar}
 
 <ExperimentalBadge/>
