@@ -6422,10 +6422,18 @@ bool ClientBase::aiQueryLogMarkerAllowed()
 
 String ClientBase::aiSessionRestrictions()
 {
-    const UInt64 readonly = aiSessionReadonly();
-    if (readonly == 0)
-        return {};
-    return readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+    String restrictions;
+    if (const UInt64 readonly = aiSessionReadonly(); readonly != 0)
+        restrictions = readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+
+    if (ai_run_queries_without_asking)
+    {
+        if (!restrictions.empty())
+            restrictions += "\n\n";
+        restrictions += AIPrompts::SESSION_RUNS_WITHOUT_ASKING_NOTE;
+    }
+
+    return restrictions;
 }
 
 void ClientBase::checkFunctionsForAIReadOnlyTool(const Strings & functions)

@@ -27,6 +27,9 @@ DEBUG_LOG = os.path.join(
 PROMPT = "Run this query?"
 FINAL_ANSWER = "MOCK-DONE"
 
+# What the system prompt says while the queries run without asking.
+NOTE_FOR_MODEL = "run_query no longer asks for confirmation"
+
 # The server closes the connection after it was idle for this long. It polls the connection once in
 # a timeout, so it closes it in two timeouts at the latest; the rest of the wait is a margin.
 IDLE_CONNECTION_TIMEOUT_SECONDS = 1
@@ -67,6 +70,9 @@ class Handler(BaseHTTPRequestHandler):
         queries = next(calls for question, calls in QUESTIONS.items() if question in content)
         results = [str(m.get("content")) for m in messages[last_question:] if m.get("role") == "tool"]
         self.server.results = results
+        self.server.model_told = any(
+            NOTE_FOR_MODEL in str(m.get("content")) for m in messages if m.get("role") == "system"
+        )
 
         if len(results) < len(queries):
             call = {
@@ -218,6 +224,7 @@ def yes_no(value):
 def main():
     server = HTTPServer(("127.0.0.1", 0), Handler)
     server.results = []
+    server.model_told = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     client = Client(client_argv(make_config(server.server_port)))
@@ -229,6 +236,7 @@ def main():
         print("  announced:", yes_no("without asking until the session ends" in output))
         refusal = server.results[-1] if server.results else ""
         print("  refused:", yes_no("format_display_secrets_in_show_and_select" in refusal))
+        print("  model told:", yes_no(server.model_told))
 
         output = client.run_turn("second question")
         # After the `:)` of the client: the summary of the result has the text of the query as well.
@@ -242,6 +250,7 @@ def main():
         client.read_until(lambda o: False, timeout=WAIT_FOR_RECONNECT_SECONDS)
         output = client.run_turn("question after reconnect", ["n"])
         print("  connected again:", yes_no("connection to the server was re-established" in output))
+        print("  model told:", yes_no(server.model_told))
 
         if client.gone:
             print("the client is gone")

@@ -1,11 +1,13 @@
 first question: 2 prompts
   announced: yes
   refused: yes
+  model told: yes
 second question: 0 prompts
   shown without a prompt: yes
 question after clear: 0 prompts
 question after reconnect: 1 prompts
   connected again: yes
+  model told: no
 rows:
 a1
 a2

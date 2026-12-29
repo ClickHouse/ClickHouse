@@ -407,7 +407,8 @@ protected:
     bool aiQueryLogMarkerAllowed();
 
     /// The description of the restrictions of the session for the model (empty when there are
-    /// none), so it does not attempt what the session rejects.
+    /// none), so it does not attempt what the session rejects. It also says when the user has
+    /// allowed all queries of the session.
     String aiSessionRestrictions();
 
     /// Resolve the tables named in a query of the unconfirmed read-only tool against
