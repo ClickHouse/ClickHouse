@@ -3049,12 +3049,21 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
     return addAlias(func, node.result_name);
 }
 
-void ActionsDAG::removeTrivialWrappers()
+void ActionsDAG::removeTrivialWrappers(bool keep_materialized_constants)
 {
-    auto is_trivial_wrapper = [](const Node * node)
+    /// A constant can have no `column`, e.g. `identity(0)` is not folded.
+    auto is_constant = [](const Node * node)
     {
-        return node->type == ActionType::FUNCTION && node->children.size() == 1
-            && (node->function_base->getName() == "materialize" || node->function_base->getName() == "identity");
+        return node->column || !anyReachableNode({node}, [](const Node * arg) { return arg->type == ActionType::INPUT; });
+    };
+
+    auto is_trivial_wrapper = [&](const Node * node)
+    {
+        if (node->type != ActionType::FUNCTION || node->children.size() != 1)
+            return false;
+
+        const auto name = node->function_base->getName();
+        return name == "identity" || (name == "materialize" && !(keep_materialized_constants && is_constant(node->children[0])));
     };
 
     for (auto & node : nodes)

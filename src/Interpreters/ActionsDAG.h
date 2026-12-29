@@ -524,7 +524,8 @@ public:
 
     /// Remove materialize() and identity() wrapper functions from the DAG.
     /// These are transparent wrappers that don't change values. Removing them helps projection matching for queries through views.
-    void removeTrivialWrappers();
+    /// `keep_materialized_constants` keeps materialize() of a constant, for a caller to whom a constant and a full column are different.
+    void removeTrivialWrappers(bool keep_materialized_constants = false);
 
     enum class MatchColumnsMode : uint8_t
     {
