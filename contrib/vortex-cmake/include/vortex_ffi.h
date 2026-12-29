@@ -226,6 +226,17 @@ struct FFI_VortexScanOptions
     uint64_t num_buckets;
 };
 
+/// What a scan skipped since the previous report.
+struct FFI_VortexScanUsage
+{
+    /// 1 if the file statistics ruled out all rows, so the scan has no splits.
+    uint64_t pruned_files;
+    /// Splits without rows.
+    uint64_t empty_splits;
+    /// Splits that the zone statistics ruled out. They are also empty splits.
+    uint64_t pruned_splits;
+};
+
 /// The callbacks a scan reports to. They run on the caller's own threads, possibly several at a
 /// time. The chunk callback can read its column exporters. No callback may call scan or
 /// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
@@ -242,9 +253,9 @@ struct FFI_VortexScanCallbacks
     /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
     /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
     int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
-    /// Reports each split without rows when its task ends, also without `report_empty_splits`.
-    /// `pruned_splits` is the number of splits that the zone statistics ruled out since the last call.
-    void (*on_empty_split)(void *context, uint64_t pruned_splits);
+    /// Reports a pruned file inside `vortex_ffi_scan_create` and an empty split when its task ends,
+    /// also without `report_empty_splits`.
+    void (*on_usage)(void *context, FFI_VortexScanUsage usage);
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -469,9 +480,6 @@ FFI_VortexScan *vortex_ffi_scan_create(const FFI_VortexReader *reader,
 /// Exports the schema of the scan's chunks into `out_schema`, which the caller then owns and has
 /// to release. Returns zero on success.
 int32_t vortex_ffi_scan_schema(const FFI_VortexScan *scan, ArrowSchema *out_schema, char **error);
-
-/// Returns true if the file statistics ruled out all rows, so the scan has no splits.
-bool vortex_ffi_scan_file_pruned(const FFI_VortexScan *scan);
 
 /// Returns the capacity taken by `count` chunks the caller has finished with, letting the scan
 /// read that many splits further ahead. Safe from any thread and a no-op once the scan has ended.

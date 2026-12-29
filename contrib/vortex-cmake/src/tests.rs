@@ -368,7 +368,7 @@ impl TestConsumer {
         FFI_VortexScanCallbacks {
             context: Arc::as_ptr(self) as *mut c_void,
             on_chunk: test_on_chunk,
-            on_empty_split: test_on_empty_split,
+            on_usage: test_on_usage,
             on_finish: test_on_finish,
         }
     }
@@ -465,7 +465,7 @@ unsafe extern "C" fn test_on_chunk(
     0
 }
 
-unsafe extern "C" fn test_on_empty_split(_context: *mut c_void, _pruned_splits: u64) {}
+unsafe extern "C" fn test_on_usage(_context: *mut c_void, _usage: FFI_VortexScanUsage) {}
 
 unsafe extern "C" fn test_on_finish(context: *mut c_void, error: *const c_char) {
     let consumer = unsafe { &*(context as *const TestConsumer) };
