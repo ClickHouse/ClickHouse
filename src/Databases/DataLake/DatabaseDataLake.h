@@ -192,6 +192,7 @@ private:
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
         bool static_credentials_applied = false;
+        std::optional<Int64> vended_credentials_expire_at_ms;
     };
 
     TableEngineArgs buildTableEngineArgs(

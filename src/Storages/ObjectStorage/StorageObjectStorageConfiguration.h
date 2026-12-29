@@ -536,6 +536,8 @@ public:
 
     std::optional<String> source_disk_name;
 
+    std::optional<Int64> vended_credentials_expire_at_ms;
+
 protected:
     /// Guards the path list, which subclasses store. Never held while acquiring another lock,
     /// and never across remote I/O.

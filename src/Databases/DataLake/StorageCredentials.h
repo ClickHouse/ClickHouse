@@ -7,6 +7,8 @@
 #include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 #include <fmt/format.h>
 
+#include <optional>
+
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -29,10 +31,12 @@ public:
     S3Credentials(
         std::string_view access_key_id_,
         std::string_view secret_access_key_,
-        std::string_view session_token_)
+        std::string_view session_token_,
+        std::optional<Int64> expires_at_ms_ = std::nullopt)
         : access_key_id(access_key_id_)
         , secret_access_key(secret_access_key_)
         , session_token(session_token_)
+        , expires_at_ms(expires_at_ms_)
     {}
 
     [[nodiscard]] bool isEmpty() const { return access_key_id.empty() || secret_access_key.empty(); }
@@ -57,10 +61,13 @@ public:
         return session_token;
     }
 
+    [[nodiscard]] std::optional<Int64> getExpiresAtMs() const { return expires_at_ms; }
+
 private:
     std::string access_key_id;
     DB::SecretString secret_access_key;
     DB::SecretString session_token;
+    std::optional<Int64> expires_at_ms;
 };
 
 class GCSCredentials final : public IStorageCredentials

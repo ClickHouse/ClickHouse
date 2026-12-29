@@ -20,6 +20,7 @@ It vends the MinIO credentials from the command line, or the ones set by
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +55,7 @@ ICEBERG_REST_DENIED_BODY = (
 TEMPORARY_CREDENTIALS_PATH = "/api/2.1/unity-catalog/temporary-table-credentials"
 STORAGE_ACCESS_KEY = ""
 STORAGE_SECRET_KEY = ""
+CREDENTIALS_TTL_SECONDS = None
 CREDENTIAL_OPERATIONS = []
 
 
@@ -143,15 +145,18 @@ class Handler(BaseHTTPRequestHandler):
                 "session_token": "",
             }
         }
+        if CREDENTIALS_TTL_SECONDS is not None:
+            body["expiration_time"] = int((time.time() + CREDENTIALS_TTL_SECONDS) * 1000)
         self._reply(200, json.dumps(body).encode())
 
     def _handle_control(self):
-        global PAT_VALID, ICEBERG_REST_DENIED, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY
+        global PAT_VALID, ICEBERG_REST_DENIED, STORAGE_ACCESS_KEY, STORAGE_SECRET_KEY, CREDENTIALS_TTL_SECONDS
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/control/vend":
             params = urllib.parse.parse_qs(url.query)
             STORAGE_ACCESS_KEY = params["access_key"][0]
             STORAGE_SECRET_KEY = params["secret_key"][0]
+            CREDENTIALS_TTL_SECONDS = int(params["ttl"][0]) if "ttl" in params else None
             self._reply(200, b"OK")
         elif self.path == "/control/expire":
             VALID_TOKENS.clear()
