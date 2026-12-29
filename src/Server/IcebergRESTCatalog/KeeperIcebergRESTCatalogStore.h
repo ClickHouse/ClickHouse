@@ -210,7 +210,6 @@ private:
     /// Returns the current session. Syncs the root once per new session.
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
-    /// Each public method makes one, so all its Keeper operations share the time budget.
     IcebergRESTCatalogKeeperRetries makeRetries(const char * name) const;
 
     /// One attempt of `createTable`. nullopt means another create ran in between and the attempt must be repeated.

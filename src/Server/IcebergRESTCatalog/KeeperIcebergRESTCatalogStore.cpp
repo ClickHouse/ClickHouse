@@ -119,7 +119,7 @@ TableNode tableNodeFromJSON(const String & data, const String & path)
     return TableNode{.uuid = json->getValue<String>("uuid"), .location = json->getValue<String>("location")};
 }
 
-/// Read-back of a lost set of `data` at `path`. The set expected the node created at `expected_czxid` to have `expected_version`.
+/// Read-back of a lost set of `data` at `path`.
 LostWrite readBackSet(
     const zkutil::ZooKeeperPtr & zookeeper, const String & path, const String & data, int32_t expected_version, int64_t expected_czxid)
 {
@@ -135,7 +135,7 @@ LostWrite readBackSet(
     return LostWrite::Unclear;
 }
 
-/// True if the node that was created at `czxid` is still at `path`. A node created again at the same path has another `czxid`.
+/// A node created again at the same path has another `czxid`.
 bool isSameNode(const zkutil::ZooKeeperPtr & zookeeper, const String & path, int64_t czxid)
 {
     Coordination::Stat stat;
@@ -258,8 +258,7 @@ KeeperIcebergRESTCatalogStore::createNamespace(const IcebergNamespaceName & name
             String current_uuid;
             if (zookeeper->tryGet(node_path, current_uuid) && current_uuid == uuid)
                 return LostWrite::Applied;
-            /// Keeper increments `cversion` when a child is created and when it is removed.
-            /// So one change cannot be a create by the lost attempt and a drop by another client.
+            /// Keeper increments `cversion` on each create and each remove of a child, so one change cannot be both.
             Coordination::Stat stat;
             const bool has_parent = zookeeper->exists(siblings_path, &stat);
             if (had_parent != has_parent)
@@ -505,8 +504,7 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
                 && zookeeper->exists(namespaceUuidPath(ns, namespace_uuid));
             return is_created_table ? LostWrite::Applied : LostWrite::Unclear;
         }
-        /// Keeper increments `cversion` when a child is created and when it is removed.
-        /// So one change cannot be a create by the lost attempt and a drop by another client.
+        /// Keeper increments `cversion` on each create and each remove of a child, so one change cannot be both.
         Coordination::Stat current_stat;
         const bool is_not_applied = zookeeper->exists(locations_path, &current_stat) && current_stat.cversion <= stat.cversion + 1;
         return is_not_applied ? LostWrite::NotApplied : LostWrite::Unclear;

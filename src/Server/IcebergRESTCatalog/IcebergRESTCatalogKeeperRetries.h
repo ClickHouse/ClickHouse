@@ -20,8 +20,7 @@ enum class LostWrite
     Unclear,
 };
 
-/// Repeats the Keeper operations of one catalog call on a new session when the session is lost.
-/// All operations of one object share a time budget of a few seconds, so the server answers before the client times out.
+/// Repeats the Keeper operations of one catalog call on a new session. All of them share a time budget of a few seconds.
 class IcebergRESTCatalogKeeperRetries
 {
 public:
@@ -38,7 +37,6 @@ public:
 
     using ReadBack = std::function<LostWrite(const zkutil::ZooKeeperPtr &)>;
 
-    /// `ZooKeeper::tryMulti` that survives a lost session. Before each retry `read_back` tells if the lost attempt was applied.
     /// A returned conflict code means that this transaction was not applied and never will be.
     /// Throws the exception of the lost attempt if the outcome is unknown.
     Coordination::Error tryMulti(const Coordination::Requests & ops, Coordination::Responses & responses, const ReadBack & read_back);

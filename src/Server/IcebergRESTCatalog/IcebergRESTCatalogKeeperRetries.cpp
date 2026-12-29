@@ -93,7 +93,6 @@ Coordination::Error IcebergRESTCatalogKeeperRetries::tryMulti(
     {
         if (!lost_session)
             throw;
-        /// Whatever failed later, the outcome of the lost attempt is unknown.
         tryLogCurrentException(log, "The outcome of a Keeper transaction is unknown because its session was lost", LogsLevel::warning);
         std::rethrow_exception(lost_session);
     }
