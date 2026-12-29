@@ -78,3 +78,29 @@ Expression ((Project names + Projection))
               ReadFromMergeTree (PartitionedRead default.t_moved_zone_right)
 8	8	8
 8	8	8
+-- 7. a removed TTL changed a value between the smallest and the largest one: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (ParallelRead default.t_moved_ttl_inside)
+3	4
+3	4
+-- 8. the same with a partition key of two columns: not co-located
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          MergingAggregated
+            ShuffleExchange
+              Aggregating
+                Expression ((Before GROUP BY + Change column names to column identifiers))
+                  ReadFromMergeTree (ParallelRead default.t_moved_ttl_two_columns)
+3	4
+3	4

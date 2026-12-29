@@ -112,4 +112,17 @@ bool mergesCanChangePartitionKeyColumns(const ReadFromMergeTree & reading, const
     return false;
 }
 
+bool partsHaveRemovedGroupByTTL(const ReadFromMergeTree & reading, const RangesInDataParts & parts)
+{
+    const auto metadata = reading.getStorageMetadata();
+    const auto & current_ttls = metadata->getGroupByTTLs();
+    return std::ranges::any_of(parts, [&](const auto & part)
+    {
+        return std::ranges::any_of(part.data_part->ttl_infos.group_by_ttl, [&](const auto & recorded_ttl)
+        {
+            return std::ranges::none_of(current_ttls, [&](const auto & ttl) { return ttl.result_column == recorded_ttl.first; });
+        });
+    });
+}
+
 }

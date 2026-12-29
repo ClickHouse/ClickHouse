@@ -44,6 +44,11 @@ bool partsFollowPartitionKey(
 /// of its source rows, so equal values of the column can then be in different partitions.
 bool mergesCanChangePartitionKeyColumns(const ReadFromMergeTree & reading, const Names & partition_key_columns);
 
+/// Whether one of `parts` has a record of a `TTL ... GROUP BY` that the table no longer has. The assignments of the TTL
+/// are not in the record, so it could have changed any column, and the changed rows stay in the partition of the part.
+/// A part loses the record when the table gets another TTL and the TTL values of the part are calculated again.
+bool partsHaveRemovedGroupByTTL(const ReadFromMergeTree & reading, const RangesInDataParts & parts);
+
 }
 
 }
