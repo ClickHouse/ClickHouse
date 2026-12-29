@@ -74,6 +74,8 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
+///  17 - The optional "exemplars" target table (`.inner_id.exemplars.<uuid>`, the keyword `EXEMPLARS`, the `store_exemplars` setting, off by
+///       default) stores one row per exemplar, and the outer column `exemplars` exists with it. Tables of earlier versions store no exemplars.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -153,11 +155,14 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
+    /// The first version which can have the "exemplars" target table (see the version history above).
+    constexpr UInt64 MIN_WITH_EXEMPLARS_TARGET = 17;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 16;
+    constexpr UInt64 LATEST = 17;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -172,6 +177,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
     static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_END_INCLUSIVE_BUCKETS) && (MIN_WITH_END_INCLUSIVE_BUCKETS <= LATEST));
+    static_assert(MIN_WITH_EXEMPLARS_TARGET <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
