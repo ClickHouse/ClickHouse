@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <limits>
 
 #include <Columns/ColumnConst.h>
@@ -54,6 +56,7 @@ std::vector<UInt64> values(const Block & block, const String & name)
     return {data.begin(), data.end()};
 }
 
+#if USE_ICU
 std::vector<String> stringValues(const Block & block, const String & name)
 {
     const auto & column = block.getByName(name).column;
@@ -62,6 +65,7 @@ std::vector<String> stringValues(const Block & block, const String & name)
         result.emplace_back(column->getDataAt(row));
     return result;
 }
+#endif
 
 /// `left` and `right` select "zero", "one" or "two" through the same `indexes`, while `k` is constant.
 Block blockWithSharedIndexes(const std::vector<UInt64> & indexes)
@@ -246,6 +250,7 @@ TEST(SortBlockAndLimitGroupRows, EqualValuesKeepTheFirstRows)
     }
 }
 
+#if USE_ICU
 TEST(SortBlockAndLimitGroupRows, CollationEquivalentStringsKeepTheFirstRows)
 {
     /// Collation-equivalent strings form one key, whose retained rows keep their own spelling. Long equal
@@ -299,6 +304,7 @@ TEST(SortBlockAndLimitGroupRows, MultipleKeysUseCollationForEqualRanges)
         EXPECT_EQ(values(block, "arrival"), arrival);
     }
 }
+#endif
 
 TEST(SortBlockAndLimitGroupRows, GroupLimitPreservesSharedIndexes)
 {
