@@ -84,6 +84,11 @@ SET param_vnested = '{"a": {"b": 1730615400}}', param_vsibling = '(1730615400, \
 SELECT 'nested JSON path', toUnixTimestamp({vnested:JSON(a.b DateTime('America/New_York'))}.a.b), {vnested:JSON(a.b DateTime('America/New_York'))} SETTINGS json_type_escape_dots_in_keys = 1;
 SELECT 'sibling DateTime64(9) in JSON', toUnixTimestamp(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 1)), toUnixTimestamp64Nano(tupleElement({vsibling:Tuple(DateTime('America/New_York'), JSON(x DateTime64(9, 'UTC')))}, 2).x);
 
+-- An integer member of a `Variant` reads a Unix timestamp too. The date-time stays the active member there and keeps its local time.
+SET param_vint = '{"a": 1730615400.5, "b": [1730615400.5]}', param_vint64 = '1730615400.5';
+WITH {vint:JSON(a Variant(UInt64, DateTime('America/New_York')), b Variant(Array(UInt64), Array(DateTime('America/New_York'))))} AS json, {vint64:Variant(UInt64, DateTime64(0, 'America/New_York'))} AS v
+SELECT 'Variant with an integer', variantType(json.a), json.a, variantType(json.b), json.b, variantType(v), v;
+
 SET param_vjson64 = '{"a": 1730615400.000}';
 SELECT 'JSON DateTime64, legacy number reading', toUnixTimestamp64Milli({vjson64:JSON(a DateTime64(3, 'America/New_York'))}.a) SETTINGS input_format_read_datetime_number_as_raw_value = 1;
 

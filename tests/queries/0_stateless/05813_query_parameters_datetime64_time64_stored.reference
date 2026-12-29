@@ -27,5 +27,6 @@ Variant remote	1730615400123456789
 Variant DEFAULT and row policy	1	1730615400123456789
 nested JSON path	1730615400	{"a":{"b":"2024-11-03 01:30:00"}}
 sibling DateTime64(9) in JSON	1730615400	1704067200000000001
+Variant with an integer	DateTime(\'America/New_York\')	2024-11-03 01:30:00	Array(DateTime(\'America/New_York\'))	['2024-11-03 01:30:00']	DateTime64(0, \'America/New_York\')	2024-11-03 01:30:00
 JSON DateTime64, legacy number reading	1730615400000
 Variant array	10
