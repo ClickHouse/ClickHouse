@@ -88,3 +88,28 @@ RENAME DATABASE {CLICKHOUSE_DATABASE_1:Identifier} TO {CLICKHOUSE_DATABASE_2:Ide
 
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.azure_detached;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+-- `EXCHANGE DATABASES` gives a database another name too, so a detached table answers for it in the same way.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
+CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Atomic;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_bound (a UInt32)
+ENGINE = S3Queue('http://whatever-we-dont-care:9001/root/data/', 'u', 'p', CSV)
+SETTINGS mode = 'unordered', keeper_path = '/05359{default_path_test}exchange_bound';
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_free (a UInt32)
+ENGINE = S3Queue('http://whatever-we-dont-care:9001/root/data/', 'u', 'p', CSV)
+SETTINGS mode = 'unordered';
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_bound;
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_free;
+
+EXCHANGE DATABASES {CLICKHOUSE_DATABASE_1:Identifier} AND {CLICKHOUSE_DATABASE_2:Identifier}; -- { serverError NOT_IMPLEMENTED }
+EXCHANGE DATABASES {CLICKHOUSE_DATABASE_2:Identifier} AND {CLICKHOUSE_DATABASE_1:Identifier}; -- { serverError NOT_IMPLEMENTED }
+
+-- Without the bound table the same exchange succeeds.
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_bound;
+DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.exchange_bound;
+EXCHANGE DATABASES {CLICKHOUSE_DATABASE_1:Identifier} AND {CLICKHOUSE_DATABASE_2:Identifier};
+ATTACH TABLE {CLICKHOUSE_DATABASE_2:Identifier}.exchange_free;
+SELECT name FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_2:String};
+
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
