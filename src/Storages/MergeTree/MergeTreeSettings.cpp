@@ -1142,12 +1142,13 @@ delayed while a partition has at least `parts_to_delay_insert` active parts.
 
 Since version 27.1, a non-replicated `MergeTree` table also loads its Outdated
 parts later after the server startup: at a random moment between one and two
-times this delay, and one at a time. An `INSERT` does not end this delay. A
-query that needs these parts, for example `SYSTEM WAIT LOADING PARTS`,
+times this delay, and one at a time. That moment is chosen at the startup, so a
+later change of this setting does not move it. An `INSERT` does not end this
+delay. A query that needs these parts, for example `SYSTEM WAIT LOADING PARTS`,
 `TRUNCATE` or a partition command, loads them at once. Until they are loaded,
-`system.parts` does not show them and their disk space is not freed. Tables
-with a unique key or with `table_disk`, and all tables of a server that allows
-transactions, load them at once.
+`system.parts` does not show them and their disk space is not freed. Tables with
+a unique key, `table_disk` or `leader_election`, and all tables of a server that
+allows transactions, load them at once.
 )", 0, \
         {"26.12", 0, 60, "New setting to delay background merges after the server startup"}) \
     DECLARE(UInt64, merge_tree_clear_old_temporary_directories_interval_seconds, 60, R"(

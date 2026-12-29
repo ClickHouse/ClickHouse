@@ -5309,7 +5309,8 @@ try
     auto requeue_failed_parts = [&]() TSA_REQUIRES(outdated_data_parts_mutex)
     {
         std::lock_guard lock(failed_parts_mutex);
-        outdated_unloaded_data_parts.insert(outdated_unloaded_data_parts.end(), failed_parts.begin(), failed_parts.end());
+        /// At the front, because the loop takes parts from the back: a part that keeps failing must not hold up the others.
+        outdated_unloaded_data_parts.insert(outdated_unloaded_data_parts.begin(), failed_parts.begin(), failed_parts.end());
         failed_parts.clear();
     };
 

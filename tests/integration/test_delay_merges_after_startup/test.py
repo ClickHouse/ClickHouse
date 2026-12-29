@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 
 import pytest
@@ -358,6 +359,16 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     postponed = wait_log_time("o_expire", "outdated data parts is postponed")
     loaded = wait_log_time("o_expire", "Loaded 1 outdated data parts")
     assert (loaded - postponed).total_seconds() >= 5
+
+    # Tables with the same delay start at different moments between one and two delays.
+    delays_ms = {
+        int(ms)
+        for ms in re.findall(
+            r"is postponed by (\d+) ms", node.grep_in_log("is postponed by")
+        )
+        if int(ms) >= 3600 * 1000
+    }
+    assert len(delays_ms) > 1 and max(delays_ms) <= 2 * 3600 * 1000
 
     # A query that waits for the parts starts the load at once.
     node.query("SYSTEM WAIT LOADING PARTS o_wait", timeout=120)
