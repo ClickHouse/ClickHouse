@@ -597,38 +597,26 @@ void bruteForce(
     }
 }
 
-/// The expressions that have a value in the rows added by `WITH FILL`: the sort keys and the `INTERPOLATE` targets.
-QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getFilledExpressions(const QueryNode & query_node)
+/// The columns of the expressions that have a value in the rows added by `WITH FILL`: the sort keys and the `INTERPOLATE` targets.
+std::unordered_set<std::string> getFilledColumnNames(const QueryNode & query_node)
 {
-    const auto & sort_nodes = query_node.getOrderBy().getNodes();
-    if (std::ranges::none_of(sort_nodes, [](const auto & node) { return node->template as<const SortNode &>().withFill(); }))
-        return {};
+    std::unordered_set<std::string> column_names;
+    ColumnNameCollectorVisitor column_name_collector{column_names, nullptr};
 
-    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet filled_expressions;
-    for (const auto & node : sort_nodes)
-    {
-        const auto & expression = node->as<const SortNode &>().getExpression();
-        filled_expressions.emplace(expression);
-
-        /// `OrderByTupleEliminationPass` can replace a tuple with its elements.
-        if (const auto * function = expression->as<FunctionNode>(); function && function->getFunctionName() == "tuple")
-            for (const auto & element : function->getArguments().getNodes())
-                filled_expressions.emplace(element);
-    }
+    for (const auto & node : query_node.getOrderBy().getNodes())
+        column_name_collector.visit(node->as<const SortNode &>().getExpression());
 
     if (query_node.hasInterpolate())
         for (const auto & node : query_node.getInterpolate()->as<const ListNode &>().getNodes())
-            filled_expressions.emplace(node->as<const InterpolateNode &>().getExpression());
+            column_name_collector.visit(node->as<const InterpolateNode &>().getExpression());
 
-    return filled_expressions;
+    return column_names;
 }
 
 void substituteColumns(QueryNode & query_node, const TableExpressionNodes & table_expressions, const ContextPtr & context)
 {
     static constexpr UInt64 COLUMN_PENALTY = 10 * 1024 * 1024;
     static constexpr Int64 INDEX_PRICE = -1'000'000'000'000'000'000;
-
-    const auto filled_expressions = getFilledExpressions(query_node);
 
     for (const auto & table_expression : table_expressions)
     {
@@ -717,25 +705,38 @@ void substituteColumns(QueryNode & query_node, const TableExpressionNodes & tabl
         for (size_t i = 0; i < components_list.size(); ++i)
             id_to_query_node_map[components_list[i]] = min_expressions[i];
 
-        const auto original_projection = filled_expressions.empty() ? nullptr : query_node.getProjectionNode()->clone();
-
         SubstituteColumnVisitor substitute_column{query_node_to_component, id_to_query_node_map, context};
+
+        /// In the rows added by `WITH FILL`, a projection column has the filled value only if it is the same expression as a sort key
+        /// or an `INTERPOLATE` target. The passes that run later can still change that, for example fold `if(1, a, b)` to `a`,
+        /// so the projection keeps every column that these expressions read, and does not get one from a substitution.
+        auto projection_node_to_component = query_node_to_component;
+        if (std::ranges::any_of(query_node.getOrderBy().getNodes(), [](const auto & node) { return node->template as<const SortNode &>().withFill(); }))
+        {
+            const auto filled_column_names = getFilledColumnNames(query_node);
+            const auto can_be_filled = [&](const QueryTreeNodePtr & node)
+            {
+                std::unordered_set<std::string> names;
+                ColumnNameCollectorVisitor{names, nullptr}.visit(node);
+                /// A sort key can be a constant too.
+                return names.empty() || std::ranges::any_of(names, [&](const auto & name) { return filled_column_names.contains(name); });
+            };
+
+            std::erase_if(projection_node_to_component, [&](const auto & entry)
+            {
+                const auto & [node_with_hash, component_id] = entry;
+                return can_be_filled(node_with_hash.node) || can_be_filled(id_to_query_node_map.at(component_id));
+            });
+        }
+        SubstituteColumnVisitor substitute_projection_column{projection_node_to_component, id_to_query_node_map, context};
 
         run_for_all([&](QueryTreeNodePtr & node)
         {
-            substitute_column.visit(node);
+            if (node == query_node.getProjectionNode())
+                substitute_projection_column.visit(node);
+            else
+                substitute_column.visit(node);
         });
-
-        /// A projection column shows the filled values only while it is the same expression as the sort key or the
-        /// `INTERPOLATE` target, so the substitution must neither change such a column nor make another column equal to one.
-        if (original_projection)
-        {
-            auto & nodes = query_node.getProjection().getNodes();
-            const auto & original_nodes = original_projection->as<const ListNode &>().getNodes();
-            for (size_t i = 0; i < nodes.size(); ++i)
-                if (filled_expressions.contains(original_nodes[i]) || filled_expressions.contains(nodes[i]))
-                    nodes[i] = original_nodes[i];
-        }
     }
 }
 

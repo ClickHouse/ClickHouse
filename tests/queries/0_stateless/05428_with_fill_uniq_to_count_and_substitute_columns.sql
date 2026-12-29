@@ -82,7 +82,7 @@ INSERT INTO t_with_fill_substitute VALUES (0, 5, 5, 5), (3, 8, 8, 8);
 SET convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 
 SELECT 'constraint substitution, sort key';
-SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT a AS x, a + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9) WHERE explain LIKE '%column_name: b,%';
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY k WITH FILL) WHERE explain LIKE '%column_name: b,%';
 SELECT a AS x, a AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9;
 SELECT c AS x, c + 1 AS y FROM t_with_fill_substitute WHERE k < 100 ORDER BY 1 WITH FILL FROM 5 TO 9, y;
 SELECT a + 1 AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 6 TO 10;
@@ -92,6 +92,11 @@ SELECT x FROM (SELECT k, a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER 
 SELECT a FROM remote('127.0.0.1', currentDatabase(), t_with_fill_remote)
 WHERE a + 6 IN (SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 9) ORDER BY a;
 SELECT t1.a AS x, t2.a AS y FROM t_with_fill_substitute AS t1, t_with_fill_substitute AS t2 WHERE t1.k < 100 ORDER BY x WITH FILL, y;
+
+SELECT 'constraint substitution, the selected column and the sort key become equal later';
+SELECT a AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY if(1, a, a) WITH FILL FROM 5 TO 9;
+SELECT if(1, a, a) AS x FROM t_with_fill_substitute WHERE k < 100 ORDER BY b WITH FILL FROM 5 TO 9;
+SELECT sum(if(a > 5, 1, 0)) AS x FROM t_with_fill_substitute WHERE k < 100 GROUP BY k ORDER BY countIf(a > 5) WITH FILL FROM 0 TO 3;
 
 SELECT 'constraint substitution, GROUP BY key that is not selected';
 SELECT max(k) AS m, max(a) AS x FROM t_with_fill_substitute WHERE a < 100 GROUP BY a ORDER BY a WITH FILL FROM 5 TO 9;
