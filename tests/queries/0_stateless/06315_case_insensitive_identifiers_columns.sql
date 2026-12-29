@@ -1,6 +1,9 @@
 -- Column, subcolumn and qualifier resolution for `enable_case_insensitive_syntax`.
 -- Every identifier is lower-cased first, then matched against the real, stored names ignoring case.
 
+-- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_ci;
 DROP TABLE IF EXISTS t_ci_lower;
 DROP TABLE IF EXISTS t_ci_ambig;

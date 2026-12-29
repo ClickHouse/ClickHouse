@@ -133,3 +133,5 @@ SELECT * EXCEPT (id) FROM m LEFT SEMI JOIN both ON m.V = both.w + 7 SETTINGS sem
 SELECT '-- a constant GROUP BY key is not Nullable in the argument of an aggregate function in APPLY';
 WITH (1, 2) AS k SELECT k.* APPLY anyLast FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;
 WITH (1, 2) AS k SELECT k.* APPLY (x -> toTypeName(anyLast(x))) FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;
+
+DROP TABLE m, m_lower, l2, m2, m2_lower, both, g, g_lower, aj1, aj1_lower, aj_both, tup, tup_lower, tup_both, al, al_lower;

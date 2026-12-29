@@ -2,6 +2,9 @@
 -- Stored SQL (view bodies, ALIAS/DEFAULT expressions, Distributed definitions) is read exactly as written;
 -- only the identifiers of the running query are matched ignoring case.
 
+-- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_as;
 DROP TABLE IF EXISTS t_base;
 DROP VIEW IF EXISTS v_ci;

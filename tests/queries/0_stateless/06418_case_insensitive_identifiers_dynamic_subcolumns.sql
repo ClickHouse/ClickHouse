@@ -1,5 +1,8 @@
 -- With `enable_case_insensitive_syntax` a `JSON` path and a `Map` key are read as the query spells them, whatever type wraps them.
 
+-- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_dyn;
 DROP TABLE IF EXISTS t_dyn_collision;
 

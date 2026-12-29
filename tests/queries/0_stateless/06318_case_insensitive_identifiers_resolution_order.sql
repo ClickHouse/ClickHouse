@@ -2,6 +2,9 @@
 -- then ignoring case, and only then the next step is tried. Most queries here run with the setting off and on
 -- and must return the same.
 
+-- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
+SET enable_parallel_replicas = 0;
+
 SET allow_experimental_correlated_subqueries = 1;
 SET enable_json_type = 1, allow_experimental_dynamic_type = 1;
 

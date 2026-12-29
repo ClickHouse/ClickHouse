@@ -35,3 +35,6 @@ SELECT V, K FROM (SELECT * FROM t_mixed ORDER BY k WITH FILL INTERPOLATE (v AS v
 
 SELECT '-- shards';
 SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), 't_mixed') ORDER BY K WITH FILL INTERPOLATE (V AS V + 1);
+
+DROP TABLE t_mixed;
+DROP TABLE t_lower;

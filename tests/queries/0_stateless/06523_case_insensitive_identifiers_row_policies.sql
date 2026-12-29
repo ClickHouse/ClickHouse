@@ -3,6 +3,9 @@
 -- A row policy is a stored definition: with `enable_case_insensitive_syntax` its names are still read as written,
 -- on every path that reads the table, so the setting of the reader does not change which rows the policy shows.
 
+-- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS base;
