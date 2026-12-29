@@ -45,7 +45,7 @@ CREATE TABLE XXXX (p Nullable(Int64), k Decimal(76, 39)) ENGINE = MergeTree PART
 
 INSERT INTO XXXX FORMAT Values ('2020-09-01 00:01:02', 1), ('2020-09-01 20:01:03', 2), ('2020-09-02 00:01:03', 3);
 
--- TODO: optimize_use_implicit_projections ignores indexHint (with analyzer) because source columns might be aliased.
+-- The implicit projection can prune both partitions because the hint is outside their min-max ranges.
 SELECT count() FROM XXXX WHERE indexHint(p = 1.) SETTINGS optimize_use_implicit_projections = 1;
 
 drop table XXXX;
