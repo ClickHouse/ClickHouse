@@ -7,6 +7,9 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
+#include <algorithm>
+#include <utility>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -70,28 +73,28 @@ const ActionsDAG::Node * tryGetSimplified(const ActionsDAG::Node & outer)
 
 size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, const Optimization::ExtraSettings &)
 {
-    ActionsDAG * dag = nullptr;
-    if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
-        dag = &expression->getExpression();
-    else if (auto * filter = typeid_cast<FilterStep *>(node->step.get()))
-        dag = &filter->getExpression();
-    else
+    auto * expression = typeid_cast<ExpressionStep *>(node->step.get());
+    auto * filter = typeid_cast<FilterStep *>(node->step.get());
+    if (!expression && !filter)
         return 0;
 
-    bool changed = false;
-    for (const auto & outer : dag->getNodes())
-    {
+    const auto & current_dag = expression ? expression->getExpression() : filter->getExpression();
+    if (std::ranges::none_of(current_dag.getNodes(), [](const auto & outer) { return tryGetSimplified(outer) != nullptr; }))
+        return 0;
+
+    /// The inputs and the order of the outputs stay the same, so the positions stay valid.
+    auto actions = expression ? expression->takeExpression() : filter->takeExpression();
+    for (const auto & outer : actions.dag.getNodes())
         if (const auto * simplified = tryGetSimplified(outer))
-        {
-            dag->replaceWithAlias(&outer, *simplified);
-            changed = true;
-        }
-    }
+            actions.dag.replaceWithAlias(&outer, *simplified);
 
-    if (!changed)
-        return 0;
+    actions.dag.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
 
-    dag->removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
+    auto input_header = node->step->getInputHeaders().front();
+    if (expression)
+        expression->replaceExpression(std::move(input_header), std::move(actions));
+    else
+        filter->replaceExpression(std::move(input_header), std::move(actions), filter->getFilterOutput());
     return 1;
 }
 

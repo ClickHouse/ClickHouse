@@ -6508,6 +6508,53 @@ ROLLBACK;
 └─────────────────────────────┘
 ```
 
+## transactionSnapshot {#transactionSnapshot}
+
+Introduced in: v26.6.0
+
+<ExperimentalBadge/>
+
+Returns the CSN of the current transaction's snapshot — the snapshot
+chosen at `BEGIN`. With the SMT bounded-snapshot mechanism, this is
+the highest CSN at which this replica's local data can serve a
+consistent view; it may be below `transactionLatestSnapshot()` when
+local data trails the global CSN horizon. Returns 0 if called
+outside a transaction.
+    
+
+<Note>
+This function is non-deterministic: it can return different results for the same arguments.
+</Note>
+
+**Syntax**
+
+```sql
+transactionSnapshot()
+```
+
+**Arguments**
+
+- None.
+
+**Returned value**
+
+Snapshot CSN (`UInt64`) of the current transaction; 0 outside a transaction. [`UInt64`](/reference/data-types/int-uint)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+BEGIN TRANSACTION;
+SELECT transactionSnapshot();
+```
+
+```response title=Response
+┌─transactionSnapshot()─┐
+│                    42 │
+└───────────────────────┘
+```
+
 ## transform {#transform}
 
 Introduced in: v1.1.0
