@@ -228,7 +228,7 @@ void StorageMaterializedPostgreSQL::createNestedIfNeeded(PostgreSQLTableStructur
         InterpreterCreateQuery interpreter(ast_create, nested_context);
         interpreter.execute();
 
-        /// Not a lookup by name: another session can already have replaced the table.
+        /// Another session can already have replaced the table of this name.
         nested_table_id = StorageID(table_id.database_name, getNestedTableName(), ast_create->as<ASTCreateQuery &>().uuid);
         created_nested_table = true;
     }

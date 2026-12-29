@@ -3656,8 +3656,7 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-/// The table or one of its inner tables can be created over data or a Keeper replica that existed before it,
-/// and `drop` would delete that.
+/// `drop` of such a table, or of its inner tables, can delete data or a Keeper replica that existed before the CREATE.
 bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
 {
     if (storage.isDataLake() || storage.isStreamingStorage())
@@ -3695,7 +3694,6 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
     });
 }
 
-/// Drops what the constructor of `storage` has created, like `DROP TABLE` does.
 void rollbackFailedCreate(
     IStorage & storage,
     const ASTCreateQuery & create,
@@ -3705,7 +3703,7 @@ void rollbackFailedCreate(
     const DatabasePtr & database = nullptr)
 {
     /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data.
+    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
     if (mode != LoadingStrictnessLevel::CREATE || create.as_table_function)
         return;
 
@@ -3721,7 +3719,7 @@ void rollbackFailedCreate(
 
         if (canUseExistingData(storage, context))
         {
-            /// The harmless part of `drop`. The override of a view would also look up its target table.
+            /// The override of a view would also look up its target table.
             const auto metadata_handle = storage.IStorage::getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             metadata_handle->removeDefinerDependency(storage.getStorageID());
             return;
@@ -3902,7 +3900,6 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    /// It did not exist before this CREATE.
     const auto table_directory = data_path.empty() ? fs::path{} : full_data_path;
 
     bool from_path = create.has_attach_from_path;

@@ -942,7 +942,7 @@ void PostgreSQLReplicationHandler::createPublicationIfNeeded(pqxx::nontransactio
         std::string query_str = fmt::format("CREATE PUBLICATION {} FOR TABLE ONLY {}", doubleQuoteStringPostgreSQL(publication_name), tables_list);
         try
         {
-            /// In one transaction, because another session can replace the publication after the commit.
+            /// After the commit another session can replace the publication.
             tx.exec("BEGIN");
             tx.exec(query_str);
             const auto oid = getPublicationOid(tx);
@@ -1086,7 +1086,6 @@ void PostgreSQLReplicationHandler::dropCreatedPublication(postgres::Connection &
     }
     catch (...)
     {
-        /// The replication slot must be dropped even so.
         tryLogCurrentException(log, "Failed to drop the publication of a failed CREATE");
     }
 }

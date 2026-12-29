@@ -218,7 +218,6 @@ private:
     /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
     /// so that a later attempt does not drop another table that took its name.
     std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
-    /// `startup` has been called. A CREATE that fails before it must keep what it did not make itself.
     bool is_started TSA_GUARDED_BY(replication_handler_mutex) = false;
     std::atomic<bool> created_nested_table = false;
 

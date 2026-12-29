@@ -75,7 +75,6 @@ private:
 
     bool isPublicationExist(pqxx::nontransaction & tx);
 
-    /// Empty if there is no publication.
     String getPublicationOid(pqxx::nontransaction & tx);
 
     void createPublicationIfNeeded(pqxx::nontransaction & tx);
@@ -86,7 +85,6 @@ private:
 
     void dropPublication(pqxx::nontransaction & ntx);
 
-    /// Drops the publication only if it is still the one that this CREATE has made.
     void dropCreatedPublication(postgres::Connection & connection);
 
     void addTableToPublication(pqxx::nontransaction & ntx, const String & table_name);
@@ -166,7 +164,6 @@ private:
     String replication_slot;
     String tmp_replication_slot;
     String publication_name;
-    /// Empty if the publication existed before.
     String created_publication_oid;
     /// The legacy, schema-unaware replication slot and publication names this configuration would have
     /// used before the generated names became schema-aware. Equal to the current names when the engine
