@@ -56,8 +56,8 @@ SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d 
 SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY ROLLUP(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
 -- a copy leaves 1 row in the block, and blockSize() - 1 is a zero divisor
 SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY ROLLUP(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
--- with a copy the read skips granules, and blockSize in the prewhere sees a block of a few rows
-SELECT id, count() FROM t_rollup_filter PREWHERE blockSize() > 20 GROUP BY ROLLUP(id) HAVING id = 4 ORDER BY ALL SETTINGS max_threads = 1;
+-- the prewhere sleeps 60 ms for the block of 60 rows and throws, with a copy the read skips most granules
+SELECT id, count() FROM t_rollup_filter PREWHERE sleepEachRow(0.001) = 0 GROUP BY ROLLUP(id) HAVING id = 4 ORDER BY ALL SETTINGS max_threads = 1, function_sleep_max_microseconds_per_block = 30000; -- { serverError TOO_SLOW }
 -- below the aggregation the key is a constant, above it the key is a full column
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 0 AND NOT isConstant(k) ORDER BY ALL;
 -- the filter sleeps 4 seconds for 40 groups and throws, a copy of k = 1 leaves 1 group
