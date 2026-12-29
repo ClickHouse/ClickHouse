@@ -309,7 +309,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (primary_key_condition)
             MergeTreeDataSelectExecutor::recordPrimaryKeyResultsForDisjunctions(
                 *part_info, ranges, metadata_snapshot, primary_key_condition->generateForPart(*part_info), *rpn_template_for_part,
-                /*pk_to_minmax_slot=*/ nullptr, context->getSettingsRef(), partial_eval_results);
+                /*pk_to_minmax_slot=*/ nullptr, context->getSettingsRef(), context->getProcessListElementSafe().get(), partial_eval_results);
 
         ranges = intersectWithInput(MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
@@ -381,7 +381,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*exact_ranges=*/nullptr,
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
-                    log), ranges);
+                    log,
+                    /*stop_at_first_match=*/false,
+                    context->getProcessListElementSafe().get()), ranges);
                 total_granules = ranges.getNumberOfMarks();
             }
 
