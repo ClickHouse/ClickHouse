@@ -233,6 +233,7 @@ def main():
 
         # `y` allows one query, so the client asks again. `yolo` is accepted in any letter case.
         output = client.run_turn("first question", ["y", "Yolo"])
+        print("  yolo offered:", yes_no("Run this query? [Y/n/yolo]" in output))
         print("  announced:", yes_no("without asking until the session ends" in output))
         refusal = server.results[-1] if server.results else ""
         print("  refused:", yes_no("format_display_secrets_in_show_and_select" in refusal))

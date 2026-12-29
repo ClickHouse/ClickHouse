@@ -26,10 +26,10 @@ std::optional<std::string> askOneOf(
         const bool input_ended = in.eof();
         skipToNextLineOrEOF(in);
 
-        /// EOF (e.g. Ctrl+D) means the input was aborted, not answered: fail closed instead of
-        /// acting on the default, like the `std::getline` overload below. Otherwise a prompt
+        /// EOF (e.g. Ctrl+D) means the input was aborted, not answered, also after an unfinished line: fail closed
+        /// instead of acting on the default, like the `std::getline` overload below. Otherwise a prompt
         /// with `default_yes` would treat aborted input as an approval.
-        if (answer.empty() && input_ended)
+        if (input_ended)
             return {};
 
         if (answer.empty())

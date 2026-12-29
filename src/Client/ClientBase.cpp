@@ -5487,7 +5487,8 @@ bool ClientBase::processAIChat(const String & text_)
         if (const UInt64 readonly = aiSessionReadonly(); readonly == 1)
             output_stream << "Your session is read-only (readonly = 1): the read-only tool cannot enforce its\n"
                              "execution-time and memory limits, so the agent asks for your confirmation even for\n"
-                             "read-only queries. Writes, DDL and setting changes are refused instead of being confirmed.\n"
+                             "read-only queries, unless you answered `yolo`. Writes, DDL and setting changes are refused\n"
+                             "instead of being confirmed.\n"
                              "\n" << flush;
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
