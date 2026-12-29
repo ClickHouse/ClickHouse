@@ -1,6 +1,6 @@
 -- `optimize_inverse_dictionary_lookup` folds a predicate matching a single dictionary key into
--- `key_expr = key`. A dictionary lookup, like membership in a set, matches floating-point keys by their
--- representation, while equality compares them numerically: `NaN` equals nothing, and `0` equals `-0`.
+-- `key_expr = key`. A dictionary lookup, like membership in a set, finds a `NaN` key by its representation,
+-- while `NaN` equals nothing. `0` and `-0` are the same key for both.
 -- The results must be the same with the optimization on and off.
 
 -- Disable force_primary_key_reverse_order: the reference pins the order of rows returned without `ORDER BY`, which follows the sorting key direction

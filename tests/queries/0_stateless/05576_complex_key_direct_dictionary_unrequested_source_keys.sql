@@ -1,9 +1,8 @@
 -- A `COMPLEX_KEY_DIRECT` dictionary sends the requested keys to the source as text, and the source can answer
--- with a key that is not byte-identical to the requested one: `0` for `-0.0`, or the canonical NaN for a NaN
--- with another bit pattern. `dictHas` and the `direct` JOIN must report such keys as missing.
--- For a batch requesting both `0.` and `-0.`, the returned `0.` matches the first request, not the second.
--- Such a batch does not exercise the unknown-source-key branch. The same applies to the two NaN encodings,
--- so the unmatched-key batches below leave out `0.` and the canonical NaN.
+-- with a key that is not byte-identical to the requested one: the canonical NaN for a NaN with another bit
+-- pattern. `dictHas` and the `direct` JOIN must report such a key as missing. `-0.` and `0.` are the same key.
+-- For a batch requesting both NaN encodings, the returned canonical NaN matches its own request, and such a
+-- batch does not exercise the unknown-source-key branch. So the batches with `-0.` below leave it out.
 
 DROP DICTIONARY IF EXISTS dict;
 DROP TABLE IF EXISTS src;
@@ -34,7 +33,7 @@ LEFT JOIN dict AS d ON l.k = d.a
 ORDER BY l.n
 SETTINGS join_algorithm = 'direct', join_use_nulls = 0;
 
-SELECT 'direct JOIN unmatched keys';
+SELECT 'direct JOIN negative zero and another NaN';
 SELECT l.n, d.v
 FROM (SELECT number AS n, [-0., reinterpretAsFloat64(toUInt64(9221120237041090561))][number + 1] AS k FROM numbers(2)) AS l
 LEFT JOIN dict AS d ON l.k = d.a

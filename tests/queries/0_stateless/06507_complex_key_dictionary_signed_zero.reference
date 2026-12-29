@@ -1,0 +1,72 @@
+COMPLEX_KEY_HASHED()
+0	zero
+1.5	other
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_HASHED(SHARDS 2)
+0	zero
+1.5	other
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_SPARSE_HASHED()
+0	zero
+1.5	other
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_HASHED_ARRAY()
+0	zero
+1.5	other
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_RANGE_HASHED()
+0	zero
+0	zero
+1.5	other
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_CACHE(SIZE_IN_CELLS 128)
+1	zero
+1	zero
+1	other
+0	miss
+COMPLEX_KEY_DIRECT()
+1	zero
+1	zero
+1	other
+0	miss
+other key types
+1	-0	stored negative
+1	0	stored negative
+2	-0	stored positive
+2	0	stored positive
+JOIN
+dict_hashed	direct
+0	0	zero
+-0	0	zero
+1.5	1.5	other
+2	\N	\N
+dict_hashed	hash
+0	0	zero
+-0	0	zero
+1.5	1.5	other
+2	\N	\N
+dict_direct	direct
+0	0	zero
+-0	0	zero
+1.5	1.5	other
+2	\N	\N
+dict_direct	hash
+0	0	zero
+-0	0	zero
+1.5	1.5	other
+2	\N	\N
