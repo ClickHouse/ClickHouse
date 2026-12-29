@@ -24,7 +24,10 @@ SELECT count(), sum(length(a)), sum(length(b)), sum(length(m))
 FROM format('RowBinary', 'a Array(Tuple()), b Array(Tuple(Tuple(), Tuple())), m Map(Tuple(), Tuple())', unhex(repeat('8080808004', 3000)))
 SETTINGS ast_fuzzer_runs = 0;
 
-SELECT * FROM format('RowBinary', 'a Array(Tuple()), b Array(Tuple(Tuple(), Tuple())), m Map(Tuple(), Tuple()), x UInt8', unhex('000000050101010603020207'));
+-- `arrayMap` reads the elements themselves, the size of an array and its text do not depend on them.
+SELECT a, b, m, x,
+       arrayMap(e -> toString(e), a), arrayMap(e -> toString(e), b), arrayMap((k, v) -> toString((k, v)), mapKeys(m), mapValues(m))
+FROM format('RowBinary', 'a Array(Tuple()), b Array(Tuple(Tuple(), Tuple())), m Map(Tuple(), Tuple()), x UInt8', unhex('000000050101010603020207'));
 
 -- Elements of type Nothing are still not serializable.
 SELECT formatRowNoNewline('RowBinary', arrayResize(CAST([] AS Array(Nothing)), 3)); -- { serverError NOT_IMPLEMENTED }
