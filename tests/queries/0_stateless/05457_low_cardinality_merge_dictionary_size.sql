@@ -3,6 +3,9 @@
 -- k, kn: raised. r: eligible by statistics, but its first 8 granules use few values, so it is written as before.
 -- s: not eligible. m: raised, then its values come in runs and it continues with the configured size.
 
+-- Disable force_primary_key_reverse_order: the dictionaries depend on the order in which the merge writes the granules.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_on;
 DROP TABLE IF EXISTS t_off;
 DROP TABLE IF EXISTS t_split_on;
