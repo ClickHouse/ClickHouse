@@ -726,6 +726,7 @@ def test_rabbitmq_heartbeats(rabbitmq_cluster, db, unique):
                 CREATE TABLE {db}.rabbitmq (key UInt64)
                     ENGINE = RabbitMQ
                     SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                             rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                              rabbitmq_vhost = '{unique}',
                              rabbitmq_exchange_name = '{unique}',
                              rabbitmq_queue_base = '{unique}',

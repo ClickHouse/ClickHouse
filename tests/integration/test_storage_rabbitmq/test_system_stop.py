@@ -849,6 +849,7 @@ def test_slow_view_does_not_duplicate_with_single_broker_worker(rabbitmq_cluster
                 CREATE TABLE test.rabbit_src (key UInt64)
                     ENGINE = RabbitMQ
                     SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                             rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                              rabbitmq_vhost = '{vhost}',
                              rabbitmq_exchange_name = 'slow_view',
                              rabbitmq_queue_base = 'slow_view',
