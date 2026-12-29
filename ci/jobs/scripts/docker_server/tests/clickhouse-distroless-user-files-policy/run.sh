@@ -1,6 +1,6 @@
 #!/bin/bash
-# The distroless image starts through the compiled `clickhouse docker-init` entrypoint, which must
-# apply the same rule as `entrypoint.sh`: with `user_files_policy` configured `user_files_path` is a
+# The distroless image starts through the compiled `clickhouse docker-init` entrypoint, like the Ubuntu
+# and Alpine images, which must apply the same rule there: with `user_files_policy` configured `user_files_path` is a
 # directory inside the policy's disk and is not prepared as a local directory, so a path that is unusable
 # locally (here a path under `/dev/null`) must not stop the container. Shares the config of the `clickhouse-user-files-policy` test.
 set -eo pipefail
