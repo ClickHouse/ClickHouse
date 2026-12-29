@@ -21,6 +21,7 @@ CREATE VIEW v_json_key_subscript AS SELECT j['k'] AS k, j['i'] AS i, j['p'] AS p
 
 -- Key and index pruning survives when j['k'] is read through a view, subquery or CTE
 SELECT count() FROM v_json_key_subscript WHERE k = 42 SETTINGS force_primary_key = 1;
+SELECT count() FROM v_json_key_subscript WHERE k = 42 SETTINGS analyzer_inline_views = 1, force_primary_key = 1;
 SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) WHERE k = 42 SETTINGS force_primary_key = 1;
 WITH s AS (SELECT j['k'] AS k FROM t_json_key_subscript) SELECT count() FROM s WHERE k = 42 SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT k, count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) GROUP BY k) WHERE k = 42 SETTINGS force_primary_key = 1;
@@ -35,6 +36,7 @@ SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_dat
 DROP VIEW v_json_key_subscript;
 DROP TABLE t_json_key_subscript;
 
+DROP VIEW IF EXISTS v_json_key_subscript_output;
 DROP TABLE IF EXISTS t_json_key_subscript_output;
 
 CREATE TABLE t_json_key_subscript_output (id UInt64, j JSON(k UInt64, payload String))
@@ -43,9 +45,13 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granular
 
 INSERT INTO t_json_key_subscript_output SELECT number, concat('{"k":', toString(number), ',"payload":"', repeat('x', 1024), '"}')::JSON FROM numbers(1000);
 
+CREATE VIEW v_json_key_subscript_output AS SELECT j['k'] AS k FROM t_json_key_subscript_output;
+
 -- A key path used only for output, with no outer filter, still reads its subcolumn and not the whole JSON
 SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) ARRAY JOIN range(k % 3 + 1) AS n SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) FROM v_json_key_subscript_output SETTINGS analyzer_inline_views = 1, max_bytes_to_read = 100000;
 
+DROP VIEW v_json_key_subscript_output;
 DROP TABLE t_json_key_subscript_output;

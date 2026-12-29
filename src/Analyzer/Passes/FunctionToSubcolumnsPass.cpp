@@ -1797,10 +1797,10 @@ private:
     }
 
     /// WHERE, PREWHERE, HAVING, QUALIFY and JOIN ON of an outer query can be pushed down to this query.
-    /// A view body is analyzed apart from the query that reads it, so its outer filter is unknown here.
+    /// The body of a view that is not inlined is analyzed apart from the query that reads it, so its outer filter is unknown here.
     [[nodiscard]] bool isBelowOuterFilter() const
     {
-        if (getContext()->isViewInnerQuery())
+        if (!query_nodes.empty() && query_nodes.front()->as<const QueryNode &>().getContext()->isViewInnerQuery())
             return true;
         for (size_t i = 0; i + 1 < query_nodes.size(); ++i)
         {
