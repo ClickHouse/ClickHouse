@@ -363,16 +363,18 @@ Chunk NegativeLimitByTransform::generate()
 
 
 NegativeLimitBySortedStreamTransform::NegativeLimitBySortedStreamTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr)
     : IInflatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    Names key_names;
-    key_names.reserve(sorted_columns_descr.size());
-    for (const auto & column_description : sorted_columns_descr)
-        key_names.push_back(column_description.column_name);
-    key_positions = filterNonConstKeys(header, key_names).positions;
+    for (const auto & key : sorted_columns_descr)
+    {
+        /// A constant key has the same value in every row, so it does not tell the groups apart.
+        const auto & column = header->getByPosition(key.column_number).column;
+        if (!column || !isColumnConst(*column))
+            key_positions.push_back(key.column_number);
+    }
 
     prev_key_columns.reserve(key_positions.size());
     for (size_t position : key_positions)
