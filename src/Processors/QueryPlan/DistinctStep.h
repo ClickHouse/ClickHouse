@@ -86,7 +86,7 @@ public:
     [[nodiscard]] const Settings & getSettings() const { return settings; }
 
     void applyOrder(SortDescription sort_desc) { distinct_sort_desc = std::move(sort_desc); }
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return distinct_sort_desc; }
+    [[nodiscard]] SortDescription getSortDescription() const override { return distinct_sort_desc; }
 
     /// Each input stream contains a disjoint set of the DISTINCT key values (e.g. because each stream
     /// corresponds to a separate partition and the partition key is a function of the DISTINCT columns).
