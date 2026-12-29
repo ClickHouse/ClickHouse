@@ -6593,6 +6593,25 @@ private:
         { return function_adaptor->execute(arguments, result_type, input_rows_count, /* dry_run = */ false); };
     }
 
+    /// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:
+    /// the conversion can throw on a value, and the value under a NULL is any value.
+    template <typename Function>
+    static WrapperType createConvertFunctionAdaptor(std::shared_ptr<Function> function, WrapperType adaptor, bool skips_source_nulls)
+    {
+        if (!skips_source_nulls)
+            return adaptor;
+
+        return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+        {
+            if (nullable_source)
+            {
+                if (auto null_map = nullable_source->tryGetNullMapData())
+                    return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+            }
+            return adaptor(arguments, result_type, nullable_source, input_rows_count);
+        };
+    }
+
     static WrapperType createToNullableColumnWrapper()
     {
         return [] (ColumnsWithTypeAndName &, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)

@@ -158,7 +158,10 @@ namespace DB
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_after_removing_files) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
+    PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
@@ -367,6 +370,7 @@ namespace DB
     REGULAR(pulling_async_pipeline_executor_delay_first_pull) \
     REGULAR(slowdown_skip_index_read_result_build) \
     REGULAR(slowdown_index_analysis_per_part) \
+    PAUSEABLE(pause_before_primary_key_exclusion_search) \
     REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
