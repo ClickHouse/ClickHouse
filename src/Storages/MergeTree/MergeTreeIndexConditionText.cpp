@@ -165,6 +165,57 @@ TextSearchQuery::TextSearchQuery(
     }
 }
 
+TextSearchQueryPtr TextSearchQuery::fromTokens(
+    String function_name,
+    TextSearchMode search_mode,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> tokens)
+{
+    chassert(search_mode != TextSearchMode::Phrase);
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        search_mode,
+        direct_read_mode,
+        std::move(tokens),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        /*automaton_budget=*/ nullptr);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPatterns(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    std::vector<OptimizedRegularExpression> patterns,
+    TextIndexAutomatonBudget * automaton_budget)
+{
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Any,
+        direct_read_mode,
+        /*tokens_=*/ VectorWithMemoryTracking<String>{},
+        std::move(patterns),
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        automaton_budget);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPhrase(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> phrase_tokens)
+{
+    const std::set<String> unique_tokens(phrase_tokens.begin(), phrase_tokens.end());
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Phrase,
+        direct_read_mode,
+        VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end()),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        std::move(phrase_tokens),
+        /*automaton_budget=*/ nullptr);
+}
+
 void TextSearchQuery::initializeHash()
 {
     SipHash hash_state;
@@ -519,6 +570,7 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
     }
 
     if (function_name == "like"
+        || function_name == "ilike"
         || function_name == "startsWith"
         || function_name == "endsWith"
         || function_name == "mapContainsKeyLike"
@@ -1082,6 +1134,12 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringLikeToTokens
 namespace
 {
 
+/// Only a whole dictionary of these tokenizers can be scanned for the tokens that match a `LIKE` pattern.
+bool isDictionaryScanSupported(ITokenizer::Type type)
+{
+    return type == ITokenizer::Type::SplitByNonAlpha || type == ITokenizer::Type::Array;
+}
+
 /// '%needle%' is anchored the same way in a token as in the whole value; an affix is not.
 bool isInfixPattern(const String & pattern)
 {
@@ -1151,23 +1209,6 @@ std::optional<InfixPhraseWord> chooseInfixPhraseWord(std::string_view pattern, b
     }
 
     return best;
-}
-
-String likePatternOf(const InfixPhraseWord & phrase_word)
-{
-    return phrase_word.is_token ? String(phrase_word.word) : String(phrase_word.word) + "%";
-}
-
-/// Only prunes granules: the original predicate is still evaluated for every row read.
-template <bool case_insensitive>
-TextSearchQueryPtr makePhraseWordQuery(
-    const String & function_name, const InfixPhraseWord & phrase_word, TextIndexAutomatonBudget * automaton_budget)
-{
-    std::vector<OptimizedRegularExpression> patterns;
-    patterns.emplace_back(Regexps::createRegexp</*like=*/ true, /*similar_to=*/ false, /*no_capture=*/ true, case_insensitive>(likePatternOf(phrase_word)));
-    return std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>(), std::move(patterns),
-        VectorWithMemoryTracking<String>(), automaton_budget);
 }
 
 }
@@ -1533,6 +1574,74 @@ bool MergeTreeIndexConditionText::traverseSubstringSearchNode(const RPNBuilderFu
     return false;
 }
 
+bool MergeTreeIndexConditionText::trySearchLikePattern(
+    const String & function_name,
+    const Field & pattern,
+    bool case_insensitive,
+    bool ascii_case_folding,
+    bool allow_affix_patterns,
+    bool allow_exact_mode,
+    RPNElement & out) const
+{
+    const bool tokenizer_supported = isDictionaryScanSupported(tokenizer->getType());
+    const bool scan_enabled = getContext()->getSettingsRef()[Setting::use_text_index_like_evaluation_by_dictionary_scan];
+    const bool processors_supported = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
+
+    if (!tokenizer_supported || !scan_enabled || !processors_supported)
+        return false;
+
+    /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
+    /// Add support for multiple patterns later with hint mode:
+    /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
+    /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
+    /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
+    /// 4. Fall-back to the brute-force search for other cases for now.
+    /// Follow-up:
+    /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
+    /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
+    /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
+    auto patterns = stringLikeToPatterns(pattern, case_insensitive, /*allow_arbitrary_patterns=*/ allow_affix_patterns, ascii_case_folding);
+    const bool is_infix = isInfixPattern(pattern.safeGet<String>());
+    if (patterns.size() != 1 || (!is_infix && !allow_affix_patterns))
+        return false;
+
+    const auto is_exact = (is_infix || tokenizer->getType() == ITokenizer::Type::Array) && allow_exact_mode;
+    const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+
+    out.function = RPNElement::FUNCTION_LIKE;
+    out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
+    return true;
+}
+
+bool MergeTreeIndexConditionText::trySearchPhraseWord(
+    const String & function_name, const Field & pattern, bool case_insensitive, RPNElement & out) const
+{
+    const auto & settings = getContext()->getSettingsRef();
+    const bool tokenizer_supported = tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha;
+    const bool processors_supported = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
+
+    if (!tokenizer_supported || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan] || !processors_supported)
+        return false;
+
+    const auto phrase_word = chooseInfixPhraseWord(
+        pattern.safeGet<String>(), case_insensitive, settings[Setting::text_index_like_min_pattern_length]);
+    if (!phrase_word)
+        return false;
+
+    const String word_pattern = phrase_word->is_token ? String(phrase_word->word) : String(phrase_word->word) + "%";
+    std::vector<OptimizedRegularExpression> patterns;
+    if (case_insensitive)
+        patterns.emplace_back(Regexps::createRegexp<true, false, true, true>(word_pattern));
+    else
+        patterns.emplace_back(Regexps::createRegexp<true, false, true, false>(word_pattern));
+
+    out.function = RPNElement::FUNCTION_LIKE;
+    out.text_search_queries.emplace_back(
+        TextSearchQuery::fromPatterns(function_name, TextIndexDirectReadMode::None, std::move(patterns), automaton_budget.get()));
+    out.is_phrase_word = true;
+    return true;
+}
+
 bool MergeTreeIndexConditionText::traverseFunctionNode(
     const RPNBuilderFunctionTreeNode & function_node,
     const RPNBuilderTreeNode & argument_node,
@@ -1636,47 +1745,26 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     /// A UInt8 virtual column cannot carry the NULL a predicate returns for a NULL value, which NOT flips to true.
     const bool affix_patterns_allowed = index_column_type && !isNullableOrLowCardinalityNullable(index_column_type);
 
-    /// like/ilike optimization is only supported for splitByNonAlpha and array tokenizers.
-    static const std::unordered_set<ITokenizer::Type> like_optimization_supported_tokenizers = {
-        ITokenizer::Type::SplitByNonAlpha,
-        ITokenizer::Type::Array
-    };
-
     const bool can_search_substrings
-        = tokenizer->supportsStringLike() || like_optimization_supported_tokenizers.contains(tokenizer->getType());
+        = tokenizer->supportsStringLike() || isDictionaryScanSupported(tokenizer->getType());
 
-    /// Exact: a needle occurs in a value iff its `%needle%` pattern matches one of the value's tokens.
-    /// `ascii_case_folding`: the function folds the case of ASCII letters only, see `stringLikeToPatterns`.
+    /// A needle occurs in a value iff its `%needle%` pattern matches one of the value's tokens.
     /// `allow_hint`: for a map element or a JSON path, which the index cannot answer exactly, search the dictionary
     /// as a hint, as `like` does.
     auto try_search_needle_by_infix_pattern = [&](std::string_view needle, bool case_insensitive, bool ascii_case_folding, bool allow_hint)
     {
         /// The dictionary scan pays off only when the index replaces the predicate. For granule skipping alone,
         /// scanning the whole dictionary can be slower than a full scan of the column.
-        if (!allow_direct_read)
+        if (!allow_direct_read || (!candidate_for_exact_mode && !allow_hint))
             return false;
 
-        const bool tokenizer_supported = like_optimization_supported_tokenizers.contains(tokenizer->getType());
-        const bool scan_enabled = settings[Setting::use_text_index_like_evaluation_by_dictionary_scan];
-        const bool processors_supported
-            = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
-        const bool needle_supported = UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(needle.data()), needle.size());
-
-        if (!tokenizer_supported || !scan_enabled || !processors_supported || (!candidate_for_exact_mode && !allow_hint)
-            || !affix_patterns_allowed || !needle_supported)
+        if (!affix_patterns_allowed || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(needle.data()), needle.size()))
             return false;
 
-        auto patterns = stringLikeToPatterns(
-            "%" + escapeForLikePattern(needle) + "%", case_insensitive, /*allow_arbitrary_patterns=*/ true, ascii_case_folding);
-        if (patterns.size() != 1)
-            return false;
-
-        out.function = RPNElement::FUNCTION_LIKE;
-        out.text_search_queries.emplace_back(
-            std::make_shared<TextSearchQuery>(
-                function_name, TextSearchMode::Any, candidate_for_exact_mode ? TextIndexDirectReadMode::Exact : direct_read_mode,
-                VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
-        return true;
+        const String pattern = "%" + escapeForLikePattern(needle) + "%";
+        return trySearchLikePattern(
+            function_name, pattern, case_insensitive, ascii_case_folding,
+            affix_patterns_allowed, candidate_for_exact_mode, out);
     };
 
     if (has_map_keys_column || has_map_values_column)
@@ -1692,8 +1780,20 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
 
             out.function = RPNElement::FUNCTION_EQUALS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             return true;
+        };
+
+        auto make_map_like_function = [&]
+        {
+            if (trySearchLikePattern(
+                    function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
+                    affix_patterns_allowed, candidate_for_exact_mode, out))
+            {
+                return true;
+            }
+
+            return tokenizer->supportsStringLike() && make_map_function(stringLikeToTokens(value_field));
         };
 
         /// mapContainsKey* can be used only with an index defined as `mapKeys(Map(String, ...))`
@@ -1701,8 +1801,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         {
             if (function_name == "mapContainsKey" || function_name == "has")
                 return make_map_function(stringToTokens(value_field, /*compact=*/ true));
-            if (function_name == "mapContainsKeyLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+            if (function_name == "mapContainsKeyLike")
+                return make_map_like_function();
         }
 
         /// mapContainsValue* can be used only with an index defined as `mapValues(Map(String, ...))`
@@ -1710,8 +1810,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         {
             if (function_name == "mapContainsValue")
                 return make_map_function(stringToTokens(value_field, /*compact=*/ true));
-            if (function_name == "mapContainsValueLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+            if (function_name == "mapContainsValueLike")
+                return make_map_like_function();
         }
 
         return false;
@@ -1733,7 +1833,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
@@ -1765,12 +1865,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (function_name == "hasAnyTokens")
         {
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ANY_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, read_mode, search_tokens));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, read_mode, search_tokens));
         }
         else
         {
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, read_mode, search_tokens));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, search_tokens));
         }
 
         return true;
@@ -1811,12 +1911,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             if (function_name == "hasAny")
             {
                 out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
             }
             else
             {
                 out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             }
         }
         else
@@ -1840,7 +1940,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                     return false;
                 }
 
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
             }
 
             out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
@@ -1877,7 +1977,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasPhrase")
@@ -1930,36 +2030,22 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             exact_if_single_token(phrase_tokens);
 
-            std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-            VectorWithMemoryTracking<String> unique_tokens(dedup.begin(), dedup.end());
-
             if (use_positions)
             {
-                auto query = std::make_shared<TextSearchQuery>(
-                    function_name,
-                    TextSearchMode::Phrase,
-                    direct_read_mode,
-                    std::move(unique_tokens),
-                    std::vector<OptimizedRegularExpression>{},
-                    std::move(phrase_tokens));
-
                 out.function = RPNElement::FUNCTION_HAS_PHRASE;
-                out.text_search_queries.emplace_back(std::move(query));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, direct_read_mode, std::move(phrase_tokens)));
                 return true;
             }
 
             out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(
-                std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(unique_tokens)));
-
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, tokenizer->compactTokens(phrase_tokens)));
             return true;
         }
 
         if (rewrite_only)
         {
             out.function = RPNElement::FUNCTION_UNKNOWN;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-                function_name, TextSearchMode::All, TextIndexDirectReadMode::None, VectorWithMemoryTracking<String>{}));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, {}));
             return true;
         }
 
@@ -1968,36 +2054,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// When positions are available, use phrase search with positional intersection.
         if (use_positions)
         {
-            /// phrase_tokens keeps order and duplicates for positional search; unique_tokens is the
-            /// sorted distinct set used for granule-level filtering (all tokens must exist).
             VectorWithMemoryTracking<String> phrase_tokens;
             tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
 
-            VectorWithMemoryTracking<String> unique_tokens;
+            /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
             if (has_postprocessor)
-            {
-                /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
-                std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-                unique_tokens = VectorWithMemoryTracking<String>(dedup.begin(), dedup.end());
-            }
-            else
-            {
-                unique_tokens = tokenizer->compactTokens(phrase_tokens);
-                std::sort(unique_tokens.begin(), unique_tokens.end());
-            }
 
-            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, unique_tokens);
-            auto query = std::make_shared<TextSearchQuery>(
-                function_name,
-                TextSearchMode::Phrase,
-                keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode,
-                std::move(unique_tokens),
-                std::vector<OptimizedRegularExpression>{},
-                std::move(phrase_tokens));
+            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, phrase_tokens);
+            const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
 
             out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_PHRASE;
-            out.text_search_queries.emplace_back(std::move(query));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, read_mode, std::move(phrase_tokens)));
             return true;
         }
 
@@ -2017,7 +2085,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
 
         out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "startsWith" || function_name == "endsWith")
@@ -2029,22 +2097,20 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         /// A needle inside a single token yields no complete token below, so evaluate it as `LIKE 'needle%'`.
         /// The needle is a literal, so escape it: any pattern is accepted below for the array tokenizer.
-        if (like_optimization_supported_tokenizers.contains(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
+        if (isDictionaryScanSupported(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
             && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
         {
             const auto & needle = value_field.safeGet<String>();
             const auto affix_pattern = is_prefix ? escapeForLikePattern(needle) + "%" : "%" + escapeForLikePattern(needle);
             auto patterns = stringLikeToPatterns(affix_pattern, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
+
             if (patterns.size() == 1 && affix_patterns_allowed)
             {
                 const auto is_exact = is_array_tokenizer && candidate_for_exact_mode;
                 const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
 
                 out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
                 return true;
             }
         }
@@ -2054,42 +2120,17 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         auto tokens = substringToTokens(value_field, is_prefix, !is_prefix);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     /// Currently, not all token extractors support LIKE-style matching.
     if (function_name == "like")
     {
-        /// Requires explicit opt-in via use_text_index_like_evaluation_by_dictionary_scan because scanning
-        /// the index dictionary for pattern-matching tokens has non-trivial overhead.
-        if (like_optimization_supported_tokenizers.contains(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
-            && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+        if (trySearchLikePattern(
+                function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
+                affix_patterns_allowed, candidate_for_exact_mode, out))
         {
-            /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
-            /// Add support for multiple patterns later with hint mode:
-            /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
-            /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
-            /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
-            /// 4. Fall-back to the brute-force search for other cases for now.
-            /// Follow-up:
-            /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
-            /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
-            /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
-            const auto & like_pattern = value_field.safeGet<String>();
-            auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
-            const bool is_infix = isInfixPattern(like_pattern);
-            if (patterns.size() == 1 && (is_infix || affix_patterns_allowed))
-            {
-                const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
-                const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
-
-                out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
-                return true;
-            }
+            return true;
         }
 
         /// When the like optimization is not enabled, we fallback to the HINT mode.
@@ -2098,64 +2139,20 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         VectorWithMemoryTracking<String> exact_tokens = stringLikeToTokens(value_field);
 
-        /// A phrase without a complete token, e.g. '%Java heap%', is searched by the token prefix 'heap%', which only prunes.
-        if (exact_tokens.empty() && tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha && !has_preprocessor && !has_postprocessor
-            && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
-        {
-            const size_t min_length = settings[Setting::text_index_like_min_pattern_length];
-            if (auto phrase_word = chooseInfixPhraseWord(value_field.safeGet<String>(), /*case_insensitive=*/ false, min_length))
-            {
-                out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    makePhraseWordQuery</*case_insensitive=*/ false>(function_name, *phrase_word, automaton_budget.get()));
-                out.is_phrase_word = true;
-                return true;
-            }
-        }
+        if (exact_tokens.empty() && trySearchPhraseWord(function_name, value_field, /*case_insensitive=*/ false, out))
+            return true;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
         return true;
     }
-    if (function_name == "ilike" && like_optimization_supported_tokenizers.contains(tokenizer->getType())
-        && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+    /// Tokens are matched case-sensitively, so only the dictionary scan can answer `ilike`.
+    if (function_name == "ilike")
     {
-        if (has_preprocessor && !preprocessor->isASCIILowerOrUpper())
-            return false;
-        if (has_postprocessor)
-            return false;
-
-        const auto & like_pattern = value_field.safeGet<String>();
-        auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ true, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
-        const bool is_infix = isInfixPattern(like_pattern);
-        if (patterns.size() == 1 && (is_infix || affix_patterns_allowed))
-        {
-            /// `getDirectReadMode` does not list `ilike`, which is served by the dictionary scan only.
-            const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
-            const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
-
-            out.function = RPNElement::FUNCTION_LIKE;
-            out.text_search_queries.emplace_back(
-                std::make_shared<TextSearchQuery>(
-                    function_name, TextSearchMode::Any, pattern_read_mode,
-                    VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
-            return true;
-        }
-
-        /// A phrase, e.g. '%java heap%', is searched by one of its words, case-insensitively, which only prunes.
-        if (patterns.empty() && tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha)
-        {
-            const size_t min_length = settings[Setting::text_index_like_min_pattern_length];
-            if (auto phrase_word = chooseInfixPhraseWord(like_pattern, /*case_insensitive=*/ true, min_length))
-            {
-                out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    makePhraseWordQuery</*case_insensitive=*/ true>(function_name, *phrase_word, automaton_budget.get()));
-                out.is_phrase_word = true;
-                return true;
-            }
-        }
-        return false;
+        return trySearchLikePattern(
+                function_name, value_field, /*case_insensitive=*/ true, /*ascii_case_folding=*/ false,
+                affix_patterns_allowed, candidate_for_exact_mode, out)
+            || trySearchPhraseWord(function_name, value_field, /*case_insensitive=*/ true, out);
     }
     if ((function_name == "match" || function_name == "fullMatch") && tokenizer->supportsStringLike())
     {
@@ -2174,12 +2171,14 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         for (auto & tokens : tokens_for_queries)
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
 
         return true;
     }
-    if ((function_name == "multiSearchAny" || function_name == "multiSearchAnyUTF8"
-         || function_name == "multiSearchAnyCaseInsensitive" || function_name == "multiSearchAnyCaseInsensitiveUTF8")
+    if ((function_name == "multiSearchAny"
+        || function_name == "multiSearchAnyUTF8"
+        || function_name == "multiSearchAnyCaseInsensitive"
+        || function_name == "multiSearchAnyCaseInsensitiveUTF8")
         && can_search_substrings)
     {
         if (!value_data_type.isArray())
@@ -2202,8 +2201,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         /// One needle only: the dictionary scan searches every block once per needle.
         if (needles.size() == 1 && needles.front().getType() == Field::Types::String
-            && try_search_needle_by_infix_pattern(
-                needles.front().safeGet<String>(), is_case_insensitive, /*ascii_case_folding=*/ false, /*allow_hint=*/ false))
+            && try_search_needle_by_infix_pattern(needles.front().safeGet<String>(), is_case_insensitive, /*ascii_case_folding=*/ false, /*allow_hint=*/ false))
             return true;
 
         /// The tokens below are matched case-sensitively.
@@ -2229,7 +2227,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
             }
 
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
         return true;
     }
@@ -2244,8 +2242,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (needle.empty())
             return false;
 
-        const bool is_case_insensitive
-            = function_name.starts_with("positionCaseInsensitive") || function_name.starts_with("countSubstringsCaseInsensitive");
+        const bool is_case_insensitive = function_name.starts_with("positionCaseInsensitive") || function_name.starts_with("countSubstringsCaseInsensitive");
 
         /// The variants without `UTF8` fold the case of ASCII letters only, as the dictionary scan does. So unlike `ILIKE`,
         /// they also take a needle with `k` or `s`, to which non-ASCII letters fold, and a non-ASCII one with `array`.
@@ -2290,7 +2287,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "multiMatchAny" && tokenizer->supportsStringLike())
@@ -2339,7 +2336,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
 
             for (auto & tokens : tokens_for_queries)
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
         return true;
     }
@@ -2353,7 +2350,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
 
@@ -2545,7 +2542,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
 
     auto tokens = stringToTokens(std::string_view(*key_const_value), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
 }
 
@@ -2615,8 +2612,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueNode(
     tokens.push_back(KeyValuePairsTokenizer::encodeToken(*key, value, /*is_duplicate=*/ false));
 
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(
-        std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
     return true;
 }
 
@@ -2703,8 +2699,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueSetNode(
     }
 
     out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2744,8 +2739,7 @@ bool MergeTreeIndexConditionText::traverseMapContainsKeyValueNode(
 
     const auto function_name = function_node.getFunctionName();
     out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2904,8 +2898,7 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
 
     auto tokens = stringToTokens(Field(json_info->path), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        "JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
 }
 
@@ -3085,14 +3078,13 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             continue;
         }
 
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
     }
 
     if (read_exactly)
     {
         out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-            function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
         return true;
     }
 
