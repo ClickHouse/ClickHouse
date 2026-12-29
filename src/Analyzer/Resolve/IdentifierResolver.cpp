@@ -1638,7 +1638,7 @@ static QueryTreeNodePtr getUnaliasedTableExpressionOfAmbiguousIdentifier(
     const IdentifierResolveScope & scope)
 {
     throw Exception(ErrorCodes::ALIAS_REQUIRED,
-        "JOIN {} ambiguous identifier '{}' cannot be qualified: no alias for subquery or table function {}. "
+        "{} ambiguous identifier '{}' cannot be qualified: no alias for subquery or table function {}. "
         "In scope {} (set joined_subquery_requires_alias = 0 to disable restriction)",
         join_node->formatASTForErrorMessage(),
         identifier_lookup.identifier.getFullName(),
@@ -1768,7 +1768,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
 
         if (!identifier_lookup.isExpressionLookup())
             throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                "JOIN {} ambiguous identifier {}. In scope {}",
+                "{} ambiguous identifier {}. In scope {}",
                 table_expression_node->formatASTForErrorMessage(),
                 identifier_lookup.dump(),
                 scope.scope_node->formatASTForErrorMessage());
@@ -1824,7 +1824,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromCrossJoin(co
                     return IdentifierResolveResult::ambiguousInJoinTree();
 
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                    "JOIN {} ambiguous identifier '{}'. In scope {}",
+                    "{} ambiguous identifier '{}'. In scope {}",
                     table_expression_node->formatASTForErrorMessage(),
                     identifier_lookup.identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());
@@ -2360,7 +2360,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
     {
         if (left_resolved_identifier && right_resolved_identifier)
             throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                "JOIN {} ambiguous identifier {}. In scope {}",
+                "{} ambiguous identifier {}. In scope {}",
                 table_expression_node->formatASTForErrorMessage(),
                 identifier_lookup.dump(),
                 scope.scope_node->formatASTForErrorMessage());
@@ -2591,7 +2591,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             else
             {
                 throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
-                    "JOIN {} ambiguous identifier '{}'. In scope {}",
+                    "{} ambiguous identifier '{}'. In scope {}",
                     table_expression_node->formatASTForErrorMessage(),
                     identifier_lookup.identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());

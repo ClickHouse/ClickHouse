@@ -269,13 +269,17 @@ String IAST::formatForLogging(size_t max_length) const
 
 String IAST::formatForErrorMessage() const
 {
-    return formatWithPossiblyHidingSensitiveData(
+    String text = formatWithPossiblyHidingSensitiveData(
         /*max_length=*/0,
         /*one_line=*/true,
         /*show_secrets=*/false,
         /*print_pretty_type_names=*/false,
         /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
         /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
+
+    /// Tables and joins are formatted with a separator in front.
+    trimLeft(text);
+    return text;
 }
 
 template <typename StringType>
