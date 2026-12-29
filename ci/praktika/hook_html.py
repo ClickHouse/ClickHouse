@@ -73,6 +73,11 @@ class GitCommit:
         else:
             assert env.BRANCH
             s3suffix = f"REFs/{env.BRANCH}"
+        # Scope the commits list by workflow so that branch-sharing workflows
+        # (push vs. cron vs. dispatch on main/master) each keep their own sha
+        # selector, instead of clobbering a single per-branch commits.json.
+        assert env.WORKFLOW_NAME
+        s3suffix += f"/{Utils.normalize_string(env.WORKFLOW_NAME)}"
         return f"{Settings.S3_REPORT_BUCKET}/{s3suffix}"
 
     @classmethod
@@ -122,13 +127,34 @@ class HtmlRunnerHooks:
             results.append(result)
         summary_result = Result.create_new(_workflow.name, Result.Status.RUNNING, results=results)
         summary_result.start_time = Utils.timestamp()
+        # Job dependency graph (job name -> list of jobs it needs to finish),
+        # kept on the summary ext so the report timeline can show it on hover.
+        # Lives on the summary (not per-job rows, which get replaced as jobs
+        # complete), so it survives every subsequent report update. Use the
+        # parsed workflow `needs` (resolved to job names) rather than the raw
+        # `requires`, which lists artifact names — those would never match a
+        # timeline row.
+        parsed_jobs = WorkflowConfigParser(_workflow).parse().workflow_yaml_config.job_to_config
+        job_requires = {
+            job.name: list(parsed_jobs[job.name].needs)
+            for job in _workflow.jobs
+            if job.name in parsed_jobs
+        }
+        summary_result.add_ext_key_value("job_requires", job_requires)
+        # Job chains (jobs colocated on one runner, run back-to-back in
+        # order). Each entry is an ordered [head, m2, ..., tail] job-name list.
+        # Kept on the summary ext — like job_requires — so the report timeline
+        # can highlight a whole chain when any member is hovered. Empty list
+        # when the workflow declares no job chains (native engine only).
+        job_chains = _workflow.get_job_chains()
+        summary_result.add_ext_key_value("job_chains", job_chains)
         info = Info()
         report_url_current_sha = info.get_report_url(latest=False)
         summary_result.add_ext_key_value("pr_title", info.pr_title).add_ext_key_value("git_branch", info.git_branch).add_ext_key_value("report_url", report_url_current_sha).add_ext_key_value(
             "commit_sha", env.SHA
         ).add_ext_key_value("commit_message", env.COMMIT_MESSAGE).add_ext_key_value("repo_name", env.REPOSITORY).add_ext_key_value("pr_number", env.PR_NUMBER).add_ext_key_value(
             "run_url", env.RUN_URL
-        ).add_ext_key_value("change_url", env.CHANGE_URL).add_ext_key_value("workflow_name", env.WORKFLOW_NAME).add_ext_key_value("base_branch", env.BASE_BRANCH)
+        ).add_ext_key_value("change_url", env.CHANGE_URL).add_ext_key_value("commit_url", env.COMMIT_URL).add_ext_key_value("workflow_name", env.WORKFLOW_NAME).add_ext_key_value("base_branch", env.BASE_BRANCH)
         return summary_result, report_url_current_sha
 
     @classmethod
@@ -213,6 +239,13 @@ class HtmlRunnerHooks:
 
     @classmethod
     def pre_run(cls, _workflow, _job):
+        if _Environment.get().ORCHESTRATOR_OWNS_REPORT:
+            # Native path: the orchestrator owns the workflow summary. It emits
+            # this job's RUNNING row and clears a re-run job's stale workflow-level
+            # messages itself (see WorkflowState.publish_report), so the runner
+            # must not write the summary here — doing so would race the
+            # orchestrator's version-CAS.
+            return
         result = Result.from_fs(_job.name)
         # Clear stale workflow-level report messages from this job's previous
         # run so that resolved warnings/errors don't persist after a rerun.
@@ -231,10 +264,7 @@ class HtmlRunnerHooks:
         result = Result.from_fs(_job.name)
         env = _Environment.get()
         if env.WORKFLOW_JOB_DATA:
-            result.add_ext_key_value(
-                "run_url",
-                f"{env.RUN_URL}/job/{env.WORKFLOW_JOB_DATA['check_run_id']}",
-            )
+            result.add_ext_key_value("run_url", Info().get_job_url())
         _ResultS3.upload_result_files_to_s3(result).dump()
         storage_usage = None
         if StorageUsage.exist():
@@ -252,6 +282,19 @@ class HtmlRunnerHooks:
         report_messages = env.REPORT_MESSAGES
         _ResultS3.append_report_messages(result, report_messages)
         _ResultS3.copy_result_to_s3(result)
+
+        if env.ORCHESTRATOR_OWNS_REPORT:
+            # Native path: the orchestrator is the sole writer of the workflow
+            # summary — each drive loop it re-asserts every job row, the
+            # dependee-DROPPED cascade, usage, and the workflow-level report
+            # messages (read from this job's final.json, which carries the ext
+            # warnings/errors/notes appended just above). The runner contributes
+            # nothing to the summary and does not read it: the report-derived side
+            # effects (GH summary comment, CIDB workflow-usage, automerge, Slack)
+            # run in the orchestrator after the DAG is terminal (see
+            # WorkflowState.run_native_finalizers), so nothing on the runner needs
+            # a finalized local summary.
+            return None
 
         new_sub_results = [result]
 
@@ -290,14 +333,6 @@ class HtmlRunnerHooks:
             duration=result.duration,
             job_name=_job.name,
         )
-        if env.ORCHESTRATOR_OWNS_REPORT:
-            # The native orchestrator aggregates usage from each job's Result
-            # (result.ext still carries storage_usage/metrics, set above), so the
-            # runner must NOT also contribute it here or the workflow totals would
-            # double-count. Rows and report messages still flow from the runner.
-            storage_usage = None
-            compute_usage = None
-            pipeline_utilization = None
         updated_status = _ResultS3.update_workflow_results(
             new_sub_results=new_sub_results,
             workflow_name=_workflow.name,

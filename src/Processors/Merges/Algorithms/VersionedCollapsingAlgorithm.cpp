@@ -11,7 +11,7 @@ static const size_t MAX_ROWS_IN_MULTIVERSION_QUEUE = 8192;
 VersionedCollapsingAlgorithm::VersionedCollapsingAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    SortDescription description_,
+    PositionalSortDescription description_,
     const String & sign_column_,
     size_t max_block_size_rows_,
     size_t max_block_size_bytes_,

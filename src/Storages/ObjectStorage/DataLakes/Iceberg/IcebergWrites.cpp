@@ -666,7 +666,11 @@ void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey &
     else
     {
         MergeSorter merger(
-            header_with_sort_columns, std::move(pending_file.sorted_chunks), sort_order_description, context->getSettingsRef()[Setting::max_block_size], /*limit_=*/0);
+            header_with_sort_columns,
+            std::move(pending_file.sorted_chunks),
+            bindSortDescription(sort_order_description, *header_with_sort_columns),
+            context->getSettingsRef()[Setting::max_block_size],
+            /*limit_=*/ 0);
         while (Chunk merged = merger.read())
             write(std::move(merged));
     }
