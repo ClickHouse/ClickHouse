@@ -596,10 +596,12 @@ def test_failure_in_the_middle(started_cluster):
             "keeper_path": keeper_path,
             "s3queue_loading_retries": 10000,
             "polling_max_timeout_ms": 100,
+            # Several chunks per file: the failpoint fires after the first one.
+            "input_format_max_block_size_bytes": 100000,
         },
     )
     values = []
-    num_rows = 1000000
+    num_rows = 1000
     for _ in range(num_rows):
         values.append(
             ["".join("a" for i in range(1000)), "".join("a" for i in range(1000))]
@@ -648,18 +650,15 @@ def test_failure_in_the_middle(started_cluster):
 
         assert 0 < int(
             node.query(
-                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'"
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%' and rows_processed < {num_rows}"
             )
         )
+
+        assert 0 == int(node.query(f"SELECT count() FROM {dst_table_name}"))
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file"
         )
-
-    def get_count():
-        return int(node.query(f"SELECT count() FROM {dst_table_name}"))
-
-    assert 0 == get_count()
 
     processed = False
     for _ in range(50):
@@ -2745,6 +2744,133 @@ def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
     failed_file = json.loads(data)
     assert failed_file["file_path"].endswith("a.json.gz"), failed_file
     assert int(failed_file["retries"]) == loading_retries, failed_file
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
+
+
+@pytest.mark.parametrize("error_on_open", [True, False])
+@pytest.mark.parametrize(
+    "processing_threads, parallel_inserts", [(1, 0), (4, 0), (4, 1)]
+)
+def test_unordered_files_which_cannot_be_loaded_respect_batch_limit(
+    started_cluster, processing_threads, parallel_inserts, error_on_open
+):
+    """
+    A file which cannot be opened, or cannot be read from its first row, takes a place
+    in the batch, the same as a file which is processed: no commit has more files than
+    `max_processed_files_before_commit`.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_unordered_bad_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    files_num = 20
+    max_files = 5
+
+    # Every fourth file is good. The others are either not gzip files, so their
+    # headers cannot be read, or gzip files with a value which cannot be parsed.
+    good_values = []
+    for i in range(files_num):
+        if i % 4 == 1:
+            content = gzip.compress(f'{{"value": {i}}}\n'.encode())
+            good_values.append(i)
+        elif error_on_open:
+            content = b"not gzip"
+        else:
+            content = gzip.compress(b'{"value": "not a number"}\n')
+        put_s3_file_content(
+            started_cluster, f"{files_path}/file_{i:02}.json.gz", content
+        )
+    bad_files_num = files_num - len(good_values)
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "unordered",
+        files_path,
+        format="value UInt64",
+        file_format="JSONEachRow",
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_loading_retries": 0,
+            "max_processed_files_before_commit": max_files,
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+            "processing_threads_num": processing_threads,
+            "parallel_inserts": parallel_inserts,
+            # With parallel parsing the header is read when the reader is created.
+            "input_format_parallel_parsing": 1,
+            "max_parsing_threads": 16,
+        },
+    )
+
+    node.query(
+        f"CREATE TABLE {dst_table_name} (value UInt64) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT value FROM {table_name}
+        """
+    )
+
+    zk = started_cluster.get_kazoo_client("zoo1")
+
+    def get_failed_nodes():
+        try:
+            return zk.get_children(f"{keeper_path}/failed")
+        except NoNodeError:
+            return []
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT value FROM {dst_table_name} ORDER BY value"
+            ).split()
+        ]
+
+    for _ in range(100):
+        if len(get_failed_nodes()) == bad_files_num and get_values() == good_values:
+            break
+        time.sleep(0.5)
+    assert len(get_failed_nodes()) == bad_files_num
+    assert get_values() == good_values
+
+    # The files failed at the expected place. A file which waits for a place
+    # in the batch is opened again, so it can have several lines.
+    open_errors = int(
+        node.count_in_log(f"Got an error while opening file {files_path}/")
+    )
+    read_errors = int(
+        node.count_in_log(f"Will set file {files_path}/.* as failed (processed rows: 0)")
+    )
+    if error_on_open:
+        assert open_errors >= bad_files_num
+        assert read_errors == 0
+    else:
+        assert open_errors == 0
+        assert read_errors == bad_files_num
+
+    node.query("SYSTEM FLUSH LOGS s3queue_log")
+    batch_sizes = [
+        int(size)
+        for size in node.query(
+            f"""
+            SELECT count() FROM system.s3queue_log
+            WHERE table = '{table_name}'
+            GROUP BY commit_id
+            """
+        ).split()
+    ]
+    assert sum(batch_sizes) == files_num, batch_sizes
+    assert max(batch_sizes) <= max_files, batch_sizes
 
     node.query(f"DROP TABLE {table_name}_mv SYNC")
     node.query(f"DROP TABLE {table_name} SYNC")
