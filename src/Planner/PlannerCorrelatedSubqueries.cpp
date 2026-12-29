@@ -317,14 +317,14 @@ struct ExpressionRenaming
 };
 
 /// Builds accurateCastOrNull(node, 'TypeName'): NULL for values that do not convert exactly,
-/// the result type is Nullable(target_type).
+/// the result type is Nullable(target_type), with the storage type of a `SimpleAggregateFunction`.
 const ActionsDAG::Node & addAccurateCastOrNull(
     ActionsDAG & dag,
     const ActionsDAG::Node & node,
     const DataTypePtr & target_type,
     const ContextPtr & query_context)
 {
-    auto type_name = target_type->getName();
+    auto type_name = removeSimpleAggregateFunction(target_type, node.result_type)->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
     const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
@@ -644,10 +644,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 /// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
 /// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
 /// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
-bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+/// The aggregate filled after the result join (`filled_after_result_join`) needs no restore join, so only the others need the buffer.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context, const QueryPlan::Node * filled_after_result_join)
 {
-    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+    const bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (!restore_reads_buffer && !filled_after_result_join)
         return false;
+
     for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
@@ -655,7 +658,8 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
             continue;
         const auto & params = aggregating_step->getAggregatorParameters();
         if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
-            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            && ((node != filled_after_result_join && !restore_reads_buffer)
+                || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
             return false;
     }
     return true;
@@ -747,6 +751,17 @@ QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryP
     auto decorrelated_input = decorrelateQueryPlan(context, input);
     context.scope_stack.pop_back();
     return decorrelated_input;
+}
+
+/// The decorrelation gives a step more input columns and connects its inputs to them by names.
+/// The planner built the step, so the step reads by names already.
+template <typename Step>
+void checkStepReadsByNames(const Step & step)
+{
+    if (!step.readsByNames())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot decorrelate step {}: its inputs do not read the header [{}] by names. DAG:\n{}",
+            step.getName(), step.getInputHeaders().front()->dumpNames(), step.getExpression().dumpDAG());
 }
 
 QueryPlan decorrelateQueryPlan(
@@ -974,6 +989,10 @@ QueryPlan decorrelateQueryPlan(
             SortingStep::Settings(settings));
         decorrelated_join->setStepDescription("JOIN to evaluate correlated expression");
         makeInternalDecorrelationJoinUnbounded(*decorrelated_join);
+        /// `query_plan_merge_filter_into_join_condition` can turn this join into an `ALL INNER` one with keys.
+        auto & decorrelated_join_settings = decorrelated_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(decorrelated_join_settings, JoinKind::Inner, JoinStrictness::All))
+            decorrelated_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
         /// Add CROSS JOIN to combine data streams from left and right plans.
         QueryPlan result_plan;
@@ -1008,6 +1027,8 @@ QueryPlan decorrelateQueryPlan(
 
     if (auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get()))
     {
+        checkStepReadsByNames(*expression_step);
+
         /// Any correlated placeholder use in a projection expression is a use.
         collectIdentifiersUsedOutsideEqualities(
             expression_step->getExpression(), {}, context.scope_stack.back().identifiers_used_outside_equalities);
@@ -1032,20 +1053,17 @@ QueryPlan decorrelateQueryPlan(
 
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        expression_step->decorrelateActions();
-        expression_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            expression_step->getExpression().tryRestoreColumn(column.name);
-
-        expression_step->updateInputHeader(input_header);
+        expression_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;
     }
     if (auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
     {
-        auto & dag = filter_step->getExpression();
-        auto * predicate = const_cast<ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
+        checkStepReadsByNames(*filter_step);
+
+        const auto & dag = filter_step->getExpression();
+        auto * predicate = const_cast<ActionsDAG::Node *>(&filter_step->getFilterNode());
         auto conjuncts_list = getConjunctsList(predicate);
         std::unordered_set<const ActionsDAG::Node *> recorded_equality_nodes;
         for (const auto * conjunct : conjuncts_list)
@@ -1092,12 +1110,7 @@ QueryPlan decorrelateQueryPlan(
         auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        filter_step->decorrelateActions();
-        filter_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            filter_step->getExpression().tryRestoreColumn(column.name);
-
-        node->step->updateInputHeader(input_header);
+        filter_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;
@@ -1811,6 +1824,13 @@ QueryPlan buildLogicalJoinForLateral(
         /// Forbid reordering of this JOIN step. Child subplans still can be reordered and optimized.
         result_join->setOptimized();
     }
+    else
+    {
+        /// Without the buffer the user's `join_algorithm` list is kept, unless none of its algorithms can run this join.
+        auto & join_settings = result_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(join_settings, join_kind_to_use, JoinStrictness::All))
+            join_settings.join_algorithms = {JoinAlgorithm::HASH};
+    }
 
     QueryPlan result_plan;
 
@@ -1999,7 +2019,9 @@ void addStepForResultRenaming(
     const auto & result_column = subquery_result_columns[0];
     auto expected_result_type = correlated_subquery.query_tree->getResultType();
     /// Scalar correlated subquery must return nullable result. See method `QueryNode::getResultType()` for details.
-    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(result_column.type)))
+    const auto & result_type = result_column.type;
+    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(
+            isNullableOrLowCardinalityNullable(result_type) ? result_type : removeSimpleAggregateFunction(result_type))))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Expected {} as correlated subquery result, but got {}",
@@ -2083,9 +2105,10 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
-            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            const auto * counting_aggregate = findCountingAggregateOfScalarSubqueryResult(context);
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context, counting_aggregate);
             if (context.restores_empty_groups_of_scalar_subquery)
-                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
+                context.aggregate_filled_after_result_join = counting_aggregate;
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 

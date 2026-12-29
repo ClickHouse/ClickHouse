@@ -364,7 +364,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     {
         case FileCachePolicy::LRU:
         {
-            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, size_t /*size_ratio*/, size_t /*overcommit_eviction_evict_step*/, String description) -> IFileCachePriorityPtr
+            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, size_t /*size_ratio*/, size_t /*overcommit_eviction_evict_step*/, const String & description) -> IFileCachePriorityPtr
             {
                 return std::make_unique<LRUFileCachePriority>(
                     queue_type,
@@ -376,7 +376,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
         }
         case FileCachePolicy::SLRU:
         {
-            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, double size_ratio, size_t /*overcommit_eviction_evict_step*/, String description) -> IFileCachePriorityPtr
+            creator_function = [](IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements, double size_ratio, size_t /*overcommit_eviction_evict_step*/, const String & description) -> IFileCachePriorityPtr
             {
                 return std::make_unique<SLRUFileCachePriority>(
                     queue_type,
@@ -1043,7 +1043,8 @@ FileCache::getOrSet(
     size_t file_segments_limit,
     const OriginInfo & origin_info,
     std::optional<size_t> boundary_alignment_,
-    bool split_into_cells)
+    bool split_into_cells,
+    std::optional<FileSegment::Range> alignment_bounds)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheGetOrSetMicroseconds);
 
@@ -1062,10 +1063,19 @@ FileCache::getOrSet(
     const size_t cell = split_into_cells && alignment
         ? FileCacheUtils::roundUpToMultiple(std::max<size_t>(alignment, FILECACHE_DEFAULT_FILE_SEGMENT_ALIGNMENT), alignment)
         : 0;
-    const auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
+    /// Not const: the alignment bounds below may raise it to the region's start.
+    auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
     auto aligned_end_offset = (file_size
         ? std::min(FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment), file_size)
         : FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment)) - 1;
+
+    /// The segments stay within the bounds of the caller's reads, cut at their edges, and keep the alignment inside
+    /// them. A request outside the bounds is still covered whole.
+    if (alignment_bounds)
+    {
+        aligned_offset = std::max(aligned_offset, std::min(alignment_bounds->left, initial_range.left));
+        aligned_end_offset = std::min(aligned_end_offset, std::max(alignment_bounds->right, initial_range.right));
+    }
 
     chassert(aligned_offset <= initial_range.left);
     chassert(aligned_end_offset >= initial_range.right);
@@ -2077,11 +2087,10 @@ void FileCache::evictIdleClients(std::chrono::seconds ttl)
 
 void FileCache::iterate(IterateFunc && func, const UserID & user_id)
 {
-    metadata.iterate([&](const LockedKey & locked_key)
+    const auto iterator = metadata.getIterator(user_id);
+    while (iterator->nextBatch(func))
     {
-        for (const auto & file_segment_metadata : locked_key)
-            func(FileSegment::getInfo(file_segment_metadata.second->file_segment));
-    }, user_id);
+    }
 }
 
 FileCache::CacheIteratorPtr FileCache::getCacheIterator(const UserID & user_id)
@@ -2832,11 +2841,7 @@ std::vector<FileSegment::Info> FileCache::getFileSegmentInfos(const UserID & use
     assertCacheCorrectness();
 
     std::vector<FileSegment::Info> file_segments;
-    metadata.iterate([&](const LockedKey & locked_key)
-    {
-        for (const auto & [_, file_segment_metadata] : locked_key)
-            file_segments.push_back(FileSegment::getInfo(file_segment_metadata->file_segment));
-    }, user_id);
+    iterate([&](const FileSegmentInfo & info) { file_segments.push_back(info); }, user_id);
     return file_segments;
 }
 
@@ -2937,10 +2942,14 @@ void FileCache::assertCacheCorrectness()
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheCheckCorrectnessMicroseconds);
     ProfileEvents::increment(ProfileEvents::FilesystemCacheCheckCorrectness);
 
-    metadata.iterate([&](LockedKey & locked_key)
+    metadata.forEachLockedKey([&](LockedKey & locked_key)
     {
         for (const auto & [_, file_segment_metadata] : locked_key)
         {
+            /// The file of an evicting or removed file segment may be deleted already.
+            if (file_segment_metadata->isEvictingOrRemoved(locked_key))
+                continue;
+
             chassert(file_segment_metadata->file_segment->assertCorrectness());
         }
     }, getInternalOrigin().user_id);
@@ -3418,13 +3427,7 @@ bool FileCache::doDynamicResizeImpl(
 
 std::vector<FileSegment::Info> FileCache::sync()
 {
-    std::vector<FileSegment::Info> file_segments;
-    metadata.iterate([&](LockedKey & locked_key)
-    {
-        auto broken = locked_key.sync();
-        file_segments.insert(file_segments.end(), broken.begin(), broken.end());
-    }, getInternalOrigin().user_id);
-    return file_segments;
+    return metadata.sync();
 }
 
 }
