@@ -3214,7 +3214,8 @@ MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const Action
     auto has_own_text_index = [metadata = metadata_snapshot](const String & column_name)
     {
         return std::ranges::any_of(metadata->getSecondaryIndices(), [&](const auto & other)
-            { return other.type == TEXT_INDEX_NAME && other.sample_block.has(column_name); });
+            { return other.type == TEXT_INDEX_NAME && (other.sample_block.has(column_name)
+                || getNormalizedIndexColumnName(other, MergeTreeIndexTextPreprocessor(nullptr, other)) == column_name); });
     };
 
     return std::make_shared<MergeTreeIndexConditionText>(

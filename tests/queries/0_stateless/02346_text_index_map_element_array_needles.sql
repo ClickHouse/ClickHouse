@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS tab_both;
 DROP TABLE IF EXISTS tab_fixed_string_positions;
 DROP TABLE IF EXISTS tab_own_index;
 DROP TABLE IF EXISTS tab_own_index_separator;
+DROP TABLE IF EXISTS tab_own_index_normalized;
 DROP TABLE IF EXISTS tab_own_index_other_tokenizer;
 
 SELECT '-- ngrams';
@@ -116,6 +117,12 @@ SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHER
 SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasAnyTokens(m['msg'], ['a b']) ORDER BY id SETTINGS use_skip_indexes = 0);
 SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_separator WHERE hasPhrase(m['msg'], ['a b', 'c d']) ORDER BY id);
 
+CREATE TABLE tab_own_index_normalized (id UInt32, k String, m Map(String, String), INDEX idx_elem m[if(k = '', 'msg', k)] TYPE text(tokenizer = splitByString([','])), INDEX idx_vals mapValues(m) TYPE text(tokenizer = array))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO tab_own_index_normalized VALUES (1, '', {'msg': 'a b,c d'}), (2, '', {'msg': 'c d'}), (3, '', {'msg': 'a b'});
+-- The query is analyzed with `empty(k)` in place of `k = ''`, the index expression is not.
+SELECT 'array', groupArray(id) FROM (SELECT id FROM tab_own_index_normalized WHERE hasAnyTokens(m[if(k = '', 'msg', k)], ['a b']) ORDER BY id SETTINGS optimize_empty_string_comparisons = 1);
+
 SELECT '-- an index on the map element that cannot answer the call does not disable the one on mapValues';
 CREATE TABLE tab_own_index_other_tokenizer (id UInt32, m Map(String, String), INDEX idx_msg m['msg'] TYPE text(tokenizer = ngrams(3)), INDEX idx_vals mapValues(m) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(mapValues(m))))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -135,4 +142,5 @@ DROP TABLE tab_both;
 DROP TABLE tab_fixed_string_positions;
 DROP TABLE tab_own_index;
 DROP TABLE tab_own_index_separator;
+DROP TABLE tab_own_index_normalized;
 DROP TABLE tab_own_index_other_tokenizer;

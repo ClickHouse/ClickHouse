@@ -39,6 +39,7 @@ array	[1]
 array	[1,2]
 array	[1,2]
 array	[1]
+array	[1,3]
 -- an index on the map element that cannot answer the call does not disable the one on mapValues
 [1,2]
 [1,2]
