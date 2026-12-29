@@ -23,6 +23,7 @@ namespace DB
 {
 
 class KeyCondition;
+class QueryStatus;
 class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
@@ -129,7 +130,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -149,7 +151,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -161,7 +164,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     /// Whether the filter provably selects no rows of the part, using only the part's partition
     /// value, minmax index and primary key index. Mirrors the per-part index analysis performed
@@ -231,7 +235,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        QueryStatus * query_status);
 
     struct PartFilterCounters
     {
