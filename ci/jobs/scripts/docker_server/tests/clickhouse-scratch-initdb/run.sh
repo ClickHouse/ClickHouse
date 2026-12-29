@@ -1,6 +1,7 @@
 #!/bin/bash
-# Verify that `clickhouse docker-init` initializes a server with only the native interface: with no `http_port`
-# or `https_port` there is no `/ping` to wait for, so it waits for the answer of the native port instead.
+# Verify that clickhouse docker-init executes SQL initdb scripts correctly.
+# The image has no shell so initdb scripts must be handled
+# by the compiled docker-init entrypoint, not by entrypoint.sh.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -8,16 +9,14 @@ source "$dir/../lib.sh"
 
 image="$1"
 
-export CLICKHOUSE_USER='native_only_user'
-export CLICKHOUSE_PASSWORD='native_only_password'
-export CLICKHOUSE_DB='native_only_db'
+export CLICKHOUSE_USER='init_test_user'
+export CLICKHOUSE_PASSWORD='init_test_password'
 
 cid="$(
   docker run -d \
     -e CLICKHOUSE_USER \
     -e CLICKHOUSE_PASSWORD \
-    -e CLICKHOUSE_DB \
-    -v "$dir/native-only.xml":/etc/clickhouse-server/config.d/native-only.xml:ro \
+    -v "$dir/initdb.sql":/docker-entrypoint-initdb.d/initdb.sql:ro \
     --name "$(cname)" \
     "$image"
 )"
@@ -26,6 +25,8 @@ trap '[ $? -eq 0 ] || dumpServerLogs "$cid"; docker rm -vf "$cid" > /dev/null' E
 chCli() {
   docker run --rm -i \
     --link "$cid":clickhouse \
+    -e CLICKHOUSE_USER \
+    -e CLICKHOUSE_PASSWORD \
     "$image" \
     clickhouse-client \
     --host clickhouse \
@@ -40,4 +41,6 @@ chCli() {
   --sleep "$CLICKHOUSE_TEST_SLEEP" \
   chCli SELECT 1
 
-chCli SHOW DATABASES | grep '^native_only_db$' > /dev/null
+# Verify the initdb script ran and created the table with the expected data
+chCli SHOW TABLES IN test_db | grep '^test_table$' >/dev/null
+[ "$(chCli 'SELECT SUM(value) FROM test_db.test_table')" = 300 ]
