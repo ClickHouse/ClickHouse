@@ -26,7 +26,15 @@ namespace DB
 class IAdaptivePartitionTails
 {
 public:
+    explicit IAdaptivePartitionTails(const AdaptivePartitionLayout & layout) : gate(layout) {}
     virtual ~IAdaptivePartitionTails() = default;
+
+    /// A hot partition can fall outside the sample of watched partitions. Give closed tails
+    /// another try before the producer decides whether to start a new table.
+    void retryCombining() { gate.reopen(); }
+
+protected:
+    AdaptiveTailsGate gate;
 };
 
 /// The tail of a partition is the last record that a frozen producer staged into it. A miss whose key equals
@@ -95,10 +103,10 @@ public:
         PartitionedRecordBuffer & partitions_,
         AdaptiveRowArguments * compared_arguments_,
         size_t ordering_groups_)
-        : partition_layout(layout_)
+        : IAdaptivePartitionTails(layout_)
+        , partition_layout(layout_)
         , partitions(partitions_)
         , compared_arguments(compared_arguments_)
-        , gate(layout_)
         , num_partitions(layout_.numPartitions())
         , ordering_groups(ordering_groups_)
         , hashes(std::make_unique<UInt64[]>(num_partitions))
@@ -260,8 +268,6 @@ private:
     const AdaptivePartitionLayout partition_layout;
     PartitionedRecordBuffer & partitions;
     AdaptiveRowArguments * const compared_arguments;
-    /// Whether the misses look the tails up.
-    AdaptiveTailsGate gate;
     const size_t num_partitions;
     const size_t ordering_groups;
     /// Arrays rather than vectors: hardened libc++ checks the bounds of every `std::vector` index, which
