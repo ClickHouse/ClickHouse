@@ -1134,6 +1134,10 @@ if (ENABLE_TESTS)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::brotli)
     endif()
 
+    if (TARGET ch_contrib::vectorscan)
+        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::vectorscan)
+    endif()
+
     if (TARGET ch_contrib::simdjson)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::simdjson)
     endif()
