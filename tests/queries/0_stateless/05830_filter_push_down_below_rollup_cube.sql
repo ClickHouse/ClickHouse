@@ -33,8 +33,6 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT * FROM (SELECT id, k, 
 SELECT * FROM (SELECT id, k, sum(v) FROM t_rollup_filter GROUP BY ROLLUP(id, k)) WHERE id = 4 AND k != 1 AND intDiv(10, toInt64(k) - 1) > 0 ORDER BY ALL;
 -- the subtotal of id = 4 keeps all its rows
 SELECT id, k, grouping(id, k) AS g, sum(v) FROM t_rollup_filter GROUP BY ROLLUP(id, k) HAVING id = 4 AND g = 1 ORDER BY ALL;
--- blockSize stays below the copy, on the block of 5 rows
-SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY ROLLUP(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
 -- the condition is the key column itself
 SELECT id % 3 AS a, count() FROM t_rollup_filter GROUP BY a WITH ROLLUP HAVING a ORDER BY ALL;
 
@@ -56,6 +54,8 @@ SELECT number + 1 AS k, count() AS c FROM numbers(2) GROUP BY ROLLUP(k) HAVING i
 SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d FROM numbers(2) GROUP BY CUBE(k)) WHERE k = 1 OR k > 3 ORDER BY ALL SETTINGS query_plan_split_filter = 0;
 -- a copy merges with intDiv and goes below the join, to the row of r with number = 0
 SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY ROLLUP(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
+-- a copy leaves 1 row in the block, and blockSize() - 1 is a zero divisor
+SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY ROLLUP(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
 -- below the aggregation the key is a constant, above it the key is a full column
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 0 AND NOT isConstant(k) ORDER BY ALL;
 -- the filter sleeps 4 seconds for 40 groups and throws, a copy of k = 1 leaves 1 group

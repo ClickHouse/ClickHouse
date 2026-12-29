@@ -30,7 +30,6 @@ Condition: (id in [4, 4])
 Condition: and((k not in [1, 1]), (id in [4, 4]))
 4	2	58
 4	0	1	174
-3	2
 1	18
 2	18
 not pushed
@@ -58,4 +57,5 @@ Condition: true
 1	1
 1	1	10
 10	1
+3	2
 1	10
