@@ -311,6 +311,15 @@ NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & req
         return NameSet(keys.begin(), keys.end());
     }
 
+    /// the rows of a limit with ties depend on the distinct counts of its tie columns
+    if (const auto * limit_step = typeid_cast<const LimitStep *>(&step); limit_step && limit_step->withTies())
+    {
+        NameSet required_inputs = required_outputs;
+        for (const auto & column : limit_step->getTiesDescription())
+            required_inputs.insert(column.column_name);
+        return required_inputs;
+    }
+
     /// The other steps keep the statistics of their input under the same names.
     return required_outputs;
 }
