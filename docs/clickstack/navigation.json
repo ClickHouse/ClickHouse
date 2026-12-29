@@ -208,6 +208,7 @@
                     "clickstack/observability/integration-examples/argo-workflows",
                     "clickstack/observability/integration-examples/circleci",
                     "clickstack/observability/integration-examples/cloudflare",
+                    "clickstack/observability/integration-examples/vercel",
                     "clickstack/observability/integration-examples/kafka-logs",
                     "clickstack/observability/integration-examples/supabase",
                     "clickstack/observability/integration-examples/mongodb-logs"
