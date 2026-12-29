@@ -61,6 +61,32 @@ EXPLAIN SELECT * FROM merge(currentDatabase(), '^t_merge_[12]$');
 DROP TABLE t_merge_1;
 DROP TABLE t_merge_2;
 
+-- The compact form does not draw `Expression` steps. The `Output:` line of a nested plan shows what they calculate,
+-- and is printed only when it differs from the columns of the step above it.
+SELECT '-- an expression on the remote shards';
+EXPLAIN distributed = 1 SELECT number * 2 FROM remote('127.0.0.{2,3}', numbers(10));
+
+SELECT '-- an expression on the remote shards, the plan is sent instead of the query';
+EXPLAIN distributed = 1 SELECT number * 2 FROM remote('127.0.0.{2,3}', numbers(10)) SETTINGS serialize_query_plan = 1;
+
+DROP TABLE IF EXISTS t_alias_1;
+DROP TABLE IF EXISTS t_alias_2;
+CREATE TABLE t_alias_1 (id Int64, k Int64 ALIAS id + 1) ENGINE = Memory;
+CREATE TABLE t_alias_2 (id Int64, k Int64 ALIAS id * 2) ENGINE = Memory;
+
+SELECT '-- different expressions in the tables of merge';
+EXPLAIN SELECT k FROM merge(currentDatabase(), '^t_alias_[12]$') ORDER BY k;
+
+DROP VIEW IF EXISTS v_sealed;
+CREATE VIEW v_sealed SQL SECURITY NONE AS SELECT id + 1 AS id FROM t_alias_1;
+
+SELECT '-- the same expression and name in a view and in the query';
+EXPLAIN SELECT id + 1 AS id FROM v_sealed;
+
+DROP VIEW v_sealed;
+DROP TABLE t_alias_1;
+DROP TABLE t_alias_2;
+
 SELECT '-- the old form';
 SET explain_query_plan_default = 'legacy';
 EXPLAIN distributed = 1, description = 0 SELECT * FROM remote('127.0.0.{1,2}', numbers(10));

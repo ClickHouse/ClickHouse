@@ -1670,7 +1670,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             0,
             query_context->getSettingsRef()[Setting::query_plan_max_step_description_length],
             &precomputed_pretty_names,
-            std::nullopt,
+            nullptr,
             false,
             &steps_to_stats);
         }

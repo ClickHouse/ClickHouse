@@ -386,7 +386,7 @@ void ReadFromParallelReplicasStep::describeDistributedPlan(FormatSettings & sett
         settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
         /*max_description_length=*/ 0,
         /*precomputed_pretty_names=*/ nullptr,
-        settings.child_plan_prefix);
+        &settings);
 }
 
 void ReadFromParallelReplicasStep::describeDistributedPipeline(FormatSettings &, bool)

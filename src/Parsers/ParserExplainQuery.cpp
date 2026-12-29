@@ -713,6 +713,8 @@ With `distributed` = 1, the output includes not only the local query plan but al
 <Note>
 Since version 27.1, the plans of the remote nodes are drawn as branches of the plan tree. In earlier versions, `distributed = 1` printed the plan with indentation by default.
 
+An `Output:` line above such a branch shows the columns that the remote plan returns, if they differ from the columns of the step.
+
 To get the old form, set `explain_query_plan_default = 'legacy'`.
 
 The `distributed` option is not supported together with `json`.
@@ -764,6 +766,7 @@ MergingAggregated
    │        Parts: 1 | Granules: 1
    │        Output: number
    └──ReadFromParallelReplicas
+      │  Output: number MOD 4, sum(number)
       └──BlocksMarshalling
          └──Aggregating
             │  Keys: number MOD 4

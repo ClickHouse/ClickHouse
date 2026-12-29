@@ -1250,15 +1250,19 @@ static void formatExplainTextsPretty(IQueryPlanStep::FormatSettings & settings, 
         const auto & lines = *texts[i];
         const bool is_last = i + 1 == texts.size();
 
-        /// A nested plan has no `Output:` header, which an empty line separates from the steps.
+        /// The `Output:` header, which an empty line separates from the steps.
         size_t first_row = 0;
         if (lines.getDataAt(0).starts_with("Output: "))
         {
-            size_t row = 1;
-            while (row < lines.size() && !lines.getDataAt(row).empty())
-                ++row;
+            String output;
+            size_t row = 0;
+            for (; row < lines.size() && !lines.getDataAt(row).empty(); ++row)
+                output.append(lines.getDataAt(row)).append("\n");
             if (row < lines.size())
+            {
+                QueryPlanFormat::formatChildPlanOutput(settings, output);
                 first_row = row + 1;
+            }
         }
 
         for (size_t row = first_row; row < lines.size(); ++row)
@@ -1305,7 +1309,7 @@ void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const Ex
             settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
             /*max_description_length=*/ 0,
             /*precomputed_pretty_names=*/ nullptr,
-            settings.child_plan_prefix,
+            &settings,
             /*is_last_child_plan=*/ i + 1 == plans.size() && texts.empty());
 
     if (settings.pretty)
@@ -1562,7 +1566,7 @@ void ReadFromParallelRemoteReplicasStep::describeDistributedPlan(FormatSettings 
             settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
             /*max_description_length=*/ 0,
             /*precomputed_pretty_names=*/ nullptr,
-            settings.child_plan_prefix);
+            &settings);
     }
     else
     {

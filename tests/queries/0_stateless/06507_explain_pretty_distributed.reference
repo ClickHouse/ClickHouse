@@ -11,6 +11,7 @@ Union
 Output: k, count()
 
 ReadFromRemote (Read from remote replica)
+│  Output: number, count()
 └──Aggregating
    │  Keys: number
    │  Aggregates: count()
@@ -161,10 +162,47 @@ Output: id
 
 ReadFromMerge
 │  Output: id
+│  Output: materialize(id)
 ├──ReadFromMemoryStorage
 │     Output: materialize(id)
 └──ReadFromMemoryStorage
       Output: materialize(id)
+-- an expression on the remote shards
+Output: multiply(number, 2)
+
+ReadFromRemote (Read from remote replica)
+│  Output: number * 2
+├──ReadFromSystemNumbers
+│     Output: number
+└──ReadFromSystemNumbers
+      Output: number
+-- an expression on the remote shards, the plan is sent instead of the query
+Output: multiply(number, 2)
+
+ReadFromRemote (Read from remote replica)
+│  Output: number * 2
+├──ReadFromTableFunction
+└──ReadFromTableFunction
+-- different expressions in the tables of merge
+Output: k
+
+Sorting (Sorting for ORDER BY)
+│  Sort description: k ASC
+└──ReadFromMerge
+   │  Output: k
+   │  Output: materialize(id + 1)
+   ├──ReadFromMemoryStorage
+   │     Output: id
+   │  Output: materialize(id * 2)
+   └──ReadFromMemoryStorage
+         Output: id
+-- the same expression and name in a view and in the query
+Output: id + 1
+
+ReadFromSealedView (default.v_sealed)
+│  Output: id + 1
+└──ReadFromMemoryStorage
+      Output: id + 1
 -- the old form
 Union
   Expression
