@@ -9,6 +9,7 @@
 
 #include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnReplicated.h>
+#include <Common/assert_cast.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
 #include <Common/CurrentThread.h>
@@ -63,6 +64,8 @@ MergeSorter::MergeSorter(
         sort_column_positions.push_back(header->getPositionByName(column_desc.column_name));
 
     VectorWithMemoryTracking<UInt8> replicated_sort_columns(description.size(), 0);
+    VectorWithMemoryTracking<size_t> replicated_rows_total(description.size(), 0);
+    VectorWithMemoryTracking<size_t> replicated_nested_rows_total(description.size(), 0);
 
     for (auto & chunk : chunks)
     {
@@ -80,18 +83,72 @@ MergeSorter::MergeSorter(
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
-        total_input_rows += chunk.getNumRows();
+        const size_t num_rows = chunk.getNumRows();
+        total_input_rows += num_rows;
         const auto & chunk_columns = chunk.getColumns();
         for (size_t i = 0; i < sort_column_positions.size(); ++i)
         {
-            if (chunk_columns[sort_column_positions[i]]->isReplicated())
+            const IColumn & col = *chunk_columns[sort_column_positions[i]];
+            replicated_rows_total[i] += num_rows;
+            if (col.isReplicated())
             {
                 replicated_sort_columns[i] = 1;
-                has_replicated_sort_column = true;
+                replicated_nested_rows_total[i] += assert_cast<const ColumnReplicated &>(col).getNestedColumn()->size();
+            }
+            else
+            {
+                replicated_nested_rows_total[i] += num_rows;
             }
         }
 
         nonempty_chunks.emplace_back(std::move(chunk));
+    }
+
+    /// Only keep a sort column replicated when it achieves at least 2x row deduplication.
+    /// Low-ratio replication pays double indirection and loses JIT / single-column sort cursors.
+    VectorWithMemoryTracking<UInt8> materialize_low_ratio_columns(description.size(), 0);
+    bool has_low_ratio_replicated = false;
+    for (size_t i = 0; i < sort_column_positions.size(); ++i)
+    {
+        if (!replicated_sort_columns[i])
+            continue;
+        if (replicated_rows_total[i] < 2 * replicated_nested_rows_total[i])
+        {
+            replicated_sort_columns[i] = 0;
+            materialize_low_ratio_columns[i] = 1;
+            has_low_ratio_replicated = true;
+        }
+        else
+        {
+            has_replicated_sort_column = true;
+        }
+    }
+
+    if (has_low_ratio_replicated)
+    {
+        for (auto & chunk : nonempty_chunks)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            bool needs_materialize = false;
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (materialize_low_ratio_columns[i] && chunk_columns[sort_column_positions[i]]->isReplicated())
+                {
+                    needs_materialize = true;
+                    break;
+                }
+            }
+            if (!needs_materialize)
+                continue;
+            const size_t num_rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (materialize_low_ratio_columns[i])
+                    columns[sort_column_positions[i]] = columns[sort_column_positions[i]]->convertToFullColumnIfReplicated();
+            }
+            chunk.setColumns(std::move(columns), num_rows);
+        }
     }
 
     SortDescription effective_description = description;
@@ -165,10 +222,16 @@ MergeSorter::MergeSorter(
                 if (!col.isReplicated())
                     continue;
 
-                size_t expanded_bytes = 0;
+                const auto & replicated = assert_cast<const ColumnReplicated &>(col);
+                const auto & nested = replicated.getNestedColumn();
+                const size_t nested_size = nested->size();
                 const size_t num_rows = col.size();
-                for (size_t row = 0; row < num_rows; ++row)
-                    expanded_bytes += col.byteSizeAt(row);
+                size_t expanded_bytes = 0;
+                if (nested_size)
+                {
+                    const size_t nested_bytes = nested->byteSize();
+                    expanded_bytes = (nested_bytes / nested_size) * num_rows + ((nested_bytes % nested_size) * num_rows) / nested_size;
+                }
 
                 const size_t current_bytes = col.allocatedBytes();
                 if (expanded_bytes > current_bytes)
