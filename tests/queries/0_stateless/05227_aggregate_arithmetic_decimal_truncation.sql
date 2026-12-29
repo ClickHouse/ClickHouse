@@ -72,7 +72,7 @@ FROM (EXPLAIN QUERY TREE SELECT sum(a + 2) FROM t_aggregate_arithmetic_decimal);
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (plus|sum)') AS outer_function
 FROM (EXPLAIN QUERY TREE SELECT sum(a + toDecimal64(1, 0)) FROM t_aggregate_arithmetic_int);
 
--- Without a `Decimal` operand, the constant is hoisted as before.
+-- Without a `Decimal` operand, the constant is hoisted as before, except out of `min` for an `Int64` product that can overflow.
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (multiply|sum)') AS outer_function
 FROM (EXPLAIN QUERY TREE SELECT sum(number * 4294967296) FROM numbers(10));
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (multiply|min)') AS outer_function

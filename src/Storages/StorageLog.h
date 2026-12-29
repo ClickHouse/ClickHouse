@@ -98,7 +98,7 @@ private:
 
     /// The order of adding files should not change: it corresponds to the order of the columns in the marks file.
     /// Should be called from the constructor only.
-    void addDataFiles(const NameAndTypePair & column);
+    void addDataFiles(const NameAndTypePair & column, LoadingStrictnessLevel mode);
 
     /// Reads the marks file if it hasn't read yet.
     /// It is done lazily, so that with a large number of tables, the server starts quickly.
