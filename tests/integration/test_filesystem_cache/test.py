@@ -1356,21 +1356,33 @@ SETTINGS disk = disk(type = cache,
         node.query(
             "SYSTEM ENABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
+        node.query(
+            "SYSTEM ENABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
         )
 
     try:
-        # The remover of the first batch stops while it holds the lock of the only key,
-        # so the next collection skips every entry and finds nothing.
+        # The job stops after it hands the first batch to the remover, and the remover stops while it
+        # holds the lock of the only key: so the next collection skips every entry and finds nothing.
+        node.query(
+            "SYSTEM WAIT FAILPOINT file_cache_background_eviction_pause_after_push PAUSE"
+        )
         node.query("SYSTEM WAIT FAILPOINT file_cache_pause_eviction_with_locked_key PAUSE")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         for _ in range(60):
             if event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before:
                 break
             time.sleep(1)
         assert event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before
     finally:
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
@@ -1397,6 +1409,113 @@ SETTINGS disk = disk(type = cache,
     ) == node.query(
         "SELECT sum(cityHash64(a)) FROM test_remover_holds_key_lock SETTINGS enable_filesystem_cache = 0"
     )
+
+
+def test_evict_removes_files_without_key_lock(cluster):
+    # Shares the dedicated node: the failpoint pauses every eviction of the server.
+    node = cluster.instances["keep_up_push_fail"]
+    cache_name = "evict_without_key_lock"
+    failpoint = "file_cache_pause_eviction_after_removing_files"
+    node.query(
+        f"""
+DROP TABLE IF EXISTS test_evict_without_key_lock;
+
+CREATE TABLE test_evict_without_key_lock (a String)
+ENGINE = MergeTree() ORDER BY tuple()
+SETTINGS disk = disk(type = cache,
+            name = {cache_name},
+            max_size = '100Ki',
+            max_elements = 20,
+            max_file_segment_size = 10,
+            boundary_alignment = 10,
+            cache_policy = 'lru',
+            path = "test_evict_without_key_lock",
+            disk = hdd_blob),
+        min_bytes_for_wide_part = 10485760;
+    """
+    )
+
+    wait_for_cache_initialized(node, "test_evict_without_key_lock")
+
+    node.query("INSERT INTO test_evict_without_key_lock SELECT randomString(1000)")
+
+    select = "SELECT cityHash64(a) FROM test_evict_without_key_lock"
+    expected = node.query(f"{select} SETTINGS enable_filesystem_cache = 0")
+
+    # The data file has more file segments than `max_elements`, so every read of it has to evict.
+    assert node.query(select) == expected
+
+    def file_segments_without_file():
+        # `system.filesystem_cache` locks every key, so it returns only if the paused
+        # eviction holds no key lock. Only `DOWNLOADED` file segments: the file of
+        # a downloading one is renamed when the download completes.
+        file_segments = node.query(
+            f"""
+            SELECT key, file_segment_range_begin, cache_path FROM system.filesystem_cache
+            WHERE cache_name = '{cache_name}' AND state = 'DOWNLOADED'
+            ORDER BY key, file_segment_range_begin
+            """,
+            timeout=60,
+        ).splitlines()
+        if not file_segments:
+            return []
+        paths = " ".join(line.split("\t")[2] for line in file_segments)
+        missing = node.exec_in_container(
+            ["bash", "-c", f"for p in {paths}; do [ -e $p ] || echo $p; done"]
+        ).split()
+        return [line.split("\t") for line in file_segments if line.split("\t")[2] in missing]
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        evicting_read = executor.submit(node.query, select)
+
+        # Another cache of the node can pause at the failpoint as well, so wait for the state
+        # of this cache: a file segment which is still listed, with its file already deleted.
+        evicting = []
+        for _ in range(600):
+            evicting = file_segments_without_file()
+            if evicting:
+                break
+            time.sleep(0.1)
+        assert len(evicting) > 0
+
+        # An evicting file segment is left to its evictor.
+        for key, offset, _ in evicting:
+            node.query(
+                f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}' KEY {key} OFFSET {offset}",
+                timeout=60,
+            )
+        # A superset, not the same list: the first listing can precede the pause of the evictor.
+        still_listed = file_segments_without_file()
+        assert all(file_segment in still_listed for file_segment in evicting)
+
+        # An evicting file segment is a cache miss: the data comes from the source.
+        assert (
+            node.query(
+                f"{select} SETTINGS read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1",
+                timeout=60,
+            )
+            == expected
+        )
+    finally:
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        finally:
+            executor.shutdown(wait=True)
+
+    assert evicting_read.result(timeout=60) == expected
+    assert node.query(select) == expected
+    assert not node.contains_in_log("Expected path .*test_evict_without_key_lock")
+
+    node.query("DROP TABLE test_evict_without_key_lock SYNC")
+    node.query(f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}'")
+    for _ in range(600):
+        if node.query(f"SELECT count() FROM system.filesystem_cache WHERE cache_name = '{cache_name}'") == "0\n":
+            break
+        time.sleep(0.1)
+    else:
+        assert False, "The cache is not empty after the table is dropped"
 
 
 def test_proactive_invalidated_entries_cleanup(cluster):
@@ -1883,6 +2002,14 @@ def slru_config(max_size=100, max_elements=10):
     )
 
 
+def get_cache_size_limit_metric(node):
+    return int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheSizeLimit'"
+        )
+    )
+
+
 def test_dynamic_resize_slru(cluster):
     """Test that SLRU filesystem cache properly evicts from both protected and
     probationary queues when max_size and max_elements are shrunk via config reload,
@@ -1963,6 +2090,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 10
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 10
         # Total cached bytes must not exceed the new limit
         assert get_downloaded_size() <= 10
 
@@ -1976,6 +2104,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 100
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 100
 
         # Re-read to populate the cache again
         node.query("SELECT * FROM test_slru1 FORMAT Null")
@@ -2027,6 +2156,67 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         node.query("SYSTEM RELOAD CONFIG")
         node.query("DROP TABLE IF EXISTS test_slru1 SYNC")
         node.query("DROP TABLE IF EXISTS test_slru2 SYNC")
+
+
+def test_add_disk_with_same_cache_path_after_dynamic_resize(cluster):
+    """A resize marks the implicit default of `max_elements` as explicitly set. A new disk with
+    the same cache path must be accepted if its values are the same, explicit or not."""
+    node = cluster.instances["cache_dynamic_resize_slru"]
+    config_path = "/etc/clickhouse-server/config.d/cache_dynamic_resize_slru.xml"
+    new_disk_config_path = "/etc/clickhouse-server/config.d/new_cache_disk.xml"
+    # Disks stay loaded after removal from the config, so use a new name on each run.
+    new_disk = f"cache_same_path_{uuid.uuid4().hex}"
+
+    def config(max_size, disk_name="cache_dynamic_resize_slru", max_elements=""):
+        return (
+            slru_config(max_size=max_size)
+            .replace("<max_elements>10</max_elements>", max_elements)
+            .replace("<cache_dynamic_resize_slru>", f"<{disk_name}>")
+            .replace("</cache_dynamic_resize_slru>", f"</{disk_name}>")
+        )
+
+    def get_limits(cache_name):
+        return node.query(
+            f"SELECT max_size, max_elements FROM system.filesystem_cache_settings WHERE cache_name = '{cache_name}'"
+        ).strip()
+
+    try:
+        # The first reload makes `max_elements` implicit, the second one changes only `max_size`.
+        for max_size in (100, 200):
+            node.replace_config(config_path, config(max_size))
+            node.query("SYSTEM RELOAD CONFIG")
+            assert get_limits("cache_dynamic_resize_slru") == f"{max_size}\t10000000"
+
+        # Different limits for the same path must still be rejected.
+        for different_config in (
+            config(300, new_disk),
+            config(200, new_disk, "<max_elements>20</max_elements>"),
+        ):
+            node.replace_config(new_disk_config_path, different_config)
+            assert (
+                "Found more than one cache configuration with the same path"
+                in node.query_and_get_error("SYSTEM RELOAD CONFIG")
+            )
+
+        for disk_name, max_elements in (
+            (new_disk, ""),
+            (f"{new_disk}_explicit", "<max_elements>10000000</max_elements>"),
+        ):
+            node.replace_config(
+                new_disk_config_path, config(200, disk_name, max_elements)
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+            assert (
+                node.query(
+                    f"SELECT count() FROM system.disks WHERE name = '{disk_name}'"
+                )
+                == "1\n"
+            )
+            assert get_limits(disk_name) == "200\t10000000"
+    finally:
+        node.exec_in_container(["rm", "-f", new_disk_config_path])
+        node.replace_config(config_path, slru_config())
+        node.query("SYSTEM RELOAD CONFIG")
 
 
 def test_dynamic_resize_slru_failpoint_eviction(cluster):
@@ -2124,6 +2314,8 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         assert get_max_size() == 100, (
             f"max_size should have reverted to 100 after failed resize, got {get_max_size()}"
         )
+
+        assert get_cache_size_limit_metric(node) == 100
 
         # Entries should have been restored -- count and size should be
         # the same as before the failed resize attempt
