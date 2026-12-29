@@ -42,6 +42,14 @@ DROP ROW POLICY t_final_prewhere_policy ON t_final_prewhere;
 
 DROP TABLE t_final_prewhere;
 
+SELECT 'Not applied to a comparison of arrays, which is expensive, but to one of strings';
+DROP TABLE IF EXISTS t_final_prewhere_array;
+CREATE TABLE t_final_prewhere_array (key UInt64, a Array(UInt64), s String) ENGINE = ReplacingMergeTree ORDER BY key;
+INSERT INTO t_final_prewhere_array SELECT number, [number], toString(number) FROM numbers(10);
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT * FROM t_final_prewhere_array FINAL WHERE a != [1] AND s != 'x')
+WHERE explain LIKE '%non-intersecting FINAL ranges%';
+DROP TABLE t_final_prewhere_array;
+
 SELECT 'Not applied to a column whose default the reader computes before PREWHERE drops rows';
 DROP TABLE IF EXISTS t_final_prewhere_default;
 CREATE TABLE t_final_prewhere_default (key UInt64, payload String) ENGINE = ReplacingMergeTree ORDER BY key;

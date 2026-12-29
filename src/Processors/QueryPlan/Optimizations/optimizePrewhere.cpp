@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -260,6 +261,23 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
+/// Does the condition call a function on values of unlimited size, like `Array` or `Map`? Even a comparison of them is expensive,
+/// because it goes over the elements one by one. Strings are fine: they are compared with `memcmp`.
+static bool hasFunctionOfUnboundedValues(const ActionsDAG::Node * condition)
+{
+    return anyReachableNode({condition}, [](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::FUNCTION && !node->column
+            && std::ranges::any_of(node->children, [](const ActionsDAG::Node * argument)
+            {
+                if (argument->column)
+                    return false;
+                const auto type = removeLowCardinalityAndNullable(argument->result_type);
+                return !isString(type) && !type->haveMaximumSizeOfValue();
+            });
+    });
+}
+
 /// The conditions of the WHERE that a `FINAL` read applies as PREWHERE to the key ranges it reads without merging: a row of
 /// such a range has no other version, so filtering it before `FINAL` gives the same result. The WHERE keeps the conditions
 /// for the merged ranges and evaluates them again, so only cheap conditions are taken. They cannot throw either, so they
@@ -273,7 +291,7 @@ static PrewhereInfoPtr buildNonIntersectingFinalFilter(
     ActionsDAG::NodeRawConstPtrs conditions;
     for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_node))
     {
-        if (moved_to_prewhere.contains(atom) || !canBeMovedToTheFrontOfAndChain(atom))
+        if (moved_to_prewhere.contains(atom) || !canBeMovedToTheFrontOfAndChain(atom) || hasFunctionOfUnboundedValues(atom))
             continue;
 
         /// A condition on all queried columns saves no reading.

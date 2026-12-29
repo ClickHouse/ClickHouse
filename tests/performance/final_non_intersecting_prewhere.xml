@@ -46,12 +46,26 @@
             toDateTime('2026-01-01 00:00:00'), toDateTime('2026-01-01 00:00:00')
         FROM numbers(10000)
     </fill_query>
+    <create_query>
+        CREATE TABLE final_non_intersecting_prewhere_array (key UInt64, a Array(UInt64))
+        ENGINE = ReplacingMergeTree
+        ORDER BY key
+    </create_query>
+    <fill_query>
+        INSERT INTO final_non_intersecting_prewhere_array
+        SELECT number, arrayPushBack(arrayWithConstant(99, toUInt64(0)), number % 1000 + 1) FROM numbers(300000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE final_non_intersecting_prewhere_array FINAL</fill_query>
+
     <!-- About 1% of rows pass the condition. It is correlated with the sorting key, so PREWHERE skips whole granules. -->
     <query>SELECT * FROM final_non_intersecting_prewhere FINAL WHERE c5 BETWEEN 6000000 AND 6200000 FORMAT Null</query>
     <!-- About 1% of rows pass the condition, spread over all granules. -->
     <query>SELECT * FROM final_non_intersecting_prewhere FINAL WHERE selector &lt; 10 FORMAT Null</query>
     <!-- Almost all rows pass the condition, which is evaluated again after FINAL. -->
     <query>SELECT sum(c5) FROM final_non_intersecting_prewhere FINAL WHERE selector != 0 FORMAT Null</query>
+    <!-- All rows pass an expensive comparison of arrays, which must not be evaluated twice. -->
+    <query>SELECT sum(key) FROM final_non_intersecting_prewhere_array FINAL WHERE a != arrayWithConstant(100, toUInt64(0)) FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS final_non_intersecting_prewhere</drop_query>
+    <drop_query>DROP TABLE IF EXISTS final_non_intersecting_prewhere_array</drop_query>
 </test>

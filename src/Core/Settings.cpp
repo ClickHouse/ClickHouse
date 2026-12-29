@@ -1396,7 +1396,8 @@ A row of such a range has no other version, so filtering it before `FINAL` gives
 This lets a `FINAL` query with a selective condition on columns outside the sorting key, like `status = 'failed'`, read the other columns
 only for the rows that pass it in these ranges. The ranges that need merging still apply only the conditions on the sorting key early.
 
-Only deterministic conditions that cannot throw an exception are applied, and not the ones with expensive functions, like `match` or `LIKE`.
+Only deterministic conditions that cannot throw an exception are applied, and not the ones with expensive functions, like `match` or `LIKE`,
+or with functions of values of unlimited size other than strings, like a comparison of arrays.
 
 Requires [optimize_move_to_prewhere](#optimize_move_to_prewhere) and [optimize_move_to_prewhere_if_final](#optimize_move_to_prewhere_if_final).
 
