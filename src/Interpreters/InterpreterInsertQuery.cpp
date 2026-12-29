@@ -19,6 +19,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -29,6 +30,7 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/processColumnTransformers.h>
 #include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -60,6 +62,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -128,6 +131,7 @@ namespace Setting
     extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
     extern const SettingsUInt64 readonly;
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
 }
 
 namespace MergeTreeSetting
@@ -161,7 +165,8 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_,
+    bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -173,6 +178,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -225,8 +231,13 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
         table_function_ptr->setPartitionBy(query.partition_by);
 
-        return table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
+        auto storage = table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
                                            /* cached_columns */ {}, /* use_global_context */ false, /* is_insert_query */true);
+        /// The `structure` argument may declare codecs.
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
+        StorageFactory::instance().checkColumnCodecsAreApplied(
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+        return storage;
     }
 
     if (query.table_id)
@@ -534,7 +545,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                         col_idx,
                         ColumnWithTypeAndName(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
+                            makeNullableOrLowCardinalityNullable(
+                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
                             query_columns[col_idx].name));
                     nulls_from_source_only[col_idx] = true;
                 }
@@ -660,9 +672,19 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         context = tmp_context;
     }
 
+    /// `input()` reads the data sent by the client, see `flushes_by_time` in `buildInsertPipeline`.
+    size_t insert_threads = max_insert_threads;
+    if (context->getSettingsRef()[Setting::input_format_max_block_wait_ms] != 0)
+    {
+        ASTPtr input_function;
+        query.tryFindInputFunction(input_function);
+        if (input_function)
+            insert_threads = 1;
+    }
+
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
-        async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
+        async_insert, /*skip_destination_table*/ no_destination, insert_threads,
         context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
@@ -914,7 +936,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
@@ -1288,8 +1311,14 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
+    /// With several write streams the source is asked for more data before the received block is written.
+    /// Waiting for that data can occupy the only thread of the query, so a timed flush needs a single stream.
+    const bool flushes_by_time = settings[Setting::input_format_max_block_wait_ms] != 0;
+
     const size_t insert_threads
-        = (async_insert || dedup_single_stream || serial_hidden_views || sequential_quorum_insert) ? 1 : max_insert_threads;
+        = (async_insert || dedup_single_stream || serial_hidden_views || sequential_quorum_insert || flushes_by_time)
+        ? 1
+        : max_insert_threads;
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table,
         query_ptr,
@@ -1301,6 +1330,18 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
+
+    if (!no_destination)
+    {
+        /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
+        auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
+        if (insert_dependencies->destinationSharesNestedOffsets())
+            addNestedSizesDefaults(*insertion_columns, *query_sample_block);
+
+        auto insertion_context = getContext();
+        insertion_context->setInsertionTable(
+            insertion_context->getInsertionTable(), insertion_context->getInsertionTableColumnNames(), std::move(insertion_columns));
+    }
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
@@ -1317,7 +1358,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
         }
 
-        auto pipe = getSourceFromInputFormat(query_ptr, std::move(format), context, nullptr);
+        auto pipe = getSourceFromInputFormat(std::move(format), getContext()->getInsertionTableColumnsDescription(), context, nullptr);
         pipeline.complete(std::move(pipe));
     }
     else if (query.returning)
@@ -1327,7 +1368,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto query_context = context->getQueryContext();
         checkClientSupportsReturningWithDataSentSeparately(query_context);
 
-        query_context->initializeInput(metadata_snapshot->getColumns(), *query_sample_block);
+        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block);
         pipeline.complete(StorageInput::createInputFromClient(query_context, query_sample_block));
     }
 
@@ -1675,7 +1716,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
         auto pools = shard.pool->getShuffledPools(settings);
         chassert(pools.size() == 1);
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             pools.at(0).pool,
             query_str,
@@ -1959,6 +2001,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     auto select_context = Context::createCopy(context);
     select_context->addViewSource(inserted_data_storage);
+    /// Table functions in the query use these columns as a structure hint, so they go without the defaults of `addNestedSizesDefaults`.
+    select_context->setInsertionTable(
+        context->getInsertionTable(),
+        context->getInsertionTableColumnNames(),
+        std::make_shared<ColumnsDescription>(returning_metadata->getColumns()));
 
     /// The RETURNING query without FROM reads the inserted data. This is the only way to refer to the data inserted into a table function.
     const auto & inserted_data_storage_id = inserted_data_storage->getStorageID();
@@ -2052,7 +2099,10 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            /* query_snapshot_store */nullptr,
+            /* query_snapshot_participant */nullptr,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }
