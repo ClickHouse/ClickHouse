@@ -28,9 +28,10 @@ SELECT count(), sum(cityHash64(*)) FROM t_final_prewhere FINAL WHERE v % 10 = 3 
 -- Together with a condition on the sorting key in PREWHERE, and with a condition that is a column.
 SELECT count(), sum(cityHash64(*)) FROM t_final_prewhere FINAL WHERE key % 3 = 0 AND v % 10 = 3 AND flag;
 SELECT count(), sum(cityHash64(*)) FROM t_final_prewhere FINAL WHERE key % 3 = 0 AND v % 10 = 3 AND flag SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0;
--- PREWHERE returns its condition, which is a constant, as a full column on all ranges.
-SELECT count(), sum(c), sum(key) FROM (SELECT key, ignore(key) = 0 AS c FROM t_final_prewhere FINAL PREWHERE c WHERE v % 10 = 3);
-SELECT count(), sum(c), sum(key) FROM (SELECT key, ignore(key) = 0 AS c FROM t_final_prewhere FINAL PREWHERE c WHERE v % 10 = 3) SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0;
+-- An explicit PREWHERE returns its condition, which is a constant, as a full column on all ranges. The other conditions are moved
+-- after an explicit PREWHERE only with `optimize_prewhere_after_pushdown`.
+SELECT count(), sum(c), sum(key) FROM (SELECT key, ignore(key) = 0 AS c FROM t_final_prewhere FINAL PREWHERE c WHERE v % 10 = 3) SETTINGS optimize_prewhere_after_pushdown = 1;
+SELECT count(), sum(c), sum(key) FROM (SELECT key, ignore(key) = 0 AS c FROM t_final_prewhere FINAL PREWHERE c WHERE v % 10 = 3) SETTINGS optimize_prewhere_after_pushdown = 1, optimize_move_to_prewhere_if_final_non_intersecting = 0;
 
 SELECT 'Not applied before a row policy that is applied after FINAL';
 DROP ROW POLICY IF EXISTS t_final_prewhere_policy ON t_final_prewhere;
