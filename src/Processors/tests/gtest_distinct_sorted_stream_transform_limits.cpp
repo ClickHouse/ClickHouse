@@ -40,16 +40,16 @@ void runTransform(ISimpleTransform & transform, Chunk & chunk)
 SharedHeader makeHeader()
 {
     Block header{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "a"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "b"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "a"),
+        ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "b"),
     };
     return std::make_shared<const Block>(std::move(header));
 }
 
-SortDescription makeSortDescription()
+PositionalSortDescription makeSortDescription()
 {
-    SortDescription description;
-    description.push_back(SortColumnDescription("a"));
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
     return description;
 }
 

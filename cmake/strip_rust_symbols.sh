@@ -4,9 +4,8 @@
 # the Rust symbols and those of the C libraries bundled into it, keeping the
 # C (and C++) entry points of the crates visible.
 #
-# This dramatically reduces symbol table bloat from Rust libraries like prqlc,
-# whose parser combinator (chumsky) generates deeply nested generic types
-# with very long symbol names.
+# This dramatically reduces symbol table bloat: the Rust libraries define
+# hundreds of thousands of global symbols, many of them with very long names.
 #
 # The process:
 # 1. Extract .o files from the .a archive

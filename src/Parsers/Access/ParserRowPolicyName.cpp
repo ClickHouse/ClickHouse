@@ -6,6 +6,7 @@
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <base/insertAtEnd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -71,14 +72,14 @@ namespace
     }
 
 
-    bool parseOnDBAndTableNames(IParser::Pos & pos, Expected & expected, std::vector<std::pair<String, String>> & database_and_table_names)
+    bool parseOnDBAndTableNames(IParser::Pos & pos, Expected & expected, VectorWithMemoryTracking<std::pair<String, String>> & database_and_table_names)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (!ParserKeyword{Keyword::ON}.ignore(pos, expected))
                 return false;
 
-            std::vector<std::pair<String, String>> res;
+            VectorWithMemoryTracking<std::pair<String, String>> res;
 
             auto parse_db_and_table_name = [&]
             {
@@ -103,12 +104,12 @@ namespace
                                      bool allow_multiple_short_names,
                                      bool allow_multiple_tables,
                                      bool allow_on_cluster,
-                                     std::vector<RowPolicyName> & full_names,
+                                     VectorWithMemoryTracking<RowPolicyName> & full_names,
                                      String & cluster)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
-            std::vector<String> short_names;
+            Strings short_names;
             if (allow_multiple_short_names)
             {
                 if (!parseIdentifiersOrStringLiterals(pos, expected, short_names))
@@ -124,7 +125,7 @@ namespace
             if (allow_on_cluster)
                 parseOnCluster(pos, expected, res_cluster);
 
-            std::vector<std::pair<String, String>> database_and_table_names;
+            VectorWithMemoryTracking<std::pair<String, String>> database_and_table_names;
             if (allow_multiple_tables && (short_names.size() == 1))
             {
                 if (!parseOnDBAndTableNames(pos, expected, database_and_table_names))
@@ -159,7 +160,7 @@ namespace
 
 bool ParserRowPolicyName::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::vector<RowPolicyName> full_names;
+    VectorWithMemoryTracking<RowPolicyName> full_names;
     String cluster;
     if (!parseRowPolicyNamesAroundON(pos, expected, false, false, allow_on_cluster, full_names, cluster))
         return false;
@@ -175,7 +176,7 @@ bool ParserRowPolicyName::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
 
 bool ParserRowPolicyNames::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::vector<RowPolicyName> full_names;
+    VectorWithMemoryTracking<RowPolicyName> full_names;
     size_t num_added_names_last_time = 0;
     String cluster;
 
@@ -187,7 +188,7 @@ bool ParserRowPolicyNames::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
                 return false;
         }
 
-        std::vector<RowPolicyName> new_full_names;
+        VectorWithMemoryTracking<RowPolicyName> new_full_names;
         if (!parseRowPolicyNamesAroundON(pos, expected, full_names.empty(), full_names.empty(), allow_on_cluster, new_full_names, cluster))
             return false;
 

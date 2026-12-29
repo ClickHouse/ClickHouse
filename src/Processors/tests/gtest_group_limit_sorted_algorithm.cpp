@@ -31,12 +31,12 @@ namespace
 {
 
 SharedHeader makeHeader(
-    const DataTypePtr & seen_rows_type = std::make_shared<DataTypeUInt8>(),
-    const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+    const DataTypePtr & seen_rows_type = DB::make_intrusive<DataTypeUInt8>(),
+    const DataTypePtr & key_type = DB::make_intrusive<DataTypeUInt64>())
 {
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(key_type, "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload"),
         ColumnWithTypeAndName(seen_rows_type, "seen_rows")});
 }
 
@@ -65,7 +65,8 @@ Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload, 
     for (const auto & key : keys)
     {
         columns[key_pos]->insert(key);
-        columns[payload_pos]->insert(first_payload++);
+        columns[payload_pos]->insert(first_payload);
+        ++first_payload;
         if (seen_rows_pos)
             columns[*seen_rows_pos]->insert(seen_rows);
     }
@@ -87,7 +88,8 @@ std::vector<UInt64> pullPayloads(const Processors & sources, ProcessorPtr merge,
     auto input = merge->getInputs().begin();
     for (const auto & source : sources)
     {
-        connect(source->getOutputs().front(), *input++);
+        connect(source->getOutputs().front(), *input);
+        ++input;
         processors->push_back(source);
     }
     auto * output = &merge->getOutputs().front();
@@ -156,7 +158,7 @@ TEST(GroupLimitSortedAlgorithm, SeenOnlyProgressIsBounded)
     /// Consumed seen rows count toward the block size, in the window of `DISTINCT` and in ranked windows.
     /// The ranks `[0, 1)` of `DISTINCT` and `LIMIT 1 BY` use the distinct merge path; any other window ranks
     /// rows one by one. The seen counts of an unbounded window need 64 bits.
-    const auto limit_by_header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto limit_by_header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     struct Case
     {
         SharedHeader header;
@@ -218,15 +220,16 @@ TEST(GroupLimitSortedAlgorithm, WithoutSeenRowsEveryRowIsAnInputRow)
     /// takes a rank in its group: the distinct window keeps the first row of each key in source order, and a
     /// ranked window keeps the rows at its ranks.
     const auto header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
     auto make_input = [&](const std::vector<UInt64> & keys, UInt64 first_payload)
     {
         auto columns = header->cloneEmptyColumns();
         for (const auto key : keys)
         {
             columns[0]->insert(key);
-            columns[1]->insert(first_payload++);
+            columns[1]->insert(first_payload);
+            ++first_payload;
         }
         return Chunk(std::move(columns), keys.size());
     };
@@ -276,12 +279,12 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
 {
     /// Input runs store no seen counts. The merge adds zero counts of the seen-count type, so input rows rank
     /// after the seen rows of their key, in the window of `DISTINCT` and in a ranked window.
-    const auto seen_type = std::make_shared<DataTypeUInt8>();
+    const auto seen_type = DB::make_intrusive<DataTypeUInt8>();
     const auto seen_header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"), ColumnWithTypeAndName(seen_type, "seen_rows")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"), ColumnWithTypeAndName(seen_type, "seen_rows")});
     const auto input_header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
 
     struct Case
     {
@@ -312,7 +315,8 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
         for (const auto key : input_keys)
         {
             input_columns[0]->insert(key);
-            input_columns[1]->insert(payload++);
+            input_columns[1]->insert(payload);
+            ++payload;
         }
         inputs[1].chunk = Chunk(std::move(input_columns), input_keys.size());
         algorithm.initialize(std::move(inputs));
@@ -364,14 +368,14 @@ TEST(GroupLimitSortedAlgorithm, BoundaryKeysSurviveSourceRefills)
 {
     /// The last key of a group can belong to a chunk that a refill replaces, so the merge keeps a copy of it.
     /// The key types own their values in different ways.
-    const auto numbers = std::make_shared<DataTypeUInt64>();
+    const auto numbers = DB::make_intrusive<DataTypeUInt64>();
     const String long_key(65536, 'x');
     const std::vector<std::pair<DataTypePtr, Array>> key_cases{
         {numbers, {1u, 2u, 3u, 4u}},
-        {std::make_shared<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
-        {std::make_shared<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
-        {std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), {"a", "b", "c", "d"}},
-        {std::make_shared<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
+        {DB::make_intrusive<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
+        {DB::make_intrusive<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
+        {DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()), {"a", "b", "c", "d"}},
+        {DB::make_intrusive<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
     const WindowCases cases{{{0, 1}, {101, 103}}, {{0, 2}, {100, 101, 201, 102, 103, 203}}};
     for (const auto & [type, keys] : key_cases)
     for (const auto & [window, expected] : cases)
@@ -379,7 +383,7 @@ TEST(GroupLimitSortedAlgorithm, BoundaryKeysSurviveSourceRefills)
     {
         SCOPED_TRACE(::testing::Message() << type->getName() << ", window=[" << window.offset << ", " << window.end
             << "), block_size=" << block_size);
-        const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), type);
+        const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), type);
         std::vector<Chunks> sources(3);
         sources[0].push_back(makeChunk(*header, {keys[0]}, 0, 1));
         sources[0].push_back(makeChunk(*header, {keys[2]}, 0, 1));
@@ -411,7 +415,7 @@ TEST(GroupLimitSortedAlgorithm, SeenRowsMayContainSortEqualKeys)
 {
     /// Seen runs keep the keys that the in-memory filter tells apart by their bits, which can be equal in the
     /// sort order: -0 and 0, or NaNs with different bits. They form one group, whose seen counts add up.
-    const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     const WindowCases cases{{{0, 1}, {201}}, {{0, 3}, {100, 201, 101}}};
@@ -432,7 +436,7 @@ TEST(GroupLimitSortedAlgorithm, SortEqualKeysKeepTheirRepresentation)
 {
     /// -0 and 0, or NaNs with different bits, are one key in the sort order. The kept rows keep their own
     /// values.
-    const auto header = makeHeader(std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     const WindowCases cases{{{0, 1}, {100, 101}}, {{0, 2}, {100, 200, 101, 201}}};
@@ -527,7 +531,7 @@ TEST(GroupLimitSortedAlgorithm, RowsOfAKeyInConsecutiveChunksOfOneInput)
         chunks.push_back(makeChunk(*header, {1u, 3u}, 300));
         chunks.push_back(makeChunk(*header, {1u, 3u}, 400));
         auto sort = std::make_shared<MergeSorterSource>(
-            header, std::move(chunks), keyDescription(), 1, 0, MergeSorter::Mode::LimitGroupRows,
+            header, std::move(chunks), bindSortDescription(keyDescription(), *header), 1, 0, MergeSorter::Mode::LimitGroupRows,
             /*preferred_block_bytes=*/ 0, group_limit);
         auto merge = std::make_shared<GroupLimitSortedTransform>(
             "GroupLimitSortedTransform", SharedHeaders{header}, header, keyDescription(),

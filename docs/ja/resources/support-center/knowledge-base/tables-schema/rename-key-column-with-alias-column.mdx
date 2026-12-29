@@ -1,0 +1,124 @@
+---
+title: 'sorting key または主キーの一部であるカラムをリネームする方法'
+sidebarTitle: 'ALIAS カラムでキー列をリネームする'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
+description: 'ORDER BY、PRIMARY KEY、PARTITION BY で使用されているカラムはリネームできません。ALIAS カラムを追加すれば、データを書き換えずに新しい名前でクエリでき、プライマリインデックスも引き続き利用できます。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Data Modelling', 'Errors and Exceptions']
+keywords: ['RENAME COLUMN', 'ALIAS', 'ORDER BY', 'PRIMARY KEY', 'ALTER_OF_COLUMN_IS_FORBIDDEN', 'sorting key']
+---
+
+`MergeTree` テーブルの `ORDER BY`、`PRIMARY KEY`、`PARTITION BY` の式で使用されているカラムはリネームできません。別の名前でクエリできれば十分な場合は、そのカラムを参照する [`ALIAS`](/ja/reference/statements/create/table#alias) カラムを追加してください。これはメタデータのみの変更であり、データの書き換えやテーブルの再作成は発生しません。また、別名に対するフィルタでも、元のカラムに対するフィルタと同様にプライマリインデックスが使用されます。
+
+## 制限事項 {#the-restriction}
+
+```sql
+CREATE TABLE app_logs
+(
+    svc String,
+    ts DateTime('UTC'),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (svc, ts);
+
+INSERT INTO app_logs
+SELECT
+    ['auth', 'billing', 'checkout', 'search'][number % 4 + 1],
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number,
+    concat('message ', toString(number))
+FROM numbers(100000);
+
+ALTER TABLE app_logs RENAME COLUMN svc TO service_name;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER RENAME key svc column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+この制限については、[`RENAME COLUMN`](/ja/reference/statements/alter/column#rename-column) のリファレンスにも記載されています。
+
+## ALIAS カラムを追加する {#add-an-alias-column}
+
+```sql
+ALTER TABLE app_logs ADD COLUMN service_name String ALIAS svc;
+```
+
+新しい名前は、クエリ内のどこでも使用できます：
+
+```sql
+SELECT service_name, count() AS rows, max(ts) AS last_ts
+FROM app_logs
+WHERE service_name = 'search'
+GROUP BY service_name;
+```
+
+```text
+   ┌─service_name─┬──rows─┬─────────────last_ts─┐
+1. │ search       │ 25000 │ 2026-01-02 03:46:39 │
+   └──────────────┴───────┴─────────────────────┘
+```
+
+## ALIAS カラムに対するフィルタではプライマリインデックスが使用される {#filters-on-the-alias-use-the-primary-index}
+
+ClickHouse は、クエリの実行計画を立てる前に、ALIAS カラムをその式に置換します。`EXPLAIN indexes = 1` を実行すると、`service_name` に対する条件がキー列 `svc` に適用されていることを確認できます：
+
+```sql
+EXPLAIN indexes = 1
+SELECT ts, message
+FROM app_logs
+WHERE service_name = 'search';
+```
+
+```text
+Output: ts, message
+
+ReadFromMergeTree (default.app_logs)
+   Read type: Default
+   Parts: 1 | Granules: 3
+   Output: ts, message
+   Prewhere filter
+   Prewhere filter column:  svc = 'search'
+   Indexes:
+     PrimaryKey
+       Keys:
+         svc
+       Condition: (svc in ['search', 'search'])
+       Parts: 1/1
+       Granules: 3/12
+       Search Algorithm: binary search
+     Ranges: 1
+```
+
+この実行計画は、`WHERE svc = 'search'` を指定した同じクエリの実行計画と同一で、12 個のグラニュールのうち 3 個のみが読み取られます。別名がパーティションキー列を参照している場合のパーティションプルーニングや、sorting key の順序でデータを読み取る `ORDER BY service_name, ts` についても同じことが言えます。
+
+## 別名によって変わらないもの {#what-the-alias-does-not-change}
+
+保存済みのカラムの名前は変わりません。`svc` は引き続きテーブル定義上のキー列であり、新しい名前はそのカラムに対する 式 です：
+
+```sql
+SELECT name, type, default_kind, default_expression, is_in_sorting_key
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'app_logs';
+```
+
+```text
+   ┌─name─────────┬─type────────────┬─default_kind─┬─default_expression─┬─is_in_sorting_key─┐
+1. │ svc          │ String          │              │                    │                 1 │
+2. │ ts           │ DateTime('UTC') │              │                    │                 1 │
+3. │ message      │ String          │              │                    │                 0 │
+4. │ service_name │ String          │ ALIAS        │ svc                │                 0 │
+   └──────────────┴─────────────────┴──────────────┴────────────────────┴───────────────────┘
+```
+
+これにより、次のような影響があります。
+
+* どちらの名前もクエリで使用できるため、`svc` を使用している既存のクエリは影響を受けません。
+* `SELECT *` は ALIAS カラムを返しません。クエリ内でカラム名を明示的に指定するか、設定 [`asterisk_include_alias_columns`](/ja/reference/settings/session-settings/asterisk-include#asterisk_include_alias_columns) を有効にしてください。この設定を有効にすると、`SELECT *` は `svc` と `service_name` の両方を返します。
+* ALIAS カラムには挿入できません。`INSERT INTO app_logs (service_name, ts, message) ...` は `No such column service_name in table default.app_logs` (`NO_SUCH_COLUMN_IN_TABLE`) というエラーで失敗します。書き込み側では引き続き `svc` を使用します。
+* 別名は `ALTER TABLE app_logs DROP COLUMN service_name` でいつでも削除できます。この操作でもデータには一切影響しません。
+
+## 保存済みカラムに新しい名前を付ける必要がある場合 {#if-the-stored-column-must-have-the-new-name}
+
+保存済みのキー列の名前を変更するには、新しいテーブルが必要です。目的のカラム名で新しいテーブルを作成し、`INSERT INTO ... SELECT` でデータをコピーしてから、[`EXCHANGE TABLES`](/ja/reference/statements/exchange) で 2 つのテーブルを入れ替えます。コピーを開始する前にテーブルへの書き込みを停止し、入れ替えが完了するまで再開しないでください。その間に旧テーブルへ挿入された行は、新しいテーブルには反映されません。

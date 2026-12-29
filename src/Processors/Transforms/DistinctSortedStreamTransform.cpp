@@ -42,7 +42,7 @@ DistinctSortedStreamTransform::DistinctSortedStreamTransform(
     SharedHeader header_,
     const SizeLimits & output_size_limits_,
     UInt64 limit_hint_,
-    const SortDescription & sorted_columns_descr_,
+    const PositionalSortDescription & sorted_columns_descr_,
     const Names & source_columns)
     : ISimpleTransform(header_, header_, true)
     , limit_hint(limit_hint_)
@@ -53,7 +53,7 @@ DistinctSortedStreamTransform::DistinctSortedStreamTransform(
     sorted_columns_pos.reserve(sorted_columns_descr.size());
     for (auto const & descr : sorted_columns_descr)
     {
-        size_t pos = header_->getPositionByName(descr.column_name);
+        size_t pos = descr.column_number;
         sorted_columns_pos.emplace_back(pos);
     }
 

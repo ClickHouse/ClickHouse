@@ -82,7 +82,7 @@ doc_type: 'reference'
 
 ### user_name/password {#user-namepassword}
 
-يمكن تحديد كلمة المرور بصيغة نص صريح أو بصيغة SHA256 (بتنسيق hex).
+يمكن تحديد كلمة المرور بصيغة نص صريح أو كتجزئة SHA256 أو SCRAM-SHA-256 أو تجزئة SHA1 المزدوجة أو bcrypt.
 
 * لتعيين كلمة مرور بصيغة نص صريح (**غير مستحسن**)، ضعها داخل العنصر `password`.
 
@@ -104,7 +104,7 @@ doc_type: 'reference'
 
 <a id="password_double_sha1_hex" />
 
-* للتوافق مع عملاء MySQL، يمكن تحديد كلمة المرور باستخدام تجزئة double SHA1. ضعها داخل العنصر `password_double_sha1_hex`.
+* للتوافق مع عملاء MySQL، يمكن تحديد كلمة المرور باستخدام تجزئة SHA1 المزدوجة. ضعها داخل العنصر `password_double_sha1_hex`.
 
   على سبيل المثال: `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`.
 
@@ -114,7 +114,21 @@ doc_type: 'reference'
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
   ```
 
-  السطر الأول من الناتج هو كلمة المرور. والسطر الثاني هو تجزئة double SHA1 المقابلة لها.
+  السطر الأول من الناتج هو كلمة المرور. والسطر الثاني هو تجزئة SHA1 المزدوجة المقابلة لها.
+
+<a id="password_bcrypt_hash" />
+
+* لتعيين كلمة مرور باستخدام تجزئة bcrypt الخاصة بها، ضعها داخل العنصر `password_bcrypt_hash`.
+
+  على سبيل المثال: `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  مثال على كيفية إنشاء كلمة مرور من shell (يتطلب حزمة بايثون `bcrypt`):
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  السطر الأول من الناتج هو كلمة المرور. والسطر الثاني هو تجزئة bcrypt المقابلة لها.
 
 ### تهيئة مصادقة TOTP {#totp-authentication-configuration}
 
@@ -208,7 +222,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 
 ### طرق مصادقة متعددة
 
-يمكن تهيئة مستخدم واحد بعدة طرق مصادقة باستخدام العنصر `<auth_methods>`. ويتيح ذلك للمستخدم المصادقة باستخدام أي طريقة من الطرق المُدرجة — فعلى سبيل المثال، يمكن أن تكون لدى المستخدم كلمة مرور وبيانات اعتماد LDAP معًا، ويُقبل تسجيل الدخول بأيٍّ منهما.
+يمكن تهيئة مستخدم واحد بعدة طرق مصادقة باستخدام العنصر `<auth_methods>`. ويتيح ذلك للمستخدم المصادقة باستخدام أي طريقة من الطرق المُدرجة — فعلى سبيل المثال، يمكن أن تكون لدى المستخدم كلمة مرور وبيانات اعتماد LDAP معًا، ويُقبل تسجيل الدخول بأيٍّ منهما.
 
 كل عنصر فرعي ضمن `<auth_methods>` هو غلاف يحمل اسمًا اعتباطيًا ويحتوي على نوع مصادقة واحد فقط. ولا يهم اسم الغلاف (مثل `<method1>` أو `<primary>` أو `<a1>`)، إذ لا يُستخدم إلا عنصر المصادقة الداخلي.
 
@@ -256,7 +270,8 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 * **`password`** — كلمة مرور بنص صريح
 * **`password_sha256_hex`** — تجزئة كلمة مرور SHA256
 * **`password_scram_sha256_hex`** — تجزئة كلمة مرور SCRAM-SHA-256
-* **`password_double_sha1_hex`** — تجزئة كلمة مرور double SHA1
+* **`password_double_sha1_hex`** — تجزئة SHA1 المزدوجة لكلمة المرور
+* **`password_bcrypt_hash`** - تجزئة كلمة مرور bcrypt
 * **`ldap`** — مصادقة خادم LDAP
 * **`kerberos`** — مصادقة Kerberos
 * **`ssl_certificates`** — مصادقة شهادات SSL
@@ -268,7 +283,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 * **لا يمكن** استخدام `<auth_methods>` مع طرق المصادقة المحددة على مستوى المستخدم في الوقت نفسه. استخدم أحد الأسلوبين فقط، وليس كليهما.
 * يجب أن يحتوي `<auth_methods>` على طريقة مصادقة واحدة على الأقل.
 * يجب أن يحتوي كل عنصر غلاف داخل `<auth_methods>` على نوع مصادقة واحد فقط (باستثناء `<ssh_keys>`، إذ يمكن أن يحتوي على عدة أنواع حفاظًا على التوافق مع الإصدارات السابقة).
-* يُحدَّد TOTP (`<time_based_one_time_password>`) على مستوى المستخدم (خارج `<auth_methods>`) ويُطبَّق على جميع الطرق المستندة إلى كلمة المرور في القائمة. ويَلزم وجود طريقة واحدة على الأقل مستندة إلى كلمة المرور عند تمكين TOTP.
+* يُحدَّد TOTP (`<time_based_one_time_password>`) على مستوى المستخدم (خارج `<auth_methods>`) ويُطبَّق على جميع الطرق المستندة إلى كلمة المرور في القائمة. ويَلزم وجود طريقة واحدة على الأقل مستندة إلى كلمة المرور عند تمكين TOTP.
 
 **مثال: `auth_methods` مع TOTP**
 
@@ -292,7 +307,7 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNf0r6vRl24Ix3tv2IgPmNPO2ATa2krvt80DdcTatLj
 </users>
 ```
 
-في هذا المثال، يُطبَّق التحقق عبر TOTP على الطريقة المستندة إلى كلمة المرور (`<password>`)، بينما تُجري طريقة LDAP المصادقة بشكل مستقل على الخادم الخارجي.
+في هذا المثال، يُطبَّق التحقق عبر TOTP على الطريقة المستندة إلى كلمة المرور (`<password>`)، بينما تُجري طريقة LDAP المصادقة بشكل مستقل على الخادم الخارجي.
 
 ### access_management
 

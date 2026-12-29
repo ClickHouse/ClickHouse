@@ -95,3 +95,9 @@ SELECT x FROM (SELECT toInt512(number) AS x FROM numbers(3) INTERSECT SELECT toI
 SELECT x FROM (SELECT toDecimal512(toString(number), 100) AS x FROM numbers(3) EXCEPT SELECT toDecimal512(toString(number + 1), 100) FROM numbers(3)) ORDER BY x;
 
 DROP TABLE t_wide;
+
+SELECT '-- -Map combinator with 512-bit keys';
+-- All limbs of -1 are ones, so combining them into the hash of the key wraps around.
+SELECT countMap(d), sumMap(map(d, 1)) FROM (SELECT arrayJoin([toDecimal512(-1, 0), toDecimal512(-1, 0), toDecimal512(1, 0)]) AS d);
+SELECT countMap(CAST('9223372036854775807', 'Decimal(153, 83)'));
+SELECT countMap(i) FROM (SELECT arrayJoin([toInt512(-1), toInt512(-1), toInt512(1)]) AS i);
