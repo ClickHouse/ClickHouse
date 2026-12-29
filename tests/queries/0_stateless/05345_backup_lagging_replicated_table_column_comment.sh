@@ -16,19 +16,21 @@ for alter in \
     "DROP COLUMN c, RENAME COLUMN y TO c"
 do
     n=$((n + 1))
-    # An ALTER with DROP or RENAME pulls the log itself, so then the replica lags by not executing the entry.
+    # An ALTER pulls the log of its replica itself, so another replica runs it while this one does not pull the log.
+    # For DROP and RENAME this replica runs it and lags by not executing the entry.
     case "$alter" in
-        DROP*) stop="REPLICATION QUEUES"; pull="SYSTEM SYNC REPLICA t PULL;" ;;
-        *) stop="PULLING REPLICATION LOG"; pull="" ;;
+        DROP*) stop="REPLICATION QUEUES"; pull="SYSTEM SYNC REPLICA t PULL;"; target="t" ;;
+        *) stop="PULLING REPLICATION LOG"; pull=""; target="t_other" ;;
     esac
     backup="Disk('backups', '${CLICKHOUSE_DATABASE}_lagging_column_comment_$n')"
     echo "$alter"
     $CLICKHOUSE_CLIENT --query "
         CREATE TABLE t (k UInt64, c UInt64 COMMENT 'old', y UInt64 COMMENT 'y', z UInt64)
             ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k;
+        CREATE TABLE t_other AS t ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r2') ORDER BY k;
         ALTER TABLE t COMMENT COLUMN z 'local';
         SYSTEM STOP $stop t;
-        ALTER TABLE t $alter SETTINGS alter_sync = 0;
+        ALTER TABLE $target $alter SETTINGS alter_sync = 0;
         $pull
         SELECT 'queued before backup', ($queued);
         BACKUP TABLE t TO $backup SETTINGS structure_only = 1 FORMAT Null;
@@ -36,6 +38,7 @@ do
         SYSTEM SYNC REPLICA t;
         SELECT 'source', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
         DROP TABLE t SYNC;
+        DROP TABLE t_other SYNC;
         RESTORE TABLE t FROM $backup FORMAT Null;
         SELECT 'restored', name, comment FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY position;
         DROP TABLE t SYNC;
