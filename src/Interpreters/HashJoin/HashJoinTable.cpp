@@ -176,9 +176,10 @@ HashJoinTable::HashJoinTable(
     JoinMapsKind maps_kind,
     const HashJoinBuildLayout & layout,
     RobinHoodMode robin_hood_mode,
-    HashTableGrowthBudget * growth_budget)
+    HashTableGrowthBudget * growth_budget_)
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
+    , growth_budget(growth_budget_)
     , slots(layout.num_slots)
     /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
     , robin_hood_buckets(layout.two_level ? robin_hood_mode : RobinHoodMode::Never)
@@ -189,6 +190,24 @@ HashJoinTable::HashJoinTable(
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
         arenas.push_back(std::make_unique<Arena>());
+}
+
+void HashJoinTable::usePackedIntegerKeys(PackedIntegerJoinKeys packing)
+{
+    if (keys())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pack the integer keys of a join table that holds {} keys", keys());
+
+    const Type packed_type = roundBuckets() > 1 ? Type::two_level_key64 : Type::key64;
+    std::visit(
+        [&](auto & maps_)
+        {
+            maps_.create(packed_type, robin_hood_buckets, growth_budget);
+            maps_.visit(key_type, [](auto & map) { map.reset(); });
+        },
+        maps);
+    key_type = packed_type;
+    key_sizes = {sizeof(UInt64)};
+    packed_integer_keys = std::move(packing);
 }
 
 void HashJoinTable::setArenaChunkBytes(size_t bytes)
@@ -442,6 +461,8 @@ size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows) const
                     /// Count the key and both skip masks that `buildAllKeys` holds for an indexed selector.
                     if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
                         bytes += block_rows * (sizeof(UInt128) + 2 * sizeof(UInt8));
+                    if (packed_integer_keys)
+                        bytes += block_rows * sizeof(UInt64);
                     return bytes;
                 });
         },
@@ -1061,6 +1082,14 @@ HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesType
         }
         else
         {
+            if constexpr (TYPE == Type::key64 || TYPE == Type::two_level_key64)
+                if (packed_integer_keys)
+                    return walk([&](UInt64 key) ALWAYS_INLINE
+                    {
+                        const UInt64 value = packed_integer_keys->unpack(key, key_position);
+                        return RuntimeBloomFilterHash::ofInteger<UInt64>(reinterpret_cast<const char *>(&value));
+                    });
+
             chassert(key_sizes.size() == 1 && key_position == 0);
 
             return walk([](const auto & key) ALWAYS_INLINE

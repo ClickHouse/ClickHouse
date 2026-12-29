@@ -1340,6 +1340,9 @@ private:
     /// Checked buckets may grow when the round leaves them unsized to check `max_bytes_in_join`. On refusal, sets
     /// `DelayedBuild::round_refused` and returns false before insertion. A planning exception returns the blocks to their streams.
     bool openRound(BuildRound & round, bool checked, bool refusal_frees_memory = true);
+    /// Lets the still empty table hold each combination of integer keys as one `UInt64`, if the value ranges of the stored right
+    /// keys allow it. Only for the last round: a later block could hold a key outside of the ranges.
+    void tryPackIntegerKeys();
     /// Inserts blocks of `round` with the arena, the used flags and the null maps of build stream `stream`, until none is left,
     /// the build steps are cancelled, or a checked round finds no room for a block, see `DelayedBuild::round_refused`. On a
     /// throw, a round with one worker gives back the blocks it did not begin to insert. Several streams may call it for one round

@@ -67,6 +67,7 @@
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
+#include <Interpreters/HashJoin/PackedIntegerJoinKeys.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/ProcessList.h>
 
@@ -83,6 +84,7 @@ namespace ProfileEvents
     extern const Event HashJoinBuiltWithParallelLayout;
     extern const Event HashJoinBuiltWithSerialLayout;
     extern const Event JoinRobinHoodSwitchesOnMemoryPressure;
+    extern const Event JoinPackedIntegerKeyTables;
 }
 
 namespace CurrentMetrics
@@ -460,6 +462,9 @@ struct HashJoin::DelayedBuild
         /// stores its blocks whole until the next period. Only the stream touches it, and the match words of its lookups.
         size_t known_key_filter_skipped_period = 0;
         PaddedPODArray<UInt64> known_key_words;
+        /// The ranges of the key columns in the blocks of this stream, if `tracks_key_ranges`. Only the stream writes them.
+        VectorWithMemoryTracking<JoinKeyValueRange> key_ranges;
+        bool keys_do_not_fit = false;
         /// Whether this stream has taken its last block under a `break` limit.
         std::atomic<bool> stopped{false};
     };
@@ -543,6 +548,8 @@ struct HashJoin::DelayedBuild
     /// `waiting_key_bytes`, and the plans add the copies to the arenas: the plan of a round, except with `OR`, whose rounds plan
     /// for no keys, and the estimate of the next round, see `HashJoin::refreshEstimate`.
     bool copies_keys_to_arena = false;
+    /// Whether the stores keep the ranges of the key columns, see `HashJoin::tryPackIntegerKeys`.
+    bool tracks_key_ranges = false;
     /// Set by a store when the waiting blocks and one more block like its own would not fit in the memory that the query has
     /// left, by a store that checks the limits of the join, when the next round could reach them, and by a store that a limited
     /// spill budget refuses while blocks wait, if the maps drop blocks, see `HashJoin::canRunRepeatedRounds`. Then a repeated
@@ -930,6 +937,9 @@ HashJoin::HashJoin(
     /// `bucket_bytes` only accumulates insert deltas, so seed it with what `create` allocated.
     recomputeBucketBytes();
     delayed->copies_keys_to_arena = copiesKeysToArena(keyType());
+    /// The other methods for several keys gain nothing or hold hashes: the cells of up to 64 bits are as small already.
+    delayed->tracks_key_ranges = parameters->settings.enable_packed_integer_keys_in_hash_join && join_spec.hasOneClause()
+        && strictness != JoinStrictness::Asof && (*selected_join_method == Type::keys128 || *selected_join_method == Type::keys256);
 
     if (join_spec.mixed)
     {
@@ -1844,6 +1854,11 @@ HashJoin::AddBlockResult HashJoin::addBlockToJoinImpl(
                     {key_columns, stored_columns->selector, /*stored_block_no=*/0, null_map, waiting.join_masks.front()},
                     delayed->sketchOf(context.getStream()));
             }
+            if (delayed->tracks_key_ranges && !stream_state.keys_do_not_fit)
+            {
+                stream_state.key_ranges.resize(key_columns.size());
+                stream_state.keys_do_not_fit = !updateJoinKeyValueRanges(key_columns, null_map, stream_state.key_ranges);
+            }
             if (delayed->copies_keys_to_arena)
                 waiting.key_bytes = keyColumnBytes(key_columns);
         }
@@ -2076,6 +2091,17 @@ HashJoin::BlockState HashJoin::insertStoredBlock(const WaitingBlock & waiting, s
 
             for (size_t r : sel)
                 mark_if_needed(r);
+        }
+
+        ColumnPtr packed_keys;
+        if (const auto & packing = data->tables[onexpr_idx]->packedIntegerKeys())
+        {
+            packed_keys = packing->pack(key_columns);
+            key_columns = {packed_keys.get()};
+#ifdef DEBUG_OR_SANITIZER_BUILD
+            for (size_t row : waiting.selector)
+                chassert((null_map && (*null_map)[row]) || packed_keys->getUInt(row) != PackedIntegerJoinKeys::out_of_range);
+#endif
         }
 
         BuildResult result;
@@ -3311,7 +3337,8 @@ void HashJoin::tryRerangeRightTableData()
 bool HashJoin::canConvertToFixedHashMap() const
 {
     return !conversion_to_fixed_hash_map_attempted && data && data->rows_to_join && parameters->settings.enable_join_fixed_hash_table_conversion
-        && (keyType() == Type::key32 || keyType() == Type::key64) && parameters->spec->hasOneClause() && strictness != JoinStrictness::Asof;
+        && (keyType() == Type::key32 || keyType() == Type::key64) && parameters->spec->hasOneClause() && strictness != JoinStrictness::Asof
+        && !data->tables.front()->packedIntegerKeys();
 }
 
 /// The build leaves two things unset that probing reads: cell prefix sums, and the min/max
@@ -3554,6 +3581,7 @@ size_t HashJoin::findNewKeyRows(
     PaddedPODArray<UInt64> & words,
     IColumn::Filter * new_key_rows) const
 {
+    chassert(!data->tables.front()->packedIntegerKeys());
     /// The key search of the probe, which writes the match word of each row: 0 if the tables do not hold its key.
     JoinProbe::DisjunctState disjunct{
         .columns = JoinOnKeyColumns(key_columns, null_map, join_mask),
@@ -4133,6 +4161,33 @@ void HashJoin::giveBackBlocks(BuildRound & round, size_t from)
     round.blocks.resize(from);
 }
 
+void HashJoin::tryPackIntegerKeys()
+{
+    const auto & state = *delayed;
+    if (!state.tracks_key_ranges || state.rounds_closed.load(std::memory_order_relaxed))
+        return;
+
+    VectorWithMemoryTracking<JoinKeyValueRange> ranges(clauses.front().right_keys.size());
+    for (const auto & stream : state.streams)
+    {
+        if (stream.keys_do_not_fit)
+            return;
+        for (size_t key = 0; key < stream.key_ranges.size(); ++key)
+            ranges[key].merge(stream.key_ranges[key]);
+    }
+
+    auto packing = PackedIntegerJoinKeys::tryCreate(ranges);
+    if (!packing)
+        return;
+
+    HashJoinTable & table = *data->tables.front();
+    LOG_DEBUG(log, "{}Packing {} integer join keys into {} bits", instance_log_id, packing->numKeys(), packing->bits());
+    table.usePackedIntegerKeys(std::move(*packing));
+    data->growth_budget.configure(data->total_bytes, table.cellSize(), NUM_HASH_TABLE_BUCKETS, build_layout.num_slots);
+    recomputeBucketBytes();
+    ProfileEvents::increment(ProfileEvents::JoinPackedIntegerKeyTables);
+}
+
 bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_memory)
 {
     auto & state = *delayed;
@@ -4163,6 +4218,8 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
 
     ProfileEvents::increment(ProfileEvents::HashJoinBuildRounds);
     round.timer.emplace(ProfileEvents::HashJoinBuildRoundMicroseconds);
+    if (&round == state.last_round.get())
+        tryPackIntegerKeys();
     refreshEstimate();
     const size_t keys = state.estimated_keys.load(std::memory_order_relaxed);
     const size_t buckets = table.roundBuckets();

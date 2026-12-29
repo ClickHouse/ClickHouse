@@ -5,6 +5,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/HashJoin/PackedIntegerJoinKeys.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
@@ -242,16 +243,21 @@ public:
         JoinMapsKind maps_kind,
         const HashJoinBuildLayout & layout,
         RobinHoodMode robin_hood_mode,
-        HashTableGrowthBudget * growth_budget);
+        HashTableGrowthBudget * growth_budget_);
 
-    /// The key type of the maps. Only `tryConvertToFixedHashMap` changes it.
+    /// The key type of the maps. Only `usePackedIntegerKeys` and `tryConvertToFixedHashMap` change it.
     Type type() const { return key_type; }
 
     /// The key range of a direct-addressed map. Only `tryConvertToFixedHashMap` sets it.
     const JoinKeyRange & keyRange() const { return key_range; }
 
-    /// The sizes of the key columns, the `ASOF` column last.
+    /// The sizes of the key columns, the `ASOF` column last. For a table of packed integer keys, the size of the packed column.
     const Sizes & keySizes() const { return key_sizes; }
+
+    /// Replaces the map of an empty table with a `key64` one, whose keys are the key columns packed by `packing`. From then on
+    /// the key columns of an insert or a lookup are the one column that `packing` makes of them.
+    void usePackedIntegerKeys(PackedIntegerJoinKeys packing);
+    const std::optional<PackedIntegerJoinKeys> & packedIntegerKeys() const { return packed_integer_keys; }
 
     /// The number of keys inserted so far. Other threads may be inserting.
     size_t keys() const { return num_keys.load(std::memory_order_relaxed); }
@@ -736,6 +742,8 @@ private:
     Type key_type;
     JoinKeyRange key_range;
     Sizes key_sizes;
+    std::optional<PackedIntegerJoinKeys> packed_integer_keys;
+    HashTableGrowthBudget * growth_budget;
     HashJoin::MapsVariant maps;
     /// One arena per build stream, for the strings of string keys and the nodes of the row ref lists. `Arena` is unsynchronized,
     /// and calls of one stream never overlap. Neither kind of allocation needs contiguity or rollback, so a key and its list can
