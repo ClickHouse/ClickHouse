@@ -746,8 +746,8 @@ static std::shared_ptr<const IKeyValueEntity> getEntityForLookup(const std::shar
     return std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
 }
 
-/// The key-value storage read by `plan`, which reads an `Alias` table. The read has resolved the alias and checked the access.
-/// The lookup replaces the plan, so there must be nothing but the renaming of the columns above the read.
+/// The read of an `Alias` has resolved the target and checked the access. The lookup replaces the plan,
+/// so there must be nothing but the renaming of the columns above the read.
 static std::shared_ptr<const IKeyValueEntity> tryGetKeyValueStorageOfRead(const QueryPlan & plan)
 {
     const auto * root = plan.getRootNode();
