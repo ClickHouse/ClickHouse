@@ -47,6 +47,7 @@ function wait_for()
         sleep 0.2
     done
     echo "Timeout: fewer than $1 tables have delivered the row $2"
+    exit 1
 }
 
 # The new directory is filled before it gets its name: a file created while the table loads the directory may be missed.

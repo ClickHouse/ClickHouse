@@ -139,8 +139,8 @@ private:
 
         file_log.updateFileInfos();
 
-        /// No files to parse
-        if (file_log.file_infos.file_names.empty())
+        /// No files to parse, or `file_infos` is about a replaced directory: the background task loads the new one.
+        if (file_log.file_infos.file_names.empty() || file_log.isDirectoryReplaced())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
             return Pipe(
@@ -321,6 +321,9 @@ std::optional<StorageFileLog::DirectoryIdentity> StorageFileLog::getDirectoryIde
 bool StorageFileLog::isDirectoryReplaced() const
 {
 #if defined(OS_LINUX)
+    if (!directory_watch)
+        return false;
+
     /// The new directory can have the inode of the deleted one, and a renamed directory is still watched.
     const auto current_directory = getDirectoryIdentity(directory_watch->getPath());
     return current_directory && (directory_watch->isWatchRemoved() || current_directory != listed_directory);
@@ -333,7 +336,7 @@ bool StorageFileLog::isDirectoryReplaced() const
 void StorageFileLog::reloadReplacedDirectory()
 {
     std::lock_guard lock(file_infos_mutex);
-    if (running_streams || !directory_watch || !isDirectoryReplaced())
+    if (running_streams || !isDirectoryReplaced())
         return;
 
     LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
@@ -1610,6 +1613,12 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
         }
         else
         {
+            /// The load of the new directory would discard the position.
+            if (isDirectoryReplaced())
+                throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+                    "Cannot reset file '{}' of table {}: directory {} was replaced and its files are not loaded yet. Try again later",
+                    *file_name, getStorageID().getNameForLogs(), directory_watch->getPath());
+
             auto it = file_infos.context_by_name.find(*file_name);
             if (it == file_infos.context_by_name.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} does not read a file named '{}'", getStorageID().getNameForLogs(), *file_name);
