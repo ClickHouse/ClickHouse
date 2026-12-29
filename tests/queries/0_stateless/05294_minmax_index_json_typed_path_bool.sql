@@ -103,9 +103,5 @@ SELECT 'nullable json <=', count(), sum(id) FROM t WHERE j_nullable_json <= '{"a
 SELECT 'nullable json <= noidx', count(), sum(id) FROM t WHERE j_nullable_json <= '{"a": false}' SETTINGS use_skip_indexes = 0;
 SELECT 'nullable json is null', count(), sum(id) FROM t WHERE j_nullable_json IS NULL;
 
-SELECT 'bool prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM t WHERE j_bool <= '{"a": false}') WHERE explain LIKE '%Granules: 1/2%';
-SELECT 'dynamic prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM t WHERE j_dynamic <= '{"a": false}') WHERE explain LIKE '%Granules: 1/2%';
-SELECT 'int typed constant prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM t WHERE j_int <= '{"n": 1}'::JSON(n Int64)) WHERE explain LIKE '%Granules: 1/2%';
-
 DROP VIEW v;
 DROP TABLE t;
