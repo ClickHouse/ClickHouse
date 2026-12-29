@@ -1,0 +1,161 @@
+-- local and remote shard
+Output: number
+
+Union
+├──ReadFromSystemNumbers
+│     Output: number
+└──ReadFromRemote (Read from remote replica)
+   └──ReadFromSystemNumbers
+         Output: number
+-- the remote read is the root
+Output: k, count()
+
+ReadFromRemote (Read from remote replica)
+└──Aggregating
+   │  Keys: number
+   │  Aggregates: count()
+   │  Skip merging: 0
+   └──ReadFromSystemNumbers
+         Output: number
+-- two remote shards
+Output: number, count()
+
+MergingAggregated
+│  Keys: number
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──ReadFromRemote (Read from remote replica)
+   ├──BlocksMarshalling
+   │  └──Aggregating
+   │     │  Keys: number
+   │     │  Aggregates: count()
+   │     │  Skip merging: 0
+   │     └──ReadFromSystemNumbers
+   │           Output: number
+   └──BlocksMarshalling
+      └──Aggregating
+         │  Keys: number
+         │  Aggregates: count()
+         │  Skip merging: 0
+         └──ReadFromSystemNumbers
+               Output: number
+-- two remote shards, the plan is sent instead of the query
+Output: number, count()
+
+MergingAggregated
+│  Keys: number
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──ReadFromRemote (Read from remote replica)
+   ├──Aggregating
+   │  │  Keys: number
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromTableFunction
+   └──Aggregating
+      │  Keys: number
+      │  Aggregates: count()
+      │  Skip merging: 0
+      └──ReadFromTableFunction
+-- remote over remote
+Output: number
+
+ReadFromRemote
+├──ReadFromRemote
+│  ├──ReadFromSystemNumbers
+│  │     Output: number
+│  └──ReadFromSystemNumbers
+│        Output: number
+└──ReadFromRemote
+   ├──ReadFromSystemNumbers
+   │     Output: number
+   └──ReadFromSystemNumbers
+         Output: number
+-- details of the remote step
+Output: number
+
+ReadFromRemote (Read from remote replica)
+│  Header: number UInt64
+├──ReadFromSystemNumbers
+│     Header: number UInt64
+│     Output: number
+└──ReadFromSystemNumbers
+      Header: number UInt64
+      Output: number
+-- parallel replicas, the plan is sent
+Output: k, count()
+
+MergingAggregated
+│  Keys: k
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──Union
+   ├──Aggregating
+   │  │  Keys: k
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromMergeTree
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: k
+   └──ReadFromParallelReplicas
+      └──BlocksMarshalling
+         └──Aggregating
+            │  Keys: k
+            │  Aggregates: count()
+            │  Skip merging: 0
+            └──ReadFromMergeTree
+                  Read type: Default
+                  Parts: 1 | Granules: 1
+                  Output: k
+-- parallel replicas, the query is sent
+Output: k, count()
+
+MergingAggregated
+│  Keys: k
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──Union
+   ├──Aggregating
+   │  │  Keys: k
+   │  │  Aggregates: count()
+   │  │  Skip merging: 0
+   │  └──ReadFromMergeTree
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: k
+   └──ReadFromRemoteParallelReplicas
+      ├──BlocksMarshalling
+      │  └──Aggregating
+      │     │  Keys: k
+      │     │  Aggregates: count()
+      │     │  Skip merging: 0
+      │     └──ReadFromMergeTree
+      │           Read type: Default
+      │           Parts: 1 | Granules: 1
+      │           Output: k
+      └──BlocksMarshalling
+         └──Aggregating
+            │  Keys: k
+            │  Aggregates: count()
+            │  Skip merging: 0
+            └──ReadFromMergeTree
+                  Read type: Default
+                  Parts: 1 | Granules: 1
+                  Output: k
+-- plans of the tables below a root step
+Output: id
+
+ReadFromMerge
+│  Output: id
+├──ReadFromMemoryStorage
+│     Output: materialize(id)
+└──ReadFromMemoryStorage
+      Output: materialize(id)
+-- the old form
+Union
+  Expression
+    ReadFromSystemNumbers
+  ReadFromRemote
+    Expression
+      ReadFromSystemNumbers

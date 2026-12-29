@@ -38,6 +38,7 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     void describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options) override;
+    [[nodiscard]] bool hasDistributedPlan() const override { return true; }
     void describeDistributedPipeline(FormatSettings & settings, bool distributed) override;
 
     [[nodiscard]] ParallelReplicasReadingCoordinatorPtr getCoordinator() const { return coordinator; }

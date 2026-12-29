@@ -1222,16 +1222,81 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
     }
 }
 
+/// The text of a plan printed by a remote server, one row per line.
+using ExplainTexts = VectorWithMemoryTracking<ColumnString::MutablePtr>;
+
+/// A shard skipped by `skip_unavailable_shards` returns no lines and is left out.
+static ExplainTexts readExplainTexts(Pipes pipes)
+{
+    ExplainTexts texts;
+    for (auto & pipe : pipes)
+    {
+        QueryPipeline pipeline(std::move(pipe));
+        PullingPipelineExecutor executor(pipeline);
+
+        auto lines = ColumnString::create();
+        Chunk chunk;
+        while (executor.pull(chunk))
+        {
+            if (!chunk.hasColumns() || !chunk.hasRows())
+                continue;
+
+            const auto & col = chunk.getColumns().front();
+            for (size_t row = 0; row < col->size(); ++row)
+            {
+                const auto line = col->getDataAt(row);
+                lines->insertData(line.data(), line.size());
+            }
+        }
+
+        if (!lines->empty())
+            texts.push_back(std::move(lines));
+    }
+    return texts;
+}
+
+/// Draws the plans as children of the current step, as `QueryPlan::explainPlan` draws a nested plan.
+static void formatExplainTextsPretty(IQueryPlanStep::FormatSettings & settings, const ExplainTexts & texts)
+{
+    for (size_t i = 0; i < texts.size(); ++i)
+    {
+        const auto & lines = *texts[i];
+        const bool is_last = i + 1 == texts.size();
+
+        /// A nested plan has no `Output:` header, which an empty line separates from the steps.
+        size_t first_row = 0;
+        if (lines.getDataAt(0).starts_with("Output: "))
+        {
+            size_t row = 1;
+            while (row < lines.size() && !lines.getDataAt(row).empty())
+                ++row;
+            if (row < lines.size())
+                first_row = row + 1;
+        }
+
+        for (size_t row = first_row; row < lines.size(); ++row)
+        {
+            settings.out << settings.child_plan_prefix;
+            if (row == first_row)
+                settings.out << (is_last ? "└──" : "├──");
+            else
+                settings.out << (is_last ? "   " : "│  ");
+            settings.out << lines.getDataAt(row) << '\n';
+        }
+    }
+}
+
 void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const ExplainPlanOptions & options)
 {
     auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName{ColumnString::create(), make_intrusive<DataTypeString>(), "explain"}});
     ClusterProxy::SelectStreamFactory::Shards used_shards;
+    VectorWithMemoryTracking<const QueryPlan *> plans;
 
     for (const auto & shard : shards)
     {
         if (shard.query_plan)
         {
-            shard.query_plan->explainPlan(settings.out, options, settings.offset / std::max<size_t>(settings.base_indent, 1) + 1);
+            plans.push_back(shard.query_plan.get());
         }
         else
         {
@@ -1241,7 +1306,25 @@ void ReadFromRemote::describeDistributedPlan(FormatSettings & settings, const Ex
         }
     }
 
-    formatExplain(settings, addPipes(used_shards, header, /*tracker=*/nullptr));
+    /// Read before anything is printed: whether a plan is the last child depends on the plans after it.
+    ExplainTexts texts;
+    if (settings.pretty)
+        texts = readExplainTexts(addPipes(used_shards, header, /*tracker=*/nullptr));
+
+    for (size_t i = 0; i < plans.size(); ++i)
+        plans[i]->explainPlan(
+            settings.out,
+            options,
+            settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
+            /*max_description_length=*/ 0,
+            /*precomputed_pretty_names=*/ nullptr,
+            settings.child_plan_prefix,
+            /*is_last_child_plan=*/ i + 1 == plans.size() && texts.empty());
+
+    if (settings.pretty)
+        formatExplainTextsPretty(settings, texts);
+    else
+        formatExplain(settings, addPipes(used_shards, header, /*tracker=*/nullptr));
 }
 
 void ReadFromRemote::describeDistributedPipeline(FormatSettings & settings, bool distributed)
@@ -1486,12 +1569,21 @@ void ReadFromParallelRemoteReplicasStep::describeDistributedPlan(FormatSettings 
 
     if (query_plan)
     {
-        query_plan->explainPlan(settings.out, options, settings.offset / std::max<size_t>(settings.base_indent, 1) + 1);
+        query_plan->explainPlan(
+            settings.out,
+            options,
+            settings.offset / std::max<size_t>(settings.base_indent, 1) + 1,
+            /*max_description_length=*/ 0,
+            /*precomputed_pretty_names=*/ nullptr,
+            settings.child_plan_prefix);
     }
     else
     {
-        auto explain_query = makeExplain(options, query_ast);
-        formatExplain(settings, addPipes(explain_query, header));
+        auto pipes = addPipes(makeExplain(options, query_ast), header);
+        if (settings.pretty)
+            formatExplainTextsPretty(settings, readExplainTexts(std::move(pipes)));
+        else
+            formatExplain(settings, std::move(pipes));
     }
 }
 

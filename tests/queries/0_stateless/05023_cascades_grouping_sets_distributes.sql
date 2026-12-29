@@ -5,6 +5,7 @@
 -- rows of one subtotal group would land in several buckets and the group would be emitted
 -- several times.
 
+SET explain_query_plan_default = 'legacy';
 SET enable_cascades_optimizer = 1;
 SET make_distributed_plan = 1;
 SET distributed_plan_execute_locally = 1;

@@ -73,6 +73,8 @@ struct ExplainFormatSettings
     WriteBuffer & out;
     std::string header_prefix;
     std::string detail_prefix;
+    /// The tree prefix of the plans drawn below the current step. Set only in the pretty form.
+    std::string child_plan_prefix = {};
     size_t offset = 0;
     const size_t base_indent = 2;
     const char indent_char = ' ';

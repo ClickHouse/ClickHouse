@@ -728,29 +728,32 @@ static void buildTreeOffset(
     const DequeWithMemoryTracking<ExplainPlan::Frame> & frames,
     const ExplainPlan::Frame & current,
     IQueryPlanStep::FormatSettings & settings_format,
-    const std::string & parent_tree_prefix = "",
-    bool is_last_child_plan = true)
+    bool distributed,
+    const std::optional<std::string> & parent_tree_prefix,
+    bool is_last_child_plan)
 {
     if (frames.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Frames stack for building tree offset cannot be empty");
 
-    settings_format.header_prefix = parent_tree_prefix;
-    settings_format.detail_prefix = parent_tree_prefix;
+    settings_format.header_prefix = parent_tree_prefix.value_or("");
+    settings_format.detail_prefix = settings_format.header_prefix;
 
-    bool has_children = !current.node->children.empty() || !current.node->step->getChildPlans(/*for_explain=*/ true).empty();
+    bool has_children = !current.node->children.empty() || !current.node->step->getChildPlans(/*for_explain=*/ true).empty()
+        || (distributed && current.node->step->hasDistributedPlan());
 
     if (frames.size() == 1)
     {
-        if (!parent_tree_prefix.empty())
+        if (parent_tree_prefix)
         {
             settings_format.header_prefix += is_last_child_plan ? "└──" : "├──";
             settings_format.detail_prefix += is_last_child_plan ? "   " : "│  ";
         }
+        settings_format.child_plan_prefix = settings_format.detail_prefix;
         settings_format.detail_prefix += has_children ? "│  " : "   ";
         return;
     }
 
-    if (!parent_tree_prefix.empty())
+    if (parent_tree_prefix)
     {
         settings_format.header_prefix += is_last_child_plan ? "   " : "│  ";
         settings_format.detail_prefix += is_last_child_plan ? "   " : "│  ";
@@ -765,6 +768,7 @@ static void buildTreeOffset(
 
     settings_format.header_prefix += current.is_last_child ? "└──" : "├──";
     settings_format.detail_prefix += current.is_last_child ? "   " : "│  ";
+    settings_format.child_plan_prefix = settings_format.detail_prefix;
     settings_format.detail_prefix += has_children ? "│  " : "   ";
 }
 
@@ -781,7 +785,7 @@ void QueryPlan::explainPlan(
     size_t offset,
     size_t max_description_length,
     const PrettyNamesPerPlan * precomputed_pretty_names,
-    const std::string & parent_tree_prefix,
+    const std::optional<std::string> & parent_tree_prefix,
     bool is_last_child_plan,
     AnalyzeStepsStats * steps_to_stats) const
 {
@@ -831,7 +835,7 @@ void QueryPlan::explainPlan(
 
     DequeWithMemoryTracking<ExplainPlan::Frame> stack;
 
-    if (settings.pretty && parent_tree_prefix.empty())
+    if (settings.pretty && !parent_tree_prefix)
     {
         QueryPlanFormat::formatOutputColumns(settings.pretty_names, settings.out, *root->step, settings.header_prefix);
         settings.out << '\n';
@@ -851,7 +855,7 @@ void QueryPlan::explainPlan(
         if (!frame.is_description_printed)
         {
             if (options.pretty)
-                buildTreeOffset(stack, frame, settings, parent_tree_prefix, is_last_child_plan);
+                buildTreeOffset(stack, frame, settings, options.distributed, parent_tree_prefix, is_last_child_plan);
             else
                 buildIndentOffset(stack, settings, offset);
 
@@ -878,15 +882,9 @@ void QueryPlan::explainPlan(
         {
             auto child_plans = frame.node->step->getChildPlans(/*for_explain=*/ true);
 
-            std::string base_prefix;
+            /// The steps below this one have replaced the prefixes in `settings`.
             if (options.pretty && !child_plans.empty())
-            {
-                if (!parent_tree_prefix.empty())
-                    base_prefix += is_last_child_plan ? "   " : "│  ";
-                for (size_t i = 0; i < stack.size() - 1; ++i)
-                    base_prefix += stack[i + 1].is_last_child ? "   " : "│  ";
-                base_prefix = parent_tree_prefix + base_prefix;
-            }
+                buildTreeOffset(stack, frame, settings, options.distributed, parent_tree_prefix, is_last_child_plan);
 
             size_t plan_idx = 0;
 
@@ -894,7 +892,7 @@ void QueryPlan::explainPlan(
             {
                 bool is_last_plan = (plan_idx + 1 == child_plans.size());
                 child_plan->explainPlan(buffer, options, offset + stack.size(),
-                                        max_description_length, precomputed_pretty_names, base_prefix, is_last_plan, steps_to_stats);
+                                        max_description_length, precomputed_pretty_names, settings.child_plan_prefix, is_last_plan, steps_to_stats);
                 ++plan_idx;
             }
 

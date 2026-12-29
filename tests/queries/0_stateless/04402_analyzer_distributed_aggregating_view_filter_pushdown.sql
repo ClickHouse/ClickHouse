@@ -342,7 +342,8 @@ FROM (
     EXPLAIN actions = 1, distributed = 1
     SELECT k, sum(x) FROM t_dyn_dist_04402 GROUP BY k, d HAVING toString(d) LIKE '1970-01-01 00:%' AND k < 10
     SETTINGS allow_suspicious_types_in_group_by = 1
-);
+)
+SETTINGS explain_query_plan_default = 'legacy';
 DROP TABLE t_dyn_dist_04402;
 DROP TABLE t_dyn_local_04402;
 

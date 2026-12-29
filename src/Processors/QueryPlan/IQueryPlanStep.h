@@ -110,6 +110,8 @@ public:
 
     /// Get description of the distributed plan. Shown with option `distributed = 1`.
     virtual void describeDistributedPlan(FormatSettings & /*settings*/, const ExplainPlanOptions & /*options*/) {}
+    /// Whether `describeDistributedPlan` prints plans below this step.
+    [[nodiscard]] virtual bool hasDistributedPlan() const { return false; }
 
     /// Get description of the distributed pipeline. Shown with option `distributed = 1` in EXPLAIN PIPELINE.
     virtual void describeDistributedPipeline(FormatSettings & /*settings*/, bool /*distributed*/) {}
