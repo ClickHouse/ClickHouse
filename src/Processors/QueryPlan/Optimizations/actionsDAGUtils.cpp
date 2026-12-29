@@ -1,9 +1,10 @@
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
-#include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <Core/Block.h>
@@ -17,10 +18,13 @@
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
+#include <ranges>
 #include <stack>
+#include <fmt/ranges.h>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -67,6 +71,20 @@ static bool readsArgumentNames(const ActionsDAG & lambda_dag)
             return true;
     }
     return false;
+}
+
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag)
+{
+    const auto & time_zone = DateLUT::instance().getTimeZone();
+    return std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
+    {
+        if (node.type == ActionsDAG::ActionType::INPUT)
+            return false;
+        if (hasImplicitTimeZoneOtherThan(*node.result_type, time_zone))
+            return true;
+        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+        return capture && usesOtherImplicitTimeZone(capture->getActionsDAGForSemanticAnalysis());
+    });
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
@@ -165,7 +183,7 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
-    if (!inner_type.equals(outer_type))
+    if (!inner_type.equals(outer_type) || !haveSameImplicitTimeZones(inner_type, outer_type))
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))
@@ -386,9 +404,15 @@ static MatchedTrees::Matches matchTreesImpl(
                         {
                             //std::cerr << ".. candidate " << parent->result_name << std::endl;
                             /// One function name resolves to different result types depending on the settings
-                            /// the DAG was built with, and differently-typed results are not one calculation.
+                            /// the DAG was built with, and differently-typed results are not one calculation. Neither are the
+                            /// results in other implicit time zones, which `IDataType::equals` ignores.
+                            /// The same structure gives the same value for a function that reads the names of its arguments only
+                            /// with the same names. The bodies of lambdas are compared by `capturedLambdasMatch`.
                             if (parent->type == ActionsDAG::ActionType::FUNCTION && func_name == parent->function_base->getName()
-                                && parent->result_type->equals(*frame.node->result_type))
+                                && parent->result_type->equals(*frame.node->result_type)
+                                && haveSameImplicitTimeZones(*parent->result_type, *frame.node->result_type)
+                                && (typeid_cast<const FunctionCapture *>(frame.node->function_base.get())
+                                    || haveSameUsedArgumentNames(*frame.node->function_base, *parent->function_base)))
                             {
                                 const auto & children = parent->children;
                                 if (children.size() == num_children)
@@ -723,7 +747,8 @@ void applyActionsToSortDescription(
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes)
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions)
 {
     struct Frame
     {
@@ -759,6 +784,14 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
                         stack.pop();
                         continue;
                     }
+                }
+
+                /// The caller computes the node another way, so its children are not needed.
+                if (substitutions && substitutions->contains(frame.node))
+                {
+                    visited.insert(frame.node);
+                    stack.pop();
+                    continue;
                 }
             }
 
@@ -908,35 +941,33 @@ ColumnsWithTypeAndName getFunctionArgumentColumns(const ActionsDAG::Node & node)
     return arguments;
 }
 
-HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
 {
-    /// Input positions are pushed in reverse so that the front-most one is taken first, which pairs the
-    /// n-th input of a name with the n-th header column of that name.
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> name_to_inputs;
-    for (size_t position = inputs.size(); position != 0; --position)
-        name_to_inputs[inputs[position - 1]->result_name].push_back(position - 1);
+    const auto input_positions = ActionsDAG::bindInputsByNames(inputs, header);
 
     HeaderColumnsToInputs result;
     result.read_by.resize(header.columns(), HeaderColumnsToInputs::passes_through);
-
-    size_t read_columns = 0;
-    for (size_t position = 0; position < header.columns(); ++position)
+    for (size_t index = 0; index < inputs.size(); ++index)
     {
-        auto it = name_to_inputs.find(header.getByPosition(position).name);
-        if (it == name_to_inputs.end() || it->second.empty())
-            continue;
+        if (!input_positions[index])
+            return {};
 
-        result.read_by[position] = it->second.back();
-        it->second.pop_back();
-        ++read_columns;
+        result.read_by[*input_positions[index]] = index;
     }
 
-    if (read_columns != inputs.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The header [{}] has a column for only {} of the DAG's {} inputs",
-            header.dumpNames(), read_columns, inputs.size());
-
     return result;
+}
+
+HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header)
+{
+    auto result = tryMapHeaderColumnsToInputs(inputs, header);
+    if (!result)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The header [{}] has no column for some of the DAG's inputs [{}]",
+            header.dumpNames(),
+            fmt::join(inputs | std::views::transform([](const auto * input) -> const String & { return input->result_name; }), ", "));
+
+    return std::move(*result);
 }
 
 bool isInjectiveFunction(const ActionsDAG::Node * node)
@@ -1173,40 +1204,46 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
 }
 
-void collectRuntimeFilterApplications(const ActionsDAG & dag, VectorWithMemoryTracking<RuntimeFilterApplication> & out)
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
 {
-    for (const auto & dag_node : dag.getNodes())
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
+            && node.children.size() >= 2)
+            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
+                calls.emplace_back(&node, label->getDataAt(0));
+    return calls;
+}
+
+static bool containsCompiledFunction(const ActionsDAG::Node * node, const NameSet * compiled_inputs)
+{
+    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
+        return true;
+
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return compiled_inputs && compiled_inputs->contains(node->result_name);
+
+    const auto & children = node->children;
+    if (children.empty())
+        return false;
+
+    bool result = false;
+    for (const auto & child : children)
+        result |= containsCompiledFunction(child, compiled_inputs);
+    return result;
+}
+
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs)
+{
+    NameSet result;
+    for (const auto * node : actions_dag.getOutputs())
     {
-        if (dag_node.type != ActionsDAG::ActionType::FUNCTION || !dag_node.function_base
-            || dag_node.function_base->getName() != "__applyFilter" || dag_node.children.size() < 2)
-            continue;
-
-        const auto * key_argument = dag_node.children.front();
-        if (!key_argument->column)
-            continue;
-
-        const auto * key_constant = typeid_cast<const ColumnConst *>(key_argument->column.get());
-        if (!key_constant)
-            continue;
-
-        /// Unwrap the probed expression to its input column, looking through renames and the cast
-        /// to the filter element type.
-        const auto * probed = dag_node.children[1];
-        while (true)
+        if (containsCompiledFunction(node, compiled_inputs))
         {
-            if (probed->type == ActionsDAG::ActionType::ALIAS && !probed->children.empty())
-                probed = probed->children.front();
-            else if (
-                probed->type == ActionsDAG::ActionType::FUNCTION && probed->function_base
-                && (probed->function_base->getName() == "CAST" || probed->function_base->getName() == "_CAST") && !probed->children.empty())
-                probed = probed->children.front();
-            else
-                break;
+            result.insert(node->result_name);
         }
-        out.push_back(
-            {.filter_key = String(key_constant->getDataAt(0)),
-             .key_column = probed->type == ActionsDAG::ActionType::INPUT ? probed->result_name : String{}});
     }
+    return result;
 }
 
 }

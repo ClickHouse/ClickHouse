@@ -92,7 +92,11 @@ VersionInfo VersionMetadataOnDisk::loadMetadata()
         std::lock_guard lock_persisted_metadata{persisted_info_mutex};
         loading_info = readMetadataUnlocked();
         has_tmp_metadata_file = data_part_storage.existsFile(TMP_TXN_VERSION_METADATA_FILE_NAME);
-        if (has_tmp_metadata_file)
+        /// Under `leader_election` a part does not change its files while it is loaded, on the leader
+        /// either (see `IMergeTreeDataPart::loadChecksums`): the removal goes by the name of the directory,
+        /// which another leader may have reused for other data. The in-memory rollback handling below is
+        /// unaffected, and a leftover `txn_version.txt.tmp` stays in place.
+        if (has_tmp_metadata_file && !merge_tree_data_part->storage.hasLeaderElection())
             removeTmpMetadataFile();
     }
 
@@ -128,7 +132,7 @@ VersionInfo VersionMetadataOnDisk::loadMetadata()
     return new_info;
 }
 
-void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(LockKind kind, const TransactionInfoContext & transaction_context)
+void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(const TransactionInfoContext & transaction_context)
 {
     if (getInfo().isRemoved())
     {
@@ -143,17 +147,18 @@ void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(LockKind kind,
     });
 
     /// Disk-backed parts never vanish while locking, so this always returns true.
-    lockRemovalTID(Tx::NonTransactionalTID, kind, transaction_context);
+    lockRemovalTID(Tx::NonTransactionalTID, LockKind::NONE, transaction_context);
     is_locked = true;
 
-    finalizeNonTransactionalRemoval(Tx::NonTransactionalTID, kind, {});
+    finalizeNonTransactionalRemoval(Tx::NonTransactionalTID, LockKind::NONE, {});
 }
 
-void VersionMetadataOnDisk::finalizeNonTransactionalRemoval(
+bool VersionMetadataOnDisk::finalizeNonTransactionalRemoval(
     const TransactionID & tid, LockKind /*kind*/, LockFingerprint /*acquired_fp*/)
 {
-    /// Only writes the removal TID; the caller releases the lock.
     setAndStoreRemovalTID(tid);
+    /// The in-process lock is untouched, so the caller releases it.
+    return true;
 }
 
 bool VersionMetadataOnDisk::tryLockRemovalTID(
@@ -257,11 +262,21 @@ std::expected<Int32, StaleVersion> VersionMetadataOnDisk::storeInfoUnlocked(Vers
         return VersionInfo::UNSTORED_VERSION;
     }
 
+    /// Same rationale, but dynamic: under `leader_election` only the lease-holding leader may
+    /// persist version metadata to shared storage; a follower (or a node loading parts before it
+    /// has acquired the lease) keeps the resolved info in memory only and leaves the on-disk
+    /// repair to the leader. Today this is also implied by `can_write_metadata` — the disks that
+    /// `leader_election` accepts do not support writing with append, so the storage does not
+    /// support transactions — but the write must stay fail-closed on its own.
+    if (!involved_in_transaction && !merge_tree_data_part->storage.mayMutateSharedStorage())
+        return VersionInfo::UNSTORED_VERSION;
+
     if (!involved_in_transaction && is_persist_deferrable)
     {
         LOG_TEST(log, "Object {}, pending store metadata", getObjectName());
         deferred_persist_info = new_info;
-        return ++(*deferred_persist_info).storing_version;
+        ++(*deferred_persist_info).storing_version;
+        return (*deferred_persist_info).storing_version;
     }
 
     Int32 expected_storing_version = 0;
@@ -427,7 +442,7 @@ void VersionMetadataOnDisk::storeInfoToDataPartStorage(
             /// and then overwrite it.
             data_part_storage.createFile(tmp_filename);
             own_tmp_left = true;
-            auto write_settings = mt_data.getContext()->getWriteSettings();
+            auto write_settings = getWriteSettings();
             auto buf = data_part_storage.writeFile(tmp_filename, 256, write_settings);
             new_info.writeToBuffer(*buf, /*one_line=*/false);
             buf->finalize();

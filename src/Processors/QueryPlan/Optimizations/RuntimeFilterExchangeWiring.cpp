@@ -64,6 +64,39 @@ bool stageDependsOnTransitively(
     return false;
 }
 
+struct RuntimeFilterApplication
+{
+    String filter_key; /// Value of the label constant: the rendezvous key.
+    String key_column; /// The probed input column; empty when the probed key is not a plain column.
+};
+
+/// Collects every `__applyFilter` call in the DAG. Only FUNCTION nodes count, so a leftover alias whose
+/// computation was pushed further down is ignored. Matching uses the label's value, a random key that
+/// cannot collide across plan builds.
+void collectRuntimeFilterApplications(const ActionsDAG & dag, VectorWithMemoryTracking<RuntimeFilterApplication> & out)
+{
+    for (const auto & [dag_node, filter_key] : findApplyFilterCalls(dag))
+    {
+        /// Unwrap the probed expression to its input column, looking through renames and the cast
+        /// to the filter element type.
+        const auto * probed = dag_node->children[1];
+        while (true)
+        {
+            if (probed->type == ActionsDAG::ActionType::ALIAS && !probed->children.empty())
+                probed = probed->children.front();
+            else if (
+                probed->type == ActionsDAG::ActionType::FUNCTION && probed->function_base
+                && (probed->function_base->getName() == "CAST" || probed->function_base->getName() == "_CAST") && !probed->children.empty())
+                probed = probed->children.front();
+            else
+                break;
+        }
+        out.push_back(
+            {.filter_key = String(filter_key),
+             .key_column = probed->type == ActionsDAG::ActionType::INPUT ? probed->result_name : String{}});
+    }
+}
+
 /// FilterStep predicates and scan PREWHEREs are where pushdown leaves the applications.
 void collectStepApplications(const IQueryPlanStep & step, VectorWithMemoryTracking<RuntimeFilterApplication> & out)
 {
@@ -323,14 +356,18 @@ public:
 
         for (size_t level = 0; level < level_sizes.size(); ++level)
         {
-            const String id = toString(next_exchange_id++);
+            const String id = toString(next_exchange_id);
+            ++next_exchange_id;
             level_exchanges.push_back("exchange_" + id);
             /// The filter name in the stage and task names lets one string follow a filter
             /// through plans, logs and profiling tables.
             level_stages.push_back("rf_merge_" + id + "_" + producer.step->getFilterName());
         }
         for (size_t index = 0; index < receivers.size(); ++index)
-            broadcast_exchanges.push_back("exchange_" + toString(next_exchange_id++));
+        {
+            broadcast_exchanges.push_back("exchange_" + toString(next_exchange_id));
+            ++next_exchange_id;
+        }
     }
 
     void wire()

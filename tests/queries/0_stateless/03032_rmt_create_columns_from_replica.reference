@@ -5,3 +5,7 @@ CREATE TABLE default.data_r2
 ENGINE = ReplicatedMergeTree('/tables/default', 'r2')
 ORDER BY tuple()
 SETTINGS index_granularity = 8192
+0
+s	CODEC(ZSTD(5))	payload
+lc	CODEC(ZSTD(1))	
+1	a	b

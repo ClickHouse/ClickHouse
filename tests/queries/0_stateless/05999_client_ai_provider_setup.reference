@@ -3,10 +3,11 @@ cancel:
   offered: Anthropic: an API key
   offered: OpenAI: an API key
   offered: Google: an API key
+  offered: Amazon Bedrock: the credentials of AWS
   selected: Anthropic: an API key
   description: A key is created at https://platform.claude.com/settings/keys
-  selected after Up: Google: an API key
-  description: A key of the Gemini API is created at https://aistudio.google.com/apikey
+  selected after Up: Amazon Bedrock: the credentials of AWS
+  description: The credentials that the AWS tools use on this machine, or an API key of Amazon Bedrock in AWS_BEARER_TOKEN_BEDROCK
   selected after Down: Anthropic: an API key
   cancelled: yes
   offered again: no

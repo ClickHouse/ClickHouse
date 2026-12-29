@@ -4,22 +4,25 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/castColumn.h>
 #include <base/types.h>
 
 namespace DB
 {
 
+class HashJoinResult;
+
 /// MapsTemplate is one of MapsOne, MapsAll, MapsAsof and MapsSet
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
 public:
-    static JoinResultPtr joinBlockImpl(
+    static std::unique_ptr<HashJoinResult> joinBlockImpl(
         const HashJoin & join,
         ScatteredBlock block,
         const Block & block_with_columns_to_add,
+        const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
         JoinProbe::LeftBlockState & left_block_state,
         bool is_join_get = false);
 
@@ -44,7 +47,7 @@ private:
 
     static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable);
 
-    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable, const IColumn::Filter & negative_null_map);
+    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map);
 };
 
 /// Instantiate template class ahead in different .cpp files to avoid `too large translation unit`.

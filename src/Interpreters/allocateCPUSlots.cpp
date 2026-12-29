@@ -5,7 +5,6 @@
 #include <Common/ConcurrencyControl.h>
 #include <Common/CurrentThread.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
@@ -17,6 +16,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool opentelemetry_trace_cpu_scheduling;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsString workload;
 }
 
@@ -30,11 +30,6 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
     //  3. When using ConcurrencyControl, master thread is granted immediately and may not request CPU slot (see 'fair_round_robin').
     //  4. When using resource scheduler, master thread may use different resource link than worker threads.
     const auto master_threads = 1uz;
-
-    // Other threads are called worker threads.
-    // They are competing for CPU slots with other queries and may not start or can be preempted and downscaled after they start.
-    // Worker threads are spawned by master thread or other worker threads.
-    const auto worker_threads = num_threads - master_threads;
 
     // Under lazy allocation, request only `master_threads` at startup and let the consumer
     // grow the ceiling via `setMax` as it actually has parallelizable work.
@@ -50,6 +45,9 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
     // 4) If we have no cpu-related resources:
     //    the ConcurrencyControl class is used instead of resource scheduler
     auto query_context = CurrentThread::tryGetQueryContext();
+    if (query_context && !query_context->getSettingsRef()[Setting::use_concurrency_control])
+        return std::make_shared<GrantedAllocation>(num_threads);
+
     ResourceLink master_thread_link;
     ResourceLink worker_thread_link;
     bool workload_cpu_scheduling_is_enabled = false;
@@ -87,10 +85,6 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
         return std::make_shared<GrantedAllocation>(num_threads);
 
     /// Allocate CPU slots through resource scheduler
-    /// `CPUSlotsAllocation::acquire` waits for the slot of the master thread, a CPU lease provides it at once.
-    if (blocking && !query_context->getCPUSlotPreemption())
-        return std::make_shared<CPUSlotsAllocation>(master_threads, worker_threads, master_thread_link, worker_thread_link);
-
     const auto & settings = query_context->getSettingsRef();
     auto quantum_ns = std::max<UInt64>(10, query_context->getCPUSlotQuantum());
     return std::make_shared<CPULeaseAllocation>(num_threads, master_thread_link, worker_thread_link,

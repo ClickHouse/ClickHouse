@@ -414,7 +414,6 @@ void checkRuntimeFiltersKeptForKeyPath(
             continue;
         const auto * join_node = join_node_it->second;
 
-        const UnorderedSetWithMemoryTracking<String> keys(filter_keys.begin(), filter_keys.end());
         bool found = false;
         bool applied_to_larger_input = false;
 
@@ -431,9 +430,8 @@ void checkRuntimeFiltersKeptForKeyPath(
 
             if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
             {
-                VectorWithMemoryTracking<RuntimeFilterApplication> applications;
-                collectRuntimeFilterApplications(filter->getExpression(), applications);
-                if (std::ranges::any_of(applications, [&](const auto & application) { return keys.contains(application.filter_key); }))
+                const auto applications = findApplyFilterCalls(filter->getExpression());
+                if (std::ranges::any_of(applications, [&](const auto & application) { return std::ranges::contains(filter_keys, application.second); }))
                 {
                     found = true;
                     applied_to_larger_input = below_larger_join_input || isEstimatedAbove(*node->children.front(), settings);
