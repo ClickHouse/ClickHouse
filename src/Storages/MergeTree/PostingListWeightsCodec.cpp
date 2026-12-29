@@ -111,7 +111,7 @@ namespace
             return 1 + payload_bytes;
         }
 
-        size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
+        [[nodiscard]] size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
         {
             return calculateBlockOffsetsImpl(in, count, offsets, [](std::span<const std::byte> block, size_t block_size)
             {
@@ -195,7 +195,7 @@ namespace
             return consumed;
         }
 
-        size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
+        [[nodiscard]] size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const override
         {
             return calculateBlockOffsetsImpl(in, count, offsets, [](std::span<const std::byte> block, size_t block_size)
             {

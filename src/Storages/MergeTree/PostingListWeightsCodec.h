@@ -31,7 +31,7 @@ public:
 
     /// Fill `offsets` with the offset in `in` of each block of `count` weights, without decoding them. All blocks
     /// but the last one have BLOCK_SIZE weights. Returns the number of bytes that the blocks take.
-    virtual size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const = 0;
+    [[nodiscard]] virtual size_t calculateBlockOffsets(std::span<const std::byte> in, size_t count, std::span<UInt64> offsets) const = 0;
 
     /// Upper bound on the encoded size of one block (1..BLOCK_SIZE weights), in bytes.
     [[nodiscard]] virtual size_t maxBlockBytes() const = 0;
