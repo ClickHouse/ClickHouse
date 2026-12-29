@@ -15,6 +15,7 @@
 #include <Common/BitHelpers.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <base/arithmeticOverflow.h>
 
@@ -485,7 +486,7 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
     const PartialSortingLessWithCollation less(columns);
 
     /// Sample sort: range `r` gets the rows in [splitter `r - 1`, splitter `r`), so equal rows share a range.
-    std::vector<size_t> samples(samples_per_range * num_ranges);
+    VectorWithMemoryTracking<size_t> samples(samples_per_range * num_ranges);
     for (size_t i = 0; i < samples.size(); ++i)
         samples[i] = i * rows / samples.size();
 
@@ -498,14 +499,14 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
 
     ::sort(samples.begin(), samples.end(), less);
 
-    std::vector<size_t> splitters(num_ranges - 1);
+    VectorWithMemoryTracking<size_t> splitters(num_ranges - 1);
     for (size_t range = 0; range + 1 < num_ranges; ++range)
         splitters[range] = samples[(range + 1) * samples_per_range - 1];
 
     /// `offsets[chunk * num_ranges + range]` counts the rows of `chunk` in `range`, then holds where the next of them goes.
     PaddedPODArray<UInt32> range_of_row(rows);
-    std::vector<size_t> offsets(num_ranges * num_ranges);
-    std::vector<size_t> range_begin(num_ranges + 1);
+    VectorWithMemoryTracking<size_t> offsets(num_ranges * num_ranges);
+    VectorWithMemoryTracking<size_t> range_begin(num_ranges + 1);
     IColumn::Permutation permutation(rows);
 
     auto chunk_begin = [&](size_t chunk) { return chunk * rows / num_ranges; };

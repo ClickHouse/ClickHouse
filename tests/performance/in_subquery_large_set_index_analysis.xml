@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <create_query>CREATE TABLE in_subquery_large_set_index_analysis_1 (ipkey Int64, v1 String, v2 String, i3 Int64, PROJECTION p0 (SELECT v2, i3, v1 ORDER BY v2, i3)) ENGINE = MergeTree ORDER BY ipkey</create_query>
     <create_query>CREATE TABLE in_subquery_large_set_index_analysis_2 (ipkey Int64, i1 Int64, v2 String, v3 String) ENGINE = MergeTree ORDER BY ipkey</create_query>
     <create_query>CREATE TABLE in_subquery_large_set_index_analysis_3 (ipkey Int64, v1 String, v2 String, i3 Int64) ENGINE = MergeTree ORDER BY ipkey</create_query>

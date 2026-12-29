@@ -17,6 +17,8 @@ INSERT INTO t SELECT number + 3000, number % 2 FROM numbers(1000);
 INSERT INTO t SELECT number + 1000000, number % 2 FROM numbers(1000);
 
 SET log_queries = 1, log_query_threads = 1, log_queries_min_query_duration_ms = 0;
+-- Neither free memory nor CPU slots may lower the threads of the pool, so its use does not depend on the load of the server.
+SET max_threads_min_free_memory_per_thread = 0, use_concurrency_control_for_indexes = 0;
 SELECT count() FROM t WHERE (k, v) IN (SELECT toInt64(number * 7919 % 300000), toInt64(number % 2) FROM numbers(300000))
 SETTINGS max_threads = 4, max_threads_for_indexes = 4, use_iceberg_partition_pruning = 1, use_query_condition_cache = 0, log_comment = '05629_iceberg_readers';
 SYSTEM FLUSH LOGS query_log, query_thread_log;
