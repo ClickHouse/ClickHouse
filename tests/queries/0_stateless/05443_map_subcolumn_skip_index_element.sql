@@ -65,6 +65,10 @@ SELECT count() FROM t_text WHERE m['k7'] = 'x' SETTINGS force_data_skipping_indi
 SELECT count() FROM t_text WHERE m['a'] = '100' SETTINGS force_data_skipping_indices = 'iv', optimize_functions_to_subcolumns = 0;
 SELECT count() FROM t_text WHERE m['a'] = '100' SETTINGS force_data_skipping_indices = 'iv', optimize_functions_to_subcolumns = 1;
 SELECT count() FROM t_text WHERE mapContainsKey(m, 'k7') SETTINGS force_data_skipping_indices = 'ik', optimize_functions_to_subcolumns = 0;
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_text WHERE m['k7'] = 'x' SETTINGS ignore_data_skipping_indices = 'iv')
+WHERE explain ILIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_text WHERE m['a'] = '100' SETTINGS ignore_data_skipping_indices = 'ik')
+WHERE explain ILIKE '%Granules:%';
 
 CREATE TABLE t_tokenbf
 (
@@ -81,6 +85,8 @@ SELECT 'tokenbf_v1 parts', count() FROM system.parts WHERE database = currentDat
 SELECT 'tokenbf_v1';
 SELECT count() FROM t_tokenbf WHERE m['k7'] = 'x' SETTINGS force_data_skipping_indices = 'ik', optimize_functions_to_subcolumns = 0;
 SELECT count() FROM t_tokenbf WHERE m['k7'] = 'x' SETTINGS force_data_skipping_indices = 'ik', optimize_functions_to_subcolumns = 1;
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_tokenbf WHERE m['k7'] = 'x')
+WHERE explain ILIKE '%Granules:%';
 
 -- A bloom_filter index on `mapValues(m)` is refused for these values (Array(Nullable(String))), one on `m.values` is not.
 CREATE TABLE t_nullable
