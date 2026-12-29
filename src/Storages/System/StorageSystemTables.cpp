@@ -643,7 +643,8 @@ protected:
                             // is_loaded: declared last, and a temporary table is never a proxy.
                             if (src_index + 1 == columns_mask.size() && columns_mask[src_index])
                             {
-                                res_columns[res_index++]->insert(1u);
+                                res_columns[res_index]->insert(1u);
+                                ++res_index;
                             }
                             // total_rows
                             else if (src_index == 14 && columns_mask[src_index])
@@ -1411,8 +1412,12 @@ protected:
 #endif
 
                 // is_loaded
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(isStorageLoaded(table) ? 1u : 0u);
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(isStorageLoaded(table) ? 1u : 0u);
+                    ++res_index;
+                }
+                ++src_index;
             }
         }
         UInt64 num_rows = res_columns.at(0)->size();
