@@ -615,17 +615,10 @@ private:
 
 /// Nothing to emit for this probe block: the rows match but `ANTI` suppresses them, or nothing matches
 /// and the kind has no left-side padding.
-class ConstantJoinEmptyResult final : public ConstantJoinResultBase
+class ConstantJoinEmptyResult final : public IJoinResult
 {
 public:
-    /// The probe chunk is needed only for its structure - the output must still contain its columns -
-    /// so its data is dropped right away.
-    ConstantJoinEmptyResult(const ConstantJoin & join_, const Chunk & chunk)
-        : ConstantJoinResultBase(join_, Chunk(chunk.cloneEmptyColumns(), 0))
-    {
-    }
-
-    Chunk nextChunk() override { return Chunk(createOutputColumns(), 0); }
+    std::optional<Chunk> next() override { return {}; }
 };
 
 /// Unmatched probe rows padded with right-side defaults (`LEFT`/`FULL`/`ANTI` kinds when nothing matches).
@@ -930,7 +923,7 @@ JoinResultPtr ConstantJoin::joinChunk(Chunk chunk)
         if (plan.emit_unmatched_left_rows)
             return std::make_unique<ConstantJoinUnmatchedLeftRowsResult>(*this, std::move(chunk));
 
-        return std::make_unique<ConstantJoinEmptyResult>(*this, chunk);
+        return std::make_unique<ConstantJoinEmptyResult>();
     }
 
     if (chunk.hasRows())
@@ -947,7 +940,7 @@ JoinResultPtr ConstantJoin::joinChunk(Chunk chunk)
                 chunk.setColumns(std::move(first_row), 1);
             }
             else
-                return std::make_unique<ConstantJoinEmptyResult>(*this, chunk);
+                return std::make_unique<ConstantJoinEmptyResult>();
         }
         else
             has_seen_matching_rows = true;
@@ -955,7 +948,7 @@ JoinResultPtr ConstantJoin::joinChunk(Chunk chunk)
 
     /// The left rows match, but `ANTI` kinds suppress matched rows.
     if (plan.left_rows_to_join == OutputPlan::LeftRowsToJoin::None)
-        return std::make_unique<ConstantJoinEmptyResult>(*this, chunk);
+        return std::make_unique<ConstantJoinEmptyResult>();
 
     if (plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly)
         return std::make_unique<ConstantJoinSelectedRowResult>(*this, std::move(chunk));

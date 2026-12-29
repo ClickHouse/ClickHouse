@@ -299,7 +299,8 @@ void JoiningTransform::transform(Chunk & chunk)
     {
         const Columns left_totals = chunk.detachColumns();
         const auto & join_totals = join->getTotals();
-        const Columns right_totals = join_totals ? join_totals->getColumns() : Columns{};
+        const Columns no_totals;
+        const Columns & right_totals = join_totals ? join_totals->getColumns() : no_totals;
 
         /// Drop totals if both out stream and joined stream doesn't have ones.
         /// See comment in ExpressionTransform.h

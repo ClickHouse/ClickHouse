@@ -68,12 +68,10 @@ static MutableColumns convertBlockStructure(
 
 DirectKeyValueJoin::DirectKeyValueJoin(
     JoinParametersPtr parameters_,
-    const Block & right_sample_block_,
     std::shared_ptr<const IKeyValueEntity> storage_,
     const Block & right_sample_block_with_storage_column_names_)
     : parameters(parameters_)
     , storage(storage_)
-    , right_sample_block(right_sample_block_)
     , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
     , log(getLogger("DirectKeyValueJoin"))
 {
@@ -87,7 +85,7 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     left_key_position = join_spec->clauses.front().keys.front().left;
 
     const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
-    const auto & right_key = right_sample_block.safeGetByPosition(join_spec->clauses.front().keys.front().right);
+    const auto & right_key = join_spec->right_header->safeGetByPosition(join_spec->clauses.front().keys.front().right);
     const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
     const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
     if (!left_type->equals(*right_type))

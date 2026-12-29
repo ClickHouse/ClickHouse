@@ -23,7 +23,6 @@ class DirectKeyValueJoin : public IJoin
 public:
     DirectKeyValueJoin(
         JoinParametersPtr parameters_,
-        const Block & right_sample_block_,
         std::shared_ptr<const IKeyValueEntity> storage_,
         const Block & right_sample_block_with_storage_column_names_);
 
@@ -53,9 +52,7 @@ public:
 private:
     JoinParametersPtr parameters;
     std::shared_ptr<const IKeyValueEntity> storage;
-    Block right_sample_block;
     Block right_sample_block_with_storage_column_names;
-    Block sample_block_with_columns_to_add;
     /// The position of the key of the only equality in a left block.
     size_t left_key_position = 0;
     LoggerPtr log;
