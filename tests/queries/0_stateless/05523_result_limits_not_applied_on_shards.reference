@@ -1,0 +1,22 @@
+local, break
+40
+remote, rows, break
+80
+remote, rows, throw
+80
+remote, bytes, break
+80
+Distributed, rows, break
+80
+final result, break
+0
+0
+1
+1
+2
+2
+3
+3
+4
+4
+final result, throw

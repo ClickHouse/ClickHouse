@@ -9,10 +9,10 @@ g_uniq_exact_null	0	0	0	1
 h_uniq_estimate	0	0	0	1
 i_float	0	0	0	1
 j_string	0	0	0	1
-k_having	0	0	0	0
+k_having	0	0	0	1
 l_two_columns	0	0	0	0
 m_disabled	0	0	0	0
 n_count_argument	0	0	0	1
 o_max_ascending	0	0	0	1
 p_min_descending	0	0	0	1
-dist_serialized	0	0	0	1
+dist_serialized	0	0	0	1	0

@@ -1,12 +1,12 @@
 -- the returned columns are named by return_columns; a table of an earlier version has no histograms to return
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 samples	Array(Tuple(DateTime64(3), Float64))					
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 histograms	Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))					
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 samples	Array(Tuple(DateTime64(3), Float64))					
 histograms	Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))					
-id	Tuple(UInt64, LowCardinality(UUID))					
+id	Tuple(UInt64, UUID)					
 timestamp	DateTime64(3)					
 value	Float64					
 id	Tuple(UInt64, LowCardinality(UUID))					
@@ -45,7 +45,7 @@ samples	Array(Tuple(DateTime64(3), Float64))
 1
 1
 1
--- timestamp_and_value returns the float samples only
+-- id_timestamp_value returns the float samples only
 1970-01-01 00:01:40.000	7
 0
 -- PromQL reads the float samples only: the histogram of m_mixed at 110 is ignored, a histogram-only series gives nothing

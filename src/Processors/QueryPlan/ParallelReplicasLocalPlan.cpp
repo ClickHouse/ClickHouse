@@ -13,7 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/ConvertingActions.h>
@@ -56,7 +56,7 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node * node)
             // in case of RIGHT JOIN, - reading from right table is parallelized among replicas
             const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
+            if ((join && join->getJoin()->getJoinSpec().kind == JoinKind::Right)
                 || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
                 node = node->children.at(1);
             else
@@ -106,7 +106,7 @@ VectorWithMemoryTracking<QueryPlan::Node *> findReadingSteps(QueryPlan::Node * r
         {
             const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
+            if ((join && join->getJoin()->getJoinSpec().kind == JoinKind::Right)
                 || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
             {
                 if (right_branch_selected)
@@ -423,13 +423,6 @@ QueryPlanPtr createRemotePlanFragmentForParallelReplicas(
     /// one the replica will see.
     if (contextAllowsBlocksMarshalling(*context))
         plan_fragment->addStep(std::make_unique<BlocksMarshallingStep>(plan_fragment->getCurrentHeader()));
-
-    /// Serialize the fragment now, while a referenced `FutureSetFromSubquery` (e.g. `WHERE x IN (SELECT ...)`)
-    /// still holds its query plan. This runs during `applyParallelReplicas`, before `addStepsToBuildSets`
-    /// moves that plan out (`QueryPlan::optimize`), so the shipped fragment captures the subquery plan; at
-    /// execution `Connection::sendQueryPlan` reuses these cached bytes. Mirrors the eager `ensureSerialized`
-    /// on the query-tree-based path in `ClusterProxy::executeQueryWithParallelReplicas`.
-    plan_fragment->ensureSerialized(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
     /// The limits of all reads split across replicas, checked against the progress the remote replicas report.
     /// Not of a JOIN's broadcast side: without parallel replicas it is read first, so its limits miss the other side.

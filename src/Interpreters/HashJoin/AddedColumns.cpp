@@ -2,7 +2,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/replaceNegativeZeros.h>
 
@@ -11,19 +10,23 @@
 namespace DB
 {
 
-bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column)
+size_t minRowsPerDictionaryValue(bool /*rows_use_amac*/)
+{
+    return 2;
+}
+
+bool canSearchKeyByDictionary(const IColumn & key_column, size_t min_rows_per_value)
 {
     const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&key_column);
     if (!low_cardinality || low_cardinality->nestedIsNullable())
         return false;
 
-    /// One search per dictionary value must save at least half of the searches of the rows, i.e. two rows per value. Indexes wider
-    /// than two bytes would need their own copies of this probe.
-    if (low_cardinality->getDictionary().size() * 2 > low_cardinality->size() || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
+    /// Indexes wider than two bytes would need their own copies of this probe.
+    if (low_cardinality->getDictionary().size() * min_rows_per_value > low_cardinality->size()
+        || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
         return false;
 
-    const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-    return isDictionarySearchMapType(type) && typeid_cast<const ColumnString *>(values) != nullptr;
+    return typeid_cast<const ColumnString *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get()) != nullptr;
 }
 
 namespace
@@ -32,22 +35,21 @@ namespace
 /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
 /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
 Columns materializeKeyColumns(
-    const Block & block, const Names & key_names, bool keep_lowcardinality, std::optional<HashJoin::Type> dictionary_key_type)
+    const Block & block,
+    const VectorWithMemoryTracking<size_t> & key_positions,
+    bool keep_lowcardinality,
+    std::optional<size_t> min_rows_per_dictionary_value)
 {
-    if (keep_lowcardinality)
-        return JoinCommon::materializeColumnsKeepLowCardinality(block, key_names);
-    if (!dictionary_key_type || key_names.empty())
-        return JoinCommon::materializeColumns(block, key_names);
+    if (!keep_lowcardinality && !min_rows_per_dictionary_value)
+        return JoinCommon::materializeColumns(block, key_positions);
 
-    Columns columns;
-    columns.reserve(key_names.size());
-    /// The steps of `JoinCommon::materializeColumn`; the first key may skip the last one, which removes `LowCardinality`.
-    ColumnPtr first = removeSpecialRepresentations(block.getByName(key_names[0]).column->convertToFullColumnIfConst());
-    if (!canSearchKeyByDictionary(*dictionary_key_type, *first))
-        first = recursiveRemoveLowCardinality(first);
-    columns.push_back(std::move(first));
-    for (size_t i = 1; i < key_names.size(); ++i)
-        columns.push_back(JoinCommon::materializeColumn(block, key_names[i]));
+    Columns columns = JoinCommon::materializeColumnsKeepLowCardinality(block, key_positions);
+    if (keep_lowcardinality)
+        return columns;
+
+    const bool keep_first = canSearchKeyByDictionary(*columns.at(0), *min_rows_per_dictionary_value);
+    for (size_t i = keep_first ? 1 : 0; i < columns.size(); ++i)
+        columns[i] = recursiveRemoveLowCardinality(columns[i]);
     return columns;
 }
 
@@ -55,14 +57,14 @@ Columns materializeKeyColumns(
 
 JoinOnKeyColumns::JoinOnKeyColumns(
     const ScatteredBlock & block,
-    const Names & key_names_,
-    const String & cond_column_name,
+    const VectorWithMemoryTracking<size_t> & key_positions,
+    std::optional<size_t> condition_position,
     bool keep_lowcardinality,
-    std::optional<HashJoin::Type> dictionary_key_type)
-    : key_names(key_names_)
-    , materialized_keys_holder(materializeKeyColumns(block.getSourceBlock(), key_names, keep_lowcardinality, dictionary_key_type))
+    std::optional<size_t> min_rows_per_dictionary_value)
+    : materialized_keys_holder(
+          materializeKeyColumns(block.getSourceBlock(), key_positions, keep_lowcardinality, min_rows_per_dictionary_value))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), condition_position))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
@@ -170,13 +172,6 @@ size_t LazyOutput::buildOutput(
 
     /// Without rows_limit, all possible rows are added and result value is not used.
     return 0;
-}
-
-std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)
-{
-    if (const auto * replicated_column_from_block = block->replicated_columns[column_index])
-        return {replicated_column_from_block->getNestedColumn().get(), replicated_column_from_block->getIndexes().getIndexAt(row_num)};
-    return {block->columns[column_index].get(), row_num};
 }
 
 void LazyOutput::buildJoinGetOutput(size_t size_to_reserve, MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end) const
