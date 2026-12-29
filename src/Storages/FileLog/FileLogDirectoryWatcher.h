@@ -41,12 +41,10 @@ public:
         std::string error_msg = {};
     };
 
-    /// Created before the table lists the directory.
     FileLogDirectoryWatcher(const std::string & path_, StorageFileLog & storage_, ContextPtr context_);
     ~FileLogDirectoryWatcher() = default;
 
-    /// Called once, after the table has listed the directory. The changes made since the watcher was created are reported
-    /// after it returns (Linux: they are in `getEventsAndReset` already; macOS: by the first scan).
+    /// Called once, after the table has listed the directory. Changes since the creation of the watcher are reported too.
     /// `read_files_` maps the inodes of the files the table reads to the names it reads them under, including the names
     /// that the globs of the path exclude.
     void onDirectoryListed(std::unordered_map<uint64_t, std::string> read_files_);

@@ -158,7 +158,6 @@ void DirectoryWatchReactor::processCommands()
                 case Command::Type::Flush:
                     if (auto it = registrations.find(command.watcher); it != registrations.end())
                         dispatchQueuedEvents(it->second->inotify_fd);
-                    /// `completeFlushes` completes it.
                     pending_flushes.push_back(std::move(command));
                     continue;
 #endif

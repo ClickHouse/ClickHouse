@@ -73,8 +73,7 @@ public:
     void remove(DirectoryWatcherBase & watcher);
 
 #if defined(OS_LINUX)
-    /// Returns once the events queued before the call have been handed to the owner of `watcher`. If a rename is split,
-    /// that is after its second half has come or the reactor has stopped waiting for it.
+    /// Returns once the events queued before the call have been handed to the owner of `watcher`.
     void flush(DirectoryWatcherBase & watcher);
 #endif
 
@@ -100,7 +99,6 @@ private:
     /// The registration of a watcher, the user data of its descriptors. Defined below, as it differs per platform.
     struct WatcherRegistration;
 
-    /// Waits until the reactor thread has run the command, and throws what it failed with.
     void submit(Command command);
     void wakeUp();
     /// Makes the reactor thread leave `runLoop` and joins it.
@@ -152,7 +150,6 @@ private:
     void closeInotifyDescriptors();
     void attachWatcher(DirectoryWatcherBase & watcher, std::unique_ptr<WatcherRegistration> registration);
     void detachWatcher(WatcherRegistration & registration);
-    /// Completes the commands of `pending_flushes` whose watcher does not hold its events back anymore.
     void completeFlushes();
     /// Reads the events of `inotify_fd` and hands them to the watchers.
     void dispatchEvents(int inotify_fd);

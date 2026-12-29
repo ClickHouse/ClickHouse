@@ -75,8 +75,7 @@ DirectoryWatcherBase::DirectoryWatcherBase(
         const auto & settings = owner.storage.getFileLogSettings();
         watch_state = std::make_unique<DarwinDirectoryWatchState>(
             (*settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds());
-        /// The first scan reports what has changed since the table listed these files. Their contents then are not
-        /// known, so it reports each of them as modified, and the table looks for new rows after the saved offset.
+        /// With no known time and size, the first scan reports each file as modified, and the table looks for new rows.
         DarwinDirectoryWatchState::Listing read_files;
         for (const auto & [inode, name] : owner.read_files)
             read_files.emplace(name, DarwinDirectoryWatchState::FileState{.inode = inode, .mtime_ns = -1, .size = -1});

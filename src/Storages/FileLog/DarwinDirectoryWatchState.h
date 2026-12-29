@@ -55,8 +55,7 @@ struct DarwinDirectoryWatchState
     /// The inode of each followed file to the name it was watched (or read) under, see `DirectoryWatcherBase::scan`.
     std::unordered_map<UInt64, std::string> followed_files;
 
-    /// The name of each file of the directory to its state, as of the last scan, before the first one of the files the
-    /// table reads.
+    /// The name of each file of the directory to its state, as of the last scan (initially, the files the table reads).
     Listing snapshot;
     std::map<std::string, WatchedFd> watched_fds;
     /// The name of each descriptor of `watched_fds`, to find the file that an event of the descriptor is for.

@@ -248,7 +248,7 @@ StorageFileLog::StorageFileLog(
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
         chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
 
-        /// What changed in the directory while it was listed, before anything is read: an added file is read from its start.
+        /// An added file is read from its start, so its event has to be applied before anything is read.
         if (directory_watch)
             updateFileInfos();
 
@@ -309,7 +309,6 @@ void StorageFileLog::loadFiles()
     absolute_path = absolute_path.lexically_normal(); /// Normalize path.
 
     std::unique_ptr<FileLogDirectoryWatcher> watch;
-    /// Files to read, with their inodes.
     std::map<String, UInt64> found_files;
     /// Files that the glob excludes but whose inode has a stored meta, with that inode.
     std::map<String, UInt64> rotated_files;
@@ -364,7 +363,6 @@ void StorageFileLog::loadFiles()
                 /// A name that is created again during the listing can be returned twice: the events tell about the second file.
                 if (fileNameMatches(file_name))
                 {
-                    /// If it was renamed or removed after its name was read, the second listing or the events cover it.
                     const auto inode = tryGetInode(dir_entry.path());
                     if (inode && found_files.emplace(std::move(file_name), *inode).second)
                         listed_inodes.insert(*inode);
