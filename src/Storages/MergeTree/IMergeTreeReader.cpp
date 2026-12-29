@@ -96,29 +96,6 @@ namespace
         }
         return ColumnsDescription(std::move(columns));
     }
-
-    NameSet getColumnsWithOwnSizes(const IMergeTreeDataPartInfoForReader & part, const MergeTreeSettings & settings)
-    {
-        if (!part.isProjectionPart() || !part.isWidePart() || !settings[MergeTreeSetting::share_nested_offsets])
-            return {};
-
-        ISerialization::StreamFileNameSettings own_name_settings(settings);
-        own_name_settings.share_nested_offsets = false;
-        ISerialization::SubstreamPath sizes_path;
-        sizes_path.push_back(ISerialization::Substream::ArraySizes);
-
-        NameSet res;
-        for (const auto & column : part.getColumns())
-        {
-            if (!isArray(column.type) || Nested::splitName(column.name).second.empty())
-                continue;
-
-            auto stream_name = ISerialization::getFileNameForStream(column, sizes_path, own_name_settings);
-            if (IMergeTreeDataPart::getStreamNameOrHash(stream_name, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.getChecksums()))
-                res.insert(column.name);
-        }
-        return res;
-    }
 }
 namespace ErrorCodes
 {
@@ -147,12 +124,7 @@ IMergeTreeReader::IMergeTreeReader(
         && (*storage_settings_)[MergeTreeSetting::share_nested_offsets]
         ? std::optional<ColumnsDescription>(Nested::collect(stored_columns_without_dropped->getAllPhysical()))
         : std::nullopt)
-    , columns_with_own_sizes(getColumnsWithOwnSizes(*data_part_info_for_read, *storage_settings_))
-    , part_columns_with_own_sizes(!columns_with_own_sizes.empty()
-        ? std::optional<ColumnsDescription>(Nested::collect(data_part_info_for_read->getColumns(), columns_with_own_sizes))
-        : std::nullopt)
-    , part_columns(part_columns_with_own_sizes ? *part_columns_with_own_sizes
-        : part_columns_without_dropped ? *part_columns_without_dropped
+    , part_columns(part_columns_without_dropped ? *part_columns_without_dropped
         : stored_columns_without_dropped ? *stored_columns_without_dropped
         : data_part_info_for_read->isWidePart() ? data_part_info_for_read->getColumnsDescriptionWithCollectedNested()
         : data_part_info_for_read->getColumnsDescription())
@@ -167,7 +139,7 @@ IMergeTreeReader::IMergeTreeReader(
     , alter_conversions(data_part_info_for_read->getAlterConversions())
     , original_requested_columns(columns_)
     , converted_requested_columns((*storage_settings_)[MergeTreeSetting::share_nested_offsets]
-        ? Nested::convertToSubcolumns(columns_, columns_with_own_sizes)
+        ? Nested::convertToSubcolumns(columns_)
         : columns_)
     , virtual_fields(virtual_fields_)
 {

@@ -1373,15 +1373,6 @@ public:
     /// With `old_metadata`, only an element that it does not have already is refused.
     static void checkKeyExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
-    /// Throws if two streams of the columns of a projection have the same file name, unless the old metadata with the old
-    /// settings (null for `CREATE`) has the same collision.
-    static void checkProjectionColumnFilenamesForCollision(
-        const StorageInMemoryMetadata & new_metadata,
-        const MergeTreeSettings & new_settings,
-        const StorageInMemoryMetadata * old_metadata,
-        const MergeTreeSettings * old_settings,
-        const ContextPtr & context_);
-
     /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
@@ -2342,7 +2333,9 @@ protected:
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
 
-    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+    /// Checks the columns of the table and the columns of its projections. A collision that must not throw is logged.
+    void checkColumnFilenamesForCollision(
+        const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, bool throw_on_error, bool throw_on_projection_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
@@ -2867,11 +2860,7 @@ private:
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info) const;
 
-    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
-
-    /// Returns the name of each projection with a collision and the description of the collision.
-    static std::map<String, String> findProjectionColumnFilenamesCollisions(
-        const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings, const ContextPtr & context_);
+    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error, bool throw_on_projection_error) const;
 
     bool isReadonlySetting(const std::string & setting_name) const;
 

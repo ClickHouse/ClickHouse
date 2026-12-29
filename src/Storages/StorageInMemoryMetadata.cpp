@@ -68,7 +68,6 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , projections(other.projections.clone())
     , minmax_count_projection(
           other.minmax_count_projection ? std::optional<ProjectionDescription>(other.minmax_count_projection->clone()) : std::nullopt)
-    , projection_expression_columns(other.projection_expression_columns)
     , partition_key(other.partition_key)
     , primary_key(other.primary_key)
     , sorting_key(other.sorting_key)
@@ -108,7 +107,6 @@ StorageInMemoryMetadata & StorageInMemoryMetadata::operator=(const StorageInMemo
         minmax_count_projection = other.minmax_count_projection->clone();
     else
         minmax_count_projection = std::nullopt;
-    projection_expression_columns = other.projection_expression_columns;
     partition_key = other.partition_key;
     primary_key = other.primary_key;
     sorting_key = other.sorting_key;

@@ -1,0 +1,7 @@
+share_nested_offsets = 1
+Projection p is incorrect
+'splitByChar('.', ver) Array(String)'
+'splitByChar('.', host) Array(String)'
+'share_nested_offsets = 0'
+BAD_ARGUMENTS
+a.example.com	1.2	3

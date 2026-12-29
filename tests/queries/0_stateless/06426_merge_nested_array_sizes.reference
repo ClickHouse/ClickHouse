@@ -24,6 +24,3 @@ A summed map
 1	[1,2,3]	[10,21,2]
 An added array that no part stores
 1	1	[1,2]	[10,20]	['','']
-An aggregate projection with arrays in the key
-[1]	[1,2]	2
-[3,4]	[5]	2

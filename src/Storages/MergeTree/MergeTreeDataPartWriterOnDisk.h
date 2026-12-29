@@ -115,9 +115,6 @@ protected:
     /// belongs to, otherwise the default codec of the part.
     [[nodiscard]] CompressionCodecPtr getSubstreamCodec(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
 
-    /// In Wide parts the expression columns of a projection do not share array sizes.
-    [[nodiscard]] ISerialization::StreamFileNameSettings getStreamFileNameSettings(const String & column_name) const;
-
     /// For some columns the set of streams may depend on the dynamic structure/statistics of the actual column.
     /// Before writing a block we need to prepare its columns, so they will always be serialized in the same
     /// set of streams.
