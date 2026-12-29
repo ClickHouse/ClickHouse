@@ -283,8 +283,7 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
         auto * analyzed_merge_tree = typeid_cast<ReadFromMergeTree *>(analyzed_read_from_merge_tree.get());
         if (analyzed_merge_tree)
         {
-            /// This plan looks the destination of a materialized view up again, and it can be another table by now.
-            /// The analysis is a list of parts of one table, so a scan of another table makes its own.
+            /// The destination of a materialized view is looked up again for this plan, so the scan can be of another table.
             const auto * reused_by = typeid_cast<const ReadFromMergeTree *>(reading_nodes.front()->step.get());
             if (reused_by && reused_by->getStorageID() == analyzed_merge_tree->getStorageID())
                 analyzed_result_ptr = analyzed_merge_tree->getAnalyzedResult();
