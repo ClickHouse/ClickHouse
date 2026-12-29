@@ -56,15 +56,6 @@ GroupingKeys filterNonConstKeys(const SharedHeader & header, const Names & colum
     return out;
 }
 
-AggregateDataPtr groupIndexToMapped(size_t idx)
-{
-    return reinterpret_cast<AggregateDataPtr>(idx + 1);
-}
-size_t mappedToGroupIndex(AggregateDataPtr mapped)
-{
-    return reinterpret_cast<size_t>(mapped) - 1;
-}
-
 /// Materialize one slice as its own Chunk.
 /// Fast path: if the slice covers the whole source chunk, reuse the columns
 /// as-is. Otherwise cut each column.
@@ -202,21 +193,22 @@ void NegativeLimitByTransform::consumeImpl(
     for (UInt64 row = 0; row < num_rows; ++row)
     {
         auto emplace_result = state.emplaceKey(method.data, row, *data.aggregates_pool);
-        /// A key is given its group index only after `emplace_back` succeeds. If it throws, the key stays in the hash
-        /// table with a null mapped value, and since `ISimpleTransform::work` may pass later chunks to this transform,
-        /// the key gets its group the next time it is seen.
+
+        /// A key gets its group index only after `emplace_back` succeeds. If it throws, the slot stays
+        /// empty. Since `ISimpleTransform::work` may pass later chunks to this transform, the key gets
+        /// its group the next time it is seen.
         if (emplace_result.isInserted())
-            emplace_result.setMapped(nullptr);
+            emplace_result.setMapped({});
 
         size_t group_idx = 0;
         if (!emplace_result.getMapped()) /// New grouping key
         {
             group_idx = group_windows.size();
             group_windows.emplace_back();
-            emplace_result.setMapped(groupIndexToMapped(group_idx));
+            emplace_result.setMapped(AggregateStateSlot::fromGroupIndex(group_idx));
         }
         else /// Existing grouping key
-            group_idx = mappedToGroupIndex(emplace_result.getMapped());
+            group_idx = emplace_result.getMapped().groupIndex();
 
         if (row == 0)
             run_group = group_idx;

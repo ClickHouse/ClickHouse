@@ -903,7 +903,7 @@ bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table,
     /// batch, so staging costs little where the merge frees most of them unread, and its table keeps the count
     /// of each key in the cell, where `adaptiveLocalTopKCount` reads the local top. The other aggregates thaw
     /// on the evidence alone, a row selection too, although its records combine as well.
-    if (!is_simple_count || !params.bucket_top_k.prunes())
+    if (!usesSimpleCount() || !params.bucket_top_k.prunes())
         return false;
     chassert(adaptive.top_k_bins.isAllocated());
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);

@@ -8,6 +8,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Columns/ColumnsCommon.h>
+#include <AggregateFunctions/AggregateFunctionCountData.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Common/assert_cast.h>
@@ -16,12 +18,6 @@
 namespace DB
 {
 struct Settings;
-
-struct AggregateFunctionCountData
-{
-    UInt64 count = 0;
-};
-
 
 /// Simply count number of calls.
 class AggregateFunctionCount final : public IAggregateFunctionDataHelperWithLookupTable8<AggregateFunctionCountData, AggregateFunctionCount>

@@ -9,7 +9,7 @@ namespace DB
 {
 class IColumn;
 
-/// The aggregation "data" is a map (real `mapped_type`, e.g. `AggregateDataPtr`) for normal `GROUP BY`,
+/// The aggregation "data" is a map (real `mapped_type`, e.g. `AggregateStateSlot`) for normal `GROUP BY`,
 /// and a set (cell reports `VoidMapped`) for `GROUP BY` without aggregate functions. Collapse `VoidMapped`
 /// to `void` so that the shared `ColumnsHashing` `HashMethod`s run in set mode (`has_mapped == false`) over
 /// the set data, while map data is unaffected. Mirrors `SetMethodMapped` in SetVariants.h.
@@ -17,8 +17,8 @@ template <typename TData>
 using AggregationMethodMapped
     = std::conditional_t<std::is_same_v<typename TData::mapped_type, VoidMapped>, void, typename TData::mapped_type>;
 
-/// A set method holds keys only - no `AggregateDataPtr` per cell - so it has no aggregate state to build,
-/// merge or convert. The halves of `Aggregator` that maintain per-key state are constrained on
+/// A set method stores only the keys, so it has no aggregate state to build, merge or convert.
+/// The parts of `Aggregator` that maintain per-key state are constrained on
 /// `MapAggregationMethod`/`MapAggregationState` and get a `SetAggregation*` overload instead, so that the
 /// state-maintaining code is never instantiated for a set method. That is deliberate rather than incidental:
 /// it will not compile for one (there is no mapped value to take), and it must not silently no-op either.

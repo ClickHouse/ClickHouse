@@ -328,9 +328,8 @@ void IAggregateFunction::addBatchSparseSinglePlace(
 void IAggregateFunction::addBatchLookupTable8(
     size_t /* row_begin */,
     size_t /* row_end */,
-    AggregateDataPtr * /* places */,
+    const AggregateStateLookupTable8 & /* table */,
     size_t /* place_offset */,
-    std::function<void(AggregateDataPtr &)> /* init */,
     const UInt8 * /* key */,
     const IColumn ** /* columns */,
     Arena * /* arena */) const

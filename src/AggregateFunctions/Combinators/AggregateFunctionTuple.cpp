@@ -1,5 +1,6 @@
 
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionTuple.h>
 
 #include <Columns/ColumnSparse.h>
@@ -466,24 +467,17 @@ bool AggregateFunctionTuple::hasAddBatchLookupTable8() const
 void AggregateFunctionTuple::addBatchLookupTable8(
     size_t row_begin,
     size_t row_end,
-    AggregateDataPtr * map,
+    const AggregateStateLookupTable8 & table,
     size_t place_offset,
-    std::function<void(AggregateDataPtr &)> init,
     const UInt8 * key,
     const IColumn ** columns,
     Arena * arena) const
 {
-    /// The states are created by the first nested function that sees the key, the next ones find them in `map`.
+    /// The first nested function that sees the key creates the states for all of them.
     addBatchImpl<false, true>(row_begin, row_end, columns, nullptr, -1, arena,
-        [&](size_t i)
-        {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            return place + place_offset;
-        },
+        [&](size_t i) { return table.getOrCreate(key[i]) + place_offset; },
         [&](const IAggregateFunction & nested, size_t state_offset, const IColumn ** nested_columns)
-        { nested.addBatchLookupTable8(row_begin, row_end, map, place_offset + state_offset, init, key, nested_columns, arena); });
+        { nested.addBatchLookupTable8(row_begin, row_end, table, place_offset + state_offset, key, nested_columns, arena); });
 }
 
 void AggregateFunctionTuple::mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const

@@ -226,13 +226,13 @@ public:
     [[nodiscard]] bool hasAddBatchLookupTable8() const override { return nested_function->hasAddBatchLookupTable8(); }
 
     void addBatchLookupTable8(
-        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init, const UInt8 * key, const IColumn ** columns, Arena * arena) const override
+        size_t row_begin, size_t row_end, const AggregateStateLookupTable8 & table, size_t place_offset,
+        const UInt8 * key, const IColumn ** columns, Arena * arena) const override
     {
-        /// `places` is the lookup table indexed by `key`, not by row.
+        /// Only the row indexes change when converting a range. The table is indexed by key.
         auto converted = convertRange(row_begin, row_end, columns);
         nested_function->addBatchLookupTable8(
-            0, row_end - row_begin, places, place_offset, std::move(init), key + row_begin, converted.pointers.data(), arena);
+            0, row_end - row_begin, table, place_offset, key + row_begin, converted.pointers.data(), arena);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

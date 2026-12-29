@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
@@ -984,27 +985,22 @@ public:
     void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,
-        AggregateDataPtr * map,
+        const AggregateStateLookupTable8 & table,
         size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
         const UInt8 * key,
         const IColumn ** columns,
         Arena * arena) const override
     {
         if (!hasInternalNull(columns, row_begin, row_end))
         {
-            this->nested_function->addBatchLookupTable8(
-                row_begin, row_end, map, place_offset, std::move(init), key, columns, arena);
+            this->nested_function->addBatchLookupTable8(row_begin, row_end, table, place_offset, key, columns, arena);
             return;
         }
 
         auto filtered_places = std::make_unique_for_overwrite<AggregateDataPtr[]>(row_end);
         for (size_t row = row_begin; row < row_end; ++row)
         {
-            AggregateDataPtr & place = map[key[row]];
-            if (unlikely(!place))
-                init(place);
-
+            AggregateDataPtr place = table.getOrCreate(key[row]);
             if (hasInternalNull(columns, row))
             {
                 filtered_places[row] = nullptr;

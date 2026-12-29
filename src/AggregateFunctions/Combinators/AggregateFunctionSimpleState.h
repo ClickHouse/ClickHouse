@@ -158,15 +158,13 @@ public:
     void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,
-        AggregateDataPtr * places,
+        const AggregateStateLookupTable8 & table,
         size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
         const UInt8 * key,
         const IColumn ** columns,
         Arena * arena) const override
     {
-        nested_func->addBatchLookupTable8(
-            row_begin, row_end, places, place_offset, std::move(init), key, columns, arena);
+        nested_func->addBatchLookupTable8(row_begin, row_end, table, place_offset, key, columns, arena);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override

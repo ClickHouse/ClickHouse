@@ -404,7 +404,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 
     visitStagedRecordFormat<Method>(
         adaptive_argument_layout.get(),
-        is_simple_count,
+        usesSimpleCount(),
         adaptive_packed_key_bytes,
         has_nullable_keys,
         [&]<typename Record>(const Record & format) ALWAYS_INLINE

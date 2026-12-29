@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/AggregateFunctionLookupTable8.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionNull.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
 #include <Columns/ColumnsNumber.h>
@@ -437,19 +438,13 @@ public:
 
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end,
-        AggregateDataPtr * map, size_t place_offset,
-        std::function<void(AggregateDataPtr &)> init,
+        const AggregateStateLookupTable8 & table, size_t place_offset,
         const UInt8 * key,
         const IColumn ** columns,
         Arena * arena) const override
     {
-        addBatchToNested(row_begin, row_end, columns, arena, -1, [&](size_t row)
-        {
-            AggregateDataPtr & place = map[key[row]];
-            if (unlikely(!place))
-                init(place);
-            return place + place_offset;
-        });
+        addBatchToNested(
+            row_begin, row_end, columns, arena, -1, [&](size_t row) { return table.getOrCreate(key[row]) + place_offset; });
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
