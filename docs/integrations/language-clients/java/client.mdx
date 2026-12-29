@@ -92,6 +92,28 @@ Please use tools like [openssl](https://docs.openssl.org/master/man1/openssl/) t
     - verify same value is set in database `select name, auth_type, auth_params from system.users where auth_type = 'ssl_certificate'` (query will output `auth_params` with something like ` {"common_names":["some_user"]}`)
 </Note>
 
+### TLS Key Exchange and Post-Quantum Protection {#tls-key-exchange}
+
+The client uses the TLS implementation of the JVM. The JVM selects the TLS version, the key exchange group, and the order of the cipher suites. The client has no option for the key exchange group.
+
+<Warning>
+A connection uses the hybrid post-quantum key exchange `X25519MLKEM768` only when the JDK offers it, the connection uses TLS 1.3, and the server supports it. Otherwise, the JVM uses a classical key exchange, and the client shows no error or warning. Java 8 to 24 offer only classical groups. `X25519MLKEM768` is the first default group of Java 27, and of Java 25 from update 25.0.5 (measured on Eclipse Temurin in December 2026). Other JDK builds can be different.
+</Warning>
+
+#### Configuration {#tls-key-exchange-configuration}
+
+These JVM system properties apply to all connections that use the TLS implementation of the JDK:
+
+- `-Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1,secp384r1` offers the hybrid group first, and classical groups as a fallback. With only `X25519MLKEM768` in the list, a connection to a server that does not support it fails. The JDK ignores the names that it does not support, but when it supports no name in the list, all TLS connections fail.
+- `-Djdk.tls.client.protocols=TLSv1.3` disables TLS 1.2.
+
+To prevent a cipher suite with a 128-bit key, set `setSSLCipherSuites` to the TLS 1.3 cipher suites `TLS_AES_256_GCM_SHA384` and `TLS_CHACHA20_POLY1305_SHA256`. JDK 8 does not have `TLS_CHACHA20_POLY1305_SHA256`: on JDK 8, set only `TLS_AES_256_GCM_SHA384`.
+
+#### Verification {#tls-key-exchange-verification}
+
+- Server: with OpenSSL 3.5 or later, `openssl s_client -connect your-server:8443 -groups X25519MLKEM768 -brief` shows `Negotiated TLS1.3 group: X25519MLKEM768` when the server supports the hybrid group.
+- Client: start the JVM with `-Djavax.net.debug=ssl:handshake`. The `named group` of the `server_share` entry in the `ServerHello` message is the group of the connection. Use this option only for a test. Do not use `-Djavax.net.debug=all`: it writes the requests, with the credentials, to the log.
+
 ### Connection Pooling {#connection-pooling}
 
 The `Client` uses Apache HttpClient 5 with an internal HTTP connection pool. Each operation borrows a connection from the pool, sends the request, streams the response, and returns the connection to the pool.
@@ -207,7 +229,7 @@ Configuration is defined during client creation. See `com.clickhouse.client.api.
 | `setSSLTrustStoreType(String type)` | `type` - truststore type name | Sets type of the truststore specified by `setSSLTrustStore`. | - | `key_store_type` |
 | `setRootCertificate(String path)` | `path` - file path on local system, or PEM content | Sets if client should use specified root (CA) certificate for server host to validation. | - | `sslrootcert` |
 | `setClientCertificate(String path)` | `path` - file path on local system, or PEM content | Sets the client certificate. The client uses it for mutual TLS and for SSL authentication. | - | `sslcert` |
-| `setClientKey(String path)` | `path` - file path on local system, or PEM content | Sets the private key of the client certificate (`setClientCertificate`). The client uses it for mutual TLS and for SSL authentication. The key must be an unencrypted RSA key in PKCS#8 PEM format (`BEGIN PRIVATE KEY`). | - | `ssl_key` |
+| `setClientKey(String path)` | `path` - file path on local system, or PEM content | Sets the private key of the client certificate (`setClientCertificate`). The client uses it for mutual TLS and for SSL authentication. The key must be an unencrypted key in PKCS#8 PEM format (`BEGIN PRIVATE KEY`). The client takes the key algorithm from the key, not from the PEM label. It reads RSA, RSASSA-PSS, EC, DSA, Ed25519, Ed448 and ML-DSA keys if the JVM supports the algorithm (Java 8 and 11 do not support Ed25519, Ed448 and ML-DSA). Whether the TLS handshake can use the key depends on the JVM and the server. | - | `ssl_key` |
 | `sslSocketSNI(String sni)` | `sni` - server name string | Sets server name to be used for SNI (Server Name Indication) in SSL/TLS connection. When it is set, the client also sends this name in the `Host` header and does not verify the host name in the server certificate, also with `SSLMode.STRICT`. The client still verifies the certificate chain, except with `SSLMode.TRUST`. | - | `ssl_socket_sni` |
 | `setSSLMode(SSLMode sslMode)` | `sslMode` - `STRICT`, `VERIFY_CA`, `TRUST` or `DISABLED` | Sets how the client verifies the server on secure connections. `STRICT` verifies the certificate chain and the host name. `VERIFY_CA` verifies the certificate chain only. `TRUST` accepts any server certificate: use it only for testing. `DISABLED` is reserved and does not work with `https://` endpoints. | `STRICT` | `ssl_mode` |
 | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` - JSSE cipher suite names | Sets the TLS cipher suites that the client can use, for example `TLS_AES_256_GCM_SHA384`. When it is not set, the client uses the default cipher suites of the transport. The cipher suites do not select the key-exchange group: the JVM selects it. | - | `ssl_cipher_suites` |

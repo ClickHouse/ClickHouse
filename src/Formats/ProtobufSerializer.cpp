@@ -395,14 +395,14 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
             column = columns[0];
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2393,7 +2393,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2403,7 +2403,7 @@ namespace
             nested_serializer->setColumns(&nested_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2563,7 +2563,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2572,7 +2572,7 @@ namespace
             nested_serializer->setColumns(&nested_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2605,7 +2605,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2616,7 +2616,7 @@ namespace
             read_value_column_set = false;
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2731,7 +2731,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2741,7 +2741,7 @@ namespace
             element_serializer->setColumns(&data_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2832,7 +2832,7 @@ namespace
             chassert(tuple_size == element_serializers.size());
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2846,7 +2846,7 @@ namespace
             current_element_index = 0;
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -3303,7 +3303,8 @@ namespace
                     return last_field_index;
                 if (field_tag < last_field_tag)
                     break;
-                if (++last_field_index >= field_infos.size())
+                ++last_field_index;
+                if (last_field_index >= field_infos.size())
                     break;
                 last_field_tag = field_infos[last_field_index].field_tag;
             }
@@ -3333,7 +3334,15 @@ namespace
 
         bool isNullGoogleWrapper(size_t row_num)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
+            if (!isGoogleWrapperField(parent_field_descriptor))
+                return false;
+            const auto * value_field_descriptor = parent_field_descriptor->message_type()->field(0);
+            for (const FieldInfo & info : field_infos)
+            {
+                if (info.field_descriptor == value_field_descriptor)
+                    return info.column_indices.size() == 1 && mutable_columns[info.column_indices[0]]->isNullAt(row_num);
+            }
+            return false;
         }
 
         bool isNullableGoogleWrapper(const FieldDescriptor & field_descriptor, const VectorWithMemoryTracking<size_t> & column_indices)
@@ -3531,7 +3540,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -3545,7 +3554,7 @@ namespace
             message_serializer->setColumns(element_columns.data(), element_columns.size());
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -3862,6 +3871,8 @@ namespace
             {
                 matching_length = field_descriptor.name().length();
             }
+            if (!matching_length)
+                return false;
             if (column_name.length() == matching_length)
                 return true;
             if ((column_name.length() < matching_length + 2) || !field_descriptor.message_type())
@@ -4109,7 +4120,10 @@ namespace
                 if (columns_are_reordered_outside && !oneof_presence)
                 {
                     for (auto & index : column_indices_to_pass_to_message_serializer)
-                        index = sequential_column_index++;
+                    {
+                        index = sequential_column_index;
+                        ++sequential_column_index;
+                    }
                 }
 
                 field_descs.push_back(
@@ -4138,7 +4152,8 @@ namespace
                 throw Exception(
                     ErrorCodes::DATA_TYPE_INCOMPATIBLE_WITH_PROTOBUF_FIELD,
                     "Column `{}` is not suitable as OneOf presence indicator. Ensure that the Enum contains the value 0 "
-                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column.",
+                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column. "
+                    "An integer column must be able to hold the tag number of every oneof case that has a matching column.",
                     oneof_name);
             };
 
@@ -4167,11 +4182,30 @@ namespace
                 return 0;
             };
 
+            /// A tag that does not fit into the integer type is handled like a tag missing from the Enum.
             auto check_int_type_suitable_for_oneof_presence
-                = [&throw_incompatible_oneof](TypeIndex data_type_id, std::string_view oneof_name)
+                = [&throw_incompatible_oneof](TypeIndex data_type_id, int field_tag, std::string_view oneof_name, bool strict_oneof_presence_check) -> int
             {
                 if (!leastDecimalPrecisionFor(data_type_id))
                     throw_incompatible_oneof(oneof_name);
+
+                bool has_field_tag = true;
+                if (data_type_id == TypeIndex::Int8)
+                    has_field_tag = field_tag <= std::numeric_limits<Int8>::max();
+                else if (data_type_id == TypeIndex::UInt8)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt8>::max();
+                else if (data_type_id == TypeIndex::Int16)
+                    has_field_tag = field_tag <= std::numeric_limits<Int16>::max();
+                else if (data_type_id == TypeIndex::UInt16)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt16>::max();
+
+                if (has_field_tag)
+                    return field_tag;
+
+                if (strict_oneof_presence_check)
+                    throw_incompatible_oneof(oneof_name);
+
+                return 0;
             };
 
             /// presence_column_idx is the position of the presence column among the columns the wrapper receives.
@@ -4208,7 +4242,7 @@ namespace
                                 oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
                             }
                             else
-                                check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
+                                oneof_presence_value = check_int_type_suitable_for_oneof_presence(data_type_id, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
 
                             serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
                                 std::move(serializer_ptr_ref), oneof_descriptor->name(), presence_column_idx, oneof_presence_value);
@@ -4286,11 +4320,13 @@ namespace
                             continue;
                         /// Skip a column which exactly matches another field, it's read from that field.
                         findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
-                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
-                                [&](const auto & other) { return other.first == field_descriptor; }))
+                        auto other_it = std::find_if(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                            [&](const auto & other) { return other.first == field_descriptor; });
+                        if (other_it == other_field_descriptors_with_suffixes.end())
                             continue;
                         nested_column_indices.push_back(j);
-                        nested_column_names.push_back(other_suffix);
+                        /// Take the suffix found for the field: a column named exactly as a Google wrapper field is its `value`.
+                        nested_column_names.push_back(other_it->second);
                     }
 
                     DataTypes nested_data_types;

@@ -2,6 +2,8 @@
 
 #include <cuda_runtime_api.h>
 
+#include <cstddef>
+
 namespace DB::GPU
 {
 
@@ -24,5 +26,10 @@ struct GPUResources
 __host__ void setCudfMemoryPool(cudaMemPool_t pool);
 
 __host__ void resetCudfMemoryPool();
+
+/// Of the memory resource of cuDF: an allocation from the device's memory pool of the query of the current thread, and its
+/// free, see `QueryDeviceMemory`. The first throws when the memory to count it is not given.
+__host__ void deviceMemoryAllocated(void * memory, size_t bytes);
+__host__ void deviceMemoryFreed(void * memory) noexcept;
 
 }
