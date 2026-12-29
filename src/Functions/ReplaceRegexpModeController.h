@@ -150,7 +150,8 @@ private:
             choice.phase_ns += window_ns;
             choice.phase_units += window_units;
         }
-        if (--choice.windows_left_in_phase == 0)
+        --choice.windows_left_in_phase;
+        if (choice.windows_left_in_phase == 0)
             finishPhase(choice);
     }
 
