@@ -1,0 +1,11 @@
+--- all the metric families, without duplicates
+metric_family	type	unit	help
+String	String	String	String
+cpu_usage	gauge	percent	CPU usage
+http_requests	counter		Number of requests
+http_requests	counter		Total requests
+--- one metric family
+http_requests	counter		Number of requests
+http_requests	counter		Total requests
+0
+--- wrong arguments
