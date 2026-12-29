@@ -2668,7 +2668,7 @@ void HashJoin::tryConvertToFixedHashMap()
     const size_t old_buffer = table.bufferBytes();
     const auto & budget = *data->budget;
     size_t max_buffer_bytes = std::min(getQueryRoom(), budget.remaining());
-    if (const auto limit = parameters->getSizeLimits().max_bytes)
+    if (const size_t limit = parameters->getSizeLimits().max_bytes)
     {
         const size_t other_bytes = getTotalByteCount() - old_buffer;
         max_buffer_bytes = std::min(max_buffer_bytes, limit - std::min(limit, other_bytes));
