@@ -53,6 +53,8 @@ public:
 
     [[nodiscard]] const Block & getSampleBlock() const;
     [[nodiscard]] bool isCurrentRangeFinished() const;
+    /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
+    [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
     /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
@@ -90,7 +92,7 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns, const NameSet & previous_step_columns) const;
 
     void applyPatches(
         const Block & result_header,
@@ -162,6 +164,7 @@ private:
     MarkRanges prewhere_dropped_marks;
 
     bool is_initialized = false;
+    bool prewhere_evaluation_failed = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();
 };
 
