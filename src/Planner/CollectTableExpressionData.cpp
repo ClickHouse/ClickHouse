@@ -160,7 +160,7 @@ public:
                 if (!keep_alias_columns)
                 {
                     /// The actions compute the expression of this node, and it can read other columns than the expression that
-                    /// registered the column: with `enable_case_insensitive_syntax` a query reads `j.abc` where a row policy reads `j.Abc`.
+                    /// registered the column: for `length(arr)` a query reads `arr.size0` where a row policy reads `arr`.
                     CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
                     visitor_for_alias_column.visit(column_node->getExpression());
                 }

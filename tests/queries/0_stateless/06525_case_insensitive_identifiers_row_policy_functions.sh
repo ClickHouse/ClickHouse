@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# no-darwin: the file system is case-insensitive, and the two functions need separate files.
 # A row policy is a stored definition: with `enable_case_insensitive_syntax` a function in it is still found by its written name,
 # so a reader who creates a function whose name differs only in case does not change which rows the policy shows.
 
