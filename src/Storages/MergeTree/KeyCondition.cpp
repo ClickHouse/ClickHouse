@@ -73,6 +73,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -2191,7 +2192,8 @@ KeyCondition::KeyCondition(
         key_subexpr_names.erase(name);
     }
 
-    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
+    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
+        || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_subexpr_names = std::move(key_subexpr_names),
@@ -7495,6 +7497,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
     {
         if (const_value.getType() == Field::Types::String)
         {
+            /// With `allow_implicit_string_conversion_in_like`, the haystack of a LIKE-family function
+            /// over a non-string key is cast to `String` at execution time. There is no monotonic mapping
+            /// from the key domain to the textual pattern, so such a condition is not analyzed.
+            if (!isStringOrFixedString(key_expr_type_not_null)
+                && (func_name == "like" || func_name == "notLike" || func_name == "ilike" || func_name == "notILike"))
+                return std::nullopt;
+
             /// These functions use the constant as a string pattern or prefix.
             /// For example, if column is `FixedString` type, then in `startsWith(column, 'ab')`
             /// and `column LIKE 'ab%'`, `'ab'` is used to build the prefix range `['ab', 'ac')`.
@@ -9044,10 +9053,18 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
                 }
             }
 
+            const bool range_may_hold_null = key_range.right.isPositiveInfinity() && isNullableOrLowCardinalityNullable(*current_type);
             current_type = &result_type;
 
             if (!monotonicity.is_positive)
-                key_range.invert();
+            {
+                /// NULL (`+inf`) stays NULL while the values flip, so a range holding both has no one-interval image:
+                /// take the whole universe. A range of only NULL is kept as is.
+                if (!range_may_hold_null)
+                    key_range.invert();
+                else if (!key_range.left.isPositiveInfinity())
+                    key_range = Range::createWholeUniverse();
+            }
         }
     }
     catch (const Exception & e)
@@ -9083,6 +9100,10 @@ bool KeyCondition::matchesExactContinuousRange() const
                 return {false, false};
 
             const auto monotonicity = func->getMonotonicityForRange(*arg_type, field, field);
+            /// A decreasing step maps a range holding NULL to more than one interval.
+            if (!monotonicity.is_positive && isNullableOrLowCardinalityNullable(arg_type))
+                return {false, false};
+
             all_always_monotonic &= monotonicity.is_always_monotonic;
             all_strict &= monotonicity.is_strict;
 
@@ -9112,8 +9133,16 @@ bool KeyCondition::matchesExactContinuousRange() const
 
         if (element.function == RPNElement::Function::FUNCTION_IN_SET && element.set_index && element.set_index->size() == 1)
         {
-            for (const auto & mapping : element.set_index->getIndexesMapping())
+            const auto & indexes_mapping = element.set_index->getIndexesMapping();
+            const auto & ordered_set = element.set_index->getOrderedSet();
+            for (size_t i = 0; i < indexes_mapping.size(); ++i)
             {
+                /// The NULL granules a NULL element matches may still be reported as not wholly matching (`mayReadNullKeyValue`).
+                if (ordered_set[i]->isNullAt(0))
+                    return false;
+
+                const auto & mapping = indexes_mapping[i];
+
                 auto [is_chain_always_monotonic, is_chain_strict] = check_monotonicity_of_chain(mapping.functions);
                 if (!is_chain_always_monotonic)
                     return false;
