@@ -271,7 +271,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
 
         /// The sum of the heads must strictly beat this value even before the heap fills.
         /// For `HAVING count() >= 10` the last rejected count is 9. A lower bound of 0 rejects none.
-        const auto & having = params.top_k_having;
+        const auto & having = params.bucket_top_k.getHavingBound();
         std::optional<UInt64> last_rejected;
         if (values_are_uint64 && having)
         {

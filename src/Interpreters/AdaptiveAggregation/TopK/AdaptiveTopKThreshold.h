@@ -14,7 +14,7 @@ namespace DB
 {
 
 /// The merge threads of an adaptive aggregation share a top-K threshold in the order of
-/// `Aggregator::bucketTopKRanks`. Each group lives in one merge unit, so the ranks that a converted unit
+/// `BucketTopK::ranks`. Each group lives in one merge unit, so the ranks that a converted unit
 /// offers are final. The worst of the `limit` best ranks is a floor for descending order and a ceiling for
 /// ascending order. A group ranked worse already has `limit` groups ahead of it.
 ///
@@ -49,18 +49,20 @@ namespace DB
 ///
 /// `TopKThresholdCollector` publishes the same kind of value for the sorting of `ORDER BY ... LIMIT`, but it
 /// takes sorted `IColumn` prefixes of at most 1000 rows, while a conversion outputs unsorted `UInt64` ranks
-/// and `limit` reaches `Aggregator::Params::max_bucket_top_k`.
+/// and `limit` reaches `BucketTopK::max_limit`.
 class AdaptiveTopKThreshold
 {
 public:
     /// The caller guarantees that `limit_` is positive and, when `best_possible_rank_` is set, that no group
     /// ranks better than it. `known_floor_` is a rank that at least `limit_` groups reach, 0 when none is known,
     /// and only a descending order takes one. `having_rank_` is an inclusive bound in the same order.
+    /// Bounds on partial averages may underestimate the final rank by at most `rounding_allowance_` steps.
     AdaptiveTopKThreshold(
         size_t limit_,
         bool ascending_,
         std::optional<UInt64> best_possible_rank_,
         UInt64 known_floor_ = 0,
+        UInt64 rounding_allowance_ = 0,
         std::optional<UInt64> having_rank_ = std::nullopt);
 
     /// Returns the tighter of the shared threshold and the `HAVING` bound. A lock-free read can lag
@@ -69,6 +71,13 @@ public:
     {
         const UInt64 rank = threshold.load(std::memory_order_relaxed);
         return ascending ? std::min(rank, having_rank) : std::max(rank, having_rank);
+    }
+
+    /// Compares bounds of partial averages with a looser threshold. Final ranks always use `current`.
+    [[nodiscard]] UInt64 forPruning() const
+    {
+        const UInt64 rank = current();
+        return rank > rounding_allowance ? rank - rounding_allowance : 0;
     }
 
     /// Only actual groups can settle the merge. For example, `HAVING count() <= 1` sets the best
@@ -111,6 +120,7 @@ private:
     const size_t limit;
     const bool ascending;
     const std::optional<UInt64> best_possible_rank;
+    const UInt64 rounding_allowance;
     const UInt64 having_rank;
 
     /// How many ranks past `limit` the kept ranks reach before the next selection: an eighth of `limit`, at
