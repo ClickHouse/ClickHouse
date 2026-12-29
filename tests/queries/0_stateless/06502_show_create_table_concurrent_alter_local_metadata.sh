@@ -14,14 +14,15 @@ LOG="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${DB} ENGINE = Atomic SETTINGS disk = 'default'"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${DB}.t (a UInt64) ENGINE = MergeTree ORDER BY a"
 
+# The loops do not write to the query log: so many rows would delay `SYSTEM FLUSH LOGS` in other tests.
 comment=''
 for _ in {1..100}
 do
     comment+='xxx'
     echo "ALTER TABLE ${DB}.t MODIFY COMMENT '${comment}' SETTINGS fsync_metadata = 0"
-done | $CLICKHOUSE_BENCHMARK --delay 0 --timelimit 5 --concurrency 1 > "${LOG}.alter" 2>&1 || cat "${LOG}.alter" &
+done | $CLICKHOUSE_BENCHMARK --log_queries 0 --delay 0 --timelimit 5 --concurrency 1 > "${LOG}.alter" 2>&1 || cat "${LOG}.alter" &
 
-$CLICKHOUSE_BENCHMARK --delay 0 --timelimit 5 --concurrency 16 \
+$CLICKHOUSE_BENCHMARK --log_queries 0 --delay 0 --timelimit 5 --concurrency 16 \
     --query "SHOW CREATE TABLE ${DB}.t FORMAT Null SETTINGS use_page_cache_for_local_disks = 0, use_reader_executor = 0" \
     > "${LOG}.show" 2>&1 || cat "${LOG}.show"
 
