@@ -7412,14 +7412,10 @@ NameSet getColumnsDroppedByAlter(const AlterCommands & commands, const ColumnsDe
         if (command.type == AlterCommand::DROP_COLUMN && !command.ignore)
         {
             auto it = old_names.find(command.column_name);
-            if (!command.clear && !command.partition && it != old_names.end())
+            if (it != old_names.end())
             {
                 if (it->second)
                     dropped_columns.emplace(*it->second);
-            }
-            else if (old_columns.has(command.column_name))
-            {
-                dropped_columns.emplace(command.column_name);
             }
             else
             {

@@ -239,6 +239,14 @@ ALTER TABLE t_alter_previous_commands_single RENAME COLUMN q TO r, DROP COLUMN I
 SELECT r FROM t_alter_previous_commands_single;
 DROP TABLE t_alter_previous_commands_single;
 
+-- The check follows the renames for CLEAR COLUMN too: `r` is the only stored column, and `q` added by the statement is not stored.
+CREATE TABLE t_alter_previous_commands_single (q UInt32) ENGINE = MergeTree ORDER BY tuple() SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_alter_previous_commands_single VALUES (42);
+ALTER TABLE t_alter_previous_commands_single RENAME COLUMN q TO r, CLEAR COLUMN r, ADD COLUMN q UInt32 DEFAULT 7 SETTINGS alter_sync = 2; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_alter_previous_commands_single RENAME COLUMN q TO r, ADD COLUMN q UInt32 DEFAULT 7, CLEAR COLUMN q SETTINGS alter_sync = 2;
+SELECT r, q FROM t_alter_previous_commands_single;
+DROP TABLE t_alter_previous_commands_single;
+
 -- With flatten_nested = 0 the added Nested is the one column `n`, so the drop of `n.a` removes `x`, the only stored column.
 CREATE TABLE t_alter_previous_commands_single (x UInt32) ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0, min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t_alter_previous_commands_single VALUES (42);
@@ -339,6 +347,7 @@ DROP TABLE t_alter_previous_commands_marker;
 -- A missing-column marker renamed to the name of a dropped column is dropped by a later command also in a compact part.
 CREATE TABLE t_alter_previous_commands_marker (id UInt64, q UInt32, x UInt32) ENGINE = MergeTree ORDER BY id SETTINGS min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', ratio_of_defaults_for_sparse_serialization = 1.0, enable_block_number_column = 0, enable_block_offset_column = 0;
 INSERT INTO t_alter_previous_commands_marker VALUES (1, 42, 0);
+SELECT groupArray(column) FROM (SELECT column FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_alter_previous_commands_marker' AND active ORDER BY column);
 ALTER TABLE t_alter_previous_commands_marker DROP COLUMN q, RENAME COLUMN x TO q, DROP COLUMN q, ADD COLUMN IF NOT EXISTS x UInt32 DEFAULT 7 SETTINGS alter_sync = 2;
 SELECT id, x FROM t_alter_previous_commands_marker;
 DROP TABLE t_alter_previous_commands_marker;
