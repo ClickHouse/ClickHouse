@@ -6,6 +6,11 @@
 #include <IO/ParallelReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/Stopwatch.h>
+#include <Common/ThreadPool.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <base/scope_guard.h>
 
 #if USE_SNAPPY
@@ -13,12 +18,21 @@
 #include <IO/SnappyBasicReadBuffer.h>
 #endif
 
+#include <chrono>
 #include <cstring>
 #include <future>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+namespace CurrentMetrics
+{
+    extern const Metric LocalThread;
+    extern const Metric LocalThreadActive;
+    extern const Metric LocalThreadScheduled;
+}
 
 using namespace DB;
 
@@ -210,6 +224,33 @@ TEST(BufferPadding, ParallelReadBufferPartialSegmentIsUnpadded)
     ASSERT_TRUE(buffer.next());
     EXPECT_EQ(buffer.buffer().size(), 48);
     EXPECT_TRUE(buffer.isPadded());
+}
+
+TEST(ParallelReadBuffer, SeekWakesUpWhenTheByteArrives)
+{
+    std::string data(64, 0);
+    std::iota(data.begin(), data.end(), 0);
+    GatedReadAtBuffer input(data, 16);
+
+    ThreadPool pool(CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled, 1);
+    ParallelReadBuffer buffer(input, threadPoolCallbackRunnerUnsafe<void>(pool, ThreadName::PARALLEL_READ), 1, 64, 64);
+
+    std::thread opener([&]
+    {
+        /// Gives `seek` time to start waiting. If it is too short, `seek` does not wait and the test still passes.
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        input.open();
+    });
+    SCOPE_EXIT({ opener.join(); });
+
+    Stopwatch watch;
+    EXPECT_EQ(buffer.seek(32, SEEK_SET), 32);
+    /// A missed notification costs the 10 second timeout of the wait.
+    EXPECT_LT(watch.elapsedSeconds(), 5);
+
+    String tail;
+    readStringUntilEOF(tail, buffer);
+    EXPECT_EQ(tail, data.substr(32));
 }
 
 #if USE_SNAPPY

@@ -133,6 +133,8 @@ off_t ParallelReadBuffer::seek(off_t offset, int whence)
                 return offset;
             }
 
+            /// The worker notifies only if everything it has published is consumed, and these bytes are before `offset`.
+            w->bytes_consumed = w->bytes_produced;
             next_condvar.wait_for(lock, std::chrono::seconds(10));
         }
     }
