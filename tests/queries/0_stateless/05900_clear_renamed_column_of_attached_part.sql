@@ -206,3 +206,25 @@ ALTER TABLE t_merged_marker MODIFY SETTING max_replicated_mutations_in_queue = 8
 ALTER TABLE t_merged_marker DELETE WHERE k = 3;
 SELECT 'merged-marker', k, x, a FROM t_merged_marker ORDER BY k;
 DROP TABLE t_merged_marker SYNC;
+
+-- The same when a new column has taken the old name.
+DROP TABLE IF EXISTS t_merged_reused_name SYNC;
+CREATE TABLE t_merged_reused_name (k UInt32, b UInt32, a UInt32 MATERIALIZED b + 1)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_merged_reused_name', 'r1') ORDER BY k
+SETTINGS merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
+SYSTEM STOP MERGES t_merged_reused_name;
+INSERT INTO t_merged_reused_name (k, b) VALUES (1, 41);
+INSERT INTO t_merged_reused_name (k, b) VALUES (2, 41);
+ALTER TABLE t_merged_reused_name DETACH PARTITION tuple();
+ALTER TABLE t_merged_reused_name RENAME COLUMN b TO x;
+ALTER TABLE t_merged_reused_name ADD COLUMN b UInt32 DEFAULT 7;
+ALTER TABLE t_merged_reused_name ATTACH PARTITION tuple();
+ALTER TABLE t_merged_reused_name MODIFY SETTING max_replicated_mutations_in_queue = 0;
+ALTER TABLE t_merged_reused_name CLEAR COLUMN x SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES t_merged_reused_name;
+OPTIMIZE TABLE t_merged_reused_name FINAL SETTINGS optimize_throw_if_noop = 1;
+SELECT 'merged-reused-name-pending', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_merged_reused_name' AND command LIKE '%CLEAR COLUMN%' AND NOT is_done;
+ALTER TABLE t_merged_reused_name MODIFY SETTING max_replicated_mutations_in_queue = 8;
+ALTER TABLE t_merged_reused_name DELETE WHERE k = 3;
+SELECT 'merged-reused-name', k, x, a, b FROM t_merged_reused_name ORDER BY k;
+DROP TABLE t_merged_reused_name SYNC;

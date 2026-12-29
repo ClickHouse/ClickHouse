@@ -33,3 +33,6 @@ merged-marker-stored	0
 merged-marker-pending	1
 merged-marker	1	\N	1
 merged-marker	2	\N	1
+merged-reused-name-pending	1
+merged-reused-name	1	0	1	7
+merged-reused-name	2	0	1	7
