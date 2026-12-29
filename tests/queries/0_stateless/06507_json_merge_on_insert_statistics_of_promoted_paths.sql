@@ -25,3 +25,14 @@ INSERT INTO t SELECT j.^a FROM
 SELECT length(JSONAllPaths(json)), length(JSONDynamicPaths(json)) FROM t;
 
 DROP TABLE t;
+
+-- The next merge ranks the paths by these statistics: `p` has 3 values, `q` has 2.
+CREATE TABLE t (id UInt64, json JSON(max_dynamic_paths = 1)) ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+
+INSERT INTO t VALUES (1, '{"a" : 1, "p" : 1}'), (2, '{"p" : 1}'), (3, '{"p" : 1}');
+INSERT INTO t VALUES (4, '{"q" : 1}'), (5, '{"q" : 1}');
+OPTIMIZE TABLE t FINAL;
+SELECT DISTINCT arrayJoin(JSONDynamicPaths(json)) FROM t;
+
+DROP TABLE t;
