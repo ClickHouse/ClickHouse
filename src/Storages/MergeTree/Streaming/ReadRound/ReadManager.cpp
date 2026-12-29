@@ -72,6 +72,9 @@ std::map<String, Int64> applyBudget(
     const std::map<String, Int64> & safe_block_numbers,
     ReadBudget & budget)
 {
+    if (pending_partitions.empty())
+        return {};
+
     std::map<String, Int64> end_block_numbers;
     for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, pending_partitions, safe_block_numbers))
         if (budget.tryAccount(ready_part.rows, ready_part.bytes))
