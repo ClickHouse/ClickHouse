@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 
 #include <base/types.h>
@@ -29,9 +30,27 @@ public:
     /// for the scan and the heap of candidates.
     static constexpr size_t max_limit = 65536;
 
+    /// A `HAVING` comparison that keeps a prefix of the sort order. The one-row column has the
+    /// aggregate's result type, so each top-K strategy can rank it like a finalized group.
+    struct HavingBound
+    {
+        ColumnPtr value;
+        bool strict;
+    };
+
     /// Returns a disabled selection if neither comparison applies. The caller guarantees that
     /// `sort` orders by the output of `aggregate` alone and the limit includes the offset.
-    static BucketTopK forAggregate(size_t limit, size_t index, const AggregateDescription & aggregate, const SortColumnDescription & sort);
+    static BucketTopK forAggregate(
+        size_t limit,
+        size_t index,
+        const AggregateDescription & aggregate,
+        const SortColumnDescription & sort,
+        std::optional<HavingBound> having = std::nullopt);
+
+    [[nodiscard]] const std::optional<HavingBound> & getHavingBound() const { return having; }
+
+    /// The inclusive cutoff in the order of `ranks`, when the aggregate has a rank key.
+    [[nodiscard]] std::optional<UInt64> getHavingRank() const { return having_rank; }
 
     [[nodiscard]] size_t getLimit() const { return limit; }
     [[nodiscard]] size_t getAggregateIndex() const { return aggregate_index; }
@@ -135,6 +154,8 @@ private:
     TypeIndex argument_type = TypeIndex::Nothing;
     bool nullable_result = false;
     bool signed_sum = false;
+    std::optional<HavingBound> having;
+    std::optional<UInt64> having_rank;
 };
 
 }
