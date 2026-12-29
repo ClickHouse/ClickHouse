@@ -184,7 +184,7 @@ public:
         table_expression_data.addColumn(column_node->getColumn(), column_identifier, select_added_columns);
     }
 
-    const ColumnIdentifier & getOrCreateColumnIdentifier(const TableExpressionData & data, const QueryTreeNodePtr & node) const
+    [[nodiscard]] const ColumnIdentifier & getOrCreateColumnIdentifier(const TableExpressionData & data, const QueryTreeNodePtr & node) const
     {
         if (const auto * identifier = data.getColumnIdentifierOrNull(node->as<ColumnNode &>().getColumnName()))
             return *identifier;
