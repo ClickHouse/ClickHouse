@@ -52,13 +52,13 @@ namespace
             });
         res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
-        /// SELECT timeSeriesIdToGroup(id) AS group, samples
+        /// SELECT id, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
-        ///                         return_columns = 'id_samples', store_tags_in_context = true)
+        ///                         return_columns = 'id_samples')
         /// or
-        /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
+        /// SELECT id, timestamp, value
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
-        ///                         return_columns = 'id_timestamp_value', store_tags_in_context = true)
+        ///                         return_columns = 'id_timestamp_value')
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
@@ -66,8 +66,7 @@ namespace
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
 
         /// The samples keep the types they have in the table (see StoreMethod).
         /// Prometheus range selectors omit the dedicated stale-NaN payload while preserving ordinary NaN samples as data.
@@ -95,22 +94,36 @@ namespace
         }
 
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
-        /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
-        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
+        /// of the table itself, rounding them towards the inside of the range.
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
-        builder.from_table_function = makeASTFunction(
-            "timeSeriesSelector",
-            make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
-            make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
-            make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "id_samples" : "id_timestamp_value"})),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
+        auto make_selector = [&](const char * return_columns)
+        {
+            return makeASTFunction(
+                "timeSeriesSelector",
+                make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
+                make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
+                make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{return_columns})));
+        };
 
+        builder.from_table_function = make_selector(table_has_bucketed_samples ? "id_samples" : "id_timestamp_value");
         res.select_query = builder.getSelectQuery();
+
+        /// SELECT id, tags
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'id_tags')
+        SelectQueryBuilder series_builder;
+        series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
+        series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+        series_builder.from_table_function = make_selector("id_tags");
+
+        context.subqueries.emplace_back(context.subqueries.size(), series_builder.getSelectQuery(), SQLSubqueryType::TABLE);
+        res.series = context.subqueries.back().name;
+
         return res;
     }
 
@@ -123,7 +136,7 @@ namespace
         /// Once it is selected as the newest sample, turn it into absence before
         /// aggregations, vector matching, scalar(), absent(), or finalization see it.
         SelectQueryBuilder builder;
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
         const String iterator_name = "x";
         ASTPtr is_stale_marker = makeASTFunction(
@@ -165,7 +178,7 @@ namespace
             SQLSubqueryType::TABLE);
 
         SelectQueryBuilder filter_builder;
-        filter_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+        filter_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
         filter_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
         filter_builder.from_table = context.subqueries.back().name;
 
@@ -206,14 +219,14 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
     {
         case StoreMethod::SAMPLES:
         {
-            /// SELECT group,
+            /// SELECT id,
             ///        arrayMap(sample -> (sample.1, if(<sample.2 is a stale marker>, CAST(sample.2, 'Float64'), CAST(sample.1, 'Float64'))), samples) AS samples
             /// FROM <range_selector>
             context.subqueries.emplace_back(context.subqueries.size(), std::move(range_selector.select_query), SQLSubqueryType::TABLE);
 
             SelectQueryBuilder builder;
             builder.from_table = context.subqueries.back().name;
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
 
             const String iterator_name = "sample";
             auto sample_timestamp = [&] { return makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(iterator_name), make_intrusive<ASTLiteral>(UInt64{1})); };
@@ -241,14 +254,14 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
-            /// SELECT group, timestamp,
+            /// SELECT id, timestamp,
             ///        if(<value is a stale marker>, CAST(value, 'Float64'), CAST(timestamp, 'Float64')) AS value
             /// FROM <range_selector>
             context.subqueries.emplace_back(context.subqueries.size(), std::move(range_selector.select_query), SQLSubqueryType::TABLE);
 
             SelectQueryBuilder builder;
             builder.from_table = context.subqueries.back().name;
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
 
             ASTPtr value = makeASTFunction(

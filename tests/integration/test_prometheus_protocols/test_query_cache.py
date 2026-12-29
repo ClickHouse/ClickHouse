@@ -38,12 +38,12 @@ def clear_query_cache():
     yield
 
 
-def run_instant_query(params, expect_error=False):
+def run_instant_query(params, expect_error=False, query="up"):
     result = execute_query_via_http_api(
         node.ip_address,
         9093,
         "/api/v1/query",
-        "up",
+        query,
         timestamp=EVALUATION_TIME,
         params=params,
         expect_error=expect_error,
@@ -55,10 +55,17 @@ def get_query_cache_hits():
     return int(node.query("SELECT sum(value) FROM system.events WHERE event = 'QueryCacheHits'"))
 
 
+def test_query_cache_stores_selector_by_default():
+    # The transpiled SQL of a selector contains only deterministic functions, so the default
+    # query_cache_nondeterministic_function_handling = 'throw' doesn't reject the query.
+    run_instant_query({"use_query_cache": 1})
+    assert int(node.query("SELECT count() FROM system.query_cache")) == 1
+
+
 def test_query_cache_rejected_by_default():
-    # The transpiled SQL contains non-deterministic timeSeries* functions, so the default
+    # The transpiled SQL contains `timeSeriesRemoveAllTagsExcept`, which is non-deterministic, so the default
     # query_cache_nondeterministic_function_handling = 'throw' must reject the query.
-    error = run_instant_query({"use_query_cache": 1}, expect_error=True)
+    error = run_instant_query({"use_query_cache": 1}, expect_error=True, query="sum by (instance) (up)")
     assert "non-deterministic" in error
     assert int(node.query("SELECT count() FROM system.query_cache")) == 0
 

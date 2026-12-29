@@ -6,6 +6,7 @@
 #include <Common/isValidUTF8.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Core/Block.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <IO/WriteBufferFromString.h>
@@ -268,7 +269,8 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         [&] { writeQueryResponseHeader(response, result_type); },
         [&](const Block & block)
         {
-            writeQueryResponseBlock(response, result_type, block, first);
+            /// The result columns can be constant, e.g. the tags of `sum(x)`.
+            writeQueryResponseBlock(response, result_type, materializeBlock(block), first);
             first = false;
         },
         [&] { writeQueryResponseFooter(response); },

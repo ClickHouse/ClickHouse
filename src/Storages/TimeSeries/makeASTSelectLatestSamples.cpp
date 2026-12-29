@@ -7,6 +7,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/joinSeriesTags.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -18,46 +19,8 @@ namespace DB
 
 namespace
 {
-    constexpr const char * GROUP_COLUMN = "group";
     constexpr const char * LAST_VALUE_COLUMN = "last_value";
     constexpr const char * LAST_TIMESTAMP_COLUMN = "last_timestamp";
-
-    /// SELECT timeSeriesIdToGroup(id) AS group, samples
-    /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], min_time = <min_time>, max_time = <max_time>,
-    ///                         return_columns = 'id_samples', store_tags_in_context = true)
-    ///
-    /// The samples are read as arrays, the way a table storing buckets of samples keeps them.
-    ASTPtr makeASTSelectSamplesOfSelectors(
-        const StorageID & time_series_storage_id,
-        const Strings & selectors,
-        const ASTPtr & min_time,
-        const ASTPtr & max_time)
-    {
-        PrometheusQueryToSQL::SelectQueryBuilder builder;
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
-        builder.select_list.back()->setAlias(GROUP_COLUMN);
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
-
-        /// The table function returns the time series matching at least one of the selectors, each time series once.
-        Array selectors_array;
-        selectors_array.reserve(selectors.size());
-        for (const auto & selector : selectors)
-            selectors_array.emplace_back(selector);
-
-        /// The query reads the tags of the time series with `timeSeriesIdToGroup`, so the selector registers them
-        /// (`store_tags_in_context = true`).
-        builder.from_table_function = makeASTFunction(
-            "timeSeriesSelector",
-            make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
-            make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
-            make_intrusive<ASTLiteral>(std::move(selectors_array)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), min_time->clone()),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), max_time->clone()),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"id_samples"})),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
-
-        return builder.getSelectQuery();
-    }
 }
 
 
@@ -77,12 +40,42 @@ ASTPtr makeASTSelectLatestSamples(
     auto min_time_ast = timeSeriesTimestampToAST(DateTime64(time.value - lookback_delta.value + 1), time_type);
     auto max_time_ast = timeSeriesTimestampToAST(time, time_type);
 
+    /// The table function returns the time series matching at least one of the selectors, each time series once.
+    const Array selectors_array{selectors.begin(), selectors.end()};
+
+    /// SELECT id, <column>
+    /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], min_time = <min_time>, max_time = <max_time>,
+    ///                         return_columns = <return_columns>)
+    auto select_from_selector = [&](const char * column, const char * return_columns)
+    {
+        PrometheusQueryToSQL::SelectQueryBuilder builder;
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(column));
+        builder.from_table_function = makeASTFunction(
+            "timeSeriesSelector",
+            make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
+            make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()),
+            make_intrusive<ASTLiteral>(selectors_array),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), min_time_ast->clone()),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), max_time_ast->clone()),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{return_columns})));
+        return builder.getSelectQuery();
+    };
+
+    PrometheusQueryToSQL::SQLSubqueries subqueries;
+    subqueries.emplace_back(
+        subqueries.size(), select_from_selector(TimeSeriesColumnNames::Tags, "id_tags"), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
+    const String series = subqueries.back().name;
+
+    /// The samples are read as arrays, the way a table storing buckets of samples keeps them. The lookback is short, so there are
+    /// only a few rows per time series, and the tags are joined before the aggregation.
+    auto samples_with_tags = PrometheusQueryToSQL::joinSeriesTags(
+        select_from_selector(TimeSeriesColumnNames::Samples, "id_samples"), series, {TimeSeriesColumnNames::Samples}, subqueries);
+    subqueries.emplace_back(subqueries.size(), std::move(samples_with_tags), PrometheusQueryToSQL::SQLSubqueryType::TABLE);
+
     PrometheusQueryToSQL::SelectQueryBuilder builder;
-    builder.with.emplace_back(
-        0,
-        makeASTSelectSamplesOfSelectors(time_series_storage_id, selectors, min_time_ast, max_time_ast),
-        PrometheusQueryToSQL::SQLSubqueryType::TABLE);
-    builder.from_table = builder.with.back().name;
+    builder.from_table = subqueries.back().name;
+    builder.with = std::move(subqueries);
 
     /// The latest sample of a series is found on a grid of the single point `time`. If several samples have the same
     /// timestamp, a real value beats a NaN, then the greatest wins (the rule of the instant query).
@@ -98,9 +91,7 @@ ASTPtr makeASTSelectLatestSamples(
         return makeASTFunction("arrayElement", std::move(aggregate), make_intrusive<ASTLiteral>(UInt64{1}));
     };
 
-    /// timeSeriesGroupToTags(group) AS tags
-    builder.select_list.push_back(makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(GROUP_COLUMN)));
-    builder.select_list.back()->setAlias(TimeSeriesColumnNames::Tags);
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
 
     /// timeSeriesLastToGrid(...)(samples)[1] AS last_value
     builder.select_list.push_back(latest_sample_of("timeSeriesLastToGrid"));
@@ -112,7 +103,7 @@ ASTPtr makeASTSelectLatestSamples(
     builder.select_list.back()->setAlias(LAST_TIMESTAMP_COLUMN);
 
     /// The same tags can come from different identifiers (e.g. after a change of `id_generator`), they are one series.
-    builder.group_by.push_back(make_intrusive<ASTIdentifier>(GROUP_COLUMN));
+    builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
 
     /// Skips the series whose latest sample is a stale marker (and the ones without samples, whose value is NULL).
     builder.having = makeASTFunction(

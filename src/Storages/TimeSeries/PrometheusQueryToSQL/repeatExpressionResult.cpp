@@ -65,13 +65,13 @@ SQLQueryPiece repeatExpressionResult(SQLQueryPiece && expression, const NodeEval
             /// FROM <scalar_grid>
             ///
             /// For vector grid:
-            /// SELECT group,
+            /// SELECT tags,
             ///        arrayResize([], <count_of_time_steps>, values[1]) AS values
             /// FROM <vector_grid>
             SelectQueryBuilder builder;
 
             if (expression.store_method == StoreMethod::VECTOR_GRID)
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
+                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
             const size_t repeat_grid_size = stepsInTimeSeriesRange(repeat_range.start_time, repeat_range.end_time, repeat_range.step);
 

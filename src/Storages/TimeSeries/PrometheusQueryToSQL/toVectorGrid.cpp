@@ -44,14 +44,14 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
         case StoreMethod::SINGLE_SCALAR:
         {
             /// For const scalar:
-            /// SELECT CAST(0, 'UInt64') AS group, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
+            /// SELECT CAST(map(), 'Map(String, String)') AS tags, arrayResize([], <count_of_time_steps>, <scalar_value>) AS values
             ///
             /// For single scalar:
-            /// SELECT CAST(0, 'UInt64') AS group, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
+            /// SELECT CAST(map(), 'Map(String, String)') AS tags, arrayResize([], <count_of_time_steps>, value) AS values FROM <subquery>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(timeSeriesNoTagsToAST());
+            builder.select_list.back()->setAlias(ColumnNames::Tags);
 
             ASTPtr value = (query_piece.store_method == StoreMethod::CONST_SCALAR)
                 ? timeSeriesScalarToAST(query_piece.scalar_value)
@@ -80,12 +80,12 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
 
         case StoreMethod::SCALAR_GRID:
         {
-            /// SELECT CAST(0, 'UInt64') AS group, values
+            /// SELECT CAST(map(), 'Map(String, String)') AS tags, values
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(timeSeriesNoTagsToAST());
+            builder.select_list.back()->setAlias(ColumnNames::Tags);
 
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

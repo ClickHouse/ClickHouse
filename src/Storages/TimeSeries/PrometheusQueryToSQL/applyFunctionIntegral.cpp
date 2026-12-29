@@ -1,11 +1,10 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/aggregateRangeVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
@@ -48,23 +47,6 @@ SQLQueryPiece applyFunctionIntegral(
     if (strategy_argument)
         checkNoTimeVaryingArgumentWithFixedAt(function_node, *strategy_argument, "strategy", range_argument, context);
 
-    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
-    /// tags, because a window without samples has no value and only a vector grid can hold a missing value.
-    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
-        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
-
-    SelectQueryBuilder builder;
-
-    if (from_scalar)
-    {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
-    }
-    else
-    {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-    }
-
     /// `timeSeriesIntegralToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <strategy>) AS values`
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
     if (strategy_argument)
@@ -85,29 +67,7 @@ SQLQueryPiece applyFunctionIntegral(
         timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
         timeSeriesDurationToAST(node_range.window, context.result_timestamp_type));
 
-    builder.select_list.push_back(std::move(result_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (range_argument.select_query)
-    {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
-    }
-
-    SQLQueryPiece res = range_argument;
-    res.store_method = StoreMethod::VECTOR_GRID;
-    res.scalar_value = {};
-    res.node = function_node;
-
-    res.select_query = builder.getSelectQuery();
-    res.type = ResultType::INSTANT_VECTOR;
-    res.start_time = node_range.start_time;
-    res.end_time = node_range.end_time;
-    res.step = node_range.step;
+    auto res = aggregateRangeVector(function_node, std::move(range_argument), std::move(result_values), node_range, context);
 
     return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 }
