@@ -753,6 +753,17 @@ QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryP
     return decorrelated_input;
 }
 
+/// The decorrelation gives a step more input columns and connects its inputs to them by names.
+/// The planner built the step, so the step reads by names already.
+template <typename Step>
+void checkStepReadsByNames(const Step & step)
+{
+    if (!step.readsByNames())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Cannot decorrelate step {}: its inputs do not read the header [{}] by names. DAG:\n{}",
+            step.getName(), step.getInputHeaders().front()->dumpNames(), step.getExpression().dumpDAG());
+}
+
 QueryPlan decorrelateQueryPlan(
     DecorrelationContext & context,
     QueryPlan::Node * node
@@ -1016,6 +1027,8 @@ QueryPlan decorrelateQueryPlan(
 
     if (auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get()))
     {
+        checkStepReadsByNames(*expression_step);
+
         /// Any correlated placeholder use in a projection expression is a use.
         collectIdentifiersUsedOutsideEqualities(
             expression_step->getExpression(), {}, context.scope_stack.back().identifiers_used_outside_equalities);
@@ -1040,20 +1053,17 @@ QueryPlan decorrelateQueryPlan(
 
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        expression_step->decorrelateActions();
-        expression_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            expression_step->getExpression().tryRestoreColumn(column.name);
-
-        expression_step->updateInputHeader(input_header);
+        expression_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;
     }
     if (auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
     {
-        auto & dag = filter_step->getExpression();
-        auto * predicate = const_cast<ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
+        checkStepReadsByNames(*filter_step);
+
+        const auto & dag = filter_step->getExpression();
+        auto * predicate = const_cast<ActionsDAG::Node *>(&filter_step->getFilterNode());
         auto conjuncts_list = getConjunctsList(predicate);
         std::unordered_set<const ActionsDAG::Node *> recorded_equality_nodes;
         for (const auto * conjunct : conjuncts_list)
@@ -1100,12 +1110,7 @@ QueryPlan decorrelateQueryPlan(
         auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        filter_step->decorrelateActions();
-        filter_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            filter_step->getExpression().tryRestoreColumn(column.name);
-
-        node->step->updateInputHeader(input_header);
+        filter_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;
@@ -1458,7 +1463,7 @@ QueryPlan decorrelateQueryPlan(
             LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             limit_step->getLimit(),
             limit_step->getOffset(),
-            std::move(limit_by_columns),
+            limit_by_columns,
             /// Keep draining the input after the limit is reached when the original `LIMIT` did so
             /// (for `exact_rows_before_limit` and `WITH TOTALS`).
             limit_step->alwaysReadTillEnd());
@@ -1485,7 +1490,7 @@ QueryPlan decorrelateQueryPlan(
             LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             std::numeric_limits<UInt64>::max(),
             offset_step->getOffset(),
-            std::move(limit_by_columns));
+            limit_by_columns);
         result_step->setStepDescription("OFFSET BY for decorrelated correlated subquery");
 
         decorrelated_query_plan.addStep(std::move(result_step));

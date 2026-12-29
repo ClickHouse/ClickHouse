@@ -102,6 +102,7 @@ struct QueryPlanOptimizationSettings
     bool split_filter;
     bool merge_expressions;
     bool merge_filters;
+    bool simplify_nested_functions;
     bool filter_push_down;
     bool filter_push_down_below_limit_by;
     bool propagate_predicate_across_join;
@@ -178,7 +179,6 @@ struct QueryPlanOptimizationSettings
 
     /// --- Second-pass optimizations
     bool optimize_prewhere;
-    bool optimize_prewhere_after_pushdown;
     bool read_in_order;
     bool distinct_in_order;
     bool limit_by_in_order;
@@ -283,7 +283,6 @@ struct QueryPlanOptimizationSettings
 
     /// If full text search using index in payload is enabled.
     bool direct_read_from_text_index;
-    bool enable_full_text_index;
     bool query_plan_optimize_count_from_text_index;
 
     bool use_skip_indexes_for_top_k;
