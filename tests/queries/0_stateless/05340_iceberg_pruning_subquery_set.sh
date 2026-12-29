@@ -3,7 +3,7 @@
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 #
 # Partition pruning and min/max pruning of Iceberg manifest files use the sets of `IN (subquery)`,
-# with any number of manifest decoding threads.
+# with any number of threads that parse the manifests.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -14,7 +14,7 @@ TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"
 
 trap 'rm -rf "${TABLE_PATH}" 2>/dev/null' EXIT
 
-# One INSERT per partition, so every data file has its own manifest and the decoding threads share
+# One INSERT per partition, so every data file has its own manifest and the reading threads share
 # the filter. Background compaction would merge them, so it is off.
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${TABLE} (p Int64, v Int64)
@@ -35,15 +35,16 @@ probe() { # probe <tag> <query> <settings>
         $2 SETTINGS $3, log_comment = '${CLICKHOUSE_DATABASE}_$1'"
 }
 
-for concurrency in 1 4; do
-    S="iceberg_manifest_decode_concurrency = ${concurrency}"
-    probe "p_sub_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (SELECT 2)" "$S"
-    probe "v_sub_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (SELECT 301)" "$S"
-    probe "p_lit_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (2)" "$S"
-    probe "v_lit_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (301)" "$S"
+# The threads that read the table parse the manifests.
+for threads in 1 4; do
+    S="max_threads = ${threads}"
+    probe "p_sub_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (SELECT 2)" "$S"
+    probe "v_sub_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (SELECT 301)" "$S"
+    probe "p_lit_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (2)" "$S"
+    probe "v_lit_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (301)" "$S"
     # Without index use for subquery sets nothing is pruned: the counters observe the subquery sets.
-    probe "p_sub_off_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (SELECT 2)" "$S, use_index_for_in_with_subqueries = 0"
-    probe "v_sub_off_${concurrency}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (SELECT 301)" "$S, use_index_for_in_with_subqueries = 0"
+    probe "p_sub_off_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE p IN (SELECT 2)" "$S, use_index_for_in_with_subqueries = 0"
+    probe "v_sub_off_${threads}" "SELECT sum(v) FROM ${TABLE} WHERE v IN (SELECT 301)" "$S, use_index_for_in_with_subqueries = 0"
 done
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
