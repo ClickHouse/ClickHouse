@@ -355,7 +355,8 @@ DistributedTopKCoordinator::SelectedOrdinals DistributedTopKCoordinator::select(
     SortCursorImpls cursors;
     cursors.reserve(candidates.size());
     for (size_t participant = 0; participant < candidates.size(); ++participant)
-        cursors.emplace_back(candidates[participant], settings.sort_description, participant);
+        cursors.emplace_back(
+            candidates[participant], bindSortDescription(settings.sort_description, candidates[participant]), participant);
 
     SortingQueue<SortCursorWithCollation> queue(cursors);
     SelectedOrdinals selected(candidates.size());
