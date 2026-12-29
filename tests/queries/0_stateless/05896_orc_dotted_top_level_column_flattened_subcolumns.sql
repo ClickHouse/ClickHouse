@@ -37,3 +37,13 @@ SELECT 'two prefixes', id, `q.r.s`, `u.v.w.t` FROM file(currentDatabase() || '_0
 SELECT 'two prefixes, filter', id FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, `q.r.s` Int32, `u.v.w.t` Int32') WHERE `q.r.s` = 201 AND `u.v.w.t` = 401;
 SELECT 'without the subcolumn', id, `a.b.c`, `x.y.z` FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, `a.b.c` Int32, `x.y.z` Int32') ORDER BY id;
 SELECT 'read too', id, a, `a.b.c`, x, `x.y.z` FROM file(currentDatabase() || '_05896_prefixes.orc', 'ORC', 'id UInt64, a Int32, `a.b.c` Int32, x Tuple(y Int32), `x.y.z` Int32') ORDER BY id;
+
+-- A subcolumn that is not a field, such as the sizes of a list, counts too: the filter is not pushed down to the field of the longer prefix.
+INSERT INTO FUNCTION file(currentDatabase() || '_05896_sizes.orc', 'ORC') SELECT
+    tuple([1, 2])::Tuple(m Array(Int32)) AS g,
+    tuple(7)::Tuple(size0 Int64) AS `g.m`,
+    tuple(7)::Tuple(size0 Int64) AS `h.m`,
+    tuple([1, 2])::Tuple(m Array(Int32)) AS h;
+
+SELECT 'sizes', g, `g.m.size0` FROM file(currentDatabase() || '_05896_sizes.orc', 'ORC', 'g Tuple(m Array(Int32)), `g.m.size0` Int64') WHERE `g.m.size0` = 2 SETTINGS input_format_orc_filter_push_down = 1;
+SELECT 'sizes', h, `h.m.size0` FROM file(currentDatabase() || '_05896_sizes.orc', 'ORC', 'h Tuple(m Array(Int32)), `h.m.size0` Int64') WHERE `h.m.size0` = 2 SETTINGS input_format_orc_filter_push_down = 1;
