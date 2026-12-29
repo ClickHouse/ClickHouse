@@ -338,5 +338,17 @@ for format in Parquet ORC Avro; do
         SELECT far FROM ${DEFAULTS}; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
         SELECT far FROM ${DEFAULTS} SETTINGS date_time_overflow_behavior = 'saturate';"
 done | ${CLICKHOUSE_LOCAL} -n --input_format_null_as_default 0 --session_timezone UTC
+echo "-- iceberg: equal values stay equal under the declared types if one file is written before a schema change and one after it"
+for format in Parquet ORC Avro; do
+    TWICE="icebergLocal('twice_${format}/', '${format}', 'd String, ts String, t DateTime(\'UTC\'), arr Array(String), st Tuple(ts String)')"
+    ROW="'2020-03-04', '2020-03-04 05:06:07.123456', '2020-03-04 05:06:07.123456', ['2020-03-04 05:06:07.123456'], tuple('2020-03-04 05:06:07.123456')"
+    echo "SET allow_experimental_insert_into_iceberg = 1;
+        CREATE TABLE twice_${format} (d Date32, ts DateTime64(6), t DateTime64(6), arr Array(DateTime64(6)), st Tuple(ts DateTime64(6))) ENGINE = IcebergLocal('twice_${format}/', '${format}');
+        INSERT INTO twice_${format} VALUES (${ROW});
+        ALTER TABLE twice_${format} ADD COLUMN extra Nullable(String);
+        INSERT INTO twice_${format} (d, ts, t, arr, st) VALUES (${ROW});
+        SELECT DISTINCT '${format}', d, ts, t, arr, st FROM ${TWICE};
+        SELECT count() FROM ${TWICE} WHERE d = '2020-03-04' AND ts = '2020-03-04 05:06:07.123456' AND st.ts = ts;"
+done | ${CLICKHOUSE_LOCAL} -n --session_timezone UTC
 cd "${CUR_DIR}" || exit 1
 rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31" "${ICE}_defaults"

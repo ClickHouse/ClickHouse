@@ -20,7 +20,6 @@ namespace DB
 class ActionsDAG;
 struct Settings;
 struct FormatSettings;
-struct RequestedTypeCastSettings;
 class KeyCondition;
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
@@ -188,16 +187,11 @@ public:
         const auto * initial_default = findIcebergInitialDefault(path, kind);
         return initial_default ? &initial_default->value : nullptr;
     }
-    /// The `initial-default` of the field `field` as a value of `type`, the type that a reader reads the field with, converted
-    /// as the values of the field are. It can have only some of the elements of a struct, at any depth (a read of some of its
-    /// subcolumns): they are taken from the default by name.
+    /// The `initial-default` of the field `field` as a value of `type`, the type that a reader reads the field with. It can have only
+    /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
     [[nodiscard]] std::optional<Field> getIcebergInitialDefault(
-        const String & field,
-        const String & path,
-        const DataTypePtr & type,
-        IcebergPathKind kind,
-        RequestedTypeCastSettings cast_settings) const;
+        const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const;
     /// The defaults of all the fields with the dot-joined name `path`, or nullptr if none has one.
     [[nodiscard]] const VectorWithMemoryTracking<IcebergInitialDefault> * getIcebergInitialDefaultsOfName(const String & path) const
     {

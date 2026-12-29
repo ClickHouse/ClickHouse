@@ -255,6 +255,8 @@ protected:
     std::vector<PendingTopKQueryConditionCacheEntry> pending_top_k_query_condition_cache_entries;
 
     ReadFromFormatInfo read_from_format_info;
+    /// The columns of the data lake if the query gives a structure of its own, which can declare other types for them.
+    Block lake_header;
     const std::shared_ptr<ThreadPool> create_reader_pool;
     /// A shared pool is owned elsewhere, so this source must not wait on it in its destructor.
     const bool owns_create_reader_pool;
@@ -374,7 +376,8 @@ protected:
         bool need_only_count,
         bool count_in_one_chunk = false,
         ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key = nullptr,
-        bool prefetch_input_format = false);
+        bool prefetch_input_format = false,
+        const Block & lake_header = {});
 
     ReaderHolder createReader(bool prefetch_input_format = false);
 

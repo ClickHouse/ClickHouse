@@ -20,7 +20,6 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatFilterInfo.h>
-#include <Formats/castColumnToRequestedType.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Processors/Formats/Impl/Parquet/Decoding.h>
 #include <Processors/Formats/Impl/Parquet/FileLogicalType.h>
@@ -95,7 +94,7 @@ SchemaConverter::getAbsentFieldDefault(const String & field, const String & path
     const auto kind = is_struct_field ? ColumnMapper::IcebergPathKind::StructField : ColumnMapper::IcebergPathKind::Column;
     if (!column_mapper || !column_mapper->getIcebergInitialDefault(field, kind) || !isAbsentFromFile(field))
         return {};
-    return column_mapper->getIcebergInitialDefault(field, path, type, kind, getCastSettingsOfReader("Parquet", options.format));
+    return column_mapper->getIcebergInitialDefault(field, path, type, kind);
 }
 
 std::optional<SchemaConverter::AbsentField> SchemaConverter::getAbsentField(
