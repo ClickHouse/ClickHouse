@@ -482,6 +482,7 @@ void AsynchronousBoundedReadBuffer::resetPrefetch(FilesystemPrefetchState state)
     if (!prefetch_future.valid())
         return;
 
+    waitForPrefetch(prefetch_future);
     auto result = prefetch_future.get();
     prefetch_future = {};
     prefetch_pending.store(false, std::memory_order_relaxed);
@@ -520,6 +521,7 @@ size_t AsynchronousBoundedReadBuffer::readBigAt(char * to, size_t n, size_t rang
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
                 CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
+                waitForPrefetch(prefetch_future);
                 prefetch_result = prefetch_future.get();
             }
             prefetch_future = {};

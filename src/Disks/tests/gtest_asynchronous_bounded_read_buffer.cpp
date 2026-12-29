@@ -14,8 +14,10 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <thread>
+#include <vector>
 
 
 using namespace DB;
@@ -290,24 +292,53 @@ TEST_F(AsynchronousBoundedReadBufferTest, parksCPUSlotOnlyForUnfinishedPrefetch)
 {
     const String file_path = makeTempFile("a");
 
-    for (bool prefetch_is_finished : {true, false})
+    struct Consumer
     {
-        FakeAsynchronousReader reader(prefetch_is_finished);
-        AsynchronousBoundedReadBuffer read_buffer(
-            createReadBufferFromFileBase(file_path, ReadSettings{}), reader,
-            DBMS_DEFAULT_BUFFER_SIZE, /* min_bytes_for_seek */ 0,
-            Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
-        read_buffer.prefetch(Priority{0});
+        const char * name;
+        std::function<void(AsynchronousBoundedReadBuffer &)> consume;
+    };
 
-        CountingSlotLease lease;
-        setCurrentCPUSlot(&lease);
-        SCOPE_EXIT({ setCurrentCPUSlot(nullptr); });
+    const std::vector<Consumer> consumers
+    {
+        {"read", [](AsynchronousBoundedReadBuffer & read_buffer)
+        {
+            char c = 0;
+            ASSERT_TRUE(read_buffer.read(c));
+            EXPECT_EQ(c, 'a');
+        }},
+        {"readBigAt", [](AsynchronousBoundedReadBuffer & read_buffer)
+        {
+            char c = 0;
+            EXPECT_EQ(read_buffer.readBigAt(&c, 1, 0, nullptr), 1);
+            EXPECT_EQ(c, 'a');
+        }},
+        {"setReadUntilPosition", [](AsynchronousBoundedReadBuffer & read_buffer)
+        {
+            read_buffer.setReadUntilPosition(1);
+        }},
+    };
 
-        char c = 0;
-        ASSERT_TRUE(read_buffer.read(c));
-        EXPECT_EQ(c, 'a');
+    for (const auto & consumer : consumers)
+    {
+        for (bool prefetch_is_finished : {true, false})
+        {
+            SCOPED_TRACE(fmt::format("{}, prefetch is finished: {}", consumer.name, prefetch_is_finished));
 
-        EXPECT_EQ(lease.parks, prefetch_is_finished ? 0 : 1);
-        EXPECT_EQ(lease.unparks, lease.parks);
+            FakeAsynchronousReader reader(prefetch_is_finished);
+            AsynchronousBoundedReadBuffer read_buffer(
+                createReadBufferFromFileBase(file_path, ReadSettings{}), reader,
+                DBMS_DEFAULT_BUFFER_SIZE, /* min_bytes_for_seek */ 0,
+                Priority{0}, /* page_cache_block_size */ 0, /* enable_prefetches_log */ false);
+            read_buffer.prefetch(Priority{0});
+
+            CountingSlotLease lease;
+            setCurrentCPUSlot(&lease);
+            SCOPE_EXIT({ setCurrentCPUSlot(nullptr); });
+
+            consumer.consume(read_buffer);
+
+            EXPECT_EQ(lease.parks, prefetch_is_finished ? 0 : 1);
+            EXPECT_EQ(lease.unparks, lease.parks);
+        }
     }
 }
