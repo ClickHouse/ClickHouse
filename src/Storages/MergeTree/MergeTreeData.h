@@ -2770,6 +2770,8 @@ private:
     /// nothing is loading.
     virtual bool areBackgroundWorkersEnabled() const { return true; }
 
+    virtual void onPostponedOutdatedPartsLoaded() {}
+
     /// Whether the table is still durably read-only. `StorageMergeTree` keeps it set while a settings
     /// `ALTER` of a read-only table is between making `table_readonly = 0` visible in memory and
     /// committing it durably. Foreground queries that modify data must keep seeing the table as

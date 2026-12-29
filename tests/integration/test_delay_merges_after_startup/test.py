@@ -325,13 +325,16 @@ def test_outdated_parts_are_loaded_later(started_cluster):
         "o_insert": 3600,
         "o_wait": 3600,
         "o_check": 3600,
+        "o_cleanup": 5,
     }
     outdated = {}
     for table, delay in delays.items():
         node.query(
             f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY x "
             f"{'UNIQUE KEY x' if table == 'o_unique' else ''} "
-            f"SETTINGS old_parts_lifetime = 3600, delay_outdated_parts_loading_after_startup_seconds = {delay}",
+            f"SETTINGS old_parts_lifetime = {1 if table == 'o_cleanup' else 3600}, "
+            "cleanup_delay_period = 3600, max_cleanup_delay_period = 3600, "
+            f"delay_outdated_parts_loading_after_startup_seconds = {delay}",
             settings={"enable_unique_key": 1},
         )
         insert_parts(table)
@@ -363,6 +366,10 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     postponed = wait_log_time("o_expire", "outdated data parts is postponed")
     loaded = wait_log_time("o_expire", "Loaded 1 outdated data parts")
     assert (loaded - postponed).total_seconds() >= 5
+
+    # The parts are removed right after the load, not by the next periodic run of the cleanup thread.
+    wait_log_time("o_cleanup", "Loaded 1 outdated data parts")
+    wait_outdated_parts("o_cleanup", "0\n")
 
     # Tables with the same delay start at different moments between one and two delays.
     delays_ms = {

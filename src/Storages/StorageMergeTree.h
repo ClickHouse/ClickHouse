@@ -501,6 +501,8 @@ private:
 
     void startBackgroundMovesIfNeeded() override;
     bool areBackgroundWorkersEnabled() const override { return background_workers_enabled; }
+    /// The cleanup thread found nothing to remove before the load, so its next run can be `max_cleanup_delay_period` away.
+    void onPostponedOutdatedPartsLoaded() override { cleanup_thread.wakeup(); }
     bool isReadonlyCommitInFlight() const override { return readonly_commit_in_flight; }
 
     BackupEntries backupMutations(UInt64 version, const String & data_path_in_backup) const;
