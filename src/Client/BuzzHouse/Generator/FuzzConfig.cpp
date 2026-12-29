@@ -1540,6 +1540,9 @@ void FuzzConfig::validateClickHouseHealth()
     static const String cast_type_mismatch
         = R"('^Code: 53[.] DB::Exception: )"
           R"((CAST AS|Unsupported types to CAST AS|Cast to .+ can be performed only from) .*while executing.*FUNCTION')";
+    /// A dictionary is loaded only when something reads it, so a mutation is accepted with one that cannot be loaded, and fails on every
+    /// retry with the error of its source, which can have any code. Its stack trace shows the load, the one of a wrong call does not
+    static const String dictionary_load = "'LoadingDispatcher|Dictionary(Factory|Source)'";
     /// Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
     /// `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     /// `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
@@ -1566,6 +1569,7 @@ void FuzzConfig::validateClickHouseHealth()
         + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
         + R"(AND NOT match("last_exception", )" + cast_type_mismatch + ") "
+        + R"(AND NOT match("last_exception", )" + dictionary_load + ") "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
@@ -1586,6 +1590,7 @@ void FuzzConfig::validateClickHouseHealth()
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT match(exception, " + cast_type_mismatch + ")"
+        + " AND NOT match(exception, " + dictionary_load + ")"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"

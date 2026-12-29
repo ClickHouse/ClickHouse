@@ -267,6 +267,9 @@ class ElOraculoDeTablas:
         "'^Code: 53[.] DB::Exception: "
         "(CAST AS|Unsupported types to CAST AS|Cast to .+ can be performed only from) .*while executing.*FUNCTION'"
     )
+    # A dictionary is loaded only when something reads it, so a mutation is accepted with one that cannot be loaded, and fails on every
+    # retry with the error of its source, which can have any code. Its stack trace shows the load, the one of a wrong call does not
+    DICTIONARY_LOAD = "'LoadingDispatcher|Dictionary(Factory|Source)'"
     # Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
     # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     # `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
@@ -295,6 +298,7 @@ class ElOraculoDeTablas:
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_FUNCTION_ERRORS} AND "
         "last_exception LIKE '%while executing%FUNCTION%')"
         f" AND NOT match(last_exception, {CAST_TYPE_MISMATCH})"
+        f" AND NOT match(last_exception, {DICTIONARY_LOAD})"
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
@@ -315,6 +319,7 @@ class ElOraculoDeTablas:
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
         f"AND NOT match(exception, {CAST_TYPE_MISMATCH}) "
+        f"AND NOT match(exception, {DICTIONARY_LOAD}) "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         # A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         "AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]')) "
