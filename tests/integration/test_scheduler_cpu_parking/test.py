@@ -432,8 +432,9 @@ def test_received_data_does_not_park(cache):
     )
     node.query("insert into received_data select number, number from numbers(100000)")
 
+    # A full queue of result blocks parks too, so `max_block_size` keeps the number of blocks small
     query = (
-        "select v, k from received_data format Null settings workload = 'all', max_threads = 1, "
+        "select v, k from received_data format Null settings workload = 'all', max_threads = 1, max_block_size = 65409, "
         "remote_filesystem_read_prefetch = 0, page_cache_block_size = 4096, "
         f"use_page_cache_for_disks_without_file_cache = {int(cache == 'page_cache')}"
     )
@@ -450,5 +451,7 @@ def test_received_data_does_not_park(cache):
 
     assert reads > 100, f"expected reads > 100, got {reads}"
     assert (requests > 0) == (cache == "none"), f"S3 requests: {requests}"
-    # Some reads can really wait for the network
-    assert parks < reads / 10, f"{parks} parks for {reads} reads"
+    # With a cache, nothing waits for the storage. Without one, a read can really wait for the network,
+    # about once per piece of 32 KB that MinIO sends at most.
+    max_parks = 40 if cache == "none" else 10
+    assert parks <= max_parks, f"{parks} parks for {reads} reads"
