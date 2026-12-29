@@ -32,7 +32,7 @@ SELECT '{{ query }}', groupArray((tags, value)) FROM (SELECT * FROM prometheusQu
 SELECT
     'without the name:', max(explain ILIKE '%timeSeriesIdToGroup(tuple(%'),
     'all the tags:', max(replaceAll(explain, 'timeSeriesIdToGroup(tuple(', '') ILIKE '%timeSeriesIdToGroup(%'),
-    'removes tags:', max(explain ILIKE '%timeSeriesRemove%')
+    'removes tags:', max(match(explain, 'timeSeriesRemove(All)?Tag'))
 FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, '{{ query }}', 130));
 {% endfor %}
 SELECT '-- the metric name is used';
