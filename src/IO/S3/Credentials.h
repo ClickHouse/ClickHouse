@@ -304,6 +304,8 @@ struct CredentialsConfiguration
     /// empty, so STS is called in `us-east-1` for them. The `region` of their client configuration cannot be used
     /// instead: they do not set it, and it is what the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
     std::string s3_client_region{};
+
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> vended_credentials_provider{};
 };
 
 class GeneralHTTPCredentialsProvider : public Aws::Auth::GeneralHTTPCredentialsProvider

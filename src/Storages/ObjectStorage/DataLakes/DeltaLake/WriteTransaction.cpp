@@ -169,8 +169,20 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
     return write_timestamp_ntz_paths;
 }
 
+void WriteTransaction::rebuildEngineIfCredentialsChanged()
+{
+    const auto fingerprint = kernel_helper->getCredentialsFingerprint();
+    if (fingerprint == engine_credentials_fingerprint)
+        return;
+
+    LOG_DEBUG(log, "Storage credentials changed since the start of the transaction, rebuilding the engine");
+    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
+    engine_credentials_fingerprint = fingerprint;
+}
+
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
+    engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
     engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     /// The transaction starts from the latest version of the table.
@@ -311,6 +323,8 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
+
+    rebuildEngineIfCredentialsChanged();
 
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
