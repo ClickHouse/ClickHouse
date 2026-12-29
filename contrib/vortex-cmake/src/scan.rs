@@ -29,6 +29,7 @@ use vortex::file::{Footer, OpenOptionsSessionExt, VortexFile, EOF_SIZE, MAX_POST
 use vortex::io::runtime::{Handle, Task};
 use vortex::io::{CoalesceConfig, VortexReadAt};
 use vortex::layout::layouts::row_idx::row_idx;
+use vortex::layout::scan::metrics::ScanUsage;
 use vortex::layout::scan::repeated_scan::RepeatedScan;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
@@ -103,6 +104,9 @@ pub struct FFI_VortexScan {
     driver: Mutex<Option<Task<()>>>,
     /// The reader's scan slot, given back when this scan is freed.
     scan_slot: Arc<AtomicBool>,
+    usage: Arc<ScanUsage>,
+    empty_splits: Arc<AtomicU64>,
+    file_pruned: bool,
 }
 
 impl Drop for FFI_VortexScan {
@@ -741,7 +745,9 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             // One scan per reader: everything that bounds the reads - the concurrency the read
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
-            let mut builder = reader.file.scan().map_err(|e| e.to_string())?;
+            let usage = Arc::new(ScanUsage::default());
+            let file = reader.file.clone().with_usage(usage.clone());
+            let mut builder = file.scan().map_err(|e| e.to_string())?;
 
             let mut schema = reader.schema.clone();
             let mut max_splits_in_flight = DEFAULT_MAX_SPLITS_IN_FLIGHT;
@@ -927,6 +933,8 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 Some(plan) => bucket_tasks(&scan, plan, &split_boundaries, row_count)
                     .map_err(|e| e.to_string())?,
             };
+            // Vortex counts a pruned file once for each run of buckets.
+            let file_pruned = tasks.is_empty() && usage.snapshot().file_scans_pruned != 0;
 
             let max_splits_in_flight = std::cmp::max(max_splits_in_flight, 1);
             // Closing this channel is what cancels the scan.
@@ -935,6 +943,8 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             let handle = reader.runtime.handle();
             let spawner = handle.clone();
             let permits_for_tasks = permits.clone();
+            let empty_splits = Arc::new(AtomicU64::new(0));
+            let empty_splits_for_tasks = empty_splits.clone();
 
             let driver = handle.spawn(async move {
                 let mut spawned = futures::stream::FuturesUnordered::new();
@@ -972,10 +982,12 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
 
                     let split_index = split_index as u64;
                     let permits = permits_for_tasks.clone();
+                    let empty_splits = empty_splits_for_tasks.clone();
                     let task = spawner.spawn(async move {
                         match task.await {
                             Ok(Some(array)) => callbacks.deliver(Some(array), split_index, rows),
                             Ok(None) => {
+                                empty_splits.fetch_add(1, Ordering::Relaxed);
                                 // Nothing was delivered, so the permit is returned here.
                                 let result = callbacks.deliver(None, split_index, rows);
                                 let _ = permits.try_recv();
@@ -1006,6 +1018,9 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 permits,
                 driver: Mutex::new(Some(driver)),
                 scan_slot: scan_slot.into_slot(),
+                usage,
+                empty_splits,
+                file_pruned,
             })))
         })
     }
@@ -1027,6 +1042,32 @@ pub unsafe extern "C" fn vortex_ffi_scan_schema(
             std::ptr::write(out_schema, ffi_schema);
             Ok(0)
         })
+    }
+}
+
+/// The counters of a scan.
+#[repr(C)]
+pub struct FFI_VortexScanUsage {
+    /// The statistics of the file ruled out all its rows, so the scan had no splits.
+    pub file_pruned: bool,
+    /// The splits without rows.
+    pub empty_splits: u64,
+    /// The empty splits that the statistics of the zones ruled out.
+    pub pruned_splits: u64,
+    /// The bytes of the segments the scan used, without the gaps between merged reads.
+    pub used_bytes: u64,
+}
+
+/// Returns the counters of the scan. They are final when the queues are no longer driven.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_scan_usage(scan: *const FFI_VortexScan) -> FFI_VortexScanUsage {
+    let scan = unsafe { &*scan };
+    let usage = scan.usage.snapshot();
+    FFI_VortexScanUsage {
+        file_pruned: scan.file_pruned,
+        empty_splits: scan.empty_splits.load(Ordering::Relaxed),
+        pruned_splits: usage.splits_pruned,
+        used_bytes: usage.bytes_requested,
     }
 }
 

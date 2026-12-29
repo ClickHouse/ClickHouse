@@ -252,6 +252,19 @@ struct FFI_VortexScanCallbacks
     void (*on_finish)(void *context, const char *error);
 };
 
+/// The counters of a scan.
+struct FFI_VortexScanUsage
+{
+    /// The statistics of the file ruled out all its rows, so the scan had no splits.
+    bool file_pruned;
+    /// The splits without rows.
+    uint64_t empty_splits;
+    /// The empty splits that the statistics of the zones ruled out.
+    uint64_t pruned_splits;
+    /// The bytes of the segments the scan used, without the gaps between merged reads.
+    uint64_t used_bytes;
+};
+
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, uint64_t length);
 
@@ -466,6 +479,9 @@ FFI_VortexScan *vortex_ffi_scan_create(const FFI_VortexReader *reader,
 /// Exports the schema of the scan's chunks into `out_schema`, which the caller then owns and has
 /// to release. Returns zero on success.
 int32_t vortex_ffi_scan_schema(const FFI_VortexScan *scan, ArrowSchema *out_schema, char **error);
+
+/// Returns the counters of the scan. They are final when the queues are no longer driven.
+FFI_VortexScanUsage vortex_ffi_scan_usage(const FFI_VortexScan *scan);
 
 /// Returns the capacity taken by `count` chunks the caller has finished with, letting the scan
 /// read that many splits further ahead. Safe from any thread and a no-op once the scan has ended.

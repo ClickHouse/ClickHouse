@@ -36,6 +36,7 @@
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
@@ -60,6 +61,10 @@ namespace ProfileEvents
 extern const Event VortexScanSplits;
 extern const Event VortexPrewhereStepRows;
 extern const Event VortexScanEmptySplits;
+extern const Event VortexPrunedFiles;
+extern const Event VortexPrunedSplits;
+extern const Event VortexUsedBytes;
+extern const Event VortexDecodeMicroseconds;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
 extern const Event VortexReadMinMaxFromStatistics;
@@ -253,6 +258,12 @@ void VortexBlockInputFormat::onNotify(FFI_VortexTaskQueue queue) noexcept
     }
 }
 
+static int64_t runDecodeTasks(const FFI_VortexRuntime * runtime, uint32_t max_tasks, char ** error)
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::VortexDecodeMicroseconds);
+    return vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, max_tasks, error);
+}
+
 void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
 {
     /// With one shared pool the CPU drivers run the reads as well; otherwise a file that got no
@@ -267,7 +278,7 @@ void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
         char * error = nullptr;
         int64_t tasks = 0;
         if (drive_cpu)
-            tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 16, &error);
+            tasks = runDecodeTasks(runtime, /* max_tasks */ 16, &error);
         if (tasks >= 0 && drive_io)
         {
             int64_t io_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 16, &error);
@@ -472,11 +483,11 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 {
     try
     {
-        ProfileEvents::increment(ProfileEvents::VortexScanSplits);
-
         DeliveredSplit split;
         if (source)
         {
+            ProfileEvents::increment(ProfileEvents::VortexScanSplits);
+
             Stopwatch convert_watch;
             SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::VortexConvertMicroseconds, convert_watch.elapsedMicroseconds()); });
 
@@ -490,10 +501,6 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 
             if (scan_has_buckets && std::ranges::any_of(split.pieces, [](const auto & piece) { return piece.chunk.getNumRows() > 0; }))
                 recordRowsOfBuckets(row_begin, row_end, split);
-        }
-        else
-        {
-            ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits);
         }
 
         {
@@ -582,6 +589,11 @@ void VortexBlockInputFormat::closeReader()
         std::lock_guard lock(scan_mutex);
         if (scan)
         {
+            const FFI_VortexScanUsage usage = vortex_ffi_scan_usage(scan);
+            ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits, usage.empty_splits);
+            ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, usage.pruned_splits);
+            ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, usage.file_pruned);
+            ProfileEvents::increment(ProfileEvents::VortexUsedBytes, usage.used_bytes);
             vortex_ffi_scan_free(scan);
             scan = nullptr;
         }
@@ -1122,7 +1134,7 @@ Chunk VortexBlockInputFormat::read()
         {
             lock.unlock();
             char * error = nullptr;
-            int64_t cpu_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 8, &error);
+            int64_t cpu_tasks = runDecodeTasks(runtime, /* max_tasks */ 8, &error);
             int64_t io_tasks = cpu_tasks < 0 ? 0 : vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 8, &error);
             if (cpu_tasks < 0 || io_tasks < 0)
                 throwVortexError(error, read_context->getException());
