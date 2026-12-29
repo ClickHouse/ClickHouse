@@ -847,7 +847,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             pipeline.addTransform(std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                uniq_exact_in_order,
+                bindSortDescription(uniq_exact_in_order, pipeline.getHeader()),
                 max_block_size,
                 /*max_block_size_bytes=*/0,
                 /*max_dynamic_subcolumns*/ std::nullopt,
@@ -996,13 +996,17 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (!sort_description_for_merging.empty())
     {
+        const auto merging_sort_desc = bindSortDescription(sort_description_for_merging, pipeline.getHeader());
+        /// The keys are the first columns of the aggregated data, so they have the same positions before and after the finalization.
+        const auto keys_sort_desc = bindSortDescription(group_by_sort_description, transform_params->getHeader());
+
         /// We don't rely here on input_stream.sort_description because it is not correctly propagated for now in all cases
         /// see https://github.com/ClickHouse/ClickHouse/pull/45892#discussion_r1094503048
         if (explicit_sorting_required_for_aggregation_in_order)
         {
             /// We don't really care about optimality of this sorting, because it's required only in fairly marginal cases.
             SortingStep::fullSortStreams(
-                pipeline, SortingStep::Settings(params.max_block_size), sort_description_for_merging, 0 /* limit */);
+                pipeline, SortingStep::Settings(params.max_block_size), merging_sort_desc, 0 /* limit */);
         }
 
         if (pipeline.getNumStreams() > 1)
@@ -1026,8 +1030,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 return std::make_shared<AggregatingInOrderTransform>(
                     header,
                     transform_params,
-                    sort_description_for_merging,
-                    group_by_sort_description,
+                    merging_sort_desc,
+                    keys_sort_desc,
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
@@ -1056,7 +1060,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
                 transform_params,
-                group_by_sort_description,
+                keys_sort_desc,
                 max_block_size,
                 aggregation_in_order_max_block_bytes,
                 limit_hint);
@@ -1066,7 +1070,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             /// Do merge of aggregated data in parallel.
             pipeline.resize(new_merge_threads);
 
-            const auto & required_sort_description = memoryBoundMergingWillBeUsed() ? group_by_sort_description : SortDescription{};
+            const auto & required_sort_description = memoryBoundMergingWillBeUsed() ? keys_sort_desc : PositionalSortDescription{};
             /// When this merge does not sort but the replicas' does, the sample it feeds to the updater is
             /// priced in the replicas' row order all the same - see `setReplicasSendOutputInKeyOrder`,
             /// which `considerEnablingParallelReplicas` sets from the plan the replicas will run.
@@ -1091,7 +1095,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             {
                 return std::make_shared<AggregatingInOrderTransform>(
                     header, transform_params,
-                    sort_description_for_merging, group_by_sort_description,
+                    merging_sort_desc, keys_sort_desc,
                     max_block_size, aggregation_in_order_max_block_bytes,
                     limit_hint,
                     limit_hint_prefix_columns,
