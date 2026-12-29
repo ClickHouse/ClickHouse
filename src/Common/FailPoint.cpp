@@ -123,6 +123,7 @@ namespace DB
     ONCE(azure_inject_poco_network_error_once) \
     REGULAR(azure_inject_bad_request) \
     REGULAR(check_data_part_retryable_error) \
+    REGULAR(check_data_part_s3_access_denied) \
     ONCE(distributed_cache_fail_request_in_the_middle_of_request) \
     ONCE(object_storage_queue_fail_commit_once) \
     ONCE(object_storage_queue_fail_commit_after_success) \
