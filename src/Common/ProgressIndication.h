@@ -6,7 +6,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/EventRateMeter.h>
 
-#include <iostream>
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
@@ -15,6 +14,7 @@
 namespace DB
 {
 
+class WriteBuffer;
 class WriteBufferFromFileDescriptor;
 
 struct ThreadEventData
@@ -26,6 +26,9 @@ struct ThreadEventData
     UInt64 waited_us    = 0;
     UInt64 memory_usage = 0;
     UInt64 temp_data_on_disk_usage = 0;
+    /// Of the device memory of a query on the GPU, zeros of one that has taken none.
+    UInt64 gpu_memory_usage = 0;
+    UInt64 gpu_peak_memory_usage = 0;
 
     /// Per-packet IO byte deltas.
     UInt64 io_bytes = 0;
@@ -42,12 +45,10 @@ public:
 
     explicit ProgressIndication
     (
-        std::ostream & output_stream_ = std::cout,
         int in_fd_ = STDIN_FILENO,
         int err_fd_ = STDERR_FILENO
     )
-        : output_stream(output_stream_),
-        in_fd(in_fd_),
+        : in_fd(in_fd_),
         err_fd(err_fd_)
     {
     }
@@ -56,8 +57,9 @@ public:
     void writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
     void clearProgressOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
 
-    /// Write summary.
-    void writeFinalProgress();
+    /// Write summary: the rest of a line and, if the peak memory usage is known, the beginning of the next one.
+    /// The line that is finished here is flushed, and the caller finishes and flushes the last one.
+    void writeFinalProgress(WriteBuffer & out);
 
     /// Reset progress values.
     void resetProgress();
@@ -90,6 +92,9 @@ public:
         UInt64 total = 0;
         UInt64 max   = 0;
         Int64 peak  = -1;
+        /// Of the device memory of the GPU, of all the hosts.
+        UInt64 gpu_total = 0;
+        UInt64 gpu_peak = 0;
     };
 
     MemoryUsage getMemoryUsage() const;
@@ -171,7 +176,6 @@ private:
     mutable std::mutex profile_events_mutex;
     mutable std::mutex progress_mutex;
 
-    std::ostream & output_stream;
     int in_fd;
     int err_fd;
 };

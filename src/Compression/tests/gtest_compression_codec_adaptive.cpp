@@ -59,7 +59,8 @@ void expectPool(const char * name, std::initializer_list<std::string_view> extra
     size_t i = 1;
     for (const auto extra : extras)
     {
-        const auto & entry = pool[i++];
+        const auto & entry = pool[i];
+        ++i;
         EXPECT_EQ(entry.codec->getCodecDescription()->formatForLogging(), extra) << "type " << name;
         ASSERT_NE(entry.chain, nullptr) << "type " << name;
         const auto stages = entry.chain->getCodecs();

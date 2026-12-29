@@ -2,6 +2,9 @@
 #include <Core/MySQL/IMySQLReadPacket.h>
 #include <IO/MySQLPacketPayloadReadBuffer.h>
 #include <IO/LimitReadBuffer.h>
+#include <IO/ReadHelpers.h>
+
+#include <span>
 
 namespace DB
 {
@@ -55,7 +58,6 @@ void LimitedReadPacket::readPayloadWithUnpacked(ReadBuffer & in)
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
 {
     char c{};
-    uint64_t buf = 0;
     buffer.readStrict(c);
     bytes_read = 1;
     auto cc = static_cast<uint8_t>(c);
@@ -63,23 +65,30 @@ uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
     {
         /// NULL
         case 0xfb:
-            break;
+            return 0;
         case 0xfc:
-            buffer.readStrict(reinterpret_cast<char *>(&buf), 2);
-            bytes_read += 2;
-            break;
         case 0xfd:
-            buffer.readStrict(reinterpret_cast<char *>(&buf), 3);
-            bytes_read += 3;
-            break;
+        {
+            UInt16 low = 0;
+            readBinaryLittleEndian(low, buffer);
+            bytes_read += 2;
+            if (cc == 0xfc)
+                return low;
+            UInt8 high = 0;
+            readBinary(high, buffer);
+            ++bytes_read;
+            return low | (static_cast<UInt32>(high) << 16);
+        }
         case 0xfe:
-            buffer.readStrict(reinterpret_cast<char *>(&buf), 8);
+        {
+            UInt64 value = 0;
+            readBinaryLittleEndian(value, buffer);
             bytes_read += 8;
-            break;
+            return value;
+        }
         default:
             return cc;
     }
-    return buf;
 }
 
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer)
@@ -103,7 +112,7 @@ void readLengthEncodedString(String & s, ReadBuffer & buffer)
         size_t chunk = std::min(static_cast<uint64_t>(buffer.available()), len - s.size());
         size_t old_size = s.size();
         s.resize(old_size + chunk);
-        buffer.readStrict(s.data() + old_size, chunk);
+        buffer.readStrict(std::span(s).subspan(old_size, chunk));
     }
 }
 

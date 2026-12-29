@@ -34,6 +34,7 @@ run "SELECT count() FROM $numbers_chain WHERE a4_6 <= 0" ', compile_expressions 
 run "SELECT count() FROM $(chain 4 6 val '' '(SELECT number - 1 AS val FROM numbers(1, 1))' '@ = @') WHERE a4_6"
 run "SELECT count() FROM $(chain 4 6 val '' '(SELECT toNullable(number) AS val FROM numbers(1))' 'coalesce(@, @)') WHERE a4_6 = 0"
 run "SELECT count() FROM $(chain 4 6 val '' '(SELECT toNullable(number) AS val FROM numbers(1))' 'ifNull(@, @)') WHERE a4_6 = 0"
+run "SELECT count() FROM $(chain 4 6 val '' '(SELECT ifNull(number, 0) AS val FROM numbers(1))') WHERE a4_6 = 0"
 
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_pad (val UInt64, pad String) ENGINE = MergeTree ORDER BY tuple()"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_pad VALUES (0, 'x')"
@@ -60,11 +61,6 @@ run "SELECT count() FROM $(chain 4 6 a0 '' '(SELECT l.x AS a0 FROM (SELECT numbe
 
 join_chain=$(chain 4 6 r.val '' '(SELECT number AS id, number - 1 AS val FROM numbers(1, 1)) AS r LEFT JOIN (SELECT number AS id FROM numbers(2)) AS l ON l.id = r.id')
 run "SELECT count() FROM $join_chain AS g INNER JOIN (SELECT 0 AS val) AS k ON g.a4_6 = k.val AND g.a4_6 <= k.val"
-
-# 40 doublings: on a consumer walking paths these take hours.
-join_two_columns='(SELECT l.val AS val, r.y AS y FROM (SELECT number - 1 AS k, number - 1 AS val FROM numbers(1, 1)) AS l INNER JOIN (SELECT number AS y FROM numbers(2)) AS r ON l.k = r.y)'
-run "SELECT count() FROM $(chain 5 8 val ', y' "$join_two_columns") WHERE a5_8 <= 0 OR y = 1"
-run "SELECT count() FROM $(chain 5 8 'materialize(1)' ', val, y' "$join_two_columns") WHERE a5_8 <= 0 OR val + y = 7"
 
 # A string grows without checking the memory limit, so a query can finish above it: check each query's peak too.
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"

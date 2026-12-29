@@ -23,10 +23,10 @@
 #include <Compression/MinLZ.h>
 #include <Compression/MinLZPivco.h>
 
-#include <Common/PODArray.h>
 #include <Common/TargetSpecific.h>
 
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -35,7 +35,7 @@
 #include <limits>
 
 /// `MINLZ_FORCE_GENERIC_KERNELS` is for the tests only: it builds the portable kernels on every architecture.
-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(MINLZ_FORCE_GENERIC_KERNELS)
+#if CH_SIMD_ARM && !defined(MINLZ_FORCE_GENERIC_KERNELS)
 #    include <arm_neon.h>
 #    define MINLZ_SIMD_NEON 1
 #else
@@ -91,7 +91,8 @@
   *
   * What differs from the reference:
   * - The reference keeps its buffers in a decoder that a thread reuses, of the largest size that a chunk can need.
-  *   Here the scratch memory is one allocation per block, measured for the block: see `BlockDecoder`.
+  *   Here the scratch memory is measured for the block and taken from what the caller gives, which grows
+  *   to what the largest block needed: see `BlockDecoder` and `Scratch`.
   * - The reference fills the destination with zeros first, because its fast loops load bytes past the output
   *   position. Here the destination is not initialized: nothing that is decided or written for good depends
   *   on such bytes. The literals that are stored as is and follow the last operation are copied straight
@@ -116,13 +117,6 @@ namespace
 constexpr size_t SLACK = 32;
 /// The number of readable bytes after the decoded streams and literals.
 constexpr size_t PADDING = 64;
-/// The scratch memory of a block is allocated as a power of two up to this size, see `BlockDecoder::decode`.
-/// With ASan every allocation is exact, so that an access after the last part of the memory is seen.
-#if defined(ADDRESS_SANITIZER)
-constexpr size_t MAX_ROUNDED_SCRATCH = 0;
-#else
-constexpr size_t MAX_ROUNDED_SCRATCH = 1 << 20;
-#endif
 
 constexpr UInt64 ONES = 0x0101010101010101ULL;
 constexpr UInt64 LOW_BITS = 0x7F7F7F7F7F7F7F7FULL;
@@ -681,9 +675,13 @@ void executeExactly(
         const size_t token = chunk.tokens[i];
         if (token & 2)
         {
-            size_t length = chunk.literal_lengths[cursors.literal_lengths++];
+            size_t length = chunk.literal_lengths[cursors.literal_lengths];
+            ++cursors.literal_lengths;
             if (length > MAX_LENGTH)
-                length += chunk.escapes[cursors.escapes++];
+            {
+                length += chunk.escapes[cursors.escapes];
+                ++cursors.escapes;
+            }
             memcpy(dst + position, literals + literal_position, length);
             if (chunk.delta)
             {
@@ -697,7 +695,8 @@ void executeExactly(
                     for (size_t j = 0, k = 0; j < end; ++j)
                     {
                         dst[position + j] = static_cast<UInt8>(dst[position + j] + references[k]);
-                        if (++k == distance)
+                        ++k;
+                        if (k == distance)
                             k = 0;
                     }
                 }
@@ -707,7 +706,8 @@ void executeExactly(
         }
         if (!(token & 1))
         {
-            const UInt32 entry = OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols++]];
+            const UInt32 entry = OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]];
+            ++cursors.offset_symbols;
             const size_t bits = entry >> 24;
             last = (entry & 0xFFFFFF) + rawBits(chunk.raw, cursors.raw_bits, bits);
             cursors.raw_bits += bits;
@@ -717,7 +717,8 @@ void executeExactly(
         const size_t distance = std::min(chunk.no_overlap ? std::max(last, std::min(length, MAX_LENGTH)) : last, position);
         if (length > MAX_LENGTH)
         {
-            length += chunk.escapes[cursors.escapes++];
+            length += chunk.escapes[cursors.escapes];
+            ++cursors.escapes;
             if (distance < MAX_LENGTH)
                 state.invalid = true;
         }
@@ -810,7 +811,8 @@ ALWAYS_INLINE void executeGeneric(
                     for (size_t j = 0, k = 0; j < 32; ++j)
                     {
                         block.bytes[j] = static_cast<UInt8>(block.bytes[j] + references[k]);
-                        if (++k == period)
+                        ++k;
+                        if (k == period)
                             k = 0;
                     }
                 }
@@ -819,7 +821,8 @@ ALWAYS_INLINE void executeGeneric(
         storeBlock(dst + position, block);
         if (literal_length > MAX_LENGTH)
         {
-            literal_length += chunk.escapes[cursors.escapes++];
+            literal_length += chunk.escapes[cursors.escapes];
+            ++cursors.escapes;
             for (size_t j = 32; j < literal_length; j += 32)
                 storeBlock(dst + position + j, loadBlock(literals + literal_position + j));
         }
@@ -835,7 +838,10 @@ ALWAYS_INLINE void executeGeneric(
             /// The raised offset is at least min(length, 32), and so is the position.
             const size_t distance = std::min(std::max(last, std::min(length, MAX_LENGTH)), position);
             if (length > MAX_LENGTH)
-                length += chunk.escapes[cursors.escapes++];
+            {
+                length += chunk.escapes[cursors.escapes];
+                ++cursors.escapes;
+            }
             for (size_t j = 0; j < std::max<size_t>(length, 1); j += 32)
                 storeBlock(dst + position + j, loadBlock(dst + position - distance + j));
         }
@@ -844,7 +850,8 @@ ALWAYS_INLINE void executeGeneric(
             const size_t distance = std::min(last, position);
             if (length > MAX_LENGTH)
             {
-                length += chunk.escapes[cursors.escapes++];
+                length += chunk.escapes[cursors.escapes];
+                ++cursors.escapes;
                 if (distance < MAX_LENGTH)
                     invalid = true;
             }
@@ -1094,7 +1101,8 @@ ALWAYS_INLINE void executeNEON(
         if (literal_length > MAX_LENGTH)
         {
             /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             literal_length = MAX_LENGTH + 1 + escape;
             const UInt8 * from = literal + 32;
             UInt8 * to = out + 32;
@@ -1141,7 +1149,8 @@ ALWAYS_INLINE void executeNEON(
             /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
             if (!NO_OVERLAP && static_cast<size_t>(out - from) < 32)
                 invalid = true;
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             match_length = MAX_LENGTH + 1 + escape;
             const UInt8 * source = from + 32;
             UInt8 * to = out + 32;
@@ -1196,7 +1205,8 @@ ALWAYS_INLINE void executeNEON(
             token_word >>= 8;
             length_word >>= 8;
             symbol_word >>= 8;
-        } while (--count != 0);
+            --count;
+        } while (count != 0);
     }
 
     state.output_position = static_cast<size_t>(out - dst);
@@ -1376,7 +1386,8 @@ ALWAYS_INLINE void executeAVX2(
         if (literal_length > MAX_LENGTH)
         {
             /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             literal_length = MAX_LENGTH + 1 + escape;
             const UInt8 * from = literal + 32;
             UInt8 * to = out + 32;
@@ -1419,7 +1430,8 @@ ALWAYS_INLINE void executeAVX2(
             /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
             if (!NO_OVERLAP && static_cast<size_t>(out - from) < 32)
                 invalid = true;
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             match_length = MAX_LENGTH + 1 + escape;
             const UInt8 * source = from + 32;
             UInt8 * to = out + 32;
@@ -1475,7 +1487,8 @@ ALWAYS_INLINE void executeAVX2(
             token_word >>= 8;
             length_word >>= 8;
             symbol_word >>= 8;
-        } while (--count != 0);
+            --count;
+        } while (count != 0);
     }
 
     state.output_position = static_cast<size_t>(out - dst);
@@ -1804,7 +1817,8 @@ void executeAVX512(
             if (literal_length > MAX_LENGTH)
             {
                 /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-                const size_t escape = *escapes++;
+                const size_t escape = *escapes;
+                ++escapes;
                 literal_length = MAX_LENGTH + 1 + escape;
                 const UInt8 * source = literal + 32;
                 UInt8 * target = out + 32;
@@ -1845,7 +1859,8 @@ void executeAVX512(
                 /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
                 if (!NO_OVERLAP && static_cast<size_t>(out - match_source) < 32)
                     invalid = true;
-                const size_t escape = *escapes++;
+                const size_t escape = *escapes;
+                ++escapes;
                 match_length = MAX_LENGTH + 1 + escape;
                 const UInt8 * source = match_source + 32;
                 UInt8 * target = out + 32;
@@ -1933,11 +1948,12 @@ struct LiteralRun
 class BlockDecoder
 {
 public:
-    BlockDecoder(const UInt8 * block_, size_t block_size_, UInt8 * dst_, size_t dst_size_)
+    BlockDecoder(const UInt8 * block_, size_t block_size_, UInt8 * dst_, size_t dst_size_, Scratch & scratch_)
         : block(block_)
         , block_size(block_size_)
         , dst(dst_)
         , dst_size(dst_size_)
+        , scratch(scratch_)
     {
     }
 
@@ -1973,12 +1989,13 @@ private:
     const size_t block_size;
     UInt8 * const dst;
     const size_t dst_size;
+    Scratch & scratch;
 
     /// The current table of every stream of the chunks and of the literals, and whether the block has set it.
     Pivco::Table tables[STREAM_LITERALS + 1];
     bool has_table[STREAM_LITERALS + 1] = {};
 
-    /** The scratch memory is one allocation per block, and it is as large as this block needs, not as large as
+    /** The scratch memory is one piece for the block, and it is as large as this block needs, not as large as
       * the format allows: the records of both sections are walked before anything is decoded (`measureLiterals`,
       * `measureChunks`) to find, as far as the records are well formed,
       * - the most values of every stream of the chunks that is not stored as is (such a stream is decoded into
@@ -2475,16 +2492,26 @@ size_t operationsBeforeMaxLength(const Chunk & chunk, size_t position, size_t co
         const size_t token = chunk.tokens[i];
         if (token & 2)
         {
-            size_t length = chunk.literal_lengths[cursors.literal_lengths++];
+            size_t length = chunk.literal_lengths[cursors.literal_lengths];
+            ++cursors.literal_lengths;
             if (length > MAX_LENGTH)
-                length += chunk.escapes[cursors.escapes++];
+            {
+                length += chunk.escapes[cursors.escapes];
+                ++cursors.escapes;
+            }
             position += length;
         }
         size_t length = token >> 2;
         if (length > MAX_LENGTH)
-            length += chunk.escapes[cursors.escapes++];
+        {
+            length += chunk.escapes[cursors.escapes];
+            ++cursors.escapes;
+        }
         if (!(token & 1))
-            cursors.raw_bits += OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols++]] >> 24;
+        {
+            cursors.raw_bits += OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]] >> 24;
+            ++cursors.offset_symbols;
+        }
         position += length;
     }
     return i;
@@ -2502,16 +2529,26 @@ size_t operationsWithSlack(const Chunk & chunk, size_t end, size_t limit, Cursor
         size_t length = token >> 2;
         /// The escape of the match is after the escape of the literal length.
         if (length > MAX_LENGTH)
-            length += chunk.escapes[--cursors.escapes];
+        {
+            --cursors.escapes;
+            length += chunk.escapes[cursors.escapes];
+        }
         if (token & 2)
         {
-            size_t literal_length = chunk.literal_lengths[--cursors.literal_lengths];
+            --cursors.literal_lengths;
+            size_t literal_length = chunk.literal_lengths[cursors.literal_lengths];
             if (literal_length > MAX_LENGTH)
-                literal_length += chunk.escapes[--cursors.escapes];
+            {
+                --cursors.escapes;
+                literal_length += chunk.escapes[cursors.escapes];
+            }
             length += literal_length;
         }
         if (!(token & 1))
-            cursors.raw_bits -= OFFSET_TABLE[chunk.offset_symbols[--cursors.offset_symbols]] >> 24;
+        {
+            --cursors.offset_symbols;
+            cursors.raw_bits -= OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]] >> 24;
+        }
         end -= length;
     }
     return count;
@@ -2571,7 +2608,8 @@ bool BlockDecoder::runOperations(Reader & reader, size_t limit, State & state, R
 {
     for (size_t chunk_index = 0; reader.records != reader.records_end; ++chunk_index)
     {
-        const UInt8 flags = *reader.records++;
+        const UInt8 flags = *reader.records;
+        ++reader.records;
         if ((flags & 0xF0) || chunk_index == MAX_CHUNKS)
             return false;
 
@@ -2676,8 +2714,8 @@ bool BlockDecoder::decode()
     if (lz_size > 0)
         measureChunks(reader, limit);
 
-    /// The scratch memory: one allocation. The small parts, which every chunk uses again, come first: their place
-    /// does not depend on the size of the data, so they are in the cache if the allocator gives the memory
+    /// The scratch memory: one piece. The small parts, which every chunk uses again, come first: their place
+    /// does not depend on the size of the data, so they are in the cache when the caller gives the scratch memory
     /// of the previous block.
     size_t scratch_size = 0;
     auto reserve = [&](size_t size)
@@ -2693,18 +2731,12 @@ bool BlockDecoder::decode()
     const size_t runs_offset = reserve(runs_capacity * sizeof(LiteralRun));
     const size_t literals_offset = reserve(dst_size + PADDING);
 
-    /// A small allocation is rounded up to a power of two; the bytes after `scratch_size` are never touched.
-    /// With the exact sizes the blocks that follow each other ask for memory of different size classes,
-    /// and jemalloc then splits and merges its free ranges for every block: the first decoding of a block
-    /// of 64 KiB of the fastest level was about 3% slower so. This cost does not depend on the size of the block,
-    /// so a large allocation is exact.
-    const size_t allocated_size = scratch_size <= MAX_ROUNDED_SCRATCH ? std::bit_ceil(scratch_size) : scratch_size;
-    PODArray<UInt8> scratch(allocated_size);
-    literals_buffer = scratch.data() + literals_offset;
+    UInt8 * const memory = scratch.get(Scratch::STREAMS, scratch_size);
+    literals_buffer = memory + literals_offset;
     for (size_t stream = STREAM_TOKENS; stream <= STREAM_ESCAPES; ++stream)
-        stream_buffers[stream] = scratch.data() + stream_offsets[stream];
-    pivco_scratch = scratch.data() + pivco_offset;
-    runs = scratch.data() + runs_offset;
+        stream_buffers[stream] = memory + stream_offsets[stream];
+    pivco_scratch = memory + pivco_offset;
+    runs = memory + runs_offset;
 
     /// The first operation has literals, so a repeat offset of 0 (clamped to the position) is only possible
     /// for the references of the literals at the position 0, and they read this byte.
@@ -2727,7 +2759,7 @@ bool BlockDecoder::decode()
 }
 
 
-bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size)
+bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size, Scratch & scratch)
 {
     if (src_size == 0 || dst_size == 0 || dst_size > MAX_BLOCK_SIZE)
         return false;
@@ -2736,7 +2768,7 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * dst, size_t dst_size
     if ((flags & 0xE0) || (flags & 7) > 6)
         return false;
 
-    BlockDecoder decoder(src, src_size, dst, dst_size);
+    BlockDecoder decoder(src, src_size, dst, dst_size, scratch);
     return decoder.decode();
 }
 

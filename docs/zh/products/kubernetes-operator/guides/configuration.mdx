@@ -323,17 +323,17 @@ spec:
     unhealthyPodEvictionPolicy: AlwaysAllow
 ```
 
-<div id="pdb-policies">
-  ### 策略 {#pdb-policies}
-</div>
+### 策略 {#pdb-policies}
 
 `spec.podDisruptionBudget.policy` 允许你选择 operator 以**多大力度**管理 PDB：
 
-| Policy              | Behavior                                                                        |
+| 策略              | Behavior                                                                        |
 | ------------------- | ------------------------------------------------------------------------------- |
 | `Enabled` (default) | operator 会在每次 reconcile 时创建并更新 PDB。这是适用于生产环境的安全默认设置。                            |
 | `Disabled`          | operator **不会**创建 PDB，并会**删除**所有带有匹配标签的现有 PDB。这适用于开发集群，因为这类集群通常应允许所有自愿中断。       |
 | `Ignored`           | operator 既不创建也不删除 PDB。现有 PDB 会保持不变。当 PDB 管理由其他系统 (例如策略准入、GitOps 工具) 接管时，请使用此选项。 |
+
+在 `Enabled` 策略下，当集群[缩容至零](/zh/products/kubernetes-operator/guides/scaling#scaling-to-zero)时，operator 会删除 PDB，因为此时已没有需要保护的 Pod (容器组) 。
 
 示例——在开发集群上完全禁用 PDB 管理：
 
@@ -883,12 +883,10 @@ Operator 管理器上的两个标志可在全局范围内控制升级检查循�
   ## ClickHouse 设置 {#clickhouse-settings}
 </div>
 
-<div id="default-user-password">
-  ### 默认用户密码 {#default-user-password}
-</div>
+### 默认用户密码 {#default-user-password}
 
 `spec.settings.defaultUserPassword` 用于为内置 `default`
-用户设置密码。请提供你创建的 Secret (推荐) 或 ConfigMap 中某个键的值，
+用户设置密码。请提供你创建的 Secret 中某个键的值，
 而不要直接将密码内联写在 CR 中：
 
 ```yaml
@@ -896,13 +894,12 @@ spec:
   settings:
     defaultUserPassword:
       passwordType: password   # default; see "Password types" below
-      secret:                  # exactly one of secret or configMap
-        name: clickhouse-password   # name of the Secret/ConfigMap
+      secret:
+        name: clickhouse-password   # name of the Secret
         key: password               # the key inside it, not the password value
 ```
 
-只能提供 `secret` 或 `configMap` 其中之一，并且两者都必须同时包含 `name` (对象)
-和 `key` (保存密码的条目) 。
+需同时设置 `name` (Secret) 和 `key` (保存密码的条目) 。
 
 <div id="password-types">
   #### 密码类型 {#password-types}
@@ -962,13 +959,15 @@ spec:
         key: password
 ```
 
-<div id="using-configmap-for-user-passwords">
-  #### 使用 ConfigMap {#using-configmap-for-user-passwords}
-</div>
+#### 使用 ConfigMap (已弃用) {#using-configmap-for-user-passwords}
 
-ConfigMap 的作用方式与 Secret 相同，但其内容不像 Secret 那样受到保护。
-仅应用于非敏感或已哈希的值，例如
-`password_sha256_hex` 摘要：
+<Warning>
+  `configMap` source 已弃用，并已在 `v1alpha2` 中移除。ConfigMap
+  不像 Secret 那样受到保护，且未加盐的密码哈希值可能被穷举破解。
+  请改为将密码 (无论是明文还是已哈希) 存储在 Secret 中。
+</Warning>
+
+ConfigMap 的作用方式与 Secret 相同，但其内容不受保护：
 
 ```yaml
 spec:
@@ -1038,9 +1037,7 @@ spec:
         readOnly: true
 ```
 
-<div id="database-sync">
-  ### 数据库同步 {#database-sync}
-</div>
+### 数据库同步 {#database-sync}
 
 为新副本启用数据库自动同步：
 
@@ -1056,7 +1053,7 @@ spec:
 
 Operator 绝不会删除已填充数据的非 Replicated `default` 数据库。此类副本在完成 schema 准备后仍会开始处理客户端流量，但在您自行解决该数据库的问题之前，集群会报告 `SchemaInSync=False`，原因为 `DefaultDatabaseNotReplicated`。
 
-在缩容移除副本之前，Operator 会先将客户端流量从该副本卸载，等待其停止对外发布，将其剩余数据复制到存活副本，然后才将其删除。
+在缩容移除副本之前，Operator 会将客户端流量从该副本卸载，将其剩余数据复制到存活副本，然后才将其删除。关闭时，该副本最多会等待一分钟，以便存活副本拉取仅由它持有的数据分区片段。[缩容至零](/zh/products/kubernetes-operator/guides/scaling#scaling-to-zero)时不会留下任何存活副本，因此每个副本都会将数据保留在自己的卷上。
 
 ### 服务器日志 {#server-logging}
 
