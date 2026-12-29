@@ -810,8 +810,8 @@ void StorageMemory::readImpl(
     if (query_info.isStream())
     {
         const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
-        if (stream_settings.watermark)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Memory");
+        if (stream_settings.time)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK and PROCTIME are not supported for STREAM from a table with engine Memory");
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         query_plan.addStep(std::make_unique<ReadFromMemoryStream>(
