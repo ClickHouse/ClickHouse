@@ -9324,8 +9324,11 @@ DiskPtr Context::getOrCreateDisk(const String & name, DiskCreator creator) const
     return disk;
 }
 
-static StoragePolicyPtr
-createAndAddSingleDiskStoragePolicy(const StoragePolicySelectorPtr & storage_policy_selector, const String & disk_name, DiskPtr disk)
+static StoragePolicyPtr createAndAddSingleDiskStoragePolicy(
+    const StoragePolicySelectorPtr & storage_policy_selector,
+    const String & disk_name,
+    DiskPtr disk,
+    std::lock_guard<std::mutex> & /* storage_policies_lock */)
 {
     const std::string storage_policy_name = StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + disk_name;
     auto volume = std::make_shared<SingleDiskVolume>("_volume_" + disk_name, std::move(disk));
@@ -9339,12 +9342,13 @@ createAndAddSingleDiskStoragePolicy(const StoragePolicySelectorPtr & storage_pol
     return storage_policy;
 }
 
-StoragePolicyPtr Context::getStoragePolicy(const String & name) const
+template <typename GetDiskSelector>
+static StoragePolicyPtr tryGetOrCreateSingleDiskStoragePolicy(
+    const StoragePolicySelectorPtr & policy_selector,
+    const String & name,
+    GetDiskSelector && get_disk_selector,
+    std::lock_guard<std::mutex> & storage_policies_lock)
 {
-    std::lock_guard lock(shared->storage_policies_mutex);
-
-    auto policy_selector = getStoragePolicySelector(lock);
-
     if (auto policy = policy_selector->tryGet(name))
         return policy;
 
@@ -9356,10 +9360,21 @@ StoragePolicyPtr Context::getStoragePolicy(const String & name) const
     if (name.starts_with(tmp_prefix) && name.size() > tmp_prefix.size())
     {
         const String disk_name = name.substr(tmp_prefix.size());
-        auto disk_selector = getDiskSelector(lock);
+        auto disk_selector = get_disk_selector();
         if (auto disk = disk_selector->tryGet(disk_name); disk && !disk->isCustomDisk())
-            return createAndAddSingleDiskStoragePolicy(policy_selector, disk_name, std::move(disk));
+            return createAndAddSingleDiskStoragePolicy(policy_selector, disk_name, std::move(disk), storage_policies_lock);
     }
+
+    return nullptr;
+}
+
+StoragePolicyPtr Context::getStoragePolicy(const String & name) const
+{
+    std::lock_guard lock(shared->storage_policies_mutex);
+
+    auto policy_selector = getStoragePolicySelector(lock);
+    if (auto policy = tryGetOrCreateSingleDiskStoragePolicy(policy_selector, name, [&] { return getDiskSelector(lock); }, lock))
+        return policy;
 
     return policy_selector->get(name);
 }
@@ -9369,8 +9384,7 @@ StoragePolicyPtr Context::tryGetStoragePolicy(const String & name) const
     std::lock_guard lock(shared->storage_policies_mutex);
 
     auto policy_selector = getStoragePolicySelector(lock);
-
-    return policy_selector->tryGet(name);
+    return tryGetOrCreateSingleDiskStoragePolicy(policy_selector, name, [&] { return getDiskSelector(lock); }, lock);
 }
 
 StoragePolicyPtr Context::getStoragePolicyFromDisk(const String & disk_name) const
@@ -9384,7 +9398,7 @@ StoragePolicyPtr Context::getStoragePolicyFromDisk(const String & disk_name) con
 
     auto disk_selector = getDiskSelector(lock);
     auto disk = disk_selector->get(disk_name);
-    return createAndAddSingleDiskStoragePolicy(storage_policy_selector, disk_name, std::move(disk));
+    return createAndAddSingleDiskStoragePolicy(storage_policy_selector, disk_name, std::move(disk), lock);
 }
 
 StoragePolicyPtr Context::getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const

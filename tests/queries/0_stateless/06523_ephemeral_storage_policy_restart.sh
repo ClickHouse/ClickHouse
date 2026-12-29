@@ -8,9 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # must still load cleanly after restart even when no `disk = '<configured_disk>'`
 # table remains to pre-register `__<configured_disk>`.
 
-data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}_148026"
-rm -rf "$data_dir"
-mkdir -p "$data_dir"
+mkdir -p "$CLICKHOUSE_TMP"
+data_dir=$(mktemp -d "${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}_148026_XXXXXX")
 trap 'rm -rf "$data_dir"' EXIT
 
 # Variant A: CREATE with `disk = 'default'`, persist `storage_policy = '__default'`,
@@ -43,9 +42,11 @@ $CLICKHOUSE_LOCAL --path "$data_dir/c" --query "
     ALTER TABLE db.t_alter MODIFY SETTING storage_policy = '__default';
     INSERT INTO db.t_alter VALUES (7);
 "
-$CLICKHOUSE_LOCAL --path "$data_dir/c" --query "SELECT 'variant_c', x FROM db.t_alter"
+$CLICKHOUSE_LOCAL --path "$data_dir/c" --query "
+    SELECT 'variant_c', (SELECT x FROM db.t_alter), (SELECT storage_policy FROM system.tables WHERE database = 'db' AND name = 't_alter')
+"
 
-# Variant D: Direct `storage_policy = '__default'` on a fresh instance + Log engine + reopen.
+# Variant D: Direct `storage_policy = '__default'` on a fresh instance (MergeTree + isolated cold Log) + reopen.
 $CLICKHOUSE_LOCAL --path "$data_dir/d" --query "
     CREATE DATABASE db ENGINE = Atomic;
     CREATE TABLE db.t_direct (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__default';
@@ -59,8 +60,14 @@ $CLICKHOUSE_LOCAL --path "$data_dir/d" --query "
     SELECT 'variant_d_policy', name, storage_policy FROM system.tables WHERE database = 'db' ORDER BY name;
     SELECT 'variant_d_rows', (SELECT sum(x) FROM db.t_direct), (SELECT sum(x) FROM db.t_disk), (SELECT sum(x) FROM db.t_log);
 "
+$CLICKHOUSE_LOCAL --path "$data_dir/d_log" --query "
+    CREATE DATABASE db ENGINE = Atomic;
+    CREATE TABLE db.t_log_cold (x UInt8) ENGINE = Log SETTINGS storage_policy = '__default';
+    INSERT INTO db.t_log_cold VALUES (31);
+"
+$CLICKHOUSE_LOCAL --path "$data_dir/d_log" --query "SELECT 'variant_d_log_cold', x FROM db.t_log_cold"
 
-# Variant E: Empty suffix and unknown disk names must still fail with UNKNOWN_POLICY (not UNKNOWN_DISK).
+# Variant E: Empty suffix, unknown disk, and registered inline custom disk must still fail with UNKNOWN_POLICY.
 $CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
     CREATE DATABASE db ENGINE = Atomic;
     CREATE TABLE db.t_empty (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__';
@@ -70,6 +77,14 @@ $CLICKHOUSE_LOCAL --path "$data_dir/e" --query "
     CREATE TABLE db.t_missing (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__nonexistent_disk_148026';
 " > "$data_dir/e2.log" 2>&1 || true
 grep -o -m1 'UNKNOWN_POLICY' "$data_dir/e2.log"
+mkdir -p "$data_dir/e_custom/db_disk"
+$CLICKHOUSE_LOCAL --path "$data_dir/e_custom_data" --query "
+    CREATE DATABASE db_custom ENGINE = Atomic SETTINGS disk = disk(name = 'custom_148026', type = 'local', path = '$data_dir/e_custom/db_disk/');
+    SELECT 'variant_e_custom_disk', count() FROM system.disks WHERE name = 'custom_148026';
+    CREATE TABLE db_custom.t_custom (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = '__custom_148026';
+" -- --custom_local_disks_base_directory="$data_dir/e_custom/" > "$data_dir/e3.out" 2> "$data_dir/e3.err" || true
+cat "$data_dir/e3.out"
+grep -o -m1 'UNKNOWN_POLICY' "$data_dir/e3.err"
 
 # Variant F: Named configured disk + explicitly configured `__*` policy must not be shadowed.
 mkdir -p "$data_dir/f_disk_extra" "$data_dir/f_disk_other"
