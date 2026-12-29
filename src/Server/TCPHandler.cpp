@@ -27,6 +27,7 @@
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <IO/LimitReadBuffer.h>
+#include <IO/ParkCPUOnBlockedSocket.h>
 #include <IO/Progress.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
@@ -59,6 +60,7 @@
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/QueryScope.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -779,7 +781,7 @@ void TCPHandler::runImpl()
 
                     try
                     {
-                        std::lock_guard lock(*callback_mutex);
+                        CPULeaseParkingLockGuard lock(*callback_mutex);
 
                         checkIfQueryCanceled(*query_state);
 
@@ -820,12 +822,13 @@ void TCPHandler::runImpl()
 
                     try
                     {
-                        std::lock_guard lock(*callback_mutex);
+                        CPULeaseParkingLockGuard lock(*callback_mutex);
 
                         checkIfQueryCanceled(*query_state);
 
                         try
                         {
+                            ParkCPUOnBlockedSocket park_on_blocked_socket(&socket(), *in, *out);
                             sendReadTaskRequest();
 
                             ProfileEvents::increment(ProfileEvents::ReadTaskRequestsSent);
@@ -860,7 +863,7 @@ void TCPHandler::runImpl()
 
                         try
                         {
-                            std::lock_guard lock(*callback_mutex);
+                            CPULeaseParkingLockGuard lock(*callback_mutex);
 
                             /// A `Cancel` during the announcement exchange must stop this replica, not turn into
                             /// "return what you have": there is no partial result to return before the ranges have
@@ -880,6 +883,7 @@ void TCPHandler::runImpl()
 
                             try
                             {
+                                ParkCPUOnBlockedSocket park_on_blocked_socket(&socket(), *in, *out);
                                 const auto announcement_mode = announcement.mode;
                                 const bool wants_analyzed_ranges = announcement.wants_analyzed_ranges;
                                 sendMergeTreeAllRangesAnnouncement(*query_state, std::move(announcement));
@@ -923,12 +927,13 @@ void TCPHandler::runImpl()
 
                         try
                         {
-                            std::lock_guard lock(*callback_mutex);
+                            CPULeaseParkingLockGuard lock(*callback_mutex);
 
                             checkIfQueryCanceled(*query_state);
 
                             try
                             {
+                                ParkCPUOnBlockedSocket park_on_blocked_socket(&socket(), *in, *out);
                                 sendMergeTreeReadTaskRequest(std::move(request));
 
                                 fiu_do_on(FailPoints::parallel_replicas_reading_response_timeout, {
@@ -971,7 +976,7 @@ void TCPHandler::runImpl()
                     {
                         try
                         {
-                            std::lock_guard lock(*callback_mutex);
+                            CPULeaseParkingLockGuard lock(*callback_mutex);
 
                             if (!query_state->need_receive_data_for_input && !query_state->need_receive_data_for_insert)
                                 receivePacketsExpectCancel(*query_state);
@@ -1428,8 +1433,14 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExe
     while (tcp_server.isOpen() || !server.isCancelled())
     {
         {
-            if (executor && !in->poll(0))
-                executor->parkCPUSlot();
+            std::optional<CPULeaseParkGuard> cpu_park;
+            if (!in->poll(0))
+            {
+                if (executor)
+                    executor->parkCPUSlot();
+                else
+                    cpu_park.emplace();
+            }
             SCOPE_EXIT({
                 if (executor)
                     executor->unparkCPUSlot();
@@ -3423,7 +3434,7 @@ void TCPHandler::processCancel(QueryState & state)
 void TCPHandler::killQueryIfStoppedByClient(QueryState & state)
 {
     {
-        std::lock_guard lock(*callback_mutex);
+        CPULeaseParkingLockGuard lock(*callback_mutex);
         /// `out` is canceled when a write to the client fails.
         if (!state.stop_query && !out->isCanceled())
             return;
