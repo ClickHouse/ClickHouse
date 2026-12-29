@@ -13,9 +13,13 @@ Prometheus releases.
 
 ## Adding a PromQL function
 
-The lexer has no general rule for a function name: the token `FUNCTION` in `PromQLLexer.g4` is a list of names.
-A function that is not in the list is read as a metric name, and its call is a syntax error.
-To add a function, add its name to that list and generate the sources again.
+The token `FUNCTION` in `PromQLLexer.g4` is generic: any name matching `[a-z_] [a-z0-9_]*` (case-insensitive
+lexing, case-sensitive names) followed by `(` is lexed as a function call, and `makeFunction` in
+`PrometheusQueryParsingUtil-antlr.cpp` builds a `Function` node for it. Whether the name is really a
+function is checked later, in `PrometheusQueryToSQL::checkFunctionNames`, which throws `UNKNOWN_FUNCTION`
+for unknown names; known-but-unimplemented names are listed there as `not_implemented_functions`.
+To add a function, add its implementation (and its name predicate) in `src/Storages/TimeSeries/PrometheusQueryToSQL/`
+and register it in `checkFunctionNames`; no grammar change or regeneration is needed.
 
 ## Generating the sources
 

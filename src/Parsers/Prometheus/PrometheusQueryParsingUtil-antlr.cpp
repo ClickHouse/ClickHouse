@@ -938,6 +938,10 @@ namespace
         {
             if (auto * function_name_ctx = ctx->FUNCTION())
             {
+                /// The `FUNCTION` token is generic, so any name reaches here. The parser deliberately accepts
+                /// unknown names as `Function` nodes: whether the name is really a function is checked by
+                /// `PrometheusQueryToSQL::checkFunctionNames`, the only layer that knows the function set,
+                /// which throws `UNKNOWN_FUNCTION`. Only the no-argument restriction is checked here.
                 const auto function_name = getText(function_name_ctx);
                 if ((function_name == "step" || function_name == "range" || function_name == "start" || function_name == "end")
                     && !arguments.empty())
