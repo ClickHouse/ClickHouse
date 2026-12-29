@@ -1,0 +1,8 @@
+-- the index argument none is rejected
+-- the table setting none is rejected
+-- the index argument wins over the table setting none
+1
+0
+500
+-- adding a phrase search index that inherits the table setting none is rejected
+-- changing the table setting to none under a phrase search index is rejected

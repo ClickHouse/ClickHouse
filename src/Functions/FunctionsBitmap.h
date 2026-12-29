@@ -327,7 +327,7 @@ private:
         {
             if (i > 0)
             {
-                column_holder[i - 1] = castColumn(arguments[i], std::make_shared<DataTypeUInt64>());
+                column_holder[i - 1] = castColumn(arguments[i], make_intrusive<DataTypeUInt64>());
                 column_ptrs[i] = column_holder[i-1].get();
             }
             else
@@ -487,7 +487,7 @@ private:
         {
             if (i > 0)
             {
-                auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                auto array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
                 column_holder[i - 1] = castColumn(arguments[i], array_type);
                 column_ptrs[i] = column_holder[i-1].get();
             }
@@ -812,7 +812,7 @@ private:
             container0 = typeid_cast<const ColumnAggregateFunction &>(*column_ptrs[0]).getData();
 
         // we can always cast the second column to ColumnUInt64
-        auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
+        auto uint64_column = castColumn(arguments[1], make_intrusive<DataTypeUInt64>());
         column_ptrs[1] = uint64_column.get();
         is_column_const[1] = isColumnConst(*column_ptrs[1]);
 
@@ -825,9 +825,11 @@ private:
         {
             /// All lookups go to the same bitmap. Keep the container found by the previous lookup across rows:
             /// values that share the high 16 bits (e.g. sorted or clustered keys) then skip the container search.
+            /// If the block is large compared to the bitmap, the other values take their container from a table.
             const AggregateFunctionGroupBitmapData<T> & bitmap_data_0
                 = *reinterpret_cast<const AggregateFunctionGroupBitmapData<T> *>((*container0)[0]);
             typename AggregateFunctionGroupBitmapData<T>::Bitmap::BulkContext context;
+            bitmap_data_0.roaring_bitmap_with_small_set.buildLookupTable(context, input_rows_count);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 const UInt64 data1 = is_column_const[1] ? (*container1)[0] : (*container1)[i];

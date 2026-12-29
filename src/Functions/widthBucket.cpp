@@ -142,7 +142,7 @@ class FunctionWidthBucket final : public IFunction
     [[nodiscard]] ColumnPtr executeForResultType(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         using ResultType = typename NumberTraits::Construct<false, false, NumberTraits::nextSize(sizeof(TCountType))>::Type;
-        auto common_type = std::make_shared<DataTypeNumber<Float64>>();
+        auto common_type = make_intrusive<DataTypeNumber<Float64>>();
 
         VectorWithMemoryTracking<ColumnPtr> cast_columns;
         cast_columns.reserve(3);

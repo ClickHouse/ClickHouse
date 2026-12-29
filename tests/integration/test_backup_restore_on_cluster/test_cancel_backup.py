@@ -27,6 +27,10 @@ user_configs = [
     "configs/zookeeper_retries.xml",
 ]
 
+# `NoTrashChecker` requires that `system.errors` of the nodes has only the errors that a test expects.
+# The export of the system logs to the CI Logs cluster (see helpers/ci_logs_export.py) adds errors of
+# its own there: its senders count the errors that they receive from that cluster, for example
+# `MEMORY_LIMIT_EXCEEDED` when that cluster is short of memory. So the nodes are not exported.
 node1 = cluster.add_instance(
     "node1",
     main_configs=main_configs,
@@ -35,6 +39,7 @@ node1 = cluster.add_instance(
     macros={"replica": "node1", "shard": "shard1"},
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
+    with_ci_logs_export=False,
 )
 
 node2 = cluster.add_instance(
@@ -45,6 +50,7 @@ node2 = cluster.add_instance(
     macros={"replica": "node2", "shard": "shard1"},
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
+    with_ci_logs_export=False,
 )
 
 nodes = [node1, node2]

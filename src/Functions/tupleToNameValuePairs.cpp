@@ -90,8 +90,8 @@ public:
                             getName());
         }
 
-        DataTypes item_data_types = {std::make_shared<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(item_data_types));
+        DataTypes item_data_types = {make_intrusive<DataTypeString>(), col->isNullable() ? makeNullableSafe(first_element_type) : first_element_type};
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(item_data_types));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -104,7 +104,7 @@ public:
         const auto * source_tuple_column_concrete = assert_cast<const ColumnTuple *>(source_tuple_column);
         std::optional<NullMapView> source_null_map;
         if (source_nullable_column)
-            source_null_map = source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->tryGetNullMapData();
 
         const auto & result_tuple_type
             = assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*result_type).getNestedType());

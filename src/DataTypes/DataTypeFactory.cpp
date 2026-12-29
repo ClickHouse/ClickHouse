@@ -17,7 +17,9 @@
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/SipHash.h>
 #include <Interpreters/Context.h>
+#include <unordered_set>
 
 
 namespace DB
@@ -35,6 +37,8 @@ namespace ErrorCodes
     extern const int UNKNOWN_TYPE;
     extern const int UNEXPECTED_AST_STRUCTURE;
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
+    extern const int TOO_DEEP_AST;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 template <typename FieldType>
@@ -73,8 +77,8 @@ static DataTypePtr createEnumFromValues(const String & type_name, const ASTEnumD
     }
 
     if (use_enum16)
-        return std::make_shared<DataTypeEnum16>(checkAndBuildEnumValues<Int16>(values, "Enum16"));
-    return std::make_shared<DataTypeEnum8>(checkAndBuildEnumValues<Int8>(values, "Enum8"));
+        return make_intrusive<DataTypeEnum16>(checkAndBuildEnumValues<Int16>(values, "Enum16"));
+    return make_intrusive<DataTypeEnum8>(checkAndBuildEnumValues<Int8>(values, "Enum8"));
 }
 
 /// Helper to create Tuple data type from ASTTupleDataType
@@ -82,7 +86,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
 {
     const auto arguments = tuple_ast->getArguments();
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTuple>(DataTypes{});
+        return make_intrusive<DataTypeTuple>(DataTypes{});
 
     DataTypes nested_types;
     nested_types.reserve(arguments->children.size());
@@ -92,7 +96,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
 
     /// If element_names is empty, it's an unnamed tuple
     if (tuple_ast->element_names.empty())
-        return std::make_shared<DataTypeTuple>(nested_types);
+        return make_intrusive<DataTypeTuple>(nested_types);
 
     /// Named tuple - validate all elements have names (no mixed named/unnamed)
     for (const auto & elem_name : tuple_ast->element_names)
@@ -104,7 +108,7 @@ static DataTypePtr createTupleFromAST(const ASTTupleDataType * tuple_ast)
     if (tuple_ast->element_names.size() != nested_types.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Names are specified not for all elements of Tuple type");
 
-    return std::make_shared<DataTypeTuple>(nested_types, tuple_ast->element_names);
+    return make_intrusive<DataTypeTuple>(nested_types, tuple_ast->element_names);
 }
 
 DataTypePtr DataTypeFactory::get(const String & full_name) const
@@ -120,17 +124,6 @@ DataTypePtr DataTypeFactory::tryGet(const String & full_name) const
 template <bool nullptr_on_error>
 DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
 {
-    /// Data type parser can be invoked from coroutines with small stack.
-    /// Value 315 is known to cause stack overflow in some test configurations (debug build, sanitizers)
-    /// let's make the threshold significantly lower.
-    /// It is impractical for user to have complex data types with this depth.
-
-#if defined(SANITIZER) || !defined(NDEBUG)
-    static constexpr size_t data_type_max_parse_depth = 150;
-#else
-    static constexpr size_t data_type_max_parse_depth = 300;
-#endif
-
     ParserDataType parser;
     ASTPtr ast;
     if constexpr (nullptr_on_error)
@@ -148,6 +141,42 @@ DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
     }
 
     return getImpl<nullptr_on_error>(ast);
+}
+
+bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
+{
+    /// A name without brackets is a single identifier.
+    if (!type_name.contains('('))
+        return false;
+
+    /// The answer depends only on the name, and values of one type repeat it on every row.
+    /// Kept by the thread across queries, so it holds hashes of the names, not the names.
+    thread_local std::unordered_set<UInt128> shallow_type_name_hashes;
+    static constexpr size_t max_shallow_type_names = 256;
+    const UInt128 type_name_hash = sipHash128(type_name.data(), type_name.size());
+    if (shallow_type_name_hashes.contains(type_name_hash))
+        return false;
+
+    ParserDataType parser;
+    String error;
+    const char * pos = type_name.data();
+    try
+    {
+        tryParseQuery(parser, pos, type_name.data() + type_name.size(), error, false, "data type", false,
+            0, data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() == ErrorCodes::TOO_DEEP_AST || e.code() == ErrorCodes::TOO_DEEP_RECURSION)
+            return true;
+        throw;
+    }
+
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    if (shallow_type_name_hashes.size() >= max_shallow_type_names)
+        shallow_type_name_hashes.clear();
+    shallow_type_name_hashes.insert(type_name_hash);
+    return false;
 }
 
 DataTypePtr DataTypeFactory::get(const ASTPtr & ast) const

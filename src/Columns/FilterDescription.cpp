@@ -131,7 +131,11 @@ ColumnPtr FilterDescription::preprocessFilterColumn(ColumnPtr column)
     ColumnPtr null_map_column;
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column.get()))
     {
-        null_map_column = nullable_column->getNullMapColumnPtr();
+        /// Every row of `Nullable(Nothing)` is NULL, and the nested `ColumnNothing` has no values to convert.
+        if (nullable_column->onlyNull())
+            return ColumnUInt8::create(nullable_column->size(), static_cast<UInt8>(0));
+
+        null_map_column = nullable_column->tryGetNullMapColumnPtr();
         column = nullable_column->getNestedColumnPtr();
     }
 
