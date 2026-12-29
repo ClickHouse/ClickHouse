@@ -60,13 +60,14 @@ SELECT
 DROP TABLE t_dt_119578;
 
 SELECT '-- 7. Date ORDER BY toRelativeHourNum(d): the key is used for unbounded ranges after the epoch';
+-- The key of a `Date` column depends on the session time zone, so the same one must be used for INSERT and SELECT.
+SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS t_date_119578;
 CREATE TABLE t_date_119578 (d Date) ENGINE = MergeTree ORDER BY toRelativeHourNum(d) SETTINGS index_granularity = 1;
 INSERT INTO t_date_119578 SELECT toDate('2025-01-01') + number FROM numbers(50);
 SELECT
     (SELECT count() FROM t_date_119578 WHERE d >= toDate('2025-02-15') SETTINGS force_primary_key = 1),
-    (SELECT count() FROM t_date_119578 WHERE d < toDate('2025-01-05') SETTINGS force_primary_key = 1)
-SETTINGS session_timezone = 'UTC';
+    (SELECT count() FROM t_date_119578 WHERE d < toDate('2025-01-05') SETTINGS force_primary_key = 1);
 DROP TABLE t_date_119578;
 
 SELECT '-- 8. Fractional-hour offset (Asia/Kolkata): the same formula on both sides of the epoch, so the function is monotonic everywhere';
