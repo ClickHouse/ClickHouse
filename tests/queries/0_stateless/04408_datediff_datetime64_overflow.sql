@@ -2,7 +2,7 @@
 -- in DateLUTImpl::toStableRelativeHourNum / toRelativeHourNum / toRelativeMinuteNum.
 -- The wrapped-around result is meaningless but must not be reported as undefined behavior.
 
--- toStableRelativeHourNum (used by dateDiff and age): the reported case.
+-- toStableRelativeHourNum (used by dateDiff): the reported case. `age` calculates the elapsed time in 128 bits, so its result is exact.
 SELECT dateDiff('hour', toDateTime64(0, 0, 'UTC'), reinterpret(9223372036854775807, 'DateTime64(0)'), 'UTC');
 SELECT age('hour', toDateTime64(0, 0, 'UTC'), reinterpret(9223372036854775807, 'DateTime64(0)'), 'UTC');
 

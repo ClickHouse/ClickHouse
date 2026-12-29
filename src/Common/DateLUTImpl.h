@@ -1657,10 +1657,12 @@ public:
 
     /// The same formula is used for positive time (after Unix epoch) and negative time (before Unix epoch).
     /// It's needed for correct work of dateDiff function.
+    /// The hours are numbered as if they always start at the same minute of a UTC hour as at the start of the epoch,
+    /// so two numbers are comparable only if `hoursStartAtSameMinute`.
     [[nodiscard]] NO_SANITIZE_UNDEFINED Time toStableRelativeHourNum(Time t) const
     {
         /// Sum in UInt64 to avoid signed overflow UB on extreme t; non-negative for any representable time, so the result is unchanged.
-        return static_cast<Time>(static_cast<UInt64>(t) + DATE_LUT_ADD + 86400 - offset_at_start_of_epoch) / 3600 - (DATE_LUT_ADD / 3600);
+        return static_cast<Time>(static_cast<UInt64>(t) + DATE_LUT_ADD + minute_of_hour_offset_addend) / 3600 - (DATE_LUT_ADD / 3600);
     }
 
     template <typename DateOrTime>
@@ -1669,6 +1671,24 @@ public:
         return toStableRelativeHourNum(getValues(v).date);
     }
 
+    /// Whether the hours of the local clocks are known to start at the same minute of a UTC hour at both times.
+    /// It is not so in `Asia/Singapore`, which had +07:30 until 1982 and has had +08:00 since then.
+    [[nodiscard]] static bool hoursStartAtSameMinute(Time x, const DateLUTImpl & time_zone_x, Time y, const DateLUTImpl & time_zone_y)
+    {
+        return time_zone_x.minute_of_hour_offset_addend == time_zone_y.minute_of_hour_offset_addend
+            && time_zone_x.hoursStartAsDuringEpoch(x) && time_zone_y.hoursStartAsDuringEpoch(y);
+    }
+
+private:
+    /// Whether the hours are known to start at `t` at the same minute of a UTC hour as at any time since the start of the epoch.
+    [[nodiscard]] bool hoursStartAsDuringEpoch(Time t) const
+    {
+        if (t >= 0)
+            return offset_minute_of_hour_is_constant_during_epoch;
+        return offset_is_whole_number_of_hours_in_lut_range && !isOutOfLUTRange(t);
+    }
+
+public:
     NO_SANITIZE_UNDEFINED Time toRelativeMinuteNum(Time t) const /// NOLINT
     {
         /// Sum in UInt64 to avoid signed overflow UB on extreme t; non-negative for any representable time, so the result is unchanged.

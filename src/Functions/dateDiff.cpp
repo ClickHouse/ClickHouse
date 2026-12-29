@@ -16,6 +16,7 @@
 
 #include <IO/WriteHelpers.h>
 
+#include <base/arithmeticOverflow.h>
 #include <base/find_symbols.h>
 #include <base/sanitizer_defs.h>
 
@@ -40,7 +41,6 @@ auto belowMicrosecond(const DateTimeComponentsWithFractionalPart & c) { return s
 auto belowMillisecond(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.microsecond, c.nanosecond); }
 auto belowSecond(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.millisecond, c.microsecond, c.nanosecond); }
 auto belowMinute(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.time.second, c.millisecond, c.microsecond, c.nanosecond); }
-auto belowHour(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.time.minute, c.time.second, c.millisecond, c.microsecond, c.nanosecond); }
 auto belowDay(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.time.hour, c.time.minute, c.time.second, c.millisecond, c.microsecond, c.nanosecond); }
 auto belowMonth(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.date.day, c.time.hour, c.time.minute, c.time.second, c.millisecond, c.microsecond, c.nanosecond); }
 auto belowYear(const DateTimeComponentsWithFractionalPart & c) { return std::tie(c.date.month, c.date.day, c.time.hour, c.time.minute, c.time.second, c.millisecond, c.microsecond, c.nanosecond); }
@@ -181,8 +181,19 @@ public:
             static_cast<UInt64>(transform_y.execute(y, timezone_y))
             - static_cast<UInt64>(transform_x.execute(x, timezone_x)));
 
+        constexpr bool is_hour = std::is_same_v<TransformX, TransformDateTime64<ToRelativeHourNumImpl<ResultPrecision::Extended>>>;
+
         if (is_diff)
         {
+            if constexpr (is_hour)
+            {
+                using ToSeconds = TransformDateTime64<ToRelativeSecondNumImpl<ResultPrecision::Extended>>;
+                const Int64 x_seconds = ToSeconds(transform_x.getScaleMultiplier()).execute(x, timezone_x);
+                const Int64 y_seconds = ToSeconds(transform_y.getScaleMultiplier()).execute(y, timezone_y);
+
+                if (!DateLUTImpl::hoursStartAtSameMinute(x_seconds, timezone_x, y_seconds, timezone_y)) [[unlikely]]
+                    return hoursBetween(x_seconds, y_seconds, timezone_x, timezone_y);
+            }
             return res;
         }
         else
@@ -191,9 +202,16 @@ public:
             DateTimeComponentsWithFractionalPart a_comp;
             DateTimeComponentsWithFractionalPart b_comp;
             Int64 adjust_value = 0;
-            /// Compare the ticks in a common scale. In 128 bits, because nanoseconds overflow 64 bits past 2262.
-            const bool x_is_first = static_cast<__int128>(toTicks(x, timezone_x)) * transform_y.getScaleMultiplier()
-                <= static_cast<__int128>(toTicks(y, timezone_y)) * transform_x.getScaleMultiplier();
+            /// The ticks in a common scale. In 128 bits, because nanoseconds overflow 64 bits past 2262.
+            const __int128 x_ticks = static_cast<__int128>(toTicks(x, timezone_x)) * transform_y.getScaleMultiplier();
+            const __int128 y_ticks = static_cast<__int128>(toTicks(y, timezone_y)) * transform_x.getScaleMultiplier();
+            const bool x_is_first = x_ticks <= y_ticks;
+
+            /// The age in hours is the elapsed time, no matter how the clock was moved in between. It can be moved by a part of an hour,
+            /// as the daylight saving time of `Australia/Lord_Howe` does, so the minutes on the clock cannot be compared.
+            if constexpr (is_hour)
+                return static_cast<Int64>((y_ticks - x_ticks)
+                    / (static_cast<__int128>(3600) * transform_x.getScaleMultiplier() * transform_y.getScaleMultiplier()));
 
             if (x_is_first)
             {
@@ -239,11 +257,6 @@ public:
                 if (belowDay(a_comp) > belowDay(b_comp))
                     res += adjust_value;
             }
-            else if constexpr (std::is_same_v<TransformX, TransformDateTime64<ToRelativeHourNumImpl<ResultPrecision::Extended>>>)
-            {
-                if (belowHour(a_comp) > belowHour(b_comp))
-                    res += adjust_value;
-            }
             else if constexpr (std::is_same_v<TransformX, TransformDateTime64<ToRelativeMinuteNumImpl<ResultPrecision::Extended>>>)
             {
                 if (belowMinute(a_comp) > belowMinute(b_comp))
@@ -266,6 +279,22 @@ public:
             }
             return res;
         }
+    }
+
+    /// The distance in hours between the starts of the hours of `x` and `y`. It is not a whole number if the clock was moved
+    /// by a part of an hour in between, because one of the hours on the clock is shorter then. This hour is counted as well,
+    /// so the distance is rounded up. The function is out of line to not slow down the time zones that do not need it.
+    [[nodiscard]] static NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
+    Int64 hoursBetween(Int64 x, Int64 y, const DateLUTImpl & timezone_x, const DateLUTImpl & timezone_y)
+    {
+        /// The result is meaningless for the times that are so far apart, but it must not be undefined behavior.
+        Int64 elapsed = 0;
+        if (common::subOverflow(y, x, elapsed)) [[unlikely]]
+            return elapsed / 3600;
+
+        const UInt64 distance = static_cast<UInt64>(timezone_y.toStartOfHour(y)) - static_cast<UInt64>(timezone_x.toStartOfHour(x));
+        const Int64 rounding = x <= y ? 3599 : -3599;
+        return static_cast<Int64>(distance + rounding) / 3600;
     }
 
     /// The value in ticks of its own scale; seconds for the types without a scale.
