@@ -198,6 +198,7 @@ void RabbitMQConsumer::putBackCurrentMessage()
     chassert(!pending);
     pending = AMQP::Delivery{
         .body = std::move(current.message),
+        .headers = std::move(current.headers),
         .message_id = std::move(current.message_id),
         .timestamp = current.timestamp,
         .delivery_tag = current.delivery_tag,

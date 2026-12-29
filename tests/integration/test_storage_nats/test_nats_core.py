@@ -2228,6 +2228,8 @@ def test_nats_memory_limit_after_other_messages_ends_the_block(nats_cluster):
         CREATE TABLE test.consume (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'memory_limit',
                      nats_format = 'RowBinary',
                      nats_max_block_size = 4,

@@ -1476,6 +1476,8 @@ def test_nats_jet_stream_memory_limit_after_other_messages_ends_the_block(nats_c
             CREATE TABLE test.consume (key UInt64, value String)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'test_consumer',
                          nats_subjects = 'test_subject',

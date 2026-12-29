@@ -3205,6 +3205,7 @@ def test_rabbitmq_memory_limit_after_other_messages_ends_the_block(rabbitmq_clus
         CREATE TABLE {db}.rabbitmq (key UInt64, value String)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'RowBinary',
