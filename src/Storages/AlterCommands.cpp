@@ -2593,7 +2593,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
-    auto check_codec_is_applied = [&](const AlterCommand & command)
+    auto check_codec_is_applied = [&](const String & column_name, const DataTypePtr & type, const ASTPtr & codec)
     {
         if (isSecondaryDDLReplay(context))
             return;
@@ -2604,9 +2604,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             const auto [target_database, target_table] = alias->getTargetChain().back();
             storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
         }
-        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
-                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+        if (storage)
+            StorageFactory::instance().checkColumnCodecsAreApplied(
+                storage->getName(), ColumnsDescription{ColumnDescription(column_name, type, codec, {})}, context);
     };
     /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
     DataTypeValidationSettings type_name_depth_settings;
@@ -2687,11 +2687,11 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             if (command.codec)
             {
-                check_codec_is_applied(command);
-                CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
+                const auto codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
                     codec_validation_settings);
+                check_codec_is_applied(column_name, command.data_type, codec);
                 checkQuantizedCodecIsSupported(command, table, context);
             }
 
@@ -2754,13 +2754,12 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized);
                 if (all_columns.hasAlias(column_name) && !becomes_physical)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot specify codec for column type ALIAS");
-                check_codec_is_applied(command);
                 /// The type is optional here, and a codec can resolve differently per type, so
                 /// validate against the type the column will have, as `apply` does.
-                CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-                    command.codec,
-                    command.data_type ? command.data_type : all_columns.get(column_name).type,
-                    codec_validation_settings);
+                const DataTypePtr type = command.data_type ? command.data_type : all_columns.get(column_name).type;
+                const auto codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
+                    command.codec, type, codec_validation_settings);
+                check_codec_is_applied(column_name, type, codec);
                 checkQuantizedCodecIsSupported(command, table, context);
             }
             auto column_default = all_columns.getDefault(column_name);

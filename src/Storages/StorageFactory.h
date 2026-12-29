@@ -165,8 +165,9 @@ public:
     /// Whether `engine_name` is a registered engine that compresses the data it stores with the column codecs.
     [[nodiscard]] bool appliesColumnCodecs(const String & engine_name) const;
 
-    /// Throw if a stored column has a codec and the engine refuses column codecs.
-    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
+    /// Throw if a stored column has a codec and the engine refuses column codecs. With `allow_ignored_column_codecs`, only
+    /// a codec that can encrypt is refused.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, const ContextPtr & context) const;
 
     /// The same for a fresh definition: a replayed one is not checked, a restored one is refused only for an encryption codec.
     void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,

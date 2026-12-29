@@ -1,0 +1,5 @@
+id	CODEC(Delta(8), ZSTD(1))
+s	CODEC(ZSTD(1))
+id	CODEC(Delta(8), ZSTD(1))
+s	CODEC(ZSTD(1))
+s2	CODEC(ZSTD(1))
