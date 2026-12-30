@@ -884,7 +884,8 @@ NamesAndTypesList IMergeTreeReader::orderByDefaultDependencies(const NamesAndTyp
 
         for (size_t consumer : consumers[position])
         {
-            if (--num_inputs[consumer] == 0)
+            --num_inputs[consumer];
+            if (num_inputs[consumer] == 0)
                 ready.insert(consumer);
         }
     }

@@ -1534,9 +1534,14 @@ void MergeTreeReadersChain::evaluateDefaultsInRows(
         for (size_t row = 0, filtered_row = 0; row < filter.size(); ++row)
         {
             if (filter[row])
-                combined->insertFrom(*new_values, filtered_row++);
+            {
+                combined->insertFrom(*new_values, filtered_row);
+                ++filtered_row;
+            }
             else
+            {
                 combined->insertFrom(*old_values, row);
+            }
         }
 
         target.column = std::move(combined);
