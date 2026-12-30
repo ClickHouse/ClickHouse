@@ -9064,14 +9064,15 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 if (inserted)
                     continue;
 
-                const auto & first_column = projection_columns[it->second];
                 const auto * first_constant = projection_nodes[it->second]->as<ConstantNode>();
                 const auto * current_constant = projection_nodes[i]->as<ConstantNode>();
 
                 bool need_rename = false;
                 if (first_constant && current_constant)
                 {
-                    need_rename = !projection_columns[i].type->equals(*first_column.type)
+                    /// As `Field`, the same time with other time zones is equal, and so are `0.` and `-0.`, but `isEqual` tells them
+                    /// apart. `isEqual` does not tell apart aggregate function states inside `Dynamic`, but `Field` does.
+                    need_rename = !first_constant->isEqual(*current_constant, IQueryTreeNode::CompareOptions{.compare_aliases = false})
                         || first_constant->getValue() != current_constant->getValue();
                 }
                 else if (projection_nodes[it->second]->getNodeType() != QueryTreeNodeType::COLUMN
