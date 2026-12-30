@@ -727,8 +727,6 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
                         getStorageID().getNameForLogs());
     }
 
-    bool flag_consumed = false;
-
     /// The inner tables are truncated one by one, so everything is authorized before the first of them is changed.
     /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
     /// `TRUNCATE` on to other tables, as an `Alias` does, and that requires the grants on those tables.
@@ -739,26 +737,48 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
 
         if (auto alias = castStorage<StorageAlias>(getTargetTable(target_kind, local_context), DeferredTable::Load))
         {
-            const auto target_chain = alias->getTargetChain();
-            for (const auto & [database, table] : target_chain)
+            for (const auto & [database, table] : alias->getTargetChain())
                 local_context->checkAccess(AccessType::TRUNCATE, database, table);
-
-            /// One `force_drop_table` flag allows the whole statement.
-            if (flag_consumed)
-                continue;
-
-            /// `checkTableCanBeDropped` does not check the target, because `DROP` leaves it intact.
-            const auto & [target_database, target_table] = target_chain.back();
-            if (auto target = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), local_context))
-            {
-                size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-                target->checkTableSizeBelowDropLimit(local_context);
-                flag_consumed = Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before;
-            }
         }
     }
 
-    /// `checkTableCanBeDropped` has already checked `max_table_size_to_drop` for all the inner tables.
+    /// `checkTableCanBeDropped` does not check the target of an `Alias`, because `DROP` leaves it intact. But `TRUNCATE` is passed on to it,
+    /// and further if the target has inner tables, so all the tables it reaches are checked before the first of them is changed.
+    auto tables_to_check = getInnerTables(local_context);
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    while (!tables_to_check.empty())
+    {
+        auto id = std::move(tables_to_check.back());
+        tables_to_check.pop_back();
+
+        if (!visited.insert(id).second)
+            continue;
+
+        auto table = DatabaseCatalog::instance().tryGetTable(id, local_context);
+        if (!table)
+            continue;
+
+        if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Load))
+        {
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                tables_to_check.emplace_back(target_database, target_table);
+            continue;
+        }
+
+        if (auto inner_tables = table->getInnerTables(local_context); !inner_tables.empty())
+        {
+            tables_to_check.insert(tables_to_check.end(), inner_tables.begin(), inner_tables.end());
+            continue;
+        }
+
+        size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
+        table->checkTableSizeBelowDropLimit(local_context);
+        /// One `force_drop_table` flag allows the whole statement.
+        if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+            break;
+    }
+
+    /// `max_table_size_to_drop` has already been checked for all the tables.
     auto truncate_context = Context::createCopy(local_context);
     truncate_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
 

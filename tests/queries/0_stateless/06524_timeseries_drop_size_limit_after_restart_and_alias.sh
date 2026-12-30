@@ -97,3 +97,27 @@ echo "--- one flag, an ordinary inner table is above the limit too"
 insert="INSERT INTO m.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);"
 truncate_with_one_flag ts "$insert"
 truncate_with_one_flag ts_alias "$insert"
+
+echo "--- an Alias of another TimeSeries table, which has an Alias of a table above the limit"
+for flag in "" force_drop_table
+do
+    mkdir -p "$path/flags"
+    [ -n "$flag" ] && touch "$path/flags/$flag"
+    $CLICKHOUSE_LOCAL --path "$path" --multiline --ignore-error -q "
+        SET allow_experimental_time_series_table = 1;
+        CREATE DATABASE m ENGINE = Memory;
+        CREATE TABLE m.big (s String) ENGINE = MergeTree ORDER BY tuple();
+        INSERT INTO m.big SELECT randomPrintableASCII(1000) FROM numbers(1000);
+        CREATE TABLE m.nested ENGINE = TimeSeries;
+        DROP TABLE m.\`.inner.tags.nested\`;
+        CREATE TABLE m.\`.inner.tags.nested\` ENGINE = Alias(m, big);
+        CREATE TABLE m.ts ENGINE = TimeSeries;
+        INSERT INTO m.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
+        DROP TABLE m.\`.inner.tags.ts\`;
+        CREATE TABLE m.\`.inner.tags.ts\` ENGINE = Alias(m, nested);
+
+        TRUNCATE TABLE m.ts SETTINGS max_table_size_to_drop = 300000;
+        SELECT 'nested', (SELECT count() FROM m.\`.inner.samples.ts\`), (SELECT count() FROM m.big);
+    " 2>&1 | grep -oE '\([A-Z_]+\)|^nested.*'
+    rm -rf "$path"
+done
