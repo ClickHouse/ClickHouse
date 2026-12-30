@@ -434,7 +434,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
         executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
 
-        executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
+        executePrewhereActions(0, read_result);
         addPatchVirtuals(read_result, first_reader.getSampleBlock());
 
         track_prewhere_granules(0);
@@ -465,10 +465,12 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
                 num_read_rows = read_result.num_rows;
 
             executeActionsBeforePrewhere(read_result, columns, range_readers[i], previous_header, previous_steps_columns[i], num_read_rows);
-            read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
+            /// An extra reference here would prevent the next filter from compacting these columns in place.
+            read_result.columns.insert(
+                read_result.columns.end(), std::make_move_iterator(columns.begin()), std::make_move_iterator(columns.end()));
         }
 
-        executePrewhereActions(range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
+        executePrewhereActions(i, read_result);
 
         track_prewhere_granules(i);
     }
@@ -813,10 +815,12 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows);
 }
 
-void MergeTreeReadersChain::executePrewhereActions(
-    MergeTreeRangeReader & reader, ReadResult & result, const Block & previous_header, bool is_last_reader, bool keep_additional_columns)
+void MergeTreeReadersChain::executePrewhereActions(size_t index, ReadResult & result)
 {
-    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
+    auto & reader = range_readers[index];
+    const bool is_last_reader = index + 1 == range_readers.size();
+    reader.executePrewhereActionsAndFilterColumns(
+        result, index ? &range_readers[index - 1] : nullptr, index < last_reader_evaluating_defaults, prewhere_evaluation_failed);
     result.checkInternalConsistency();
 
     if (!result.can_return_prewhere_column_without_filtering && is_last_reader)

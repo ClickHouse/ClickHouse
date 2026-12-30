@@ -16,17 +16,17 @@ namespace DB
 {
 
 struct IndexReadTask;
+struct MergeTreeReaderSettings;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
 /// `step_conditions`, if set, receives for each step the conditions it runs: conditions of the flattened conjunction, or conjuncts
 /// of an alias of an `and` that the split expanded. A condition in `step_starts` always starts a new step. Both hold nodes of the
-/// DAG of `prewhere_info`.
+/// DAG of `prewhere_info`. An implied bound is a new step with no original conditions of its own.
 bool tryBuildPrewhereSteps(
     PrewhereInfoPtr prewhere_info,
     const ExpressionActionsSettings & actions_settings,
     PrewhereExprInfo & prewhere,
-    bool force_short_circuit_execution,
-    bool read_ahead_columns = false,
+    const MergeTreeReaderSettings * reader_settings = nullptr,
     const IndexReadTasks * index_read_tasks = nullptr,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions = nullptr,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr);

@@ -65,6 +65,7 @@ struct MergeTreeReaderSettings
     bool use_asynchronous_read_from_pool = false;
     /// If PREWHERE has multiple conditions combined with AND, execute them in separate read/filtering steps.
     bool enable_multiple_prewhere_read_steps = false;
+    bool optimize_prewhere_lexicographic_bounds = false;
     /// In case of multiple prewhere steps, execute filtering earlier to support short-circuit properly.
     bool force_short_circuit_execution = false;
     /// In case of multiple prewhere steps, a step may read the columns of later steps over the same storage

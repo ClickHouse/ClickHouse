@@ -724,8 +724,8 @@ MergeTreeReadTaskColumns getReadTaskColumns(
                 columns_to_read_in_step.push_back(name);
         }
 
-        /// Add results of the step to the list of already "known" columns so that we don't read or compute them again.
-        if (step.actions)
+        /// An implied filter exports no computed columns. Its input is already in `columns_from_previous_steps`.
+        if (step.actions && !step.is_implied_filter)
         {
             for (const auto & name : step.actions->getActionsDAG().getNames())
                 columns_from_previous_steps.insert(name);
@@ -740,13 +740,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     if (prewhere_info || row_level_filter || !index_read_tasks.empty())
     {
         auto prewhere_actions = MergeTreeSelectProcessor::getPrewhereActions(
-            row_level_filter,
-            prewhere_info,
-            index_read_tasks,
-            actions_settings,
-            reader_settings.enable_multiple_prewhere_read_steps,
-            reader_settings.force_short_circuit_execution,
-            reader_settings.read_ahead_prewhere_columns);
+            row_level_filter, prewhere_info, index_read_tasks, actions_settings, reader_settings);
 
         for (const auto & step : prewhere_actions.steps)
             add_step(*step);

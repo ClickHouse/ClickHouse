@@ -114,8 +114,13 @@ bool splitIntoSteps(
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
     return tryBuildPrewhereSteps(
-        prewhere_info, actions_settings, prewhere, /*force_short_circuit_execution=*/ false, /*read_ahead_columns=*/ false,
-        /*index_read_tasks=*/ nullptr, &step_conditions, step_starts);
+        prewhere_info,
+        actions_settings,
+        prewhere,
+        /*reader_settings=*/nullptr,
+        /*index_read_tasks=*/nullptr,
+        &step_conditions,
+        step_starts);
 }
 
 }

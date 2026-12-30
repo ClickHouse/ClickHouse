@@ -2616,11 +2616,7 @@ bool Reader::addSteps(FileSteps & file_steps)
                 auto prewhere_info_patched = std::make_shared<PrewhereInfo>(dag.clone(), filter_column_name);
                 prewhere_info_patched->need_filter = needs_filter;
 
-                success = tryBuildPrewhereSteps(
-                    prewhere_info_patched,
-                    actions_settings,
-                    prewhere_expr_info,
-                    /*force_short_circuit_execution*/ false);
+                success = tryBuildPrewhereSteps(prewhere_info_patched, actions_settings, prewhere_expr_info);
             }
 
             /// A step may read an original prewhere input, a prewhere output of an earlier step, or an earlier

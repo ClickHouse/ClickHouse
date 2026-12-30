@@ -71,6 +71,9 @@ struct PrewhereExprStep
     /// policies and mutations (which run before `PREWHERE` and are excluded via the entering snapshot),
     /// a dynamic filter may run anywhere in the query-predicate chain, including before the first user step.
     bool is_synthesized_dynamic_filter = false;
+
+    /// An optional bound implied by the following query predicate. It exports only its input column.
+    bool is_implied_filter = false;
 };
 
 using PrewhereExprStepPtr = std::shared_ptr<PrewhereExprStep>;
@@ -382,10 +385,17 @@ public:
         /// For query condition cache.
         void addReadRange(MarkRange mark_range) { read_mark_ranges.push_back(std::move(mark_range)); }
 
+        enum class FilterMode : UInt8
+        {
+            Adaptive,
+            Required,
+            Implied,
+        };
+
         /// Add current step filter to the result and then for each granule calculate the number of filtered rows at the end.
         /// Remove them and update filter.
         /// Apply the filter to the columns and update num_rows if required
-        void optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter);
+        void optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, FilterMode mode);
 
         /// Remove all rows from granules.
         void clear();
@@ -531,6 +541,9 @@ public:
         /// will not contain 0s from all previous steps.
         bool can_return_prewhere_column_without_filtering = true;
 
+        /// A deferred filter has already rejected rows that are still in the block.
+        size_t survivingRows() const { return final_filter.present() ? final_filter.countBytesInFilter() : num_rows; }
+
         /// Checks if result columns have current final_filter applied.
         bool filterWasApplied() const { return !final_filter.present() || final_filter.countBytesInFilter() == num_rows; }
 
@@ -556,7 +569,7 @@ public:
 
     /// `actions_failed` is set while the step's actions run, so it stays set if they throw.
     void executePrewhereActionsAndFilterColumns(
-        ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const;
+        ReadResult & result, MergeTreeRangeReader * previous_reader, bool keep_additional_columns, bool & actions_failed);
 
     IMergeTreeReader * getReader() const { return merge_tree_reader; }
     const PrewhereExprStep * getPrewhereInfo() const { return prewhere_info; }
@@ -571,6 +584,8 @@ private:
     ColumnPtr createPartOffsetColumn(ReadResult & result);
     ColumnPtr createPartGranuleOffsetColumn(ReadResult & result);
 
+    ColumnPtr executePrewhereActions(
+        ReadResult & result, const MergeTreeRangeReader * previous_reader, bool keep_additional_columns, bool & actions_failed) const;
     void updatePerformanceCounters(size_t num_rows_read);
 
     /// Special logic for vector search: fills a virtual column "_distance" and fills a filter on part offsets returned by vector index
@@ -597,6 +612,8 @@ private:
     FilterWithCachedCount part_offsets_filter_for_vector_search;
 
     ReadStepPerformanceCountersPtr performance_counters;
+    /// Each read task observes its own blocks, independent of other parts and concurrent readers.
+    bool evaluate_implied_filter = true;
     bool main_reader = false; /// Whether it is the main reader or one of the readers for prewhere steps
     bool can_read_incomplete_granules = false; /// Combined flag: true only if ALL readers in the chain support incomplete granules
 

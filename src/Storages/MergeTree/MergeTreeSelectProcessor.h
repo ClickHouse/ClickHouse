@@ -208,9 +208,7 @@ public:
         const PrewhereInfoPtr & prewhere_info,
         const IndexReadTasks & index_read_tasks,
         const ExpressionActionsSettings & actions_settings,
-        bool enable_multiple_prewhere_read_steps,
-        bool force_short_circuit_execution,
-        bool read_ahead_prewhere_columns);
+        const MergeTreeReaderSettings & reader_settings);
 
     /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
     static StringValueFiltersPtr getStringValueFilters(

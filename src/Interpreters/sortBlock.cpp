@@ -26,6 +26,42 @@ namespace ErrorCodes
 #endif
 }
 
+size_t filterBySortKey(
+    const ColumnRawPtrs & columns,
+    const Columns & threshold,
+    const PositionalSortDescription & description,
+    size_t num_rows,
+    IColumn::Filter & filter,
+    PaddedPODArray<UInt64> & rows_to_compare,
+    PaddedPODArray<Int8> & compare_results,
+    bool keep_equal)
+{
+    filter.resize(num_rows);
+    compare_results.resize(num_rows);
+
+    if (description.size() == 1)
+    {
+        columns[0]->compareColumn(*threshold[0], 0, nullptr, compare_results, description[0].direction, description[0].nulls_direction);
+    }
+    else
+    {
+        rows_to_compare.resize(num_rows);
+        iota(rows_to_compare.data(), num_rows, UInt64(0));
+
+        for (size_t i = 0; i < description.size() && !rows_to_compare.empty(); ++i)
+            columns[i]->compareColumn(
+                *threshold[i], 0, &rows_to_compare, compare_results, description[i].direction, description[i].nulls_direction);
+    }
+
+    size_t result_size_hint = 0;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        filter[i] = compare_results[i] < (keep_equal ? 1 : 0);
+        result_size_hint += filter[i];
+    }
+    return result_size_hint;
+}
+
 /// Column with description for sort
 struct ColumnWithSortDescription
 {

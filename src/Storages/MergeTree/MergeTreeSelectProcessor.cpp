@@ -362,14 +362,7 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     , row_level_filter(row_level_filter_)
     , prewhere_info(prewhere_info_)
     , actions_settings(actions_settings_)
-    , prewhere_actions(getPrewhereActions(
-          row_level_filter,
-          prewhere_info,
-          index_read_tasks_,
-          actions_settings,
-          reader_settings_.enable_multiple_prewhere_read_steps,
-          reader_settings_.force_short_circuit_execution,
-          reader_settings_.read_ahead_prewhere_columns))
+    , prewhere_actions(getPrewhereActions(row_level_filter, prewhere_info, index_read_tasks_, actions_settings, reader_settings_))
     , reader_settings(reader_settings_)
     , prewhere_filters_by_top_k_threshold(prewhereFiltersByTopKThreshold(prewhere_info, reader_settings))
     , result_header(transformHeader(pool->getHeader(), row_level_filter, prewhere_info))
@@ -488,9 +481,7 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     const PrewhereInfoPtr & prewhere_info,
     const IndexReadTasks & index_read_tasks,
     const ExpressionActionsSettings & actions_settings,
-    bool enable_multiple_prewhere_read_steps,
-    bool force_short_circuit_execution,
-    bool read_ahead_prewhere_columns)
+    const MergeTreeReaderSettings & reader_settings)
 {
     PrewhereExprInfo prewhere_actions;
 
@@ -511,8 +502,9 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
         prewhere_actions.steps.emplace_back(std::make_shared<PrewhereExprStep>(std::move(row_level_filter_step)));
     }
 
-    if (prewhere_info &&
-        (!enable_multiple_prewhere_read_steps || !tryBuildPrewhereSteps(prewhere_info, actions_settings, prewhere_actions, force_short_circuit_execution, read_ahead_prewhere_columns, &index_read_tasks)))
+    if (prewhere_info
+        && (!reader_settings.enable_multiple_prewhere_read_steps
+            || !tryBuildPrewhereSteps(prewhere_info, actions_settings, prewhere_actions, &reader_settings, &index_read_tasks)))
     {
         const bool prewhere_is_entirely_query_predicate
             = prewhereIsEntirelyQueryPredicate(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);

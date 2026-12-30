@@ -1,11 +1,21 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
+#include <Core/SortDescription.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ActionsDAGTraversal.h>
+#include <Interpreters/sortBlock.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <span>
 
 
 namespace DB
@@ -181,22 +191,13 @@ public:
     {
     }
 
-    const ActionsDAG::Node * getConjunction(const ActionsDAG::Node * node, bool through_aliases)
+    bool canChangeInputRows()
     {
-        const auto * function = node->getWithoutAlias();
-        if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base || function->function_base->getName() != "and")
-            return nullptr;
-        if (node == function)
-            return function;
-
-        if (!through_aliases || !info.need_filter)
-            return nullptr;
-
-        if (!can_split_aliases.has_value())
+        if (!can_change_input_rows.has_value())
         {
             /// A sibling output may depend on seeing rows before the original filter is applied.
             const auto & dag = info.prewhere_actions;
-            can_split_aliases
+            can_change_input_rows
                 = std::ranges::all_of(
                       dag.getNodes(),
                       [](const auto & action)
@@ -211,7 +212,21 @@ public:
                       [&](const auto * output)
                       { return output->result_name == info.prewhere_column_name || canEvaluateOnDifferentRows(output); });
         }
-        if (!*can_split_aliases)
+        return *can_change_input_rows;
+    }
+
+    const ActionsDAG::Node * getConjunction(const ActionsDAG::Node * node, bool through_aliases)
+    {
+        const auto * function = node->getWithoutAlias();
+        if (function->type != ActionsDAG::ActionType::FUNCTION || !function->function_base || function->function_base->getName() != "and")
+            return nullptr;
+        if (node == function)
+            return function;
+
+        if (!through_aliases || !info.need_filter)
+            return nullptr;
+
+        if (!canChangeInputRows())
             return nullptr;
 
         if (canEvaluateOnDifferentRows(function) || hasGuardedLastArgument(node, function))
@@ -279,7 +294,7 @@ public:
 private:
     const PrewhereInfo & info;
     const ExpressionActionsSettings & settings;
-    std::optional<bool> can_split_aliases;
+    std::optional<bool> can_change_input_rows;
     std::unordered_map<const ActionsDAG::Node *, bool> safe_nodes;
     std::unordered_map<const ActionsDAG::Node *, size_t> uses;
 
@@ -358,6 +373,218 @@ private:
         return hasSingleUse(alias) && canEvaluateOnGuardedRows(children.back());
     }
 };
+
+struct KeyComparison
+{
+    const ActionsDAG::Node * key;
+    const ActionsDAG::Node * input;
+    const ActionsDAG::Node * value;
+    int direction; /// The direction in which the matching rows precede the constant.
+    const ActionsDAG::Node * include_nulls = nullptr;
+};
+
+using LexicographicKey = VectorWithMemoryTracking<KeyComparison>;
+
+bool isFunction(const ActionsDAG::Node * node, std::string_view name)
+{
+    return node->function_base && node->function_base->getName() == name;
+}
+
+bool isConstant(const ActionsDAG::Node * node)
+{
+    return node->type == ActionsDAG::ActionType::COLUMN && node->is_deterministic_constant && node->column
+        && !node->result_type->isNullable();
+}
+
+/// A key may replace a missing value with a constant of the same type.
+/// Moving an arbitrary expression into a separate step could suppress exceptions or side effects.
+const ActionsDAG::Node * getKeyInput(const ActionsDAG::Node * key)
+{
+    if (key->type == ActionsDAG::ActionType::INPUT)
+        return key;
+    if (!isFunction(key, "ifNull") || key->children.size() != 2)
+        return nullptr;
+
+    const auto * input = key->children.front();
+    const auto * replacement = key->children.back();
+    if (input->type != ActionsDAG::ActionType::INPUT || !input->result_type->isNullable() || !isConstant(replacement)
+        || !removeNullable(input->result_type)->equals(*replacement->result_type))
+        return nullptr;
+    return input;
+}
+
+/// Normalize the constant to the right. An explicit `OR isNull(a)` belongs to the comparison
+/// on `a` alone and must also appear in the inclusive bound.
+std::optional<KeyComparison> getKeyComparison(const ActionsDAG::Node * node)
+{
+    const ActionsDAG::Node * include_nulls = nullptr;
+    if (isFunction(node, "or") && node->children.size() == 2)
+    {
+        include_nulls = node->children.back();
+        node = node->children.front();
+        if (isFunction(node, "isNull"))
+            std::swap(node, include_nulls);
+    }
+
+    if (!node->function_base || node->children.size() != 2)
+        return {};
+    const auto op = node->function_base->getName();
+    if (op != "less" && op != "greater" && op != "equals")
+        return {};
+
+    const auto * key = node->children.front();
+    const auto * value = node->children.back();
+    int direction = op == "less" ? 1 : op == "greater" ? -1 : 0;
+    if (isConstant(key))
+    {
+        std::swap(key, value);
+        direction = -direction;
+    }
+
+    const auto * input = getKeyInput(key);
+    if (!input || !isConstant(value))
+        return {};
+    if (include_nulls && (!direction || !isFunction(include_nulls, "isNull") || include_nulls->children.front() != key))
+        return {};
+
+    const auto type = removeNullable(key->result_type);
+    const WhichDataType which(type);
+    if (!which.isIntegerOrDecimal() && !which.isDateOrDate32OrDateTimeOrDateTime64() && !which.isStringOrFixedString())
+        return {};
+    /// Integer literals often have a narrower type than the column. Exclude conversions
+    /// that can throw and floating point comparisons, for which `NaN` breaks the total order.
+    if (!type->equals(*value->result_type) && !(which.isNativeInteger() && WhichDataType(value->result_type).isNativeInteger()))
+        return {};
+    return KeyComparison{key, input, value, direction, include_nulls};
+}
+
+/// Recognize `a < x OR (a = x AND suffix)` recursively. Both comparisons must use the
+/// same expression and the same constant. Only the first inclusive bound holds for every
+/// matching row. The remaining keys are consulted in the full predicate to break ties.
+LexicographicKey getLexicographicKey(const ActionsDAG::Node * node)
+{
+    LexicographicKey key;
+    while (isFunction(node, "or"))
+    {
+        const ActionsDAG::Node * strict = nullptr;
+        const ActionsDAG::Node * ties = nullptr;
+        const ActionsDAG::Node * include_nulls = nullptr;
+        for (const auto * arm : node->children)
+        {
+            auto & slot = isFunction(arm, "and") ? ties : isFunction(arm, "isNull") ? include_nulls : strict;
+            if (slot)
+                return {};
+            slot = arm;
+        }
+        if (!ties)
+            break;
+        if (!strict || ties->children.size() != 2)
+            return {};
+
+        const auto * equality = ties->children.front();
+        node = ties->children.back();
+        if (isFunction(node, "equals"))
+            std::swap(node, equality);
+
+        auto bound = getKeyComparison(strict);
+        const auto equal = getKeyComparison(equality);
+        if (!bound || !equal || !bound->direction || equal->direction || bound->key != equal->key
+            || !bound->value->result_type->equals(*equal->value->result_type)
+            || bound->value->column->getDataColumn().compareAt(0, 0, equal->value->column->getDataColumn(), 1) != 0)
+            return {};
+
+        /// The analyzer may have flattened `OR isNull(a)` into a third disjunct.
+        if (include_nulls)
+        {
+            if (bound->include_nulls || include_nulls->children.front() != bound->key)
+                return {};
+            bound->include_nulls = include_nulls;
+        }
+        key.push_back(*bound);
+    }
+
+    const auto last = getKeyComparison(node);
+    if (key.empty() || !last || !last->direction)
+        return {};
+    key.push_back(*last);
+    return key;
+}
+
+/// The bound has its own DAG. Bypassing it must not leave the next step waiting for an
+/// intermediate result, e.g. `ifNull`, that was never computed.
+PrewhereExprStepPtr buildImpliedFilter(const KeyComparison & first, const ExpressionActionsSettings & settings)
+{
+    ActionsDAG::NodeRawConstPtrs inputs{first.key, first.value};
+    if (first.include_nulls)
+        inputs.push_back(first.include_nulls);
+    auto dag = ActionsDAG::cloneSubDAG(inputs, /*remove_aliases=*/false);
+    auto & outputs = dag.getOutputs();
+    auto & factory = FunctionFactory::instance();
+    const auto * bound
+        = &dag.addFunction(factory.get(first.direction > 0 ? "lessOrEquals" : "greaterOrEquals", nullptr), {outputs[0], outputs[1]}, {});
+    if (first.include_nulls)
+        bound = &dag.addFunction(factory.get("or", nullptr), {bound, outputs[2]}, {});
+    outputs = {bound};
+
+    auto step = std::make_shared<PrewhereExprStep>();
+    step->type = PrewhereExprStep::Filter;
+    step->filter_column_name = bound->result_name;
+    step->actions = std::make_shared<ExpressionActions>(std::move(dag), settings);
+    step->remove_filter_column = true;
+    step->perform_alter_conversions = true;
+    step->is_query_prewhere = true;
+    step->is_implied_filter = true;
+    return step;
+}
+
+/// For native, non-null comparisons the sort order gives the same result as the
+/// disjunction. Compare a wide string only on rows that tie on all earlier keys.
+class FunctionPrewhereLexicographicFilter final : public IFunction
+{
+public:
+    explicit FunctionPrewhereLexicographicFilter(const LexicographicKey & key)
+    {
+        for (const auto & part : key)
+        {
+            order.emplace_back(SortColumnOrder{.direction = part.direction}, order.size());
+            thresholds.push_back(part.value->column->getDataColumnPtr());
+        }
+    }
+
+    String getName() const override { return "__prewhereLexicographicFilter"; }
+    size_t getNumberOfArguments() const override { return order.size(); }
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeUInt8>(); }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t rows) const override
+    {
+        Columns holder(arguments.size());
+        ColumnRawPtrs columns(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            holder[i] = removeSpecialRepresentations(arguments[i].column->convertToFullColumnIfConst());
+            columns[i] = holder[i].get();
+        }
+
+        auto result = ColumnUInt8::create();
+        PaddedPODArray<UInt64> ties;
+        PaddedPODArray<Int8> comparisons;
+        filterBySortKey(columns, thresholds, order, rows, result->getData(), ties, comparisons, /*keep_equal=*/false);
+        return result;
+    }
+
+private:
+    PositionalSortDescription order;
+    Columns thresholds;
+};
+
+/// Numeric predicates already benefit from vectorized comparisons. Building a list of
+/// equal rows pays off for string tie-breakers. Keep SQL null propagation and type promotion.
+bool canCompareInSortOrder(const LexicographicKey & key)
+{
+    return std::ranges::any_of(std::span(key).subspan(1), [](const auto & part) { return isStringOrFixedString(part.key->result_type); })
+        && std::ranges::all_of(key, [](const auto & part) { return part.key->result_type->equals(*part.value->result_type); });
+}
 
 /// Appends the INPUT nodes of the sub-DAG rooted at `node` to `inputs`, each at most once.
 void collectInputNodes(
@@ -531,7 +758,7 @@ bool prewhereIsEntirelyQueryPredicate(const ActionsDAG & prewhere_actions, const
 /// 2. Collect the set of columns that are used in each condition
 /// 3. Sort condition nodes by the number of columns used in them and the overall size of those columns
 /// 4. Group conditions with the same set of columns into a single read/compute step
-/// 5. Build DAGs for each step:
+/// 5. Build DAGs for each step, including any optional bound implied by a lexicographic comparison:
 ///    - DFS from the condition root node:
 ///      - If the node was not computed yet, add it to the DAG and traverse its children
 ///      - If the node was already computed by one of the previous steps, add it as output for that step and as input for the current step
@@ -543,14 +770,16 @@ bool tryBuildPrewhereSteps(
     PrewhereInfoPtr prewhere_info,
     const ExpressionActionsSettings & actions_settings,
     PrewhereExprInfo & prewhere,
-    bool force_short_circuit_execution,
-    bool read_ahead_columns,
+    const MergeTreeReaderSettings * reader_settings,
     const IndexReadTasks * index_read_tasks,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
 {
     if (!prewhere_info)
         return true;
+
+    const bool force_short_circuit_execution = reader_settings && reader_settings->force_short_circuit_execution;
+    const bool read_ahead_columns = reader_settings && reader_settings->read_ahead_prewhere_columns;
 
     /// Steps pass columns to each other by name, which cannot tell an input from a computed node
     /// that reuses its name (e.g. a `Buffer` converting its destination's column).
@@ -561,7 +790,11 @@ bool tryBuildPrewhereSteps(
     const auto & condition_root = prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name);
     ConjunctionSplitter splitter(*prewhere_info, actions_settings);
     const auto * conjunction = splitter.getConjunction(&condition_root, true);
-    if (!conjunction)
+    /// Splitting a comparison changes which rows reach the later columns. Use the
+    /// same guard against throwing conversions and missing defaults as read-ahead.
+    const bool try_bounds = read_ahead_columns && reader_settings->optimize_prewhere_lexicographic_bounds && !reader_settings->read_in_order
+        && prewhere_info->need_filter;
+    if (!conjunction && !(try_bounds && isFunction(condition_root.getWithoutAlias(), "or")))
         return false;
 
     ActionsDAG::NodeRawConstPtrs condition_nodes;
@@ -644,6 +877,9 @@ bool tryBuildPrewhereSteps(
         const ActionsDAG::Node * original_node;
         /// Result condition node
         const ActionsDAG::Node * result_node;
+        /// This step has no computed outputs shared with the required steps. Keep their
+        /// numbering, read-ahead groups and short-circuit boundaries unchanged.
+        PrewhereExprStepPtr implied_filter;
     };
     std::vector<Step> steps;
 
@@ -657,7 +893,39 @@ bool tryBuildPrewhereSteps(
         const ActionsDAG::Node * original_node = nullptr;
         const ActionsDAG::Node * result_node = nullptr;
 
-        std::vector<const ActionsDAG::Node *> new_condition_nodes;
+        PrewhereExprStepPtr implied_filter;
+        const auto * condition = condition_group.front();
+        const auto & info = nodes_info.at(condition);
+        if (try_bounds && condition_group.size() == 1 && info.required_table_columns.size() > 1 && info.required_indexes.empty()
+            && isFunction(condition->getWithoutAlias(), "or"))
+        {
+            auto key = getLexicographicKey(condition->getWithoutAlias());
+            /// Skip a repeated first-key test or a bound that cannot defer any column.
+            /// Do not change the input of a later unguarded expression that might throw.
+            const auto can_defer = [&](const auto & part) { return part.input != key.front().input && !node_remap.contains(part.input); };
+            const auto safe_after_filtering = [](const ConditionGroup & group)
+            { return group.needs_filtered_input || std::ranges::all_of(group.nodes, canBeMovedToTheFrontOfAndChain); };
+            if (!key.empty() && !node_remap.contains(key.front().input) && std::ranges::any_of(key, can_defer)
+                && splitter.canChangeInputRows()
+                && std::ranges::all_of(std::span(condition_groups).subspan(step_index + 1), safe_after_filtering))
+            {
+                implied_filter = buildImpliedFilter(key.front(), actions_settings);
+                if (canCompareInSortOrder(key))
+                {
+                    ActionsDAG::NodeRawConstPtrs keys;
+                    for (const auto & part : key)
+                        keys.push_back(&addClonedDAGToDAG(step_index, part.key, step_dag, node_remap, node_to_step));
+                    auto resolver
+                        = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionPrewhereLexicographicFilter>(key));
+                    const auto & comparison = step_dag->addFunction(resolver, std::move(keys), condition->result_name);
+                    node_remap.emplace(condition, DAGNodeRef{step_dag.get(), &comparison});
+                }
+            }
+        }
+        if (!conjunction && !implied_filter)
+            return false;
+
+        ActionsDAG::NodeRawConstPtrs new_condition_nodes;
         for (const auto * node : condition_group)
         {
             const auto & node_in_new_dag = addClonedDAGToDAG(step_index, node, step_dag, node_remap, node_to_step);
@@ -682,7 +950,7 @@ bool tryBuildPrewhereSteps(
         }
 
         step_dag->getOutputs().insert(step_dag->getOutputs().begin(), result_node);
-        steps.push_back({std::move(step_dag), original_node, result_node});
+        steps.push_back({std::move(step_dag), original_node, result_node, std::move(implied_filter)});
     }
 
     /// 6. Find all outputs of the original DAG
@@ -768,6 +1036,12 @@ bool tryBuildPrewhereSteps(
                 .is_synthesized_dynamic_filter = !step_is_query_prewhere,
             };
 
+            if (step.implied_filter)
+            {
+                prewhere.steps.push_back(std::move(step.implied_filter));
+                if (step_conditions)
+                    step_conditions->emplace_back();
+            }
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
             if (step_conditions)
                 step_conditions->push_back(condition_groups[step_index].nodes);

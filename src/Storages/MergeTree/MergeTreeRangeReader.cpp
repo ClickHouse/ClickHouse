@@ -42,6 +42,8 @@ namespace ProfileEvents
     extern const Event RowsReadByMainReader;
     extern const Event RowsReadByPrewhereReaders;
     extern const Event RowsSkippedByPrewhereReaders;
+    extern const Event PrewhereImpliedFilterRowsEvaluated;
+    extern const Event PrewhereImpliedFilterRowsBypassed;
 }
 
 namespace DB
@@ -698,7 +700,13 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
     LOG_TEST(log, "ReadResult::applyFilter() num_rows after: {}", num_rows);
 }
 
-void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, bool must_apply_filter)
+static bool worthApplyingFilter(size_t kept_rows, size_t input_rows)
+{
+    return static_cast<double>(kept_rows) < 0.6 * static_cast<double>(input_rows);
+}
+
+void MergeTreeRangeReader::ReadResult::optimize(
+    const FilterWithCachedCount & current_filter, bool can_read_incomplete_granules_, FilterMode mode)
 {
     checkInternalConsistency();
 
@@ -841,9 +849,15 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
             applyFilter(current_filter);
         }
         /// Another guess, if it's worth filtering at PREWHERE
-        else if (must_apply_filter || (static_cast<double>(filter.countBytesInFilter()) < 0.6 * static_cast<double>(filter.size())))
+        else if (mode == FilterMode::Required || worthApplyingFilter(filter.countBytesInFilter(), filter.size()))
         {
             applyFilter(filter);
+        }
+        else if (mode == FilterMode::Implied)
+        {
+            /// The next step checks the full condition. Keep only the preceding filters
+            /// if the bound neither shortened a granule nor justified filtering the block.
+            return;
         }
 
         final_filter = std::move(filter);
@@ -1077,12 +1091,9 @@ MergeTreeRangeReader::MergeTreeRangeReader(
     if (prewhere_info)
     {
         const auto & step = *prewhere_info;
-        /// Must match the runtime behavior: `executePrewhereActionsAndFilterColumns`
-        /// returns early for `None`-type steps (e.g. text index read steps) without
-        /// executing actions or removing filter columns.  If we execute them here on
-        /// the sample block, the column order diverges from the actual data, causing
-        /// column type mismatches in downstream filter steps.
-        if (step.type != PrewhereExprStep::None)
+        /// Index reads and implied bounds preserve the order of the input columns,
+        /// including when the bound is bypassed. Match the runtime header exactly.
+        if (step.type != PrewhereExprStep::None && !step.is_implied_filter)
         {
             if (step.actions)
                 step.actions->execute(result_sample_block, true);
@@ -1401,7 +1412,8 @@ MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
         {
             auto current_filter = FilterWithCachedCount(result.columns.front());
             result.columns.clear();
-            result.optimize(current_filter, can_read_incomplete_granules, merge_tree_reader->mustApplyFilter());
+            const auto mode = merge_tree_reader->mustApplyFilter() ? ReadResult::FilterMode::Required : ReadResult::FilterMode::Adaptive;
+            result.optimize(current_filter, can_read_incomplete_granules, mode);
         }
         else
         {
@@ -1882,34 +1894,22 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     return mut_first;
 }
 
-void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
-    ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const
+/// Return the step's filter, if any. Only mandatory actions may replace or project columns.
+ColumnPtr MergeTreeRangeReader::executePrewhereActions(
+    ReadResult & result, const MergeTreeRangeReader * previous_reader, bool keep_additional_columns, bool & actions_failed) const
 {
-    result.checkInternalConsistency();
-
-    /// The vector index has returned the exact row offsets of the nearest neighbours. We use the saved Filter
-    /// to only output those rows from this reader to the next Sorting step.
-    const auto & read_hints = merge_tree_reader->getReadHints();
-    /// Rescoring row filtering belongs only to the final reader. Earlier readers may
-    /// share the same read hints but must not shrink the block before later stages.
-    const bool apply_rescoring_row_filter = main_reader && read_hints.use_vector_search_result_filter;
-    bool is_vector_search = read_hints.vector_search_results.has_value()
-        && (distance_position || apply_rescoring_row_filter);
-    if (is_vector_search && (part_offsets_filter_for_vector_search.size() == result.total_rows_per_granule))
+    auto execute = [&](Block & block)
     {
-        auto current_filter = part_offsets_filter_for_vector_search;
-        if (result.final_filter.present() && result.filterWasApplied() && result.num_rows != result.total_rows_per_granule)
-        {
-            auto filtered_column = part_offsets_filter_for_vector_search.getColumn()->filter(result.final_filter.getData(), result.num_rows);
-            current_filter = FilterWithCachedCount(filtered_column);
-        }
-
-        /// No later step re-evaluates the candidates, so the filter must not be left in final_filter.
-        result.optimize(current_filter, can_read_incomplete_granules, /*must_apply_filter=*/ true);
+        actions_failed = true;
+        prewhere_info->actions->execute(block);
+        actions_failed = false;
+    };
+    if (prewhere_info->is_implied_filter)
+    {
+        auto block = result_sample_block.cloneWithColumns(result.columns);
+        execute(block);
+        return block.getByName(prewhere_info->filter_column_name).column;
     }
-
-    if (!prewhere_info || prewhere_info->type == PrewhereExprStep::None)
-        return;
 
     const auto & header = read_sample_block;
     size_t num_columns = header.columns();
@@ -1924,10 +1924,13 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
     Block block;
     size_t pos = 0;
 
-    for (const auto & column : previous_header)
+    if (previous_reader)
     {
-        block.insert({result.columns[pos], column.type, column.name});
-        ++pos;
+        for (const auto & column : previous_reader->getSampleBlock())
+        {
+            block.insert({result.columns[pos], column.type, column.name});
+            ++pos;
+        }
     }
 
     for (auto name_and_type = header.begin(); name_and_type != header.end() && pos < result.columns.size(); ++pos, ++name_and_type)
@@ -1954,9 +1957,7 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
 
             LOG_TEST(log, "Executing prewhere actions on block: {}", block.dumpStructure());
 
-            actions_failed = true;
-            prewhere_info->actions->execute(block);
-            actions_failed = false;
+            execute(block);
 
             if (!dummy_column.empty())
                 block.erase(dummy_column);
@@ -1990,59 +1991,88 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
     for (auto & col : block)
         result.columns.emplace_back(std::move(col.column));
 
-    if (prewhere_info->type == PrewhereExprStep::Filter)
+    if (prewhere_info->type != PrewhereExprStep::Filter)
+        return {};
+
+    const size_t pos_filter = block.getPositionByName(prewhere_info->filter_column_name);
+    auto filter = result.columns[pos_filter];
+    if (prewhere_info->remove_filter_column)
+        result.columns.erase(result.columns.begin() + pos_filter);
+    return filter;
+}
+
+void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
+    ReadResult & result, MergeTreeRangeReader * previous_reader, bool keep_additional_columns, bool & actions_failed)
+{
+    result.checkInternalConsistency();
+
+    /// The vector index has returned the exact row offsets of the nearest neighbours. We use the saved Filter
+    /// to only output those rows from this reader to the next Sorting step.
+    const auto & read_hints = merge_tree_reader->getReadHints();
+    /// Rescoring row filtering belongs only to the final reader. Earlier readers may
+    /// share the same read hints but must not shrink the block before later stages.
+    const bool apply_rescoring_row_filter = main_reader && read_hints.use_vector_search_result_filter;
+    bool is_vector_search = read_hints.vector_search_results.has_value() && (distance_position || apply_rescoring_row_filter);
+    if (is_vector_search && (part_offsets_filter_for_vector_search.size() == result.total_rows_per_granule))
     {
-        /// Filter computed at the current step. Its size is equal to num_rows which is <= total_rows_per_granule
-        size_t filter_column_pos = block.getPositionByName(prewhere_info->filter_column_name);
-        auto current_step_filter = result.columns[filter_column_pos];
+        auto current_filter = part_offsets_filter_for_vector_search;
+        if (result.final_filter.present() && result.filterWasApplied() && result.num_rows != result.total_rows_per_granule)
+        {
+            auto filtered_column
+                = part_offsets_filter_for_vector_search.getColumn()->filter(result.final_filter.getData(), result.num_rows);
+            current_filter = FilterWithCachedCount(filtered_column);
+        }
 
-        /// In case when we are returning prewhere column the caller expects it to serve as a final filter:
-        /// it must contain 0s not only from the current step but also from all the previous steps.
-        /// One way to achieve this is to apply the final_filter if we know that the final_filter was not applied at
-        /// several previous steps but was accumulated instead.
+        /// No later step re-evaluates the candidates, so the filter must not be left in final_filter.
+        result.optimize(current_filter, can_read_incomplete_granules, ReadResult::FilterMode::Required);
+    }
+
+    if (!prewhere_info || prewhere_info->type == PrewhereExprStep::None)
+        return;
+
+    const bool implied = prewhere_info->is_implied_filter;
+    if (implied)
+    {
+        if (!evaluate_implied_filter)
+        {
+            ProfileEvents::increment(ProfileEvents::PrewhereImpliedFilterRowsBypassed, result.num_rows);
+            if (performance_counters)
+                performance_counters->rows_passed_filter += result.survivingRows();
+            return;
+        }
+        ProfileEvents::increment(ProfileEvents::PrewhereImpliedFilterRowsEvaluated, result.num_rows);
+    }
+
+    if (auto filter_column = executePrewhereActions(result, previous_reader, keep_additional_columns, actions_failed))
+    {
+        /// A returned filter column represents the full predicate only if preceding filters have been applied.
         result.can_return_prewhere_column_without_filtering = result.filterWasApplied();
+        FilterWithCachedCount current_filter(filter_column);
+        const size_t input_rows = result.survivingRows();
+        const size_t rows_to_read = result.total_rows_per_granule;
+        result.optimize(
+            current_filter, can_read_incomplete_granules, implied ? ReadResult::FilterMode::Implied : ReadResult::FilterMode::Adaptive);
 
-        if (prewhere_info->remove_filter_column)
-            result.columns.erase(result.columns.begin() + filter_column_pos);
-
-        FilterWithCachedCount current_filter(current_step_filter);
-
-        /// PREWHERE ProfileEvents: the number of rows this step filters out. The granule-level counters
-        /// (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders) are computed once per part by
-        /// `MergeTreeReadersChain` from the final, all-steps-applied result, because a granule may be split
-        /// across read blocks and a later PREWHERE step may drop a granule that an earlier one did not.
-        /// Rows that survived the previous steps and therefore enter this one. When an earlier step deferred its
-        /// filter, `num_rows` is still the full block size, so the survivor count has to be read from final_filter.
-        const size_t rows_before_prewhere_filter
-            = result.final_filter.present() ? result.final_filter.countBytesInFilter() : result.num_rows;
-
-        result.optimize(current_filter, can_read_incomplete_granules, false);
-        /// Null when predicate_statistics_sample_rate = 0 (default). Counts the rows that passed all steps so far.
+        const size_t surviving_rows = result.survivingRows();
         if (performance_counters)
-            performance_counters->rows_passed_filter += result.final_filter.present() ? result.final_filter.countBytesInFilter() : result.num_rows;
+            performance_counters->rows_passed_filter += surviving_rows;
+
+        /// The full predicate can only pass fewer rows than its bound. If it still passes
+        /// most rows, the bound cannot help. Retry once selectivity improves.
+        if (implied)
+            evaluate_implied_filter = result.total_rows_per_granule < rows_to_read || worthApplyingFilter(surviving_rows, input_rows);
+        else if (previous_reader && !previous_reader->evaluate_implied_filter && worthApplyingFilter(surviving_rows, input_rows))
+            previous_reader->evaluate_implied_filter = true;
 
         if (prewhere_info->need_filter && !result.filterWasApplied())
         {
-            /// Depending on whether the final filter was applied at the previous step or not we need to apply either
-            /// just the current step filter or the accumulated filter.
-            FilterWithCachedCount filter_to_apply =
-                current_filter.size() == result.total_rows_per_granule
-                    ? result.final_filter
-                    : current_filter;
-
-            result.applyFilter(filter_to_apply);
+            /// Apply the accumulated filter if earlier steps deferred it.
+            result.applyFilter(current_filter.size() == result.total_rows_per_granule ? result.final_filter : current_filter);
         }
 
-        /// Rows that this step filtered out: those that entered the step minus those that still survive
-        /// (mirrors the survivor count used for `rows_passed_filter` above). Summed over all steps, this is
-        /// the total number of rows dropped by PREWHERE. Counted only for the query's PREWHERE predicate, so a
-        /// row-level-security filter, a lightweight-delete mask, or an on-fly mutation is not attributed to it.
+        /// Count a row once, at the first query step that rejected it, even for a deferred filter.
         if (prewhere_info->is_query_prewhere)
-        {
-            const size_t rows_after_prewhere_filter
-                = result.final_filter.present() ? result.final_filter.countBytesInFilter() : result.num_rows;
-            ProfileEvents::increment(ProfileEvents::RowsSkippedByPrewhereReaders, rows_before_prewhere_filter - rows_after_prewhere_filter);
-        }
+            ProfileEvents::increment(ProfileEvents::RowsSkippedByPrewhereReaders, input_rows - surviving_rows);
     }
 
     LOG_TEST(log, "After execute prewhere {}", result.dumpInfo());
