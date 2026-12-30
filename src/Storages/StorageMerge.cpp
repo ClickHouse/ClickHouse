@@ -418,14 +418,14 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 {
-    /// This walk has no user, so it does not report a missing database or a missing target of a view: the read does.
+    /// This walk has no user, so it does not report a missing database or a missing or hidden target of a view: the read does.
     if (database_name_or_regexp.isDatabaseMissing())
         return {};
 
     return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
     {
         const auto * view = table->as<StorageMaterializedView>();
-        return (!view || view->tryGetTargetTable()) && predicate(table);
+        return (!view || view->tryGetVisibleTargetTable()) && predicate(table);
     });
 }
 
@@ -3241,7 +3241,7 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
     traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
         /// `ReadFromMerge::getSelectedTables` checks the target of such a view: a condition on `_table` can leave the view out.
-        if (const auto * view = table->as<StorageMaterializedView>(); view && !view->targetReadsFromOtherTables())
+        if (const auto * view = table->as<StorageMaterializedView>(); view && !view->targetReadsFromOtherTables(query_context))
             return false;
 
         /// A condition on `_table` can leave out a view that the user cannot read,

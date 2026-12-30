@@ -573,7 +573,7 @@ StorageMetadataHandle StorageMaterializedView::getInMemoryMetadataPtr(ContextPtr
 {
     auto base_metadata = IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto target = tryGetTargetTable();
+    auto target = tryGetVisibleTargetTable(query_context);
     if (!target)
         return base_metadata;
 
@@ -1459,7 +1459,15 @@ StoragePtr StorageMaterializedView::getTargetTable() const
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
-    if (isTargetInExternalDatabase() && isTargetHidden(getQueryContextOr(getContext())))
+    if (isTargetInExternalDatabase())
+        return tryGetVisibleTargetTable();
+    return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+}
+
+StoragePtr StorageMaterializedView::tryGetVisibleTargetTable(ContextPtr local_context) const
+{
+    checkStackSize();
+    if (isTargetHidden(local_context ? local_context : getQueryContextOr(getContext())))
         return nullptr;
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
@@ -1475,9 +1483,9 @@ static bool readsFromOtherTablesOrIsMaterializedView(const IStorage & table)
     return table.readsFromOtherTables() || table.as<StorageMaterializedView>();
 }
 
-bool StorageMaterializedView::targetReadsFromOtherTables() const
+bool StorageMaterializedView::targetReadsFromOtherTables(const ContextPtr & local_context) const
 {
-    const auto target = tryGetTargetTable();
+    const auto target = tryGetVisibleTargetTable(local_context);
     return target && readsFromOtherTablesOrIsMaterializedView(*target);
 }
 
@@ -1507,8 +1515,26 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
 {
     if (!isTargetAccessChecked(local_context))
         return false;
+
+    const auto metadata = IStorage::getInMemoryMetadataPtr(local_context, false);
+    if (metadata->sql_security_type == SQLSecurityType::NONE)
+        return false;
+
+    /// Only the rights, not the context of the definer: it is expensive, and it throws e.g. when the default database
+    /// of the definer does not exist. That must not break a query that only lists the view.
+    auto access = local_context->getAccess();
+    const auto & access_control = local_context->getAccessControl();
+    if (const auto definer_id = metadata->definer ? access_control.find<User>(*metadata->definer) : std::nullopt)
+    {
+        const ContextAccessParams params(
+            definer_id, /* full_access_= */ false, /* use_default_roles_= */ true, /* current_roles_= */ nullptr, /* external_roles_= */ nullptr,
+            /* authentication_grants_= */ nullptr, local_context->getGlobalContext()->getSettingsRef(), /* current_database_= */ "", ClientInfo{},
+            /* initial_user_id_= */ std::nullopt);
+        access = std::make_shared<const ContextAccessWrapper>(access_control.getContextAccess(params), local_context);
+    }
+
     const auto target_id = getTargetTableId();
-    return !getContextForTarget(local_context)->getAccess()->isTableVisible(target_id.database_name, target_id.table_name);
+    return !access->isTableVisible(target_id.database_name, target_id.table_name);
 }
 
 void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const
@@ -1540,7 +1566,7 @@ void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_
 
 Strings StorageMaterializedView::getDataPaths() const
 {
-    if (auto table = tryGetTargetTable())
+    if (auto table = tryGetVisibleTargetTable())
         return table->getDataPaths();
     return {};
 }

@@ -13,6 +13,10 @@ EXPLAIN QUERY TREE SELECT x FROM view_%T
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
 DESCRIBE TABLE (SELECT x FROM view_%T)
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {target}. (ACCESS_DENIED)
+DESCRIBE TABLE view_%T SETTINGS describe_include_virtual_columns = 1
+    x	UInt8						0
+SELECT count(_part) FROM merge(currentDatabase(), '^(view_%T|view_none_existing)$') WHERE _table = 'view_none_existing'
+    0
 INSERT INTO view_%T SELECT 1
     {definer}: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON {target}. (ACCESS_DENIED)
 INSERT INTO view_%T SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1)
@@ -69,3 +73,30 @@ definer: Not enough privileges. To execute this query, it's necessary to have th
 (query: INSERT INTO alias_source SELECT 1;)
 MATERIALIZED VIEW targets existing table hidden.t. Execute the statement directly on it. (INCORRECT_QUERY)
 (query: OPTIMIZE TABLE view;)
+The target is a view or an Alias over a table on that server, or a table of this server
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (ACCESS_DENIED)
+(query: SELECT x FROM over_alias;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_view;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.alias. (ACCESS_DENIED)
+(query: EXPLAIN QUERY TREE SELECT x FROM over_alias;)
+x	UInt8					
+x	UInt8					
+over_alias	[]
+over_tree	[]
+over_view	[]
+definer: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON between.view. (ACCESS_DENIED)
+(query: SELECT x FROM merge('default', '^(plain|over_view)$');)
+plain	1
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.view. (ACCESS_DENIED)
+(query: INSERT INTO over_view FORMAT Values)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1;)
+definer: Not enough privileges. To execute this query, it's necessary to have the grant INSERT ON between.alias. (ACCESS_DENIED)
+(query: INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;)
+The default database of the definer does not exist
+x	UInt8					
+stale	[]
+plain	1

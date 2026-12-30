@@ -61,6 +61,8 @@ for query in \
     "EXPLAIN SELECT x FROM view_%T" \
     "EXPLAIN QUERY TREE SELECT x FROM view_%T" \
     "DESCRIBE TABLE (SELECT x FROM view_%T)" \
+    "DESCRIBE TABLE view_%T SETTINGS describe_include_virtual_columns = 1" \
+    "SELECT count(_part) FROM merge(currentDatabase(), '^(view_%T|view_none_existing)\$') WHERE _table = 'view_none_existing'" \
     "INSERT INTO view_%T SELECT 1" \
     "INSERT INTO view_%T SETTINGS async_insert = 1, wait_for_async_insert = 0 VALUES (1)" \
     "INSERT INTO alias_%T SELECT 1" \
@@ -109,7 +111,19 @@ function server_that_does_not_answer()
         CREATE TABLE hidden.t (x UInt8) ENGINE = Memory;
         CREATE MATERIALIZED VIEW view TO hidden.t DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM source;
         CREATE TABLE alias_source ENGINE = Alias('default', 'source');
-        GRANT SELECT ON default.source TO definer;
+        CREATE DATABASE between;
+        CREATE MATERIALIZED VIEW between.view TO hidden.t DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x FROM plain;
+        CREATE TABLE between.alias ENGINE = Alias('hidden', 't');
+        CREATE TABLE source_of_nested (x UInt8) ENGINE = Memory;
+        CREATE MATERIALIZED VIEW over_view TO between.view DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM source_of_nested;
+        CREATE MATERIALIZED VIEW over_alias TO between.alias DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM source_of_nested;
+        CREATE TABLE between.tree (x UInt8) ENGINE = MergeTree ORDER BY x;
+        CREATE MATERIALIZED VIEW over_tree TO between.tree DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM plain;
+        CREATE DATABASE dropped;
+        CREATE USER without_database NOT IDENTIFIED DEFAULT DATABASE dropped;
+        CREATE MATERIALIZED VIEW stale TO between.tree DEFINER = without_database SQL SECURITY DEFINER AS SELECT x FROM plain;
+        DROP DATABASE dropped;
+        GRANT SELECT ON default.source, SELECT ON default.source_of_nested TO definer;
         DROP DATABASE hidden;
         CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
 
@@ -123,6 +137,25 @@ function server_that_does_not_answer()
         INSERT INTO source SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
         INSERT INTO alias_source SELECT 1;
         OPTIMIZE TABLE view;
+
+        SELECT 'The target is a view or an Alias over a table on that server, or a table of this server';
+        SELECT x FROM over_view;
+        SELECT x FROM over_alias;
+        EXPLAIN QUERY TREE SELECT x FROM over_view;
+        EXPLAIN QUERY TREE SELECT x FROM over_alias;
+        DESCRIBE TABLE over_view;
+        DESCRIBE TABLE over_alias;
+        SELECT name, data_paths FROM system.tables WHERE database = 'default' AND name LIKE 'over_%' ORDER BY name;
+        SELECT x FROM merge('default', '^(plain|over_view)\$');
+        SELECT 'plain', x FROM merge('default', '^(plain|over_view|over_alias)\$') PREWHERE x WHERE _table = 'plain';
+        INSERT INTO over_view VALUES (1);
+        INSERT INTO source_of_nested SELECT 1;
+        INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
+
+        SELECT 'The default database of the definer does not exist';
+        DESCRIBE TABLE stale;
+        SELECT name, data_paths FROM system.tables WHERE database = 'default' AND name = 'stale';
+        SELECT 'plain', x FROM merge('default', '^(plain|stale)\$') WHERE _table = 'plain';
     " 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
     rm -rf "$local_dir"
 }

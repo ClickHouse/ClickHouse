@@ -117,13 +117,16 @@ public:
     /// on which the definer has no right, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
+    /// For a question that does not read the view: a target on which the definer has no right is the same as a missing one.
+    /// Without `local_context` it is the context of the current query, if any.
+    StoragePtr tryGetVisibleTargetTable(ContextPtr local_context = nullptr) const;
     bool isTargetInExternalDatabase() const;
 
     void checkInsertIsAllowed(ContextPtr local_context) const override;
 
     void checkAccessToReadSources(const ContextPtr & local_context) const override;
-    /// False if the target does not exist.
-    bool targetReadsFromOtherTables() const;
+    /// False if the target does not exist or is hidden.
+    bool targetReadsFromOtherTables(const ContextPtr & local_context) const;
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
