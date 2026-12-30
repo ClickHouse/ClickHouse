@@ -12,10 +12,8 @@
 #include <Poco/Net/IPAddress.h>
 #include <Poco/Net/NetException.h>
 
-#if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>
 #include <openssl/x509v3.h>
-#endif
 
 #include <fmt/format.h>
 
@@ -30,7 +28,6 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int CANNOT_CONNECT_PULSAR;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
@@ -137,19 +134,16 @@ void Connection::startNextAddress()
 
         if (address_index < addresses.size())
         {
-            const auto & address = addresses[address_index++];
+            const auto & address = addresses[address_index];
+            ++address_index;
             try
             {
                 if (client.service.tls)
                 {
-#if USE_SSL
                     /// The default client context, configured in the `openSSL.client` section.
                     auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>();
                     secure_socket->setPeerHostName(host);
                     socket = std::move(secure_socket);
-#else
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to Pulsar are disabled, because ClickHouse was built without SSL support");
-#endif
                 }
                 else
                 {
@@ -190,7 +184,8 @@ void Connection::startNextAddress()
         if (host_index >= broker_address.hosts.size())
             throw Exception(ErrorCodes::CANNOT_CONNECT_PULSAR, "Cannot connect to the Pulsar broker {}: {}", broker_address.toString(), last_error);
 
-        const auto & [name, port] = broker_address.hosts[host_index++];
+        const auto & [name, port] = broker_address.hosts[host_index];
+        ++host_index;
         if (client.configuration.connection_validator)
             client.configuration.connection_validator(name, port);
         host = stripBrackets(name);
@@ -246,7 +241,6 @@ void Connection::onTCPConnected()
 
 void Connection::verifyPeerHostName()
 {
-#if USE_SSL
     /// Poco checks the host name only with extended verification and not for loopback hosts, so check it here.
     auto & secure_socket = static_cast<Poco::Net::SecureStreamSocket &>(*socket);
     X509 * certificate = secure_socket.peerCertificate();
@@ -260,7 +254,6 @@ void Connection::verifyPeerHostName()
         : X509_check_host(certificate, host.data(), host.size(), 0, nullptr) == 1;
     if (!matches)
         throw Exception(ErrorCodes::CANNOT_CONNECT_PULSAR, "The certificate of the Pulsar broker does not match its host name {}", host);
-#endif
 }
 
 void Connection::sendConnect()
@@ -340,9 +333,7 @@ void Connection::processOutput()
         if (sent <= 0)
         {
             /// Would block. For TLS, the same bytes are sent again later, as OpenSSL requires.
-#if USE_SSL
             tls_wants_write = sent == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE;
-#endif
             return;
         }
         last_write_progress = Clock::now();
@@ -391,10 +382,8 @@ void Connection::processInput(FrameHandler & handler)
         }
         if (received < 0)
         {
-#if USE_SSL
             if (received == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE)
                 tls_wants_write = true;
-#endif
             return;
         }
         input.append(read_buffer.data(), received);
@@ -514,7 +503,6 @@ void Connection::process(FrameHandler & handler)
 
     if (current_state == State::TlsHandshake)
     {
-#if USE_SSL
         int res = 0;
         try
         {
@@ -541,7 +529,6 @@ void Connection::process(FrameHandler & handler)
             tls_wants_write = res == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE;
             return;
         }
-#endif
     }
 
     if (current_state != State::ConnectSent && current_state != State::Ready)
@@ -661,7 +648,9 @@ Session::RequestPtr Session::partitionedMetadata(const String & topic)
 
 UInt64 Session::nextRequestId()
 {
-    return next_request_id++;
+    const UInt64 res = next_request_id;
+    ++next_request_id;
+    return res;
 }
 
 bool Session::wasIssued(UInt64 request_id) const
@@ -785,7 +774,8 @@ void Session::completeLookup(const RequestPtr & request_ptr, const PulsarProto::
         return;
     }
 
-    if (++request.redirects > MAX_LOOKUP_REDIRECTS)
+    ++request.redirects;
+    if (request.redirects > MAX_LOOKUP_REDIRECTS)
         throwUnexpected("too many lookup redirects");
     request.target = std::move(broker);
     request.authoritative = response.authoritative();

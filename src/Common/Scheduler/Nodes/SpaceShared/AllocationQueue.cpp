@@ -62,7 +62,8 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
 
     // Prepare allocation
-    allocation.unique_id = ++last_unique_id;
+    ++last_unique_id;
+    allocation.unique_id = last_unique_id;
 
     if (initial_size > 0) // Enqueue as a pending new allocation
     {

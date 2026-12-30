@@ -81,7 +81,10 @@ disable_heavy_build_check_if_needed()
 disable_dummy_launchers_if_needed()
 
 # We need to add OpenSSL first so that all our projects use our own version instead of the system one.
-add_contrib (openssl-cmake openssl)  # Needed for delta-lake
+add_contrib (openssl-cmake openssl)
+if (NOT TARGET OpenSSL::SSL)
+    message (FATAL_ERROR "OpenSSL is required, check out the contrib/openssl submodule")
+endif ()
 
 if (USE_MUSL)
     add_contrib (musl-cmake musl)
@@ -172,11 +175,8 @@ if (ENABLE_RUST AND OS_FREEBSD)
     # You can take a look at the details in the following issue [1].
     #
     #   [1]: https://github.com/rust-lang/cargo/issues/5640
-    #
-    # Update 2024-04: Now prql also requires getrandom() via std::sys::pal::unix::rand::imp::getrandom_fill_bytes
     message(STATUS "Rust build is disabled for FreeBSD because we use old sysroot files")
 elseif (ENABLE_RUST)
-    add_contrib (prql-cmake)
     add_contrib (polyglot-cmake)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
