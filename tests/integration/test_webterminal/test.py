@@ -19,6 +19,7 @@ import time
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -568,6 +569,83 @@ def test_tab_completion_respects_session_user():
         instance.query("DROP USER IF EXISTS completer")
         instance.query("DROP TABLE IF EXISTS default.visible_completion_target")
         instance.query("DROP TABLE IF EXISTS default.hidden_completion_target")
+
+
+def test_first_prompt_does_not_wait_long_for_history():
+    """The first prompt waits only a few seconds for the query history of the user.
+
+    The history seeds the autocomplete model. The embedded client used to read all of it, and to
+    build the model, before the first prompt, however long this took.
+    """
+    password = "history_password"
+    auth = json.dumps({"type": "auth", "user": "history_reader", "password": password})
+    instance.query(
+        f"CREATE USER history_reader IDENTIFIED WITH plaintext_password BY '{password}' "
+        "SETTINGS function_sleep_max_microseconds_per_block = 0"
+    )
+
+    try:
+        for _ in range(2):
+            instance.query(
+                "SELECT toTypeName(1) AS seeded_alias",
+                user="history_reader",
+                password=password,
+            )
+        # A query nested deeper than the default `max_parser_depth` is skipped, the others are learned.
+        instance.query(
+            "SELECT " + "(" * 200 + "1" + ")" * 200,
+            user="history_reader",
+            password=password,
+            settings={"max_parser_depth": 100000},
+        )
+        instance.query("SYSTEM FLUSH LOGS query_log")
+
+        # The session has run nothing yet, so the hint after `SELECT ` comes from the history. The
+        # model is built in the background, and on a slow server the history can take too long to
+        # read, so the text is typed again, and in a new session if that does not help.
+        output = ""
+        deadline = time.time() + 60
+        while "toTypeName" not in output and time.time() < deadline:
+            sock = _open_ws(instance.ip_address, 8123)
+            try:
+                _ws_send_text(sock, auth)
+                output = _read_pty_until(sock, timeout=20, marker=":) ")
+                assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+                for _ in range(10):
+                    # Ctrl-U clears the line.
+                    _ws_send_binary(sock, b"\x15SELECT ")
+                    output = _read_pty_until(sock, timeout=1, marker="toTypeName")
+                    if "toTypeName" in output:
+                        break
+            finally:
+                sock.close()
+        assert "toTypeName" in output, f"no hint from the history: {output!r}"
+
+        # The user has at least three queries in the history, so reading it takes a minute or more.
+        instance.query(
+            "CREATE ROW POLICY slow_history ON system.user_query_log USING sleepEachRow(30) = 0 TO history_reader"
+        )
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(sock, auth)
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"the prompt waits for the history: {output!r}"
+
+            # The connection of the session is usable after the history query was cancelled.
+            _ws_send_binary(sock, b"SELECT 1234 + 1\r")
+            output = _read_pty_until(sock, timeout=20, marker="1235")
+            assert "1235" in output, f"the embedded client does not respond: {output!r}"
+
+            assert_eq_with_retry(
+                instance,
+                "SELECT count() FROM system.processes WHERE user = 'history_reader' AND query LIKE '%autocomplete history seed%'",
+                "0",
+            )
+        finally:
+            sock.close()
+    finally:
+        instance.query("DROP ROW POLICY IF EXISTS slow_history ON system.user_query_log")
+        instance.query("DROP USER IF EXISTS history_reader")
 
 
 def test_ctrl_z_does_not_stop_server():

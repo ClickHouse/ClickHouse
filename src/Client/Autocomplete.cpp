@@ -23,6 +23,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/TokenIterator.h>
 #include <Parsers/parseQuery.h>
+#include <base/scope_guard.h>
 
 
 namespace DB
@@ -89,13 +90,16 @@ constexpr size_t PREDICTION_CANDIDATES = 2 * TYPED_TOKEN_PREDICTIONS;
 /// for such a text either.
 constexpr size_t MAX_TEXT_SIZE_TO_PREDICT_IN = 10000;
 
-/// How often the background loader of the history looks whether the client is leaving, while it
-/// waits for the server.
+/// How often the loader of the history looks whether it has to stop, while it waits for the server.
 constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
 
-/// How long the leaving client waits for the server to end the cancelled query of the history.
+/// How long the loader waits for the server to end the cancelled query of the history.
 /// A server looks for the cancellation about ten times a second.
 constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
+
+/// How long the history is read through the connection of the session: the user is waiting for the
+/// prompt meanwhile. The query takes longer only on a slow or busy server.
+constexpr UInt64 HISTORY_READ_TIME_LIMIT_MILLISECONDS = 3000;
 
 /// The model is on by default, so a failure to read the history is reported to users who have
 /// never asked for the model: the message tells how to turn it off.
@@ -191,18 +195,27 @@ std::optional<String> textOfHistoryQueryToLearn(const String & query)
     const char * end = query.data() + query.size();
     ParserQuery parser(end, /*allow_settings_after_format_in_insert_=*/ true);
     String error_message;
-    const ASTPtr parsed_query = tryParseQuery(
-        parser,
-        begin,
-        end,
-        error_message,
-        /*hilite=*/ false,
-        "query of the history",
-        /*allow_multi_statements=*/ false,
-        /*max_query_size=*/ 0,
-        DBMS_DEFAULT_MAX_PARSER_DEPTH,
-        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
-        /*skip_insignificant=*/ true);
+    ASTPtr parsed_query;
+    try
+    {
+        parsed_query = tryParseQuery(
+            parser,
+            begin,
+            end,
+            error_message,
+            /*hilite=*/ false,
+            "query of the history",
+            /*allow_multi_statements=*/ false,
+            /*max_query_size=*/ 0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/ true);
+    }
+    catch (const Exception &)
+    {
+        /// E.g. the query is nested deeper than the default `max_parser_depth`, which its session has raised.
+        return {};
+    }
     if (!parsed_query)
         return {};
     return String(Autocomplete::withoutInsertData(query, *parsed_query));
@@ -498,7 +511,10 @@ void Autocomplete::seed(const std::vector<String> & history, bool final)
         /// The client is leaving: it does not wait for a model that nobody is going to ask.
         if (stop_requested)
             return;
-        Lexer lexer(query.data(), query.data() + query.size());
+        const auto text = textOfHistoryQueryToLearn(query);
+        if (!text)
+            continue;
+        Lexer lexer(text->data(), text->data() + text->size());
         history_model.addQuery(lexer);
     }
 
@@ -522,6 +538,7 @@ bool Autocomplete::fetch(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
+    const std::function<bool()> & must_stop,
     std::vector<String> & history)
 {
     /// Like the query of the suggestions (see `Suggest::fetch`), this query of the client itself
@@ -541,26 +558,25 @@ bool Autocomplete::fetch(
         {} /* external_roles */,
         {});
 
-    /// The server can take a while to answer if its query log is large. If the client leaves in the
-    /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
+    /// The server can take a while to answer if its query log is large. If the loader has to stop in
+    /// the meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
     /// connection is not just closed in the middle of the query: the server reports that as an error
     /// in its log, while a query cancelled by its client is not an error for it. A server that does
     /// not end the query in `CANCEL_WAIT_MILLISECONDS` is not waited for any longer: the caller
-    /// closes the connection then, which is used for nothing else (only the background loader, with
-    /// a connection of its own, runs while the model can be destroyed).
+    /// closes the connection then, or resynchronizes it if it is the one of the session.
     std::optional<Stopwatch> cancelled;
 
     const UInt64 receive_timeout_microseconds = static_cast<UInt64>(timeouts.receive_timeout.totalMicroseconds());
 
     while (true)
     {
-        /// The packet is waited for in short intervals, to notice that the client is leaving. A server
+        /// The packet is waited for in short intervals, to notice that the loader has to stop. A server
         /// that is silent for longer than the receive timeout is left to `receivePacket`, which
         /// reports it.
         Stopwatch silence;
         do
         {
-            if (stop_requested)
+            if (must_stop())
             {
                 if (!cancelled)
                 {
@@ -588,10 +604,7 @@ bool Autocomplete::fetch(
                 const size_t rows = block.rows();
                 history.reserve(history.size() + rows);
                 for (size_t i = 0; i < rows; ++i)
-                {
-                    if (auto text = textOfHistoryQueryToLearn(String{column.getDataAt(i)}))
-                        history.push_back(std::move(*text));
-                }
+                    history.emplace_back(column.getDataAt(i));
                 continue;
             }
 
@@ -653,7 +666,7 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                     if (stop_requested)
                         return;
                     auto connection = ConnectionType::createConnection(connection_parameters, my_context);
-                    if (!fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), history))
+                    if (!fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), [this] { return stop_requested.load(); }, history))
                         return;
                 }
                 catch (const Exception & e)
@@ -704,9 +717,21 @@ void Autocomplete::load(
     try
     {
         last_exchange_ended_in_sync = false;
-        /// The model is not being destroyed while its owner calls it, so the reading is not stopped.
-        if (!fetch(connection, timeouts, client_info, settings, history))
+
+        /// The context of the query keeps a copy of this function, and a query that does not end after
+        /// its cancellation can outlive the model, so the function does not refer to anything outside of it.
+        const auto must_stop = [watch = Stopwatch()] { return watch.elapsedMilliseconds() >= HISTORY_READ_TIME_LIMIT_MILLISECONDS; };
+
+        /// The scalar subquery of the query of the history runs inside `sendQuery` of a `LocalConnection`.
+        connection.setCancelCallback(must_stop);
+        SCOPE_EXIT({ connection.setCancelCallback({}); });
+
+        if (!fetch(connection, timeouts, client_info, settings, must_stop, history))
+        {
             history.clear();
+            /// The history is not read again: the error of the background loader is not the last one anymore.
+            last_error = ErrorCodes::OK;
+        }
     }
     catch (...)
     {
@@ -716,7 +741,21 @@ void Autocomplete::load(
             error_stream << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n" << flush;
     }
 
-    seed(history, /*final=*/ true);
+    loading_thread = LoadingThread(
+        [my_history = std::move(history), this]
+        {
+            /// The embedded client runs inside the server, which an exception that leaves this thread would terminate.
+            try
+            {
+                ThreadStatus thread_status;
+                setThreadName(ThreadName::AUTOCOMPLETE);
+                seed(my_history, /*final=*/ true);
+            }
+            catch (...)
+            {
+                tryLogCurrentException("Autocomplete");
+            }
+        });
 }
 
 void Autocomplete::startWithoutHistory()
