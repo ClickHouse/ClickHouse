@@ -4,10 +4,13 @@
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Interpreters/Cluster.h>
 #include <Parsers/StorageID.h>
+#include <Core/Names.h>
 
 
 namespace DB
 {
+
+class StorageMerge;
 
 /* remote ('address', db, table) - creates a temporary StorageDistributed.
  * To get the table structure, a DESC TABLE request is made to the remote server.
@@ -54,16 +57,31 @@ private:
     /// Throws if the target is a table on a local shard and a row policy of the user of `context` filters it.
     void throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const;
 
-    /// Throws if a row policy of the user of `context` filters the table `database_name`.`table_name` (in the current
-    /// database if `database_name` is empty), which a table defined with `function_name` reads.
-    static void throwIfRowPolicyFiltersTable(
-        const String & database_name, const String & table_name, const String & function_name, const ContextPtr & context);
+    /// Throws that a row policy filters the table `table_id`, which a table defined with `function_name` reads.
+    [[noreturn]] static void throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name);
 
-    /// Calls `throwIfRowPolicyFiltersTable` for each table that `ast` (the part of a target of `function_name` on a local
-    /// shard) reads on this server: in a `FROM` clause, named by an argument of a table function, or read by a nested
-    /// function of the `remote` family with a local shard.
+    /// Throws if a row policy of the user of `context` filters the table `table` (in the current database if it has no
+    /// database), which a table defined with `function_name` reads on this server, or a table that it reads in its turn:
+    /// the tables of the query of a view that is not `SQL SECURITY DEFINER`, of a `Merge` table, of an `Alias`.
+    /// `visited` holds the tables already checked.
+    static void throwIfRowPolicyFiltersTableOrItsSources(
+        const StorageID & table, const String & function_name, const ContextPtr & context, NameSet & visited);
+
+    /// Calls `throwIfRowPolicyFiltersTableOrItsSources` for each table that `merge` reads.
+    static void throwIfRowPolicyFiltersTablesOfMerge(
+        const StorageMerge & merge, const String & function_name, const ContextPtr & context, NameSet & visited);
+
+    /// Calls `throwIfRowPolicyFiltersTableOrItsSources` for each table that `ast` (the part of a target of `function_name` on
+    /// a local shard) reads on this server: in a `FROM` clause, on the right of `IN`, named by the arguments of a table
+    /// function that reads such a table (`loop`), matched by `merge`, or read by a nested function of the `remote` family
+    /// with a local shard.
     static void throwIfRowPolicyFiltersLocalTablesOf(
-        const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position);
+        const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position,
+        NameSet & visited);
+
+    /// Throws if a row policy restricts for the user of `context` the rows of some table: a target on a local shard that
+    /// reads a table whose sources are not followed can read any table with the credentials of `function_name`.
+    static void throwIfRowPolicyRestrictsUser(const String & function_name, const ContextPtr & context);
 
     /// Calls `evaluateArgumentsOfTableDefinition` for each table function in `ast` that is not nested in a function of
     /// the `remote` family, which does it for its own target. Only a function at a position of a table function is one.
