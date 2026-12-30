@@ -34,11 +34,15 @@ CREATE TABLE okey_t (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 AS SELECT number, number FROM numbers(2000000);
 
 -- Aggregating in order, the replicas merge their result with memory-bound merging, which sorts it by
--- the group by keys before sending. Plain aggregation sends it in hash-table order.
+-- the group by keys before sending.
 SELECT key, count() FROM okey_t GROUP BY key FORMAT Null
     SETTINGS log_comment='okey_in_order', optimize_aggregation_in_order=1;
+
+-- Use ordinary aggregation for the hash-order sample. The adaptive aggregator can visit dense
+-- keys in successive ranges, which compress better than the same keys in hash-table order.
 SELECT key, count() FROM okey_t GROUP BY key FORMAT Null
-    SETTINGS log_comment='okey_hash', optimize_aggregation_in_order=0, group_by_two_level_threshold=1000;
+    SETTINGS log_comment='okey_hash', optimize_aggregation_in_order=0, group_by_two_level_threshold=1000,
+             enable_adaptive_aggregator=0;
 
 SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
