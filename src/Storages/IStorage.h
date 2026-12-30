@@ -319,6 +319,9 @@ public:
     /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
+    /// `columns` without the unreadable ones, unless no other column is left.
+    NamesAndTypesList removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const;
+
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
     using IndexSizeByName = std::unordered_map<std::string, IndexSize>;
@@ -715,6 +718,9 @@ public:
       * Checks that mutation commands can be applied to storage.
       */
     virtual void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const;
+
+    /// The storage that `mutate` hands the mutations of this storage to, or nullptr if it runs them itself.
+    virtual StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const { return nullptr; }
 
     /** ALTER tables with regard to its partitions.
       * Should handle locks for each command on its own.
