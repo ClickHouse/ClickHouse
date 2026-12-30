@@ -31,12 +31,14 @@ ORDER BY id;
 
 -- Four parts, each containing 676 alphabetic tokens seven times. Seven occurrences
 -- make every posting list non-embedded, so broad patterns exceed the small budget.
+-- The long prefix makes scanning the dictionary cheaper than filtering `message`
+-- even in `Wide` parts, so the scan reaches the posting list limit.
 INSERT INTO text_index_pattern_bypass_cache
 SELECT
     number % 4,
     number,
     concat(
-        'p',
+        repeat('p', 20),
         char(97 + intDiv(number, 4) % 26),
         char(97 + intDiv(intDiv(number, 4), 26) % 26))
 FROM numbers(4 * 676 * 7);
