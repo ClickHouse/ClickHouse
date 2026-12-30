@@ -1,4 +1,5 @@
 #include <Storages/ProjectionsDescription.h>
+#include <Storages/ProjectionResultTypeSettings.h>
 #include <DataTypes/DataTypeString.h>
 
 #include <base/sort.h>
@@ -90,6 +91,26 @@ extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_number_column;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_offset_column;
 
+}
+
+namespace
+{
+
+/// the settings that change the result type of a function: a projection has the types of the server settings, as on a table reload
+constexpr std::array server_settings{
+    "function_date_trunc_return_type_behavior", "enable_extended_results_for_datetime_functions",
+    "array_count_legacy_uint32_result", "geo_distance_returns_float64_on_float64_arguments",
+    "function_json_value_return_type_allow_nullable", "allow_lossy_numeric_supertype", "use_variant_as_common_type",
+    "optimize_if_transform_strings_to_enum", "enable_named_columns_in_function_tuple",
+    "least_greatest_legacy_null_behavior"};
+
+}
+
+void setServerSettingsOfResultTypes(const ContextMutablePtr & context)
+{
+    const auto & settings_of_server = context->getGlobalContext()->getSettingsRef();
+    for (const auto * setting : server_settings)
+        context->setSetting(setting, settings_of_server.get(setting));
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
@@ -494,13 +515,49 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
         result.index = ProjectionIndexFactory::instance().get(*projection_definition);
     }
 
+    static const std::unordered_set<std::string_view> ALLOWED_PROJECTION_SETTINGS = {
+        "index_granularity",
+        "index_granularity_bytes",
+        "add_minmax_index_for_numeric_columns",
+        "add_minmax_index_for_string_columns",
+        "add_minmax_index_for_temporal_columns",
+        "add_minmax_index_for_block_number_column",
+        "add_minmax_index_for_block_offset_column",
+        "min_compress_block_size",
+        "max_compress_block_size",
+        "min_bytes_for_wide_part",
+        "min_level_for_wide_part",
+        "min_rows_for_wide_part",
+        "ratio_of_defaults_for_sparse_serialization",
+        "write_marks_for_substreams_in_compact_parts",
+        "serialization_info_version",
+        "nullable_serialization_version",
+        "string_serialization_version",
+        "replace_long_file_name_to_hash",
+        "map_serialization_version",
+        "map_serialization_version_for_zero_level_parts",
+        "propagate_types_serialization_versions_to_nested_types",
+    };
+
     /// Compute effective MergeTree settings for the projection (defaults possibly contributed by
     /// the projection index, with user-supplied WITH SETTINGS overrides applied on top). This must
     /// happen before fillProjectionDescription[ByQuery] because the latter reconstructs settings
     /// from result.settings_changes to drive implicit-minmax skip-index creation.
     auto merge_tree_settings = result.index ? result.index->getDefaultSettings() : std::make_shared<MergeTreeSettings>();
     if (projection_definition->with_settings)
+    {
+        /// Before applying, because applying some settings has effects, e.g. `disk` creates a custom disk.
+        if (isFreshTableDefinition(mode, attach_short_syntax))
+        {
+            for (const auto & change : projection_definition->with_settings->changes)
+            {
+                if (MergeTreeSettings::hasBuiltin(change.name)
+                    && !ALLOWED_PROJECTION_SETTINGS.contains(MergeTreeSettings::resolveName(change.name)))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting {} is not allowed for projections", change.name);
+            }
+        }
         merge_tree_settings->applyChanges(projection_definition->with_settings->changes, query_context, isLoadingFromExistingMetadata(mode));
+    }
     result.settings_changes = merge_tree_settings->changes();
 
     /// Track whether the effective settings include index_granularity or index_granularity_bytes overrides
@@ -537,30 +594,6 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
         if (expressionContainsArrayJoin(projection_definition->query))
             throw Exception(ErrorCodes::INCORRECT_QUERY,
                 "Projection '{}' cannot contain arrayJoin, because it changes the number of rows", result.name);
-
-        static const std::unordered_set<std::string_view> ALLOWED_PROJECTION_SETTINGS = {
-            "index_granularity",
-            "index_granularity_bytes",
-            "add_minmax_index_for_numeric_columns",
-            "add_minmax_index_for_string_columns",
-            "add_minmax_index_for_temporal_columns",
-            "add_minmax_index_for_block_number_column",
-            "add_minmax_index_for_block_offset_column",
-            "min_compress_block_size",
-            "max_compress_block_size",
-            "min_bytes_for_wide_part",
-            "min_level_for_wide_part",
-            "min_rows_for_wide_part",
-            "ratio_of_defaults_for_sparse_serialization",
-            "write_marks_for_substreams_in_compact_parts",
-            "serialization_info_version",
-            "nullable_serialization_version",
-            "string_serialization_version",
-            "replace_long_file_name_to_hash",
-            "map_serialization_version",
-            "map_serialization_version_for_zero_level_parts",
-            "propagate_types_serialization_versions_to_nested_types",
-        };
 
         for (const auto & change : result.settings_changes)
         {
@@ -622,6 +655,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     mut_context->setSetting("enable_positional_arguments", positional_arguments_for_projections);
     /// Projection required-columns must always expand ALIAS columns, regardless of session settings.
     mut_context->setSetting("optimize_respect_aliases", true);
+    /// Resolve result types as a reload of the stored definition does, which analyzes it with the server settings.
+    setServerSettingsOfResultTypes(mut_context);
     mut_context->setQueryKindInitial();
 
     bool is_aggregate = false;
@@ -837,9 +872,12 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.query_ast = select_query->cloneToASTSelect();
 
     StoragePtr storage = createProjectionQuerySource(columns, MergeTreeData::createVirtuals(partition_key));
+    /// The result types are those of the server settings, as for the query that reads the projection.
+    auto projection_context = Context::createCopy(query_context);
+    setServerSettingsOfResultTypes(projection_context);
     InterpreterSelectQuery select(
         result.query_ast,
-        query_context,
+        projection_context,
         storage,
         {},
         /// Here we ignore ast optimizations because otherwise aggregation keys may be removed from result header as constants.
@@ -930,6 +968,8 @@ Block ProjectionDescription::calculateByQuery(
     /// Now, projections do not support in on SELECT, and (with this change) should ignore on INSERT as well.
     mut_context->setSetting("aggregate_functions_null_for_empty", Field(0));
     mut_context->setSetting("transform_null_in", Field(0));
+    /// The result types are those of the projection metadata, which is analyzed with the server settings.
+    setServerSettingsOfResultTypes(mut_context);
     const bool positional_arguments_for_projections = context->getSettingsRef()[Setting::enable_positional_arguments_for_projections];
 
     /// Disable positional arguments. Positional references are unsafe/unsupported in this context (e.g., within

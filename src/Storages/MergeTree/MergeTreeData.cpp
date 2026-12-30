@@ -1175,8 +1175,9 @@ void MergeTreeData::loadStatisticsOfPartsInParallel(
             const size_t num_jobs = std::min(num_threads, parts_to_load.size());
             for (size_t job = 0; job < num_jobs; ++job)
             {
+                /// A copy of `load_parts`: it is destroyed before `pool`, whose destructor joins the running jobs.
                 pool->scheduleOrThrowOnError(
-                    [&, thread_group = CurrentThread::getGroup()]
+                    [load_parts, thread_group = CurrentThread::getGroup()]
                     {
                         ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGETREE_LOAD_STATISTICS);
                         load_parts();
@@ -6924,6 +6925,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!is_replay_on_another_replica)
         local_context->checkMergeTreeSettingsConstraints(
             *settings_from_storage, alter_effective_settings->changesFrom(*settings_from_storage));
+
+    /// Only a changed policy is checked, so a table that already has it can still be altered otherwise.
+    const auto & new_disk = (*alter_effective_settings)[MergeTreeSetting::disk];
+    const auto new_effective_storage_policy = new_disk.changed
+        ? local_context->getStoragePolicyFromDisk(new_disk)
+        : local_context->getStoragePolicy((*alter_effective_settings)[MergeTreeSetting::storage_policy]);
+    if (new_effective_storage_policy != getStoragePolicy())
+    {
+        for (const auto & disk : new_effective_storage_policy->getDisks())
+            DiskFromAST::checkDiskSourceAccess(disk, local_context);
+    }
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
 
@@ -15294,13 +15306,17 @@ StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_con
     if (bypass_metadata_cache)
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    if (!query_context || !query_context->hasQueryContext() || !query_context->getQueryMetadataCache())
+    if (!query_context || !query_context->hasQueryContext())
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
     if (!query_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto [cache, lock] = query_context->getQueryMetadataCache()->getStorageMetadataCache();
+    auto query_metadata_cache = query_context->getQueryMetadataCache();
+    if (!query_metadata_cache)
+        return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+
+    auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
     auto it = cache->find(this);
     if (it != cache->end())
         return it->second;

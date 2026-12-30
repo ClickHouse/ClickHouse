@@ -2,6 +2,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
+#include <Disks/IStoragePolicy.h>
 #include <Interpreters/DDLTask.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -12,6 +13,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/StringUtils.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
@@ -25,6 +27,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool log_queries;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -73,11 +76,22 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args)
     const auto & features = StorageFactory::instance().getStorageFeatures(args.engine_name);
     chassert(features.has_builtin_setting_fn != nullptr);
     const Settings & query_settings = local_context->getSettingsRef();
+    const bool throw_on_unknown = query_settings[Setting::throw_on_unknown_storage_setting];
     auto check = [&](std::string_view name)
     {
-        if (!features.has_builtin_setting_fn(name) && !query_settings.has(name))
+        if (features.has_builtin_setting_fn(name) || query_settings.has(name))
+            return;
+
+        if (throw_on_unknown)
             throw Exception(
-                ErrorCodes::UNKNOWN_SETTING, "Unknown setting '{}': for storage {}", name, args.engine_name);
+                ErrorCodes::UNKNOWN_SETTING,
+                "Unknown setting '{}': for storage {}. Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                name, args.engine_name);
+
+        LOG_WARNING(
+            getLogger("StorageFactory"),
+            "Ignoring unknown setting '{}' for storage {} of table {}, because `throw_on_unknown_storage_setting` is disabled",
+            name, args.engine_name, args.table_id.getNameForLogs());
     };
 
     for (const auto & change : args.storage_def->settings->changes)
@@ -111,7 +125,12 @@ DiskPtr StorageFactory::Arguments::getDisk(const String & name) const
 {
     auto disk = getContext()->getDisk(name);
     if (!isLoadingFromExistingMetadata(mode))
+    {
         DiskFromAST::ensureDiskIsAllowed(disk, getLocalContext());
+        /// A short `ATTACH` uses the disk of its own stored definition.
+        if (!query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(disk, getLocalContext());
+    }
     return disk;
 }
 
@@ -119,7 +138,13 @@ StoragePolicyPtr StorageFactory::Arguments::getStoragePolicy(const String & name
 {
     auto storage_policy = getContext()->getStoragePolicy(name);
     if (!isLoadingFromExistingMetadata(mode))
+    {
         DiskFromAST::ensureStoragePolicyIsAllowed(name, getLocalContext());
+        /// A short `ATTACH` uses the policy of its own stored definition.
+        if (!query.attach_short_syntax)
+            for (const auto & disk : storage_policy->getDisks())
+                DiskFromAST::checkDiskSourceAccess(disk, getLocalContext());
+    }
     return storage_policy;
 }
 

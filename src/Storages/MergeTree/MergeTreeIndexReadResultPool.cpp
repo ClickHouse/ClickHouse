@@ -172,6 +172,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             vector_similarity_index_cache.get(),
             use_for_disjunctions,
             partial_eval_results,
+            context->getProcessListElementSafe(),
             log,
             kept_reader);
 
@@ -262,6 +263,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     vector_similarity_index_cache.get(),
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
+                    context->getProcessListElementSafe(),
                     log);
                 ranges = std::move(filtered_ranges);
             }
@@ -654,8 +656,8 @@ ProjectionIndexBitmapPtr SingleProjectionIndexReader::read(const RangesInDataPar
     }
     catch (const Exception & e)
     {
-        /// The filter also runs on rows the query does not read, so a failure only disables the projection index for this part.
-        if (isQueryOuterGuardError(e.code()))
+        /// The filter also runs on rows the query does not read, so only an error evaluating it disables the projection index for this part.
+        if (isQueryOuterGuardError(e.code()) || !task->getReadersChain().prewhereEvaluationFailed())
             throw;
         return nullptr;
     }

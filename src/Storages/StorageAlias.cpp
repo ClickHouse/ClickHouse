@@ -82,7 +82,21 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
             access_check->context->checkAccess(access_check->access_type, target_database, target_table, access_check->column_names);
     }
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    auto target = DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+
+    /// The `SELECT` check classifies the names with the target's columns, which are known only once it is resolved.
+    if (access_check && access_check->access_type == AccessType::SELECT && !access_check->column_names.empty())
+    {
+        const auto target_metadata = target->getInMemoryMetadataPtr(access_check->context, false);
+        access_check->context->checkAccess(
+            AccessType::SELECT,
+            target_database,
+            target_table,
+            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                access_check->column_names, access_check->context, StorageID(target_database, target_table)));
+    }
+
+    return target;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -94,7 +108,24 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
     if (column_name.empty())
         return access->isGranted(access_type, target_database, target_table);
 
-    return access->isGranted(access_type, target_database, target_table, column_name);
+    if (!access->isGranted(access_type, target_database, target_table, column_name))
+        return false;
+
+    if (access_type != AccessType::SELECT)
+        return true;
+
+    /// Classify the name with the target's columns, see `getTargetTable`. A missing target fails the read itself.
+    auto target = tryGetTargetTable();
+    if (!target)
+        return true;
+
+    const auto target_metadata = target->getInMemoryMetadataPtr(query_context, false);
+    return access->isGranted(
+        AccessType::SELECT,
+        target_database,
+        target_table,
+        target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            {column_name}, query_context, StorageID(target_database, target_table)).front());
 }
 
 void StorageAlias::checkTargetGrantedIfAlias(
@@ -366,7 +397,7 @@ SinkToStoragePtr StorageAlias::write(
 
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
-    /// `InterpreterAlterQuery` checks the export grants (`SELECT` on the table and its row policy) on the name in the query,
+    /// `InterpreterAlterQuery` checks the grants (`SELECT` on the table or its columns, its row policy) on the name in the query,
     /// which is the alias, not the target. The refusal does not need the user, so it also holds on the hosts of `ON CLUSTER`.
     for (const auto & command : commands)
     {
@@ -376,6 +407,15 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Changing the settings that send the data of a table elsewhere through an alias is not supported. "
                 "Execute the ALTER directly on the target table: {}.{}",
+                backQuoteIfNeed(target_database),
+                backQuoteIfNeed(target_table));
+        }
+
+        if (command.type == AlterCommand::MODIFY_SAMPLE_BY)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Changing the sampling key through an alias is not supported. Execute the ALTER directly on the target table: {}.{}",
                 backQuoteIfNeed(target_database),
                 backQuoteIfNeed(target_table));
         }
@@ -431,6 +471,9 @@ void StorageAlias::truncate(
     TableExclusiveLockHolder & /*table_lock_holder*/)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
+
+    /// Dropping an alias leaves the target intact, but truncating it must pass the target's drop check.
+    target_storage->checkTableCanBeDropped(local_context);
 
     /// The target is what executes the truncate, so it carries the lock its own engine needs, and the
     /// caller's holder is the alias's, not the target's. A MergeTree removes its data under its own
