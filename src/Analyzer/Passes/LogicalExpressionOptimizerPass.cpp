@@ -11,6 +11,8 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -19,6 +21,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -660,13 +663,17 @@ struct ComparisonFilterInfo
     bool modified = false;
 };
 
-/// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
-/// Field (boundary folding); unify so that map lookups agree with `accurateEquals`/`accurateLess`.
-static Field canonicalizeNotEqualsKey(const Field & value)
+/// One `Field` type per expression, so that the lookups in the map, which is ordered by the type of `Field` first,
+/// agree with `accurateEquals` and `accurateLess`. A `Bool` column constant may be stored as `Types::Bool` (strict
+/// conversion) or as an integer `Field` (boundary folding). A `DateTime` literal stores unsigned seconds, while a `Date`
+/// converted to midnight gives signed seconds: every value of a type other than `UInt64` fits in `Int64`.
+static Field canonicalizeNotEqualsKey(const Field & value, const DataTypePtr & expr_type)
 {
-    if (value.getType() == Field::Types::Bool)
-        return Field(static_cast<UInt64>(value.safeGet<bool>()));
-    return value;
+    Field result = value.getType() == Field::Types::Bool ? Field(static_cast<UInt64>(value.safeGet<bool>())) : value;
+    if (result.getType() == Field::Types::UInt64 && !isUInt64(removeLowCardinalityAndNullable(expr_type))
+        && result.safeGet<UInt64>() <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        result = Field(static_cast<Int64>(result.safeGet<UInt64>()));
+    return result;
 }
 
 /// Filters of one expression, split so that long `x != c1 AND x != c2 AND ...` chains stay linear:
@@ -720,6 +727,50 @@ static bool isParsedDifferentlyByComparison(
     return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
 }
 
+static const DateLUTImpl * tryGetTimeZoneOfTimePoint(const DataTypePtr & type)
+{
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(type.get()))
+        return &date_time->getTimeZone();
+    if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(type.get()))
+        return &date_time64->getTimeZone();
+    return nullptr;
+}
+
+/// An exact round trip of a constant between a date and a time point does not prove that the converted value stands
+/// for the comparison with the original constant:
+/// - `Date32` is compared with a `DateTime` or `DateTime64` as a `DateTime64` in the session time zone, while the
+///   constant is converted in the zone of the time point (issue #145587);
+/// - two dates can start at the same instant, around a skipped calendar day, such as 2011-12-30 in `Pacific/Apia`,
+///   so a date converted from the instant stands for both of them (issue #145552).
+static bool isConvertedTimePointComparedAsOriginal(const DataTypePtr & expr_type, const DataTypePtr & from_type, const Field & converted)
+{
+    const auto expression = removeLowCardinalityAndNullable(expr_type);
+    const auto constant = removeLowCardinalityAndNullable(from_type);
+
+    if (isDate32(expression) || isDate32(constant))
+    {
+        const auto * time_zone = tryGetTimeZoneOfTimePoint(isDate32(expression) ? constant : expression);
+        if (time_zone && time_zone != &DateLUT::instance())
+            return false;
+    }
+
+    if (isDateOrDate32(expression))
+    {
+        const auto * time_zone = tryGetTimeZoneOfTimePoint(constant);
+        if (!time_zone)
+            return true;
+        const auto day = converted.getType() == Field::Types::UInt64
+            ? static_cast<Int64>(converted.safeGet<UInt64>())
+            : converted.safeGet<Int64>();
+        const auto start = time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day)));
+        if (time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day - 1))) == start
+            || time_zone->fromDayNum(ExtendedDayNum(static_cast<Int32>(day + 1))) == start)
+            return false;
+    }
+
+    return true;
+}
+
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
 /// Returns the converted Field if successful, or std::nullopt if the conversion is lossy or fails.
 static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type, const ContextPtr & context)
@@ -737,6 +788,9 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
+        return std::nullopt;
+
+    if (!isConvertedTimePointComparedAsOriginal(expr_type, from_type, converted))
         return std::nullopt;
 
     return converted;
@@ -1328,7 +1382,7 @@ static AddComparisonFilterResult addComparisonFilter(
     }
 
     auto & not_equals_filters = filters.not_equals_filters;
-    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value);
+    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value, expr_type);
     auto erase_not_equals = [&](auto first, auto last)
     {
         for (auto it = first; it != last; ++it)
