@@ -2458,8 +2458,8 @@ static void addOutputsForRepeatedColumns(const QueryTreeNodePtr & table_expressi
         for (const auto & [position, column_node] : repeated_column_nodes)
         {
             auto projection_node = query->getProjection().getNodes()[position]->clone();
-            auto type = query->getProjectionColumns()[position].type;
-            query->addProjectionColumn(std::move(projection_node), {column_node->getColumnName(), std::move(type)});
+            query->addProjectionColumn(
+                std::move(projection_node), {column_node->getColumnName(), query->getProjectionColumns()[position].type});
         }
     }
 }
