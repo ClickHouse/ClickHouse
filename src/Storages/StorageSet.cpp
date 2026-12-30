@@ -813,7 +813,10 @@ void StorageSetOrJoinBase::forEachBlockInBackupFile(const String & file_path, co
 {
     auto backup_buf = disk->readFile(file_path, getReadSettings());
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
-    NativeReader backup_stream(compressed_backup_buf, 0);
+    /// The same as in `restoreFromFile`: read with the structure of the table as the header, so that a block with a
+    /// column of another type is rejected instead of reaching a set or a join that reads the keys by the table types.
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    NativeReader backup_stream(compressed_backup_buf, metadata_snapshot->getSampleBlock(), 0);
     for (Block block = backup_stream.read(); !block.empty(); block = backup_stream.read())
         callback(block);
 }
