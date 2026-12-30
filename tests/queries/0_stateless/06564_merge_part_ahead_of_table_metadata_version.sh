@@ -26,9 +26,9 @@ $CLICKHOUSE_CLIENT -m --insert_keeper_fault_injection_probability=0 -q "
     OPTIMIZE TABLE dst FINAL SETTINGS alter_sync = 0;
 "
 
-# The merge must wait with a visible reason instead of being retried in a loop.
+# The merge must be retried with a backoff and a visible reason instead of a busy loop.
 query="
-    SELECT type, num_tries, extract(postpone_reason, 'metadata version 1 is newer than the table metadata version 0')
+    SELECT type, num_tries < 20, extract(postpone_reason, 'metadata version 1 is newer than the table metadata version 0')
     FROM system.replication_queue WHERE database = currentDatabase() AND table = 'dst' AND postpone_reason != ''"
 for ((i = 0; i < 300; ++i)); do
     result=$($CLICKHOUSE_CLIENT -q "$query")

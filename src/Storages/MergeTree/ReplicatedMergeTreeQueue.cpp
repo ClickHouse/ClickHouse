@@ -1744,7 +1744,7 @@ bool ReplicatedMergeTreeQueue::addFuturePartIfNotCoveredByThem(const String & pa
 }
 
 
-UInt64 ReplicatedMergeTreeQueue::getPostponeTimeMsForEntry(const LogEntry & entry, const MergeTreeData & data) const
+UInt64 ReplicatedMergeTreeQueue::getPostponeTimeMsForEntry(const LogEntry & entry, const MergeTreeData & data, UInt64 last_failure_time_ms) const
 {
     UInt64 postpone_time_upper_bound_ms = 0;
     const auto data_settings = data.getSettings();
@@ -1770,7 +1770,7 @@ UInt64 ReplicatedMergeTreeQueue::getPostponeTimeMsForEntry(const LogEntry & entr
     UInt64 postpone_time_ms = 1ull << std::min(entry.num_tries, static_cast<size_t>(std::numeric_limits<UInt64>::digits - 1));
     postpone_time_ms = std::min(postpone_time_ms, postpone_time_upper_bound_ms);
 
-    auto next_min_allowed_time_ms = entry.last_exception_time_ms + postpone_time_ms;
+    auto next_min_allowed_time_ms = last_failure_time_ms + postpone_time_ms;
     return ((current_time_ms >= next_min_allowed_time_ms) ? 0ull : next_min_allowed_time_ms - current_time_ms);
 }
 
@@ -1783,7 +1783,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
     bool merges_delayed_after_startup,
     std::unique_lock<SharedMutex> & state_lock) const
 {
-    if (auto postpone_time = getPostponeTimeMsForEntry(entry, data))
+    if (auto postpone_time = getPostponeTimeMsForEntry(entry, data, entry.last_exception_time_ms))
     {
         constexpr auto fmt_string = "Not executing log entry {} of type {} "
                            "because recently it has failed. According to exponential backoff policy, put aside this log entry for {} ms.";
@@ -2079,20 +2079,16 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
         }
     }
 
-    /// A fetched or attached part keeps its own metadata version, so it can be ahead of this replica's table until
+    /// A fetched part keeps its own metadata version, so it can be ahead of this replica's table until
     /// this replica applies its own ALTER_METADATA. MergeFromLogEntryTask::prepare has the same rule.
-    if (entry.type == LogEntry::MUTATE_PART || entry.type == LogEntry::MERGE_PARTS)
+    if (entry.type == LogEntry::MUTATE_PART && !entry.source_parts.empty())
     {
-        const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
-        int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
-        for (const auto & source_part_name : entry.source_parts)
+        if (auto part = data.getPartIfExists(entry.source_parts[0],
+            {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated}))
         {
-            auto part = data.getPartIfExists(source_part_name,
-                {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
-            if (!part)
-                continue;
-
+            const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
             int32_t part_metadata_version = part->getMetadataVersion();
+            int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
             if (part_metadata_version > table_metadata_version)
             {
                 constexpr auto fmt_string = "Not executing log entry {} of type {} for part {} because source part {} metadata version {} "
@@ -2100,6 +2096,28 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
                 LOG_TRACE(LogToStr(out_postpone_reason, log), fmt_string, entry.znode_name, entry.typeToString(),
                           entry.new_part_name, part->name, part_metadata_version, table_metadata_version);
                 return false;
+            }
+        }
+    }
+
+    /// Such a merge can only fetch the result from another replica. A failed attempt throws no exception,
+    /// so apply the backoff here: ALTER_METADATA may never come if the part was attached from another shard.
+    if (entry.type == LogEntry::MERGE_PARTS)
+    {
+        if (auto postpone_time = getPostponeTimeMsForEntry(entry, data, static_cast<UInt64>(entry.last_attempt_time) * 1000))
+        {
+            int32_t table_metadata_version = storage.getInMemoryMetadataPtr(storage.getContext(), false)->getMetadataVersion();
+            for (const auto & source_part_name : entry.source_parts)
+            {
+                auto part = data.getActiveContainingPart(source_part_name);
+                if (part && part->getMetadataVersion() > table_metadata_version)
+                {
+                    constexpr auto fmt_string = "Not executing log entry {} of type {} for part {} because source part {} metadata version {} "
+                                                "is newer than the table metadata version {}. Will retry in {} ms.";
+                    LOG_TRACE(LogToStr(out_postpone_reason, log), fmt_string, entry.znode_name, entry.typeToString(),
+                              entry.new_part_name, part->name, part->getMetadataVersion(), table_metadata_version, postpone_time);
+                    return false;
+                }
             }
         }
     }
