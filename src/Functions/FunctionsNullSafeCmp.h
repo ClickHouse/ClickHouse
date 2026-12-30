@@ -312,7 +312,10 @@ public:
     /// the padding. So the elements of tuples that contain a `FixedString` are compared with the comparison of their types,
     /// and the other elements are compared in the common type with `compareAt`, as without a `FixedString`.
     /// The constant operands are not converted to full columns, so that a large constant is not replicated for every row.
-    [[nodiscard]] ColumnPtr executeNotDistinctWithFixedString(const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, size_t input_rows_count) const
+    /// If `rows` is given, only the rows where it is set are compared, and the result in the other rows is unspecified:
+    /// a nested tuple is compared only in the rows that the previous elements of the outer tuple left undecided.
+    [[nodiscard]] ColumnPtr executeNotDistinctWithFixedString(
+        const ColumnWithTypeAndName & left, const ColumnWithTypeAndName & right, size_t input_rows_count, const IColumn::Filter * rows = nullptr) const
     {
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();
@@ -344,7 +347,8 @@ public:
             const bool left_is_const = unwrap_const(left_converted);
             const bool right_is_const = unwrap_const(right_converted);
             for (size_t i = 0; i < input_rows_count; ++i)
-                res_data[i] = left_converted->compareAt(left_is_const ? 0 : i, right_is_const ? 0 : i, *right_converted, 1) == 0;
+                res_data[i] = (rows && !(*rows)[i])
+                    || left_converted->compareAt(left_is_const ? 0 : i, right_is_const ? 0 : i, *right_converted, 1) == 0;
             return res;
         }
 
@@ -435,7 +439,7 @@ public:
         {
             const bool left_is_null = left_tuple.null_map && (*left_tuple.null_map)[left_tuple.is_const ? 0 : i];
             const bool right_is_null = right_tuple.null_map && (*right_tuple.null_map)[right_tuple.is_const ? 0 : i];
-            undecided[i] = !left_is_null && !right_is_null;
+            undecided[i] = (!rows || (*rows)[i]) && !left_is_null && !right_is_null;
         }
 
         for (size_t element = 0; element < left_tuple.tuple->tupleSize(); ++element)
@@ -464,6 +468,27 @@ public:
                 {
                     if (undecided[i]
                         && left_converted->compareAt(left_is_const ? 0 : i, right_is_const ? 0 : i, *right_converted, 1) != 0)
+                    {
+                        res_data[i] = 0;
+                        undecided[i] = 0;
+                    }
+                }
+                continue;
+            }
+
+            /// A nested tuple is compared at the positions of the undecided rows as well, not filtered: its first elements
+            /// may decide the rows without its later elements, e.g. long strings, being copied.
+            const auto * left_element_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(left_element_type).get());
+            const auto * right_element_tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(right_element_type).get());
+            if (left_element_tuple_type && right_element_tuple_type
+                && left_element_tuple_type->getElements().size() == right_element_tuple_type->getElements().size())
+            {
+                ColumnPtr element_res = executeNotDistinctWithFixedString(
+                    {left_element, left_element_type, ""}, {right_element, right_element_type, ""}, input_rows_count, &undecided);
+                const auto & element_data = assert_cast<const ColumnUInt8 &>(*element_res).getData();
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    if (undecided[i] && !element_data[i])
                     {
                         res_data[i] = 0;
                         undecided[i] = 0;

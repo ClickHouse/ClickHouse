@@ -3112,6 +3112,16 @@ static bool fixedStringConstantLosesPadding(
     return !fixed_string_input_type || fixed_string_input_type->getN() < constant_bytes.size();
 }
 
+/// Whether `name` is exactly the name of an element of the `Enum` type `type`, not a number.
+static bool isEnumElementName(const IDataType & type, std::string_view name)
+{
+    auto has_name = [&]<typename T>(const DataTypeEnum<T> * enum_type)
+    {
+        return enum_type && std::ranges::any_of(enum_type->getValues(), [&](const auto & element) { return element.first == name; });
+    };
+    return has_name(typeid_cast<const DataTypeEnum8 *>(&type)) || has_name(typeid_cast<const DataTypeEnum16 *>(&type));
+}
+
 /// An `Enum` constant is compared with a `FixedString` by its name, with the trailing zero bytes of the `FixedString`
 /// removed, while its conversion to a `FixedString` pads the name. The padded value agrees with the comparison unless the
 /// name ends with a zero byte itself: `k != CAST('a\0' AS Enum8('a\0' = 1))` is true for the key `'a\0'` of
@@ -7586,10 +7596,22 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
                 }
 
-                /// An `Enum` is compared with a `FixedString` by its name zero-padded, so the constant can equal
-                /// several enum values (`'a'` and `'a\0'`), not a single point of the key.
+                /// An `Enum` is compared with a `FixedString` by its name, with the trailing zero bytes of the `FixedString`
+                /// removed (see `FunctionComparison::executeGeneric`), so the constant equals at most the one element whose
+                /// name is exactly the constant without the trailing zero bytes. The order of the names is not the order
+                /// of the key, so only the equality is analyzed. The conversion below would also accept a number as a name.
                 if (candidate.const_is_fixed_string && isEnum(key_expr_type_not_null))
-                    return std::nullopt;
+                {
+                    if (func_name != "equals" && func_name != "notEquals")
+                        return std::nullopt;
+
+                    std::string_view name = const_value.safeGet<String>();
+                    while (!name.empty() && name.back() == '\0')
+                        name.remove_suffix(1);
+                    if (!isEnumElementName(*key_expr_type_not_null, name))
+                        return std::nullopt;
+                    const_value = String(name);
+                }
 
                 /// With validation off, `equals`/`notEquals` fold an unknown enum literal to a
                 /// constant instead of throwing, so the index must do the same instead of converting.

@@ -707,6 +707,11 @@ static bool fixedStringInsideArrayComparedWithOtherType(const DataTypePtr & lhs_
     if (lhs->equals(*rhs))
         return false;
 
+    /// Two `FixedString` of different widths are compared zero-padded, which is the equality of both converted to `String`
+    /// without the trailing zero bytes, as the keys are.
+    if (isFixedString(*lhs) && isFixedString(*rhs))
+        return false;
+
     if (isFixedString(*lhs) || isFixedString(*rhs))
         return inside_array_or_map;
 
