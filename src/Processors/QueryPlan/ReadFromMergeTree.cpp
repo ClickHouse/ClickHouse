@@ -656,9 +656,15 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         }
     }
 
+    return admitToConcurrentQueries(context_, data_, data_settings_, selected_marks);
+}
+
+std::shared_ptr<QueryIdHolder> ReadFromMergeTree::admitToConcurrentQueries(
+    const Context & context_, const MergeTreeData & data_, const MergeTreeSettings & data_settings_, UInt64 marks)
+{
     if (data_settings_[MergeTreeSetting::max_concurrent_queries] > 0
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
-        && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
+        && marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
         /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
         /// query of one client query, and is empty only when the client itself sent a secondary query.
@@ -1996,7 +2002,7 @@ Pipe ReadFromMergeTree::readByLayers(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/ 0,
                     /*max_dynamic_subcolumns*/ std::nullopt,
@@ -2974,7 +2980,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/0,
                     /*max_dynamic_subcolumns=*/ std::nullopt,
@@ -3562,7 +3568,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
         allow_query_condition_cache,
         allow_top_k_prewhere_query_condition_cache,
         supportsSkipIndexesOnDataRead(),
-        /*check_row_limits=*/true,
+        /// the row limit bounds what the estimates of EXPLAIN WHATIF read, it does not fail the analysis
+        /*check_row_limits=*/!context->isExplainWhatIf(),
         skip_ranges_analysis,
         /*report_index_usage=*/true,
         /*stop_at_first_match=*/false,
@@ -4400,13 +4407,34 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
 {
     if (!indexes)
     {
-        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
-        auto dag = ActionsDAG::buildFilterActionsDAG(added_filter_nodes.nodes, node_name_to_input);
-        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
-
+        /// The filters of a plan fragment of parallel replicas have join runtime filters already, while a plan optimized once
+        /// gets them after this analysis. They are useless here, and with them the query condition cache would never be used.
+        ActionsDAG::NodeRawConstPtrs filter_nodes;
         filter_actions_dag_conditions.clear();
         for (const auto * node : added_filter_nodes.nodes)
-            filter_actions_dag_conditions.insert(node->result_name);
+        {
+            /// The name of an alias would get into the key of the query condition cache. An alias also keeps the name of the whole
+            /// condition after a part of it was removed.
+            const auto * filter_node = node->getWithoutAlias();
+            if (!ActionsDAG::dependsOnJoinRuntimeFilter(filter_node))
+            {
+                filter_nodes.push_back(filter_node);
+                filter_actions_dag_conditions.insert(node->result_name);
+                continue;
+            }
+
+            for (const auto * condition : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
+            {
+                if (ActionsDAG::dependsOnJoinRuntimeFilter(condition))
+                    continue;
+                filter_nodes.push_back(condition);
+                filter_actions_dag_conditions.insert(condition->result_name);
+            }
+        }
+
+        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
+        auto dag = ActionsDAG::buildFilterActionsDAG(filter_nodes, node_name_to_input);
+        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
 
         /// NOTE: Currently we store two DAGs for analysis:
         /// (1) SourceStepWithFilter::filter_nodes, (2) query_info.filter_actions_dag. Make sure they are consistent.

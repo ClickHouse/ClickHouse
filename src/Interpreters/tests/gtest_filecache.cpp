@@ -7158,11 +7158,12 @@ TEST_F(FileCacheTest, WalkAndSyncManyFileSegments)
 
     const size_t offset_without_file = 5;
     const size_t offset_with_wrong_size = MANY_FILE_SEGMENTS - 5;
+    /// Taken before the file is removed: `getOrSet` randomly checks that the files of all file segments exist.
+    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     fs::remove(cache.getFileSegmentPath(key, offset_without_file, FileSegmentKind::Regular, user, /* size */1));
     fs::resize_file(cache.getFileSegmentPath(key, offset_with_wrong_size, FileSegmentKind::Regular, user, /* size */1), 3);
 
     /// A broken file segment in use is left until it is released.
-    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     assertEqual(cache.sync(), { Range(offset_with_wrong_size, offset_with_wrong_size) });
     held = nullptr;
     assertEqual(cache.sync(), { Range(offset_without_file, offset_without_file) });
