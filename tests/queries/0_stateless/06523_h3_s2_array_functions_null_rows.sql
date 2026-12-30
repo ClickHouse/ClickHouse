@@ -25,7 +25,15 @@ SELECT 'WKT', readWKTLineString(arrayJoin([NULL, 'LINESTRING (1 1, 2 2)']));
 SELECT 'WKB', readWKBLineString(unhex(arrayJoin([NULL, '010200000001000000000000000000f03f0000000000000000'])));
 SELECT 'arithmetic', n, n % [3, 4], intDiv(n, [3, 4]), positiveModulo(n, [3, 4]), intDivOrZero(n::Nullable(Float64), [3.5]) FROM (SELECT arrayJoin([7, NULL, 9]) AS n);
 
+SELECT [3, 4] % n FROM (SELECT arrayJoin([7, NULL]) AS n);
+SELECT intDiv([3, 4], n) FROM (SELECT arrayJoin([7, NULL]) AS n);
+SELECT positiveModulo([3, 4], n) FROM (SELECT arrayJoin([7, NULL]) AS n);
+SELECT [30, 40] % nullIf(materialize(7), 7);
+SELECT [3, 4]::Array(Decimal(9, 2)) / n, [3, 4] / n::Nullable(Decimal(9, 2)) FROM (SELECT arrayJoin([7, NULL]) AS n);
+
 SELECT h3GetFaces(if(id = 1, 0, cell)) FROM cells; -- { serverError INCORRECT_DATA }
 SELECT s2GetNeighbors(if(id = 1, 0, s2)) FROM cells; -- { serverError BAD_ARGUMENTS }
+SELECT [3, 4] % n FROM (SELECT arrayJoin([0, NULL]) AS n); -- { serverError ILLEGAL_DIVISION }
+SELECT [3, 4]::Array(Decimal(9, 2)) / n FROM (SELECT arrayJoin([0, NULL]) AS n); -- { serverError ILLEGAL_DIVISION }
 
 DROP TABLE cells;
