@@ -17,9 +17,9 @@
 namespace ProfileEvents
 {
     extern const Event AdaptiveAggregationCombinedRows;
-    extern const Event AdaptiveAggregationSharedCombinedRows;
+    extern const Event AdaptiveAggregationSharedCombinerSavedRecords;
     extern const Event AdaptiveAggregationSharedCombinerActivations;
-    extern const Event AdaptiveAggregationSharedCombinerRetirements;
+    extern const Event AdaptiveAggregationSharedCombinerDeactivations;
 }
 
 namespace DB
@@ -446,8 +446,11 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     const auto part = sampling ? state->observe(producer, shape, selection) : state->combine(producer, shape, selection, direct);
     if (!sampling)
     {
-        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinedRows, part.saved);
-        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, part.saved);
+        /// A batch has already counted the rows combined locally. A direct probe also combines
+        /// adjacent rows, so every input row except the first of each retained run counts here.
+        const size_t combined_rows = direct.keys ? direct.rows - producer.misses.size() : part.saved;
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCombinedRows, combined_rows);
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerSavedRecords, part.saved);
     }
     const auto action = state->report(part, producers, records);
     if (action != Generation::Action::Keep)
@@ -463,7 +466,7 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
             if (enable)
                 ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerActivations);
             else if (!sampling)
-                ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerRetirements);
+                ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSharedCombinerDeactivations);
         }
     }
     if (sampling)

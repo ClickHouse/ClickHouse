@@ -44,9 +44,9 @@ FROM
 SETTINGS log_comment = '06523 tuple';
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['AdaptiveAggregationSharedCombinedRows'] > 0,
+SELECT log_comment, ProfileEvents['AdaptiveAggregationSharedCombinerSavedRecords'] > 0,
     log_comment = '06523 phases' AND ProfileEvents['AdaptiveAggregationSharedCombinerActivations'] >= 2
-        AND ProfileEvents['AdaptiveAggregationSharedCombinerRetirements'] > 0
+        AND ProfileEvents['AdaptiveAggregationSharedCombinerDeactivations'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06523 %' AND event_date >= yesterday()
 ORDER BY log_comment;
