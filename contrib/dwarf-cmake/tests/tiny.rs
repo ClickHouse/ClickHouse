@@ -327,5 +327,19 @@ fn compatibility_ledger_script_fixtures_match_reference() {
     let (rep_d, _) = read_unit(&rep_file, 0, ALL_COLS, 65536, &mut rep_st).unwrap();
     assert_eq!(rep_d.rows.to_string(), ref_lines[12]);
     assert!(rep_st.polls >= 1);
+    let llvm_bytes = std::fs::read(dir.join("llvm_attrs.elf")).unwrap();
+    let llvm_file = TestFile::open(llvm_bytes).unwrap();
+    let mut llvm_st = Collector::new();
+    let (llvm_d, _) = read_unit(&llvm_file, 0, ALL_COLS, 65536, &mut llvm_st).unwrap();
+    let f: Vec<&str> = ref_lines[14].split('\t').collect();
+    assert_eq!(
+        name_of(TAG_NAMES, llvm_d.tag.as_ref().unwrap()[1], true),
+        f[0]
+    );
+    let llvm_attr_names: Vec<String> = llvm_d.attr_name.as_ref().unwrap()[1]
+        .iter()
+        .map(|&a| name_of(ATTR_NAMES, a, false))
+        .collect();
+    assert_eq!(llvm_attr_names, array_elements(f[1]));
     let _ = std::fs::remove_dir_all(&dir);
 }

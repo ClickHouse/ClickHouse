@@ -65,6 +65,7 @@ public:
     std::string getName() const override { return "MongoDB"; }
     bool isRemote() const override { return true; }
     bool isExternalDatabase() const override { return true; }
+    bool supportsColumnsWithDynamicStructure() const override { return true; }
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -80,6 +81,9 @@ public:
         size_t num_streams) override;
 
 private:
+    /// Whether a filter or a sort by the column may be sent to MongoDB.
+    bool isComparedByMongoDB(const ContextPtr & context, const ColumnNode & column) const;
+
     /// The visitors set `is_superset` when the filter may also match rows that the `WHERE` drops, so that the remote
     /// limit cannot be applied.
     std::optional<BSON::Document> visitWhereConstant(

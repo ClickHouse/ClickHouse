@@ -20,7 +20,7 @@ public:
     AggregatingSortedTransform(
         SharedHeader header,
         size_t num_inputs,
-        SortDescription description_,
+        PositionalSortDescription description_,
         size_t max_block_size_rows,
         size_t max_block_size_bytes,
         std::optional<size_t> max_dynamic_subcolumns_,

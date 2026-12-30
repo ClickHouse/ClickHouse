@@ -68,10 +68,8 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 
-#if USE_SSL
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#endif
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureStreamSocket.h>
 
 namespace DB
 {
@@ -99,10 +97,8 @@ using namespace MySQLProtocol::ProtocolText;
 using namespace MySQLProtocol::ConnectionPhase;
 using namespace MySQLProtocol::PreparedStatements;
 
-#if USE_SSL
 using Poco::Net::SecureStreamSocket;
 using Poco::Net::SSLManager;
-#endif
 
 namespace ErrorCodes
 {
@@ -111,7 +107,6 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int MYSQL_CLIENT_INSUFFICIENT_CAPABILITIES;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
     extern const int SOCKET_TIMEOUT;
@@ -862,7 +857,7 @@ void MySQLHandler::finishHandshake(MySQLProtocol::ConnectionPhase::HandshakeResp
     };
     read_bytes(3); /// We can find out whether it is SSLRequest of HandshakeResponse by first 3 bytes.
 
-    size_t payload_size = unalignedLoad<uint32_t>(buf.data()) & 0xFFFFFFu;
+    size_t payload_size = unalignedLoadLittleEndian<uint32_t>(buf.data()) & 0xFFFFFFu;
     LOG_TRACE(log, "payload size: {}", payload_size);
 
     if (payload_size == SSL_REQUEST_PAYLOAD_SIZE)
@@ -1172,7 +1167,7 @@ void MySQLHandler::comStmtPrepare(DB::ReadBuffer & payload)
 void MySQLHandler::comStmtExecute(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     auto statement_opt = getPreparedStatement(statement_id);
     if (statement_opt.has_value())
@@ -1184,7 +1179,7 @@ void MySQLHandler::comStmtExecute(ReadBuffer & payload)
 void MySQLHandler::comStmtClose(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_close.html
     // No response packet is sent back to the client.
@@ -1194,7 +1189,7 @@ void MySQLHandler::comStmtClose(ReadBuffer & payload)
 void MySQLHandler::comStmtReset(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_reset.html
     // Resets the data sent with `COM_STMT_SEND_LONG_DATA` and closes the cursor of the statement.
@@ -1258,20 +1253,6 @@ void MySQLHandler::erasePreparedStatement(UInt32 statement_id)
     prepared_statements.erase(statement_id);
 }
 
-void MySQLHandler::authPluginSSL()
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "ClickHouse was built without SSL support. Try specifying password using double SHA1 in users.xml.");
-}
-
-void MySQLHandler::finishHandshakeSSL(
-    [[maybe_unused]] size_t packet_size, [[maybe_unused]] char * buf, [[maybe_unused]] size_t pos,
-    [[maybe_unused]] std::function<void(size_t)> read_bytes, [[maybe_unused]] MySQLProtocol::ConnectionPhase::HandshakeResponse & packet)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Client requested SSL, while it is disabled.");
-}
-
-#if USE_SSL
 MySQLHandlerSSL::MySQLHandlerSSL(
     IServer & server_,
     TCPServer & tcp_server_,
@@ -1329,7 +1310,7 @@ void MySQLHandlerSSL::finishHandshakeSSL(
     char header[PACKET_HEADER_SIZE];
     in->readStrict(header, PACKET_HEADER_SIZE);
 
-    size_t payload_size = unalignedLoad<uint32_t>(header) & 0xFFFFFFu;
+    size_t payload_size = unalignedLoadLittleEndian<uint32_t>(header) & 0xFFFFFFu;
     if (payload_size > MAX_HANDSHAKE_RESPONSE_PAYLOAD_SIZE)
         throw Exception(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT,
             "Handshake response declares a payload of {} bytes, while it must be at most {} bytes",
@@ -1348,5 +1329,4 @@ void MySQLHandlerSSL::finishHandshakeSSL(
     packet_endpoint->sequence_id++;
 }
 
-#endif
 }
