@@ -19,14 +19,15 @@ test_recover_staled_replica_run = 1
 cluster = ClickHouseCluster(__file__)
 
 # `bad_settings_node` runs with implicit_transaction=1, so every query on it starts a
-# transaction, and TransactionManager refuses to start unless Keeper advertises the three
-# transaction flags. The harness randomizes flags that a test does not pin.
+# transaction, and TransactionManager refuses to start unless Keeper advertises these
+# flags. The harness randomizes flags that a test does not pin.
 KEEPER_FEATURE_FLAGS = [
     "multi_read",
     "create_if_not_exists",
     "list_with_stat_and_data",
     "check_stat",
     "filtered_list",
+    "try_remove",
 ]
 
 main_node = cluster.add_instance(
@@ -1888,6 +1889,73 @@ def test_sync_database_replica_strict(started_cluster):
     dummy_node.query("drop database if exists strict_sync sync")
 
 
+def test_drop_database_while_worker_drops_table_sync(started_cluster):
+    # `DROP DATABASE` checks every table before it stops the replication worker. It must release them before
+    # `stopReplication`: the worker may be executing a `DROP TABLE ... SYNC` from another replica, which waits until
+    # nothing else holds the table, while `stopReplication` waits for the worker.
+    db = "drop_db_while_drop_table_sync"
+    failpoint = "database_replicated_stop_entry_execution"
+    main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    dummy_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    main_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    dummy_node.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica2')"
+    )
+    main_node.query(f"CREATE TABLE {db}.t (x UInt64) ENGINE = MergeTree ORDER BY x")
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}")
+
+    def logged_checking_task(entry):
+        for _ in range(10):
+            if dummy_node.contains_in_log(f"DDLWorker({db}): Checking task {entry}"):
+                return True
+            time.sleep(0.5)
+        return False
+
+    dummy_node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        main_node.query(
+            f"DROP TABLE {db}.t SYNC", settings={"distributed_ddl_task_timeout": 0}
+        )
+        entry = main_node.query(
+            f"SELECT max(name) FROM system.zookeeper WHERE path = '/clickhouse/databases/{db}/log'"
+        ).strip()
+        # Builds with `chassert` first pause in its dry run in `DDLWorker::scheduleTasks`, which does not execute
+        # the entry. Only the pass that executes it logs "Checking task".
+        for _ in range(3):
+            dummy_node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+            if logged_checking_task(entry):
+                break
+            dummy_node.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}")
+        else:
+            pytest.fail(
+                f"The worker of replica2 did not pause before executing {entry}"
+            )
+
+        query_id = f"{db}_{generate_random_string()}"
+        drop = dummy_node.get_query_request(
+            f"DROP DATABASE {db} SYNC", query_id=query_id, timeout=120
+        )
+        assert_eq_with_retry(
+            dummy_node,
+            f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'",
+            "1\n",
+        )
+        # Let it reach `stopReplication`.
+        time.sleep(3)
+    finally:
+        dummy_node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+    # Times out if `DROP DATABASE` still holds the table.
+    drop.get_answer()
+    assert (
+        dummy_node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'")
+        == "0\n"
+    )
+    main_node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_system_database_replicas_with_ro(started_cluster):
     prefix = generate_random_string()
     database_1 = f"{prefix}_test_system_database_replicas_1"
@@ -2768,3 +2836,57 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE attach_mv_db SYNC")
     main_node.query("DROP DATABASE attach_mv_src SYNC")
+
+
+def test_exchange_databases_and_replication_log(started_cluster):
+    # A replica applies the entries of the replication log by the name of the database, so `EXCHANGE DATABASES`
+    # is refused while it applies one, and the entries that follow are applied to the same database.
+    main_node.query("DROP DATABASE IF EXISTS exchange_db SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS exchange_db SYNC")
+    dummy_node.query("DROP DATABASE IF EXISTS exchange_other SYNC")
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query(
+            f"CREATE DATABASE exchange_db ENGINE = Replicated('/test/exchange_db', 'shard1', 'replica{i + 1}')"
+        )
+    dummy_node.query(
+        "CREATE DATABASE exchange_other ENGINE = Replicated('/test/exchange_other', 'shard1', 'replica2')"
+    )
+    main_node.query(
+        "CREATE TABLE exchange_db.t (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k"
+    )
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_db")
+    # Not replicated, so only this replica has something to mutate, and it cannot start.
+    dummy_node.query("INSERT INTO exchange_db.t VALUES (1, 0)")
+    dummy_node.query("SYSTEM STOP MERGES exchange_db.t")
+
+    main_node.query(
+        "ALTER TABLE exchange_db.t UPDATE x = x + 1 WHERE 1",
+        settings={"mutations_sync": 1, "distributed_ddl_task_timeout": 0},
+    )
+    assert_eq_with_retry(
+        dummy_node,
+        "SELECT count() FROM system.mutations WHERE database = 'exchange_db' AND NOT is_done",
+        "1",
+    )
+    assert "UNFINISHED" in dummy_node.query_and_get_error(
+        "EXCHANGE DATABASES exchange_db AND exchange_other"
+    )
+
+    dummy_node.query("SYSTEM START MERGES exchange_db.t")
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_db")
+    dummy_node.query_with_retry("EXCHANGE DATABASES exchange_db AND exchange_other")
+    assert dummy_node.query("SELECT * FROM exchange_other.t") == "1\t1\n"
+
+    main_node.query("ALTER TABLE exchange_db.t ADD COLUMN y UInt8")
+    dummy_node.query("SYSTEM SYNC DATABASE REPLICA exchange_other")
+    assert dummy_node.query("SELECT * FROM exchange_other.t") == "1\t1\t0\n"
+    assert (
+        dummy_node.query(
+            "SELECT count() FROM system.tables WHERE database = 'exchange_db'"
+        )
+        == "0\n"
+    )
+
+    main_node.query("DROP DATABASE exchange_db SYNC")
+    dummy_node.query("DROP DATABASE exchange_db SYNC")
+    dummy_node.query("DROP DATABASE exchange_other SYNC")

@@ -96,8 +96,8 @@ RegexpRowInputFormat::RegexpRowInputFormat(
 
 void RegexpRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    IRowInputFormat::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void RegexpRowInputFormat::resetReadBuffer()
@@ -235,6 +235,7 @@ void registerInputFormatRegexp(FormatFactory & factory)
     {
         return std::make_shared<RegexpRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     }, /*supports_reset_parser=*/ true);
+    factory.markInputFormatIsText("Regexp");
 
     factory.setDocumentation("Regexp", Documentation{
         .description = R"DOCS_MD(
@@ -320,7 +321,7 @@ static std::pair<bool, size_t> segmentationEngine(ReadBuffer & in, DB::Memory<> 
     RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
-        row_skipper.skip<>(in, memory, pos, number_of_rows, min_bytes, 1, max_rows);
+        row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skipRowsEndingWithNewline);
 
         pos = find_first_symbols<'\n'>(pos, in.buffer().end());
         if (pos > in.buffer().end())

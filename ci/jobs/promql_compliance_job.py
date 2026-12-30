@@ -21,7 +21,6 @@ from ci.jobs.scripts.job_hooks.promql_compliance_s3 import (
     suites_from_payload,
 )
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
-from ci.praktika.gh import GH
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 
@@ -65,18 +64,9 @@ def _http_get_json(url: str):
 
 
 def _pr_has_comp_promql(info: Info) -> bool:
-    labels = list(info.pr_labels or [])
-    if Labels.COMP_PROMQL in labels:
-        return True
-    if info.is_local_run or not info.pr_number:
-        return False
-    try:
-        remote_labels = GH.get_pr_labels(pr=info.pr_number)
-        if Labels.COMP_PROMQL in remote_labels:
-            return True
-    except Exception:
-        pass
-    return False
+    # `info.pr_labels` is populated by the runner, so this needs no `gh` call
+    # (and thus no GitHub token) inside the container.
+    return Labels.COMP_PROMQL in (info.pr_labels or [])
 
 
 _CASE_SET_META_KEYS = (
