@@ -161,7 +161,6 @@ extern const int PARAMETER_OUT_OF_BOUND;
 extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
-extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
