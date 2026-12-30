@@ -565,7 +565,8 @@ StorageMaterializedView::StorageMaterializedView(
 
     if (!fixed_uuid && check_target_keeps_own_rows)
     {
-        auto target = unwrapStorageProxy(tryGetTargetTable());
+        auto target_table = tryGetTargetTable();
+        auto target = unwrapStorageProxy(target_table);
 
         if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -578,8 +579,8 @@ StorageMaterializedView::StorageMaterializedView(
             /// The view is not registered yet, so nothing else would drop the inner table created above.
             /// `dropInnerTableIfAny` would also drop a table with the name of the temporary table of a refresh.
             if (has_inner_table && !expectsExistingState(mode))
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table_id,
-                                                       /*sync=*/ false, /*ignore_sync_setting=*/ true);
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table->getStorageID(),
+                                                       /*sync=*/ false, /*ignore_sync_setting=*/ true, /*need_ddl_guard=*/ true);
             throwRefreshCannotReplaceRows(target->getName());
         }
     }
