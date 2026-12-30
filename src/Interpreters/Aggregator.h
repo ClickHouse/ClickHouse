@@ -335,10 +335,6 @@ public:
         getHeader(const Block & header, bool only_merge, const Names & keys, const AggregateDescriptions & aggregates, bool final);
 
         [[nodiscard]] Block getHeader(const Block & header_, bool final) const { return getHeader(header_, only_merge, keys, aggregates, final); }
-
-        /// Returns keys and aggregated for EXPLAIN query
-        void explain(ExplainFormatSettings & settings) const;
-        void explain(JSONBuilder::JSONMap & map) const;
     };
 
     explicit Aggregator(const Block & header_, const Params & params_);

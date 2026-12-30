@@ -1199,7 +1199,7 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    makeAggregatorParams().explain(settings);
+    description.explain(settings);
 
     if (inOrder())
     {
@@ -1235,7 +1235,7 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
 void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    makeAggregatorParams().explain(map);
+    description.explain(map);
     if (inOrder())
         map.add("Order", dumpSortDescription(getNamedInputSortDescription()));
     if (hints.uniq_exact_in_order)

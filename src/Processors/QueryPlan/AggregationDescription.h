@@ -98,6 +98,10 @@ struct AggregationDescription
     /// The opposite: the names of the keys.
     [[nodiscard]] SortDescription getNamedKeyOrder(const PositionalSortDescription & key_order) const;
 
+    /// The keys, the aggregates and the top-K for `EXPLAIN`.
+    void explain(ExplainFormatSettings & settings) const;
+    void explain(JSONBuilder::JSONMap & map) const;
+
     void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
 
 private:

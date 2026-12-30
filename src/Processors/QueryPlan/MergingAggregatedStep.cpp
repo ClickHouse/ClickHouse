@@ -240,7 +240,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 void MergingAggregatedStep::describeActions(FormatSettings & settings) const
 {
-    makeAggregatorParams().explain(settings);
+    description.explain(settings);
 
     /// The memory-efficient mode merges bucket by bucket via `GroupingAggregatedTransform`
     /// instead of collecting everything into one hash table; make the planned mode visible.
@@ -258,7 +258,7 @@ void MergingAggregatedStep::describeActions(FormatSettings & settings) const
 
 void MergingAggregatedStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    makeAggregatorParams().explain(map);
+    description.explain(map);
     if (memory_efficient_aggregation)
         map.add("Mode", "memory-efficient");
     if (!key_order.empty())

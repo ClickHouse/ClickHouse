@@ -3,12 +3,15 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/BoundActions.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Common/Exception.h>
+#include <Common/JSONBuilder.h>
 #include <Common/iota.h>
 
 #include <algorithm>
@@ -270,6 +273,84 @@ Block AggregationDescription::getAggregatedHeader() const
     }
 
     return materializeBlock(res);
+}
+
+void AggregationDescription::explain(ExplainFormatSettings & settings) const
+{
+    const String & prefix = settings.detail_prefix;
+    auto & out = settings.out;
+
+    out << prefix << "Keys:";
+    bool first = true;
+    for (const auto & key : getKeyNames())
+    {
+        out << (first ? " " : ", ");
+        first = false;
+        out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(key, settings.pretty_names) : key);
+    }
+    out << '\n';
+
+    if (!aggregates.empty())
+    {
+        if (settings.pretty)
+        {
+            out << prefix << "Aggregates:";
+            first = true;
+            for (const auto & aggregate : getAggregateDescriptions())
+            {
+                out << (first ? " " : ", ");
+                first = false;
+                aggregate.explainPretty(settings);
+            }
+            out << '\n';
+        }
+        else
+        {
+            out << prefix << "Aggregates:\n";
+            for (const auto & aggregate : getAggregateDescriptions())
+                aggregate.explain(out, prefix, 4);
+        }
+    }
+
+    if (top_k)
+        out << fmt::format(
+            "{}Top-K: limit={}, columns={}, directions=[{}]\n", prefix, top_k->k, top_k->key_columns, fmt::join(top_k->directions, ","));
+}
+
+void AggregationDescription::explain(JSONBuilder::JSONMap & map) const
+{
+    auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
+
+    for (const auto & key : getKeyNames())
+        keys_array->add(key);
+
+    map.add("Keys", std::move(keys_array));
+
+    if (!aggregates.empty())
+    {
+        auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
+
+        for (const auto & aggregate : getAggregateDescriptions())
+        {
+            auto aggregate_map = std::make_unique<JSONBuilder::JSONMap>();
+            aggregate.explain(*aggregate_map);
+            aggregates_array->add(std::move(aggregate_map));
+        }
+
+        map.add("Aggregates", std::move(aggregates_array));
+    }
+
+    if (top_k)
+    {
+        auto top_k_map = std::make_unique<JSONBuilder::JSONMap>();
+        top_k_map->add("Limit", top_k->k);
+        top_k_map->add("Columns", top_k->key_columns);
+        auto directions = std::make_unique<JSONBuilder::JSONArray>();
+        for (int direction : top_k->directions)
+            directions->add(direction);
+        top_k_map->add("Directions", std::move(directions));
+        map.add("Top-K", std::move(top_k_map));
+    }
 }
 
 AggregationHints AggregationHints::forAnotherInput() const
