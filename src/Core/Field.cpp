@@ -510,9 +510,9 @@ template <typename T>
 static DecimalField<T> readDecimalFieldBinary(ReadBuffer & buf)
 {
     T value{};
-    readBinary(value, buf);
+    readBinaryLittleEndian(value, buf);
     UInt32 scale = 0;
-    readBinary(scale, buf);
+    readBinaryLittleEndian(scale, buf);
     /// The scale comes from the data; an out-of-range value later overruns a
     /// fixed-size buffer in the decimal text writer, so reject it here.
     if (scale > DecimalUtils::max_precision<T>)
@@ -541,31 +541,31 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::UInt128:
         {
             UInt128 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::UInt256:
         {
             UInt256 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::UInt512:
         {
             UInt512 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::UUID:
         {
             UUID value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::IPv4:
         {
             IPv4 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::IPv6:
@@ -583,25 +583,25 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::Int128:
         {
             Int128 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::Int256:
         {
             Int256 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::Int512:
         {
             Int512 value;
-            readBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::Float64:
         {
             Float64 value = 0;
-            readFloatBinary(value, buf);
+            readBinaryLittleEndian(value, buf);
             return value;
         }
         case Field::Types::String:
@@ -971,7 +971,7 @@ String Field::dump() const
     return applyVisitor(FieldVisitorDump(), *this);
 }
 
-Field Field::restoreFromDump(std::string_view dump_)
+Field Field::restoreFromDump(std::string_view dump_, bool plain_string_fallback)
 {
     auto show_error = [&dump_]
     {
@@ -1254,6 +1254,9 @@ Field Field::restoreFromDump(std::string_view dump_)
     {
         return NumberLiteral(String{dump.substr(prefix.length())});
     }
+
+    if (plain_string_fallback)
+        return String{dump_};
 
     show_error();
     UNREACHABLE();

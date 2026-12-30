@@ -9,7 +9,7 @@ ReadFromMergeTree (default.t_relax_normal)
    Parts: 1 | Granules: 1
    Output: value
    Prewhere filter
-   Prewhere filter column:  key < 10
+   Prewhere filter column: key < 10
    Indexes:
      PrimaryKey
        Keys:
@@ -45,7 +45,7 @@ ReadFromMergeTree (p_other)
    Parts: 1 | Granules: 13
    Output: key, value
    Prewhere filter
-   Prewhere filter column:  key < 10
+   Prewhere filter column: key < 10
    Indexes:
      PrimaryKey
        Condition: true
@@ -68,7 +68,7 @@ ReadFromMergeTree (default.t_relax_normal)
    Parts: 1 | Granules: 1
    Output: other
    Prewhere filter
-   Prewhere filter column:  key < 10
+   Prewhere filter column: key < 10
    Indexes:
      PrimaryKey
        Keys:

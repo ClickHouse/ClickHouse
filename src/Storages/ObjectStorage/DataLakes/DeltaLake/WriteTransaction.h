@@ -5,6 +5,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
 #include <unordered_set>
 #include "delta_kernel_ffi.hpp"
 
@@ -44,6 +45,9 @@ public:
     /// so the files it listed must not be deleted.
     [[nodiscard]] bool isCommitOutcomeUnknown() const { return commit_outcome_unknown; }
 
+    void createStatisticsWriter(const DB::Block & header, DB::ObjectStoragePtr object_storage, DB::ContextPtr context);
+    [[nodiscard]] TableStatisticsNdvWriter * getStatisticsWriter() const { return statistics_writer.get(); }
+
     /// Validate if schema is consistent with the write schema of the transaction.
     void validateSchema(const DB::Block & header) const;
 
@@ -54,6 +58,7 @@ public:
     [[nodiscard]] const std::unordered_set<String> & getTimestampNtzPaths() const;
 
 private:
+    using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
     using KernelTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveUpdateTableTransaction, ::free_update_table_txn>;
     using KernelExternEngine = DeltaLake::KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
     using KernelWriteContext = DeltaLake::KernelPointerWrapper<::SharedWriteContext, ::free_write_context>;
@@ -68,15 +73,21 @@ private:
     std::string path_prefix;
 
     KernelExternEngine engine;
+    KernelSnapshot snapshot;
     KernelTransaction transaction;
     KernelWriteContext unpartitioned_write_context;
     DB::NamesAndTypesList write_schema;
     std::unordered_set<String> write_timestamp_ntz_paths;
+    std::unique_ptr<TableStatisticsNdvWriter> statistics_writer;
     /// The version that the commit creates.
     UInt64 commit_version = 0;
     bool commit_outcome_unknown = false;
 
     void assertTransactionCreated() const;
+    void commitImpl(
+        const std::vector<CommitFile> & files,
+        const std::optional<String> & statistics_configuration,
+        const DB::IObjectStorage & object_storage);
 
     /// Writes a checkpoint when `version` is a multiple of the table's `delta.checkpointInterval`. Never throws.
     void writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const;

@@ -24,6 +24,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ErrorCodes.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
@@ -1342,6 +1343,8 @@ std::vector<SocketBufferOptions> connectionSocketBuffers(const Poco::Net::Socket
         const auto [parse_end, parse_error] = std::from_chars(name.data(), name.data() + name.size(), fd);
         if (parse_error != std::errc() || parse_end != name.data() + name.size())
             continue;
+        /// The names are kernel descriptors.
+        fd = DB::fromKernelFileDescriptor(fd);
 
         sockaddr_storage local{};
         socklen_t local_len = sizeof(local);
@@ -1394,7 +1397,9 @@ protected:
     void transform(Chunk &) override
     {
         std::unique_lock lock(mutex);
-        if (chunks_seen++ == 0)
+        const size_t chunks_seen_before = chunks_seen;
+        ++chunks_seen;
+        if (chunks_seen_before == 0)
             return;
         gate.wait(lock, [&] { return released; });
     }
