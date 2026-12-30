@@ -8,6 +8,7 @@
 
 #include <base/StringViewHash.h>
 #include <base/defines.h>
+#include <base/simd.h>
 
 /// The two words of a value. Without a hash they are 4-byte aligned, so that a row can hold the value at any multiple
 /// of 4 bytes. `PackedStringRef` keeps the 8-byte alignment of its hash table cells.
@@ -96,13 +97,23 @@ struct PackedStringRefT : PackedStringRefWords<HASH_BYTES>
     static constexpr uint8_t SMALL_LEN_NIBBLE_MASK = 0x78;
 
     /// Low 56 bits of `high`: the packed pointer of the medium / large encodings.
-    /// 56 bits fit any user-space pointer on the supported targets: Linux x86-64 keeps user
-    /// addresses below 2^56 even with 5-level paging, and AArch64 virtual addresses take at
-    /// most 52 bits. Pointer tagging that sets the top bits (e.g. HWASan) would make the
-    /// truncation lossy; the setters assert the invariant in debug builds.
+    /// Linux x86-64 user addresses can use all 56 bits with 5-level paging.
+    /// AArch64 virtual addresses take at most 52 bits. Pointer tagging that sets the top
+    /// bits (e.g. HWASan) would make truncation lossy. The setters assert the invariant.
+    /// On illumos amd64 the upper 16 bits are a sign extension of bit 47.
     static constexpr uint64_t POINTER_MASK = (uint64_t(1) << (PACKED_POINTER_BYTES * 8)) - 1;
 
 private:
+    static ALWAYS_INLINE const char * unpackPointer(uint64_t word)
+    {
+#if defined(OS_SUNOS) && defined(__x86_64__)
+        /// Discard the tag and restore the high byte of upper-half mappings on illumos.
+        return reinterpret_cast<const char *>(static_cast<int64_t>(word << 16) >> 16);
+#else
+        return reinterpret_cast<const char *>(word & POINTER_MASK);
+#endif
+    }
+
     ALWAYS_INLINE uint8_t * rawBytes() { return reinterpret_cast<uint8_t *>(this); }
     [[nodiscard]] ALWAYS_INLINE const uint8_t * rawBytes() const { return reinterpret_cast<const uint8_t *>(this); }
 
@@ -231,7 +242,7 @@ public:
 
     [[nodiscard]] ALWAYS_INLINE const char * getLargePtr() const
     {
-        return reinterpret_cast<const char *>(loadLE(rawBytes() + sizeof(uint64_t), sizeof(uint64_t)) & POINTER_MASK);
+        return getHeapPtr();
     }
 
     [[nodiscard]] ALWAYS_INLINE uint32_t getHash() const
@@ -261,7 +272,7 @@ public:
     /// keep the pointer in the same low 56 bits.
     [[nodiscard]] ALWAYS_INLINE const char * getHeapPtr() const
     {
-        return reinterpret_cast<const char *>(loadLE(rawBytes() + sizeof(uint64_t), PACKED_POINTER_BYTES));
+        return unpackPointer(loadLE(rawBytes() + sizeof(uint64_t), sizeof(uint64_t)));
     }
 
     [[nodiscard]] ALWAYS_INLINE size_t size() const
@@ -306,7 +317,7 @@ public:
     ALWAYS_INLINE void setHeapPointer(const char * ptr)
     {
         chassert(heapSize() != 0);
-        chassert((reinterpret_cast<uintptr_t>(ptr) >> (PACKED_POINTER_BYTES * 8)) == 0);
+        chassert(unpackPointer(reinterpret_cast<uintptr_t>(ptr)) == ptr);
         storeLE(rawBytes() + sizeof(uint64_t), reinterpret_cast<uintptr_t>(ptr), PACKED_POINTER_BYTES);
     }
 
@@ -458,11 +469,11 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
         if (lhs_tag != rhs_tag || (lhs_tag & PackedStringRef::SMALL_LEN_NIBBLE_MASK))
             return false;
 
-        const char * lhs_ptr = reinterpret_cast<const char *>(lhs.high & PackedStringRef::POINTER_MASK);
-        const char * rhs_ptr = reinterpret_cast<const char *>(rhs.high & PackedStringRef::POINTER_MASK);
+        const char * lhs_ptr = lhs.getHeapPtr();
+        const char * rhs_ptr = rhs.getHeapPtr();
         chassert(lhs_ptr && rhs_ptr);
         const size_t size = (lhs_tag & PackedStringRef::LARGE_TAG_BYTE) ? lhs.low : (lhs.low >> 32);
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
         return memequalWide(lhs_ptr, rhs_ptr, size);
 #else
         return memcmp(lhs_ptr, rhs_ptr, size) == 0;
@@ -472,7 +483,7 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
     {
         if (lhs.isMedium() && rhs.isMedium()) [[likely]]
         {
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
             return memequalWide(lhs.getMediumPtr(), rhs.getMediumPtr(), lhs.getMediumSize());
 #else
             return memcmp(lhs.getMediumPtr(), rhs.getMediumPtr(), lhs.getMediumSize()) == 0;
@@ -481,7 +492,7 @@ inline ALWAYS_INLINE bool operator==(PackedStringRef lhs, PackedStringRef rhs)
 
         if (lhs.isLarge() && rhs.isLarge()) [[unlikely]]
         {
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
             return memequalWide(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize());
 #else
             return memcmp(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize()) == 0;
@@ -502,7 +513,7 @@ inline ALWAYS_INLINE bool operator==(UnhashedPackedStringRef lhs, UnhashedPacked
     if (!lhs.isLarge() || !rhs.isLarge() || lhs.getLargeSize() != rhs.getLargeSize())
         return false;
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
     return memequalWide(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize());
 #else
     return memcmp(lhs.getLargePtr(), rhs.getLargePtr(), lhs.getLargeSize()) == 0;

@@ -11,6 +11,7 @@
 #include <Common/ArenaUtils.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace DB
@@ -69,7 +70,7 @@ public:
     [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -79,7 +80,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns, const std::function<void()> &) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertColumnsForKeysImpl(keys, columns);
@@ -87,7 +88,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) override
+    void insertDefaultKeys(PaddedSpan<const UInt64> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertDefaultKeysImpl(keys);
@@ -106,7 +107,7 @@ public:
     [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<std::string_view> & keys,
+        PaddedSpan<const std::string_view> keys,
         const DictionaryStorageFetchRequest & column_fetch_requests,
         IColumn::Filter * const default_mask) override
     {
@@ -116,7 +117,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns, const std::function<void()> &) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertColumnsForKeysImpl(keys, columns);
@@ -124,7 +125,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
+    void insertDefaultKeys(PaddedSpan<const std::string_view> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -175,7 +176,7 @@ private:
 
     template <typename KeysStorageFetchResult>
     KeysStorageFetchResult fetchColumnsForKeysImpl(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask)
     {
@@ -385,7 +386,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(const PaddedPODArray<KeyType> & keys, Columns columns)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -398,17 +399,14 @@ private:
             size_t cell_index = getCellIndexForInsert(key);
             auto & cell = cells[cell_index];
 
-            bool cell_was_default = cell.is_default;
             cell.is_default = false;
 
             bool was_inserted = cell.deadline == 0;
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    cell.key = copyStringInArena(arena, key);
-                else
-                    cell.key = key;
+                /// Every container has `size` or `size + 1` elements: an insert that threw may have grown only some of them.
+                cell.element_index = size;
 
                 for (size_t attribute_index = 0; attribute_index < columns.size(); ++attribute_index)
                 {
@@ -416,8 +414,8 @@ private:
 
                     getAttributeContainer(attribute_index, [&](auto & container)
                     {
-                        container.emplace_back();
-                        cell.element_index = container.size() - 1;
+                        if (container.size() == size)
+                            container.emplace_back();
 
                         using ElementType = std::decay_t<decltype(container[0])>;
 
@@ -430,8 +428,7 @@ private:
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            std::string_view inserted_value = copyStringInArena(arena, string_value);
-                            container.back() = inserted_value;
+                            replaceStringInArena(container.back(), string_value);
                         }
                         else
                         {
@@ -440,18 +437,22 @@ private:
                     });
                 }
 
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
+                    cell.key = copyStringInArena(arena, key);
+                else
+                    cell.key = key;
+
                 ++size;
             }
             else
             {
+                /// Not readable until all attributes are written.
+                cell.deadline = std::numeric_limits<time_t>::min();
+
                 if (cell.key != key)
                 {
                     if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    {
-                        char * data = const_cast<char *>(cell.key.data());
-                        arena.free(data, cell.key.size());
-                        cell.key = copyStringInArena(arena, key);
-                    }
+                        replaceStringInArena(cell.key, key);
                     else
                         cell.key = key;
                 }
@@ -476,15 +477,7 @@ private:
                         else if constexpr (std::is_same_v<ElementType, std::string_view>)
                         {
                             const String & string_value = column_value.safeGet<String>();
-                            std::string_view inserted_value = copyStringInArena(arena, string_value);
-
-                            if (!cell_was_default)
-                            {
-                                std::string_view previous_value = container[index_to_use];
-                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
-                            }
-
-                            container[index_to_use] = inserted_value;
+                            replaceStringInArena(container[index_to_use], string_value);
                         }
                         else
                         {
@@ -498,7 +491,7 @@ private:
         }
     }
 
-    void insertDefaultKeysImpl(const PaddedPODArray<KeyType> & keys)
+    void insertDefaultKeysImpl(PaddedSpan<const KeyType> keys)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -512,55 +505,52 @@ private:
             auto & cell = cells[cell_index];
 
             bool was_inserted = cell.deadline == 0;
-            bool cell_was_default = cell.is_default;
 
             cell.is_default = true;
 
             if (was_inserted)
             {
-                if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    cell.key = copyStringInArena(arena, key);
-                else
-                    cell.key = key;
+                cell.element_index = size;
 
                 for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
                 {
                     getAttributeContainer(attribute_index, [&](auto & container)
                     {
-                        container.emplace_back();
-                        cell.element_index = container.size() - 1;
+                        if (container.size() == size)
+                            container.emplace_back();
+
+                        using ElementType = std::decay_t<decltype(container[0])>;
+                        if constexpr (std::is_same_v<ElementType, std::string_view>)
+                            resetStringInArena(container.back());
                     });
                 }
+
+                if constexpr (std::is_same_v<KeyType, std::string_view>)
+                    cell.key = copyStringInArena(arena, key);
+                else
+                    cell.key = key;
 
                 ++size;
             }
             else
             {
+                cell.deadline = std::numeric_limits<time_t>::min();
+
                 for (size_t attribute_index = 0; attribute_index < attributes.size(); ++attribute_index)
                 {
-                    getAttributeContainer(attribute_index, [&](const auto & container)
+                    getAttributeContainer(attribute_index, [&](auto & container)
                     {
                         using ElementType = std::decay_t<decltype(container[0])>;
 
                         if constexpr (std::is_same_v<ElementType, std::string_view>)
-                        {
-                            if (!cell_was_default)
-                            {
-                                std::string_view previous_value = container[cell.element_index];
-                                arena.free(const_cast<char *>(previous_value.data()), previous_value.size());
-                            }
-                        }
+                            resetStringInArena(container[cell.element_index]);
                     });
                 }
 
                 if (cell.key != key)
                 {
                     if constexpr (std::is_same_v<KeyType, std::string_view>)
-                    {
-                        char * data = const_cast<char *>(cell.key.data());
-                        arena.free(data, cell.key.size());
-                        cell.key = copyStringInArena(arena, key);
-                    }
+                        replaceStringInArena(cell.key, key);
                     else
                         cell.key = key;
                 }
@@ -587,6 +577,22 @@ private:
         }
 
         return result;
+    }
+
+    /// A String attribute value or a complex key is either empty or a copy in `arena` owned by the storage.
+    void replaceStringInArena(std::string_view & place, std::string_view value)
+    {
+        std::string_view copy = copyStringInArena(arena, value);
+        if (place.data())
+            arena.free(const_cast<char *>(place.data()), place.size());
+        place = copy;
+    }
+
+    void resetStringInArena(std::string_view & place)
+    {
+        if (place.data())
+            arena.free(const_cast<char *>(place.data()), place.size());
+        place = {};
     }
 
     template <typename GetContainerFunc>
@@ -640,16 +646,19 @@ private:
             ContainerType<UInt64>,
             ContainerType<UInt128>,
             ContainerType<UInt256>,
+            ContainerType<UInt512>,
             ContainerType<Int8>,
             ContainerType<Int16>,
             ContainerType<Int32>,
             ContainerType<Int64>,
             ContainerType<Int128>,
             ContainerType<Int256>,
+            ContainerType<Int512>,
             ContainerType<Decimal32>,
             ContainerType<Decimal64>,
             ContainerType<Decimal128>,
             ContainerType<Decimal256>,
+            ContainerType<Decimal512>,
             ContainerType<DateTime64>,
             ContainerType<Float32>,
             ContainerType<Float64>,

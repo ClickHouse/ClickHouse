@@ -1,7 +1,9 @@
 #include <Server/PrometheusRequestHandler.h>
 
+#include <IO/CompressionMethod.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadBuffer.h>
+#include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTP/exceptionCodeToHTTPStatus.h>
 #include <Server/HTTP/sendExceptionToHTTPClient.h>
@@ -11,6 +13,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/MessageHeader.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/FailPoint.h>
@@ -18,6 +21,8 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
+#include <vector>
+
 #include "config.h"
 
 #include <Access/Credentials.h>
@@ -43,9 +48,12 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <google/protobuf/arena.h>
+#include <prompb/io/prometheus/write/v2/types.pb.h>
 #endif
 
 
@@ -54,7 +62,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_response_buffer_size;
+    extern const SettingsInt64 http_zlib_compression_level;
     extern const SettingsString log_comment;
 }
 
@@ -71,7 +81,9 @@ namespace ErrorCodes
     extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
+    extern const int PROMETHEUS_REMOTE_WRITE_TIMEOUT;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int UNSUPPORTED_MEDIA_TYPE;
     extern const int ZSTD_DECODER_FAILED;
 }
@@ -85,7 +97,7 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeString(R"({"status":"error","errorType":")", out);
     writeString(error_type, out);
     writeString(R"(","error":)", out);
-    writeJSONString(message, out, FormatSettings{});
+    writeJSONString(message, out, getDefaultFormatSettings());
     writeChar('}', out);
 }
 
@@ -113,7 +125,14 @@ protected:
     const PrometheusRequestHandlerConfig & config() { return parent().config; }
     PrometheusMetricsWriter & metrics_writer() { return *parent().metrics_writer; }
     LoggerPtr log() { return parent().log; }
-    WriteBuffer & getOutputStream(HTTPServerResponse & response) { return parent().getOutputStream(response); }
+
+    /// Returns the buffer for the response body: the compressing one if the query API enabled compression.
+    WriteBuffer & getOutputStream(HTTPServerResponse & response)
+    {
+        if (parent().compressed_write_buffer)
+            return *parent().compressed_write_buffer;
+        return parent().getOutputStream(response);
+    }
 
 private:
     PrometheusRequestHandler & parent_ref;
@@ -354,14 +373,11 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
 #if USE_PROMETHEUS_PROTOBUFS
         /// Unsupported content types and encodings get 415 Unsupported Media Type.
-        const String content_type = request.get("Content-Type", "");
-        if (content_type != "application/x-protobuf")
-            throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
-                "HTTP header Content-Type has unsupported value '{}' (must be 'application/x-protobuf')", content_type);
+        const ProtocolVersion protocol_version = getProtocolVersion(request);
 
         /// The remote-write 1.0 spec mandates snappy, but some senders can also compress with zstd.
         const String content_encoding = request.get("Content-Encoding", "");
@@ -377,36 +393,166 @@ public:
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
-        google::protobuf::Arena arena;
-        prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-
+        Counts counts;
+        try
         {
-            ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
-
-            try
+            switch (protocol_version)
             {
-                if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
-            }
-            catch (const Exception & e)
-            {
-                /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                throw;
+                case ProtocolVersion::V1:
+                    writeV1(protocol, std::move(decompressing_buf));
+                    break;
+                case ProtocolVersion::V2:
+                    counts = writeV2(protocol, std::move(decompressing_buf), response);
+                    break;
             }
         }
+        catch (const Exception & e)
+        {
+            /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
+        }
 
-        protocol.write(write_request.timeseries(), write_request.metadata());
+        /// A 204 would hide dropped exemplars or histograms from senders that check only the HTTP status.
+        /// Keep the counts from `writeV2` so the sender knows how much of the request succeeded.
+        if (counts.dropped_histograms || counts.dropped_exemplars)
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_BAD_REQUEST);
+            auto & out = getOutputStream(response);
+            if (counts.dropped_histograms)
+            {
+                writeString(
+                    fmt::format(
+                        "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}\n",
+                        counts.dropped_histograms,
+                        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS),
+                    out);
+            }
+            if (counts.dropped_exemplars)
+                writeString(fmt::format("Dropped {} exemplars: a `TimeSeries` table stores no exemplars\n", counts.dropped_exemplars), out);
+            return;
+        }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
         response.setChunkedTransferEncoding(false);
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote write protocol is disabled");
 #endif
     }
+
+#if USE_PROMETHEUS_PROTOBUFS
+private:
+    using Counts = PrometheusRemoteWriteProtocol::Counts;
+
+    enum class ProtocolVersion
+    {
+        V1,
+        V2,
+    };
+
+    static ProtocolVersion getProtocolVersion(const HTTPServerRequest & request)
+    {
+        const String content_type = request.get("Content-Type", "");
+        String media_type;
+        Poco::Net::NameValueCollection parameters;
+        Poco::Net::MessageHeader::splitParameters(content_type, media_type, parameters);
+
+        if (media_type == "application/x-protobuf")
+        {
+            if (!parameters.has("proto"))
+                return ProtocolVersion::V1;
+            const String & proto = parameters["proto"];
+            if (proto == "prometheus.WriteRequest")
+                return ProtocolVersion::V1;
+            if (proto == "io.prometheus.write.v2.Request")
+                return ProtocolVersion::V2;
+        }
+
+        throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
+            "HTTP header Content-Type has unsupported value '{}' (must be 'application/x-protobuf', "
+            "'application/x-protobuf;proto=prometheus.WriteRequest', or "
+            "'application/x-protobuf;proto=io.prometheus.write.v2.Request')", content_type);
+    }
+
+    template <typename Message>
+    static const Message & parseRequest(std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, std::string_view message_name)
+    {
+        auto * write_request = google::protobuf::Arena::Create<Message>(&arena);
+        ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(body)};
+
+        try
+        {
+            if (!write_request->ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the request body as a message `{}`", message_name);
+        }
+        catch (const Exception & e)
+        {
+            /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
+            /// The decoders' own codes also cover reading stored files, so only this request retags them.
+            if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+            throw;
+        }
+
+        return *write_request;
+    }
+
+    /// The two messages have no field in common, so a message of the other version parses as unknown fields only.
+    [[noreturn]] static void throwNotMessage(std::string_view message_name)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The request body is not a message `{}`: it has only fields this message doesn't have. "
+            "The parameter `proto` of the HTTP header Content-Type must name the message of the request", message_name);
+    }
+
+    static void setWrittenCounts(HTTPServerResponse & response, const Counts & counts)
+    {
+        response.set("X-Prometheus-Remote-Write-Samples-Written", toString(counts.samples));
+        response.set("X-Prometheus-Remote-Write-Histograms-Written", toString(counts.histograms));
+        /// A `TimeSeries` table stores no exemplars.
+        response.set("X-Prometheus-Remote-Write-Exemplars-Written", "0");
+    }
+
+    static void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body)
+    {
+        google::protobuf::Arena arena;
+        const auto & write_request = parseRequest<prometheus::WriteRequest>(std::move(body), arena, "prometheus.WriteRequest");
+        if (write_request.timeseries().empty() && write_request.metadata().empty() && write_request.unknown_fields().field_count())
+            throwNotMessage("prometheus.WriteRequest");
+
+        protocol.write(protocol.prepare(write_request));
+    }
+
+    static Counts writeV2(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, HTTPServerResponse & response)
+    {
+        google::protobuf::Arena arena;
+        PrometheusRemoteWriteProtocol::PreparedRequest prepared;
+        try
+        {
+            const auto & write_request
+                = parseRequest<io::prometheus::write::v2::Request>(std::move(body), arena, "io.prometheus.write.v2.Request");
+            if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
+                throwNotMessage("io.prometheus.write.v2.Request");
+
+            prepared = protocol.prepare(write_request);
+        }
+        catch (...)
+        {
+            /// Nothing of the request is written, so it reports zeros.
+            setWrittenCounts(response, {});
+            throw;
+        }
+
+        /// A write which fails or times out can leave a part of the request in the table, so it reports nothing.
+        const Counts counts = prepared.counts;
+        protocol.write(std::move(prepared));
+        setWrittenCounts(response, counts);
+        return counts;
+    }
+#endif
 };
 
 /// Implementation of the remote-read protocol.
@@ -422,7 +568,7 @@ public:
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
     }
 
-    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    void handlingRequestWithContext(HTTPServerRequest & request, HTTPServerResponse & response) override
     {
 #if USE_PROMETHEUS_PROTOBUFS
         checkHTTPHeader(request, "Content-Type", "application/x-protobuf");
@@ -491,13 +637,14 @@ public:
         snappy_out.finalize();
 
 #else
+        UNUSED(request, response);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Prometheus remote read protocol is disabled");
 #endif
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query, metadata, and capability endpoints of the Prometheus HTTP API
+/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /api/v1/features).
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -572,9 +719,17 @@ public:
 
         response.setContentType("application/json");
 
+        /// `X-ClickHouse-Summary` is built from the progress passed to the output buffer.
+        context->setProgressCallback(
+            [&out = parent().getOutputStream(response), &request_context = context](const Progress & progress)
+            { out.onProgress(progress, request_context); });
+
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
         StoragePtr table;
-        if (!Poco::URI(uri).getPath().ends_with("/format_query"))
+        /// Decode once for both table lookup and suffix-based endpoint dispatch.
+        /// Decoding also handles percent-encoded label names in /label/<name>/values.
+        const String uri_path = Poco::URI(uri).getPath();
+        if (!uri_path.ends_with("/format_query") && !uri_path.ends_with("/features"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
@@ -589,11 +744,7 @@ public:
             if (hasParamValue("partial_response", true))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
 
-            /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
-            /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
-            /// Use the decoded path without the query string (matching APIv1Impl::getImpl) so a
-            /// percent-encoded label name in ".../label/<name>/values" is read correctly.
-            const String uri_path = Poco::URI(uri).getPath();
+            setResponseCompression(request, response);
 
             if (uri_path.ends_with("/format_query"))
             {
@@ -603,11 +754,19 @@ public:
                 return;
             }
 
+            if (uri_path.ends_with("/features"))
+            {
+                writeFeatures(getOutputStream(response));
+                return;
+            }
+
             PrometheusHTTPProtocolAPI protocol{table, context};
 
+            /// Sends the whole body before QueryFinish is logged: the compressor first, then the HTTP buffer.
             auto query_finish_callback = [&]()
             {
                 getOutputStream(response).finalize();
+                parent().getOutputStream(response).finalize();
             };
 
             if (uri_path.ends_with("/query_range"))
@@ -715,12 +874,22 @@ public:
             /// Once the response header has been sent we can no longer produce
             /// a well-formed Prometheus error response. So we let the outer handler
             /// abort the chunked stream via cancelWithException() instead.
-            if (response.sent())
+            auto & http_out = parent().getOutputStream(response);
+            if (response.sent() || http_out.count() != http_out.offset())
                 throw;
+
+            /// If the compressor already passed part of the body on, drop it and send the error uncompressed.
+            auto & compressed = parent().compressed_write_buffer;
+            if (compressed && compressed->count() != compressed->offset())
+            {
+                parent().dropped_compressed_write_buffer = std::move(compressed);
+                http_out.setCompressionMethodHeader(CompressionMethod::None);
+            }
 
             /// Drop any partial success body still sitting in the output buffer
             /// before writing the error response.
-            getOutputStream(response).rejectBufferedDataSave();
+            auto & out = getOutputStream(response);
+            out.rejectBufferedDataSave();
 
             if (parent().thread_trace_context)
                 parent().thread_trace_context->root_span.addAttribute(e);
@@ -737,13 +906,38 @@ public:
             WriteBufferFromString error_buf(error_str);
             writePrometheusError(error_buf, server_side_error ? "internal" : "bad_data", e.message());
             error_buf.finalize();
-            writeString(error_str, getOutputStream(response));
+            writeString(error_str, out);
 
             LOG_ERROR(log(), "Error executing query: {}", e.displayText());
         }
     }
 
 private:
+    /// Compresses the response with a method from the Accept-Encoding header, like the HTTP interface does.
+    void setResponseCompression(const HTTPServerRequest & request, HTTPServerResponse & response)
+    {
+        /// Every variant depends on Accept-Encoding, so shared caches must key on it even for an uncompressed one.
+        addVaryField(response, "Accept-Encoding");
+
+        const auto & settings = context->getSettingsRef();
+        CompressionMethod method = chooseHTTPCompressionMethod(request.get("Accept-Encoding", ""));
+        if (method == CompressionMethod::None || !settings[Setting::enable_http_compression])
+            return;
+
+        auto & out = parent().getOutputStream(response);
+        parent().compressed_write_buffer = wrapWriteBufferWithCompressionMethod(
+            &out,
+            method,
+            getContentEncodingCompressionLevel(method, settings[Setting::http_zlib_compression_level]),
+            /* zstd_window_log = */ 0,
+            SnappyMode::Framed,
+            DBMS_DEFAULT_BUFFER_SIZE,
+            /* existing_memory = */ nullptr,
+            /* alignment = */ 0,
+            /* compress_empty = */ false);
+        out.setCompressionMethodHeader(method);
+    }
+
     /// These parameters change which series a client gets, so they are rejected and never ignored.
     static inline const NameSet unsupported_param_names{"extra_label", "extra_filters", "extra_filters[]"};
 
@@ -785,8 +979,43 @@ private:
         promql_tree.parse(query);
 
         writeString(R"({"status":"success","data":)", out);
-        writeJSONString(promql_tree.toString(), out, FormatSettings{});
+        writeJSONString(promql_tree.toString(), out, getDefaultFormatSettings());
         writeChar('}', out);
+    }
+
+    /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, const std::vector<std::string_view> & capabilities)
+    {
+        const auto & format_settings = getDefaultFormatSettings();
+        writeJSONString(category, out, format_settings);
+        writeChar(':', out);
+        writeChar('{', out);
+        bool first = true;
+        for (const auto capability : capabilities)
+        {
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(capability, out, format_settings);
+            writeString(":true", out);
+        }
+        writeChar('}', out);
+    }
+
+    static void writeFeatures(WriteBuffer & out)
+    {
+        /// Supported features may have limitations on particular argument forms.
+        writeString(R"({"status":"success","data":{)", out);
+        writeFeatureGroup(out, "api", {
+            "label_values_match", "time_range_labels", "time_range_series",
+        });
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql", PrometheusQueryToSQL::getSupportedSyntaxFeatures());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_functions", PrometheusQueryToSQL::getSupportedFunctions());
+        writeChar(',', out);
+        writeFeatureGroup(out, "promql_operators", PrometheusQueryToSQL::getSupportedOperators());
+        writeString("}}", out);
     }
 
     /// Parses an optional integer parameter of the metadata endpoint; an absent parameter defaults to -1 (no limit).
@@ -887,7 +1116,7 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, features)
         /// are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
@@ -911,7 +1140,7 @@ PrometheusRequestHandler::PrometheusRequestHandler(
     , metrics_writer(metrics_writer_)
     , log(getLogger("PrometheusRequestHandler"))
 {
-    response_headers = response_headers_;
+    response_headers = std::move(response_headers_);
     createImpl();
 }
 
@@ -998,6 +1227,8 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while finalizing the Prometheus response");
         });
+        if (compressed_write_buffer)
+            compressed_write_buffer->finalize();
         getOutputStream(response).finalize();
     }
     catch (...)
@@ -1027,10 +1258,14 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
             message = json.str();
         }
 
-        getOutputStream(response).cancelWithException(request, status.code, message, nullptr);
+        getOutputStream(response).cancelWithException(request, status.code, message, compressed_write_buffer.get());
 
         tryCallOnException();
     }
+
+    /// Only now, because cancelling it before the response is finished would flush it into the response.
+    if (dropped_compressed_write_buffer)
+        dropped_compressed_write_buffer->cancel();
 }
 
 void PrometheusRequestHandler::parseClientTraceContext(const HTTPServerRequest & request)

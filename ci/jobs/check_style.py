@@ -3,10 +3,10 @@ import json
 import math
 import multiprocessing
 import os
-import pathlib
 import re
 import shlex
 import subprocess
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from ci.jobs.scripts.settings_history import (
     violations as settings_history_violations,
 )
 from ci.jobs.scripts.check_style.check_broken_links import check_pr as check_pr_links
+from ci.jobs.scripts.check_style.commented_code import check_commented_code
 from ci.jobs.scripts.check_style.clickhouse_spelling import (
     CLICKHOUSE_ANY_SPELLING,
     CLICKHOUSE_CORRECT_SPELLINGS,
@@ -198,18 +199,25 @@ def check_xmllint(file_paths):
     return proc.stdout.strip() or proc.stderr.strip()
 
 
+# A test runs for at most 10 minutes: looking further back in a system log only reads more rows.
+LOG_WINDOW_RE = re.compile(
+    r"\bevent_time\s*>=?\s*now\(\)\s*-\s*"
+    r"(?:interval\s*'?(\d+)'?\s*(second|minute|hour|day|week|month)s?\b|(\d+)\b(?!\s*[*/]))",
+    re.IGNORECASE,
+)
+LOG_WINDOW_UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}
+MAX_LOG_WINDOW_SECONDS = 600
+
+
 def check_functional_test_cases(files):
     """
     Queries with event_date should have yesterday() not today()
+    Queries with event_time should not look back more than 10 minutes
     NOTE: it is not that accurate, but at least something.
     """
 
-    patterns = [
-        re.compile(
-            r"(?i)where.*?\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)",
-            re.IGNORECASE | re.DOTALL,
-        )
-    ]
+    # Matched only after the first `where`: a lazy `where.*?` prefix rescans the rest of the file from every `where`.
+    event_date_today = re.compile(r"\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)", re.IGNORECASE)
 
     errors = []
     for test_case in files:
@@ -220,10 +228,19 @@ def check_functional_test_cases(files):
                 )  # Combine lines into a single string
 
             # Check if any pattern matches in the concatenated string
-            if any(pattern.search(file_content) for pattern in patterns):
+            first_where = re.search("where", file_content, re.IGNORECASE)
+            if first_where and event_date_today.search(file_content, first_where.start()):
                 errors.append(
                     f"event_date should be filtered using >=yesterday() in {test_case} (to avoid flakiness)"
                 )
+
+            for match in LOG_WINDOW_RE.finditer(file_content):
+                amount, unit, seconds = match.groups()
+                window = int(seconds) if seconds else int(amount) * LOG_WINDOW_UNIT_SECONDS[unit.lower()]
+                if window > MAX_LOG_WINDOW_SECONDS:
+                    errors.append(
+                        f"{test_case} filters event_time over more than 10 minutes ('{match.group(0)}'): tests take at most 10 minutes"
+                    )
 
             if "0_stateless" in test_case:
                 name = os.path.basename(test_case)
@@ -920,21 +937,49 @@ def check_embedded_doc_snippets():
     return out
 
 
-def check_mypy():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-mypy"
-    )
-    if err:
-        out += err
-    return out
-
-
-def check_pylint():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-pylint"
-    )
-    if err:
-        out += err
+def check_server_settings_reloadability():
+    # Require every server setting a change ADDS to be classified reloadable/restart-required. The
+    # Style job cannot compute the added set itself (no .git history, and its checkout is the PR
+    # merge commit), so the store_data.py hook precomputes it per PR/merge-queue run into the kv
+    # data: `server_settings_added_names` (empty when the file is untouched) or, on failure,
+    # `server_settings_base_fetch_error`. Non-PR runs get no added set; a local run has no kv data
+    # and lets the script compute the added set from the working tree and git.
+    info = Info()
+    kv = info.get_kv_data() or {}
+    extra = ""
+    tmp_added_file = None
+    if not kv:
+        extra = ""  # local run: the script computes the added set itself
+    elif not (info.pr_number or info.is_merge_queue_event):
+        extra = " --lists-only"  # non-PR run: no added set, only validate the lists
+    else:
+        added_names = kv.get("server_settings_added_names")
+        if added_names is None:
+            # Fail open: the hook could not compute the added set (it logged why). Do not block the
+            # PR on that - validate the lists only.
+            extra = " --lists-only"
+        else:
+            fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(added_names) + "\n")
+            extra = f" --added-names-file {tmp_added_file}"
+    try:
+        res, out, err = Shell.get_res_stdout_stderr(
+            "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
+        )
+    finally:
+        if tmp_added_file:
+            os.remove(tmp_added_file)
+    # Decide pass/fail by exit code only: the script exits 0 on the fail-open path (warning on
+    # stderr), and the result framework treats any non-empty return as failure, so return "" on
+    # success and log the warning instead; return diagnostics only on a nonzero exit.
+    if res == 0:
+        if err.strip():
+            print(err.rstrip())
+        return ""
+    out = (out + err).strip()
+    if not out:
+        out = f"check_server_settings_reloadability.py exited with code {res}"
     return out
 
 
@@ -1292,125 +1337,6 @@ def check_external_web_assets(files) -> str:
     return "\n".join(violations)
 
 
-# Storage classes whose tables can be deferred behind `StorageTableProxy`, which means a pointer
-# taken from `DatabaseCatalog` may be the proxy rather than the engine.
-DEFERRABLE_STORAGE_CLASSES = (
-    "MergeTreeData",
-    "StorageMergeTree",
-    "StorageReplicatedMergeTree",
-    "StorageSharedMergeTree",
-    "StorageSetOrJoinBase",
-    "StorageSet",
-    "StorageJoin",
-    "StorageSharedSet",
-    "StorageSharedJoin",
-    "StorageEmbeddedRocksDB",
-    "IKeyValueEntity",
-    "IStorageURLBase",
-    "IBackgroundOperation",
-    "StorageWithCommonVirtualColumns",
-    "StorageLog",
-    "StorageStripeLog",
-    "StorageURL",
-    "StorageObjectStorage",
-    "StorageKeeperMap",
-    "StorageMySQL",
-    "StoragePostgreSQL",
-    "StorageMongoDB",
-    "StorageRedis",
-    "StorageSQLite",
-    "StorageXDBC",
-    "StorageHive",
-    "StorageArrowFlight",
-    "StorageYTsaurus",
-    "StorageBigQuery",
-    "StorageKafka",
-    "StorageKafka2",
-    "StorageFileLog",
-    "StorageRabbitMQ",
-    "StorageNATS",
-    "StorageObjectStorageQueue",
-    "IStreamingStorage",
-)
-
-# Casts on an operand that cannot be a catalog pointer, so no proxy can be in the way.
-_NOT_A_CATALOG_POINTER = re.compile(
-    r"^(?:\*?this\b"
-    r"|shared_from_this\(\)"
-    r"|&?\w*(?:snapshot|storage_snapshot)->storage\b"
-    r"|&?\w*reading->getMergeTreeData\(\)"
-    r")"
-)
-
-
-def _without_comments(text):
-    """Blanks out comments, keeping the line layout so offsets and line numbers still match."""
-    return re.sub(
-        r"//[^\n]*|/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S
-    )
-
-
-def _cast_operand(text, open_paren):
-    """The argument of a cast whose '(' is at `open_paren`, or None when unbalanced."""
-    depth = 0
-    for i in range(open_paren, min(open_paren + 2000, len(text))):
-        depth += (text[i] == "(") - (text[i] == ")")
-        if not depth:
-            return " ".join(text[open_paren + 1 : i].split())
-    return None
-
-
-def check_storage_casts(files) -> str:
-    """Require `castStorage` for casts to an engine that supports deferred loading.
-
-    Such a table lives behind `StorageTableProxy` until its first access and the catalog keeps
-    handing out that proxy afterwards, so a direct cast fails for the whole life of the table.
-    """
-    types = "|".join(DEFERRABLE_STORAGE_CLASSES)
-    cast_head = re.compile(
-        r"\b(?P<cast>dynamic_cast|typeid_cast|dynamic_pointer_cast|static_pointer_cast)\s*<\s*"
-        r"(?:const\s+)?(?:" + types + r")\s*[*&]?\s*>\s*\("
-    )
-    # `IStorage::as<T>()` is a `typeid_cast` on the receiver, so the operand is what precedes it.
-    as_cast = re.compile(
-        r"(?P<operand>[\w.\[\]()]+)(?:->|\.)as\s*<\s*(?:const\s+)?(?:" + types + r")\s*>\s*\(\s*\)"
-    )
-    resolvers = ("castStorage", "resolveStorageProxy", "resolveStorageProxyLoading")
-
-    violations = []
-    for path in files:
-        # The helpers and the proxy itself have to reach the nested storage directly.
-        if not path.endswith((".cpp", ".h")) or path.endswith(
-            ("StorageProxy.h", "StorageTableProxy.h", "StorageTableFunction.h")
-        ):
-            continue
-        try:
-            lines = pathlib.Path(path).read_text(errors="replace").splitlines()
-        except OSError:
-            continue
-
-        text = _without_comments("\n".join(lines))
-        casts = [(m, m.group("cast"), _cast_operand(text, m.end() - 1)) for m in cast_head.finditer(text)]
-        casts += [(m, "as", m.group("operand")) for m in as_cast.finditer(text)]
-
-        for match, cast, operand in casts:
-            if not operand or _NOT_A_CATALOG_POINTER.match(operand) or any(r in operand for r in resolvers):
-                continue
-            line = text.count("\n", 0, match.start()) + 1
-            # The marker goes on the cast or, when the line is long, the one above it.
-            if any("NOLINT(storage-cast)" in lines[i] for i in (line - 1, line - 2) if i >= 0):
-                continue
-            violations.append(
-                f"{path}:{line}: {cast} to a deferrable storage engine on `{operand[:60]}`. Such a table "
-                "is reached through StorageTableProxy, so this cast fails for the whole life of the table "
-                "and whatever it guards is silently skipped. Use castStorage<T>(ptr, "
-                "DeferredTable::Load) when the query names this table, or DeferredTable::Skip "
-                "when this walks every table and must not load one. If the pointer cannot come from "
-                "DatabaseCatalog, say why in a `/// NOLINT(storage-cast)` comment."
-            )
-    return "\n".join(violations)
-
-
 def check_file_names(files):
     files_set = set()
     for file in files:
@@ -1666,12 +1592,18 @@ def check_settings_changes_history():
 
 
 def check_broken_links_in_diff():
-    """The links added by the PR must be reachable. Not run outside of PRs: the merge queue and
-    master would only get flaky on unrelated sites going down, as every link was checked in its PR."""
+    """The added links must be reachable. Only the public `PR` workflow runs this: backports,
+    the merge queue and master would only get flaky on unrelated sites going down (every link
+    was already checked in the PR), and the private workflows cannot read the diff in-container.
+    Only this workflow publishes the diff to the public bucket for the token-free check to read."""
     info = Info()
-    if info.pr_number <= 0:
+    if (
+        info.pr_number <= 0
+        or info.workflow_name != "PR"
+        or "private" in (info.repo_name or "").lower()
+    ):
         return ""
-    return check_pr_links(info.repo_name, info.pr_number)
+    return check_pr_links()
 
 
 def parse_args():
@@ -1732,6 +1664,16 @@ if __name__ == "__main__":
     # Markdown is checked only in the documentation (elsewhere it does not load into a browser).
     web_files = [f for f in web_files if f.startswith("./docs/") or not f.endswith((".md", ".mdx"))]
 
+    # Third-party code keeps its upstream form.
+    commented_code_files = [f for f in cpp_files if not f.startswith("./base/poco/")] + [
+        f
+        for f in Utils.traverse_paths(
+            include_paths=["./src", "./base", "./programs", "./utils", "./ci", "./tests", "./docker", "./.claude"],
+            exclude_paths=["./base/poco", "./ci/docker/integration/hive_server"],
+            file_suffixes=[".py", ".sh", ".js", ".mjs"],
+        )
+        if "/vendor/" not in f
+    ]
     testname = "whitespace_check"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1833,15 +1775,6 @@ if __name__ == "__main__":
                 files=cpp_files,
             )
         )
-    testname = "storage_casts"
-    if testpattern.lower() in testname.lower():
-        results.append(
-            run_check_concurrent(
-                check_name=testname,
-                check_function=check_storage_casts,
-                files=cpp_files,
-            )
-        )
     testname = "external_web_assets"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1849,6 +1782,15 @@ if __name__ == "__main__":
                 check_name=testname,
                 check_function=check_external_web_assets,
                 files=web_files,
+            )
+        )
+    testname = "commented_out_code"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            run_check_concurrent(
+                check_name=testname,
+                check_function=check_commented_code,
+                files=commented_code_files,
             )
         )
     testname = "compose_images_from_dockerhub"
@@ -1908,6 +1850,14 @@ if __name__ == "__main__":
                 command=check_embedded_doc_snippets,
             )
         )
+    testname = "server_settings_reloadability"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            Result.from_commands_run(
+                name=testname,
+                command=check_server_settings_reloadability,
+            )
+        )
     testname = "ruff"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1917,12 +1867,4 @@ if __name__ == "__main__":
             )
         )
 
-    # testname = "mypy"
-    # if testpattern.lower() in testname.lower():
-    #     results.append(
-    #         Result.from_commands_run(
-    #             name=testname,
-    #             command=check_mypy,
-    #         )
-    #     )
     Result.create_from(results=results).complete_job()

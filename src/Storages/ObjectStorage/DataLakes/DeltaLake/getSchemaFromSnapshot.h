@@ -24,12 +24,14 @@ struct TableSchemaResult
     /// Dotted paths of the `timestamp_ntz` leaves, spelled as the Parquet writer spells a column path:
     /// a struct field's own name, `element` for an array child, `key`/`value` for a map's.
     std::unordered_set<String> timestamp_ntz_paths;
+    /// Dotted paths of the Delta `binary` fields (shown as `String` in `schema`), spelled like `timestamp_ntz_paths`.
+    DB::NameSet binary_columns;
 };
 
 /// Get table schema and physical column map (logical name to physical name mapping).
 /// Represents table schema from DeltaLake metadata.
 /// Contains partition columns.
-/// `engine` is required by `::get_from_string_map` (v0.23.0).
+/// `engine` is required by `::get_from_metadata_map`.
 TableSchemaResult getTableSchemaFromSnapshot(
     ::SharedSnapshot * snapshot,
     ::SharedExternEngine * engine);
@@ -51,12 +53,16 @@ WriteSchemaResult getWriteSchema(::SharedWriteContext * write_context, ::SharedE
 /// therefore partition columns are passed separately.
 DB::Names getPartitionColumnsFromSnapshot(::SharedSnapshot * snapshot);
 
-DB::NamesAndTypesList convertToClickHouseSchema(::SharedSchema * schema, ::SharedExternEngine * engine);
+TableSchemaResult convertToClickHouseSchema(::SharedSchema * schema, ::SharedExternEngine * engine);
 
 /// Raw Delta `StructType.fields` JSON for the snapshot's logical schema, preserving the exact Delta types
 /// (`binary`, `timestamp_ntz`, `decimal(p,s)`, nested array/map/struct) that `convertToClickHouseSchema`
 /// collapses. Used for catalog registration so the registered schema matches the `_delta_log` on storage.
 Poco::JSON::Array::Ptr getDeltaSchemaFieldsFromSnapshot(::SharedSnapshot * snapshot);
+
+/// Which of `columns` are Delta `timestamp` rather than `timestamp_ntz`: the first is adjusted to UTC, the
+/// second has no time zone, and every schema above collapses both to `DateTime64(6)`.
+DB::NameSet getUtcAdjustedTimestampColumns(::SharedSnapshot * snapshot, const DB::Names & columns);
 
 /// Validate that every column type round-trips through Delta metadata (throwing otherwise) before the create-table FFI.
 void validateSchemaForDeltaCreate(const DB::NamesAndTypesList & schema);

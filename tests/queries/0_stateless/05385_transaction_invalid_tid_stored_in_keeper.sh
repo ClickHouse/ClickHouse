@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tags: zookeeper, no-ordinary-database, no-replicated-database, no-parallel, no-fasttest
-# Tag zookeeper: the invalidation records are znodes under <transaction_log.zookeeper_path>/invalid_tids.
+# Tag zookeeper: the invalidation records are znodes under <transaction_log.zookeeper_path>/invalid_jobs.
 # Tag no-ordinary-database: transactions need an Atomic database.
 # Tag no-replicated-database: a Replicated database turns MergeTree into ReplicatedMergeTree, and
 #   transactions do not support it.
 # Tag no-parallel: SYSTEM ENABLE/DISABLE FAILPOINT is system-global, and the test writes a znode by
-#   hand into the system-global invalid_tids path.
+#   hand into the system-global invalid_jobs path.
 # Tag no-fasttest: a test that arms a fail point must be no-parallel, and the fast test keeps the
 #   tests that run alone out (ci/jobs/check_style.py, check_failpoint_tests_are_isolated).
 
@@ -30,7 +30,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CUR_DIR"/transactions.lib
 
-INVALID_TIDS="/test/clickhouse/txn/invalid_tids"
+INVALID_TIDS="/test/clickhouse/txn/invalid_jobs"
 POLL_INTERVAL=0.1
 POLL_TRIES=100
 # FP_FORCE is on only around the rollbacks: it would record every unrelated background one too.
@@ -101,6 +101,11 @@ tx_async 2 "ROLLBACK" > /dev/null
 # Both rollbacks now sit in the fail point, so both are still running queries.
 wait_for_count "SELECT count() FROM system.processes
     WHERE query_id LIKE '${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx%' AND query ILIKE '%rollback%'" 2
+# The updating thread also wakes up by itself once a second. If it did so between the two rollbacks
+# below, it would take the first invalidation alone, and the batch that fails would never exist. A
+# commit makes it run now, so its next own wake-up is a second away when the rollbacks are released.
+# In the rare run where it still comes in between, the results are the same, but the batch is not failed.
+$CLICKHOUSE_CLIENT -q "$POKE"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_PAUSE"
 wait
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_FORCE; $POKE"

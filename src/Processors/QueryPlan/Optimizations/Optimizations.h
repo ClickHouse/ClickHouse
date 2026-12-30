@@ -17,7 +17,12 @@ namespace DB
 
 class AggregatingStep;
 class JoinStepLogical;
+class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+struct MergeTreeSettings;
+
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -72,7 +77,7 @@ struct Optimization
         bool read_in_order_through_join{};
 
         /// Mirrors `QueryPlanOptimizationSettings::join_swap_table`. `std::nullopt` means
-        /// "auto" (swap decided by `optimizeJoinLegacy` from per-side row estimations);
+        /// "auto" (swap decided by `optimizeJoinLogical` from per-side row estimations);
         /// `true`/`false` are explicit. `topKThroughJoin` consults it because deferring to
         /// the second-pass read-in-order would silently disable both optimizations if the
         /// join is swapped from `LEFT` to `RIGHT` after we returned.
@@ -114,7 +119,6 @@ struct Optimization
         /// AND in this mode.
         bool short_circuit_function_evaluation_disabled = false;
         bool lower_array_join_function = false;
-        bool legacy_array_join_function_nondeterministic_evaluation = false;
         bool enable_lazy_columns_replication = false;
         bool filter_push_down_below_limit_by = true;
     };
@@ -137,8 +141,8 @@ void lowerArrayJoinFunctions(QueryPlan::Node & root, QueryPlan::Nodes & nodes, c
 /// Move LimitStep down if possible
 size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
 
-/// When an aggregation feeds ORDER BY <its lone count() output> LIMIT n, let every two-level
-/// bucket of the aggregation output materialize only its n best groups by that count.
+/// Pushes `ORDER BY` on an aggregate with `LIMIT` into the merge and conversion of each bucket.
+/// Additional sort keys require every group tied at the cutoff to reach the final sort.
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings);
 
 /// Split FilterStep into chain `ExpressionStep -> FilterStep`, where FilterStep contains minimal number of nodes.
@@ -154,6 +158,10 @@ size_t tryReplaceAlwaysTrueFilter(QueryPlan::Node * node, QueryPlan::Nodes &, co
 /// Replace chain `FilterStep -> FilterStep` to single FilterStep
 /// Note: this breaks short-circuit logic, so it is disabled for now.
 size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
+
+/// Remove a redundant call from nested calls of an idempotent function or an involution: `lower(lower(x))` -> `lower(x)`,
+/// `reverse(reverse(x))` -> `x`.
+size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
 
 /// Move FilterStep down if possible.
 /// May split FilterStep and push down only part of it.
@@ -183,11 +191,12 @@ collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
 /// pushed step into its neighbor, the argument may be a computed column or have other readers
 /// (a `Filter` condition), yet the function still has to stay below. Functions whose argument is
 /// surfaced by the DAG anyway are not collected — the wide column crosses the step regardless, so
-/// lifting them loses nothing. `low_part_root` identifies nodes that a caller already keeps below
-/// its barrier (for example, a `FilterStep` predicate) and which therefore do not make the
-/// argument flow through that barrier.
+/// lifting them loses nothing. `low_part_roots` are the nodes a caller keeps below its barrier anyway
+/// (a `FilterStep` predicate, the sort columns of a `SortingStep`), so their reads of an argument do not
+/// make it cross the barrier. `is_filter` adds the conditions under which `tryPushDownVolumeReducingFunction`
+/// moves a function below a `FilterStep`.
 UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFunctionsToKeepBelow(
-    const ActionsDAG & actions, const ActionsDAG::Node * low_part_root = nullptr);
+    const ActionsDAG & actions, const ActionsDAG::NodeRawConstPtrs & low_part_roots, bool is_filter);
 
 /// Convert OUTER JOIN to INNER JOIN if filter after JOIN always filters default values
 size_t tryConvertOuterJoinToInnerJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -215,8 +224,17 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
 /// Remove redundant sorting
 void tryRemoveRedundantSorting(QueryPlan::Node * root);
 
+/// True if the result of the aggregation can depend on the order of its input rows.
+bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating);
+
 /// Remove redundant distinct steps
 size_t tryRemoveRedundantDistinct(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
+
+/// Whether the rows that node returns are distinct by these columns of its output.
+bool areRowsDistinctBy(const QueryPlan::Node & node, const Names & columns);
+
+/// Replace uniq and its variants with count when the rows of the aggregation are distinct by the arguments.
+size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
 /// Extract limit and reference vector for vector similarity index
 size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -249,6 +267,9 @@ enum class RemoveUnusedColumnsMode : uint8_t
 
 /// Returns the number of layers below `root` that changed, counting `root` as the first, or 0 when nothing did.
 size_t removeUnusedColumns(QueryPlan::Node & root, RemoveUnusedColumnsMode mode);
+
+/// reads t.a instead of t when the plan only uses t.a of a subquery's t, returns true if the plan changed
+bool removeUnusedSubcolumns(QueryPlan::Node & root);
 
 /// The local mode as a local optimization. Not in `getOptimizations`: it runs only after the global mode, which
 /// finds the unused columns of the whole plan at once.
@@ -284,9 +305,7 @@ void applyOrderedGroupByTopKToSplit(
 /// Let an aggregation's output conversion skip the keys of the groups a HAVING count() bound above it rejects
 size_t tryPushHavingPrefilterIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
-/// Push ORDER BY ... LIMIT n down through a Join when the sort key only references
-/// columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows
-/// the preserved-side input must produce before joining.
+/// push top-k below a LEFT/RIGHT join by the sort key or its unique prefix
 size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
 /// move `ORDER BY ... LIMIT n` below an `ARRAY JOIN` whose joined columns are not sort keys, so fewer rows are expanded
@@ -319,6 +338,7 @@ inline const auto & getOptimizations()
         {tryMergeExpressions, "mergeExpressions", &QueryPlanOptimizationSettings::merge_expressions},
         {tryReplaceAlwaysTrueFilter, "replaceAlwaysTrueFilter", &QueryPlanOptimizationSettings::replace_always_true_filter},
         {tryMergeFilters, "mergeFilters", &QueryPlanOptimizationSettings::merge_filters},
+        {trySimplifyNestedFunctions, "simplifyNestedFunctions", &QueryPlanOptimizationSettings::simplify_nested_functions},
         {tryPushDownFilter, "pushDownFilter", &QueryPlanOptimizationSettings::filter_push_down},
         {tryFuseFilterIntoArrayJoin, "fuseFilterIntoArrayJoin", &QueryPlanOptimizationSettings::fuse_filter_into_array_join},
         {tryConvertOuterJoinToInnerJoin, "convertOuterJoinToInnerJoin", &QueryPlanOptimizationSettings::convert_outer_join_to_inner_join},
@@ -326,6 +346,7 @@ inline const auto & getOptimizations()
         {tryExecuteFunctionsAfterSorting, "liftUpFunctions", &QueryPlanOptimizationSettings::execute_functions_after_sorting},
         {tryLiftUpUnion, "liftUpUnion", &QueryPlanOptimizationSettings::lift_up_union},
         {tryRemoveRedundantDistinct, "removeRedundantDistinct", &QueryPlanOptimizationSettings::remove_redundant_distinct},
+        {tryConvertUniqToCount, "convertUniqToCount", &QueryPlanOptimizationSettings::convert_uniq_to_count},
         {tryUseVectorSearchWithVectorIndexFirstPass, "useVectorSearch", &QueryPlanOptimizationSettings::try_use_vector_search},
         {tryConvertJoinToIn, "convertJoinToIn", &QueryPlanOptimizationSettings::convert_join_to_in},
         {tryMergeFilterIntoJoinCondition, "mergeFilterIntoJoinCondition", &QueryPlanOptimizationSettings::merge_filter_into_join_condition},
@@ -350,51 +371,98 @@ struct Frame
 
 using Stack = VectorWithMemoryTracking<Frame>;
 
+/// What the steps above a source step filter and limit its rows by.
+struct FiltersAndLimitOfSource
+{
+    struct Filter
+    {
+        ActionsDAG dag;
+        String column_name;
+    };
+    VectorWithMemoryTracking<Filter> filters;
+    std::optional<size_t> limit;
+    /// A `LIMIT 0` that does not read till the end.
+    bool no_rows_needed = false;
+};
+
+/// Collects them for the source step at the top of the stack; `optimizePrimaryKeyConditionAndLimit` hands them to it.
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack);
+
 /// Second pass optimizations
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+
+/// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
+/// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
+/// the old query analysis), so that they buffer the result instead of the column. It is a second pass optimization,
+/// so that it sees the plan after the first pass moved and merged the expressions: the first pass optimizes a step
+/// before the steps above it, which can merge a `Filter` with an `and` condition into it after the expressions moved.
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
+void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// Call after the runtime filters are pushed down and before `optimizePrewhere` moves them into the reading steps.
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node);
+/// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
+/// index injection and the direct read). The steps above them are rewritten either way.
+/// With `stream_reads`, rewrites only above `StreamFromMergeTree` scans; it runs after PREWHERE optimization.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings);
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads);
+/// Applies the text index tokenizers, preprocessors and postprocessors to the text-search functions of `dag`. Outputs keep their names.
+void applyTextIndexTransforms(
+    ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node);
-void optimizePrewhere(QueryPlan::Node & parent_node, bool remove_unused_columns, bool suppress_for_vector_search = true);
+/// Compiling the expressions of a step cannot pay off when its input has at most one row.
+void disableCompilationOverAtMostOneRow(QueryPlan::Node & root);
+/// `find_single_node_read` is set only while the probe plan of automatic parallel replicas is optimized: its reads have no
+/// index analysis of their own and take the one of the single-node read they stand for.
+/// true if it left a filter above a final read, which trySplitFilter can make smaller
+bool optimizePrewhere(
+    QueryPlan::Node & parent_node,
+    bool remove_unused_columns,
+    bool suppress_for_vector_search = true,
+    const FindSingleNodeRead * find_single_node_read = nullptr);
+
+/// Makes the filter of the node the `PREWHERE` of the table read below it, merging it with the expressions and filters in between.
+/// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
 /// the order if the read has several streams that would have to be merged into one.
-void optimizeUniqExactInOrderLayers(QueryPlan::Node & node);
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization);
+/// Splits the read of a `GROUP BY` in order into layers by a sorting key prefix of its keys, so that its streams are not merged.
+void optimizeAggregationInOrderLayers(QueryPlan::Node & node);
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization);
 
 /// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
 /// `LIMIT` rather than by splitting each step's expressions on its own. Enabled by
 /// `query_plan_lazy_materialization_for_join`. Runs while the joins are still `JoinStepLogical`, after
 /// PREWHERE optimization. Returns false for a plan it does not handle.
 bool optimizeLazyMaterialization3(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings);
-void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
-bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
+void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryPlanOptimizationSettings & optimization_settings);
+/// Replace a subtree of `full_sorting_merge` inner joins on one key by one merge join of all its inputs.
+void optimizeMultiwayMergeJoin(QueryPlan::Node & root);
 void optimizeJoinByShards(QueryPlan::Node & root);
 /// Mark hash joins with a probe-side MergeTree read prunable by the join's runtime filter:
 /// the reading is then gated on the build completion seal which delivers the filter for
 /// primary key range pruning (see SealGatedReadTransform).
 void markSealGatedReading(QueryPlan::Node & root);
+void optimizeJoinByPartitions(QueryPlan::Node & root);
 void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_shards);
 void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 /// Execute `ORDER BY rand()` by `ShuffleStep` instead of `SortingStep`.
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
-void pushLimitByIntoSort(QueryPlan::Node & node);
-/// Descends from `node` through order-preserving steps to the reading step below it and marks that
-/// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
-/// per-stream pipeline into a single stream and serialize per-stream work above the read.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node);
+void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -406,6 +474,8 @@ bool canOptimizeWindowPerPartition(QueryPlan::Node & node);
 /// `PARTITION BY` determines a prefix of the primary key reads the table by ranges of that prefix: every range
 /// holds whole window partitions, so the sorting and the window functions run for each range independently.
 void optimizeWindowByLayers(QueryPlan::Node & root);
+/// Finds the reading below `node` through steps that keep every row in its stream; `dag` maps its columns to the output of `node`.
+ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG> & dag);
 void optimizeCreatingSetPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void updateQueryConditionCache(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
 void disableTopKQueryConditionCacheUnderNonDeterministicFilters(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
@@ -423,7 +493,14 @@ void optimizeJoinLazyIndexing(QueryPlan::Node & node, QueryPlan::Nodes &, const 
 
 // Should be called once the query plan tree structure is finalized, i.e. no nodes addition, deletion or pushing down should happen after that call.
 // Since those hashes are used for join optimization, the calculation performed before join optimization.
-UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> calculateHashTableCacheKeys(const QueryPlan::Node & root);
+/// With `folded_constants`, a constant the query folded from a non-deterministic expression such as `now()` is
+/// hashed as that expression (see `ActionsDAG::updateHash`), so that the next execution of the query gets the same keys.
+/// `for_autopr_plan_matching` is only for automatic parallel replicas matching their two plans of one query: a constant
+/// that the keys leave out for being large (see `ActionsDAG::updateHash`) is then identified by the column holding it,
+/// so the keys tell apart two plans that hold different values. The keys stored beyond the query do without.
+UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
+calculateHashTableCacheKeys(
+    const QueryPlan::Node & root, bool for_autopr_plan_matching = false, const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Stamp every AggregatingStep in the plan with a hash-table preallocation cache key derived from
 /// the query plan (the node's bottom-up hash from calculateHashTableCacheKeys), instead of from the
@@ -439,10 +516,13 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
 void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes);
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
+    bool for_autopr_plan_matching = false,
+    const QueryFoldedConstantsCache * folded_constants = nullptr);
 
 /// Per-side join-step hash used to derive HashTablesStatistics cache keys after join reorder.
-UInt64 calculateJoinStepCacheKeyContribution(const JoinStepLogical & join_step, JoinTableSide side);
+UInt64 calculateJoinStepCacheKeyContribution(
+    const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching = false);
 
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,
@@ -451,14 +531,17 @@ bool convertLogicalJoinToPhysical(
 
 void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 
+/// Marks a logical join whose inputs are both stored sorted by one of its equality keys.
+void markJoinInputsSortedByKey(QueryPlan::Node & node);
+
 /// Skip the deduplication of the `DISTINCT` after `EXCEPT DISTINCT` executed as RIGHT ANTI. Needs the physical join.
 void skipDeduplicationAfterSetOperationJoin(QueryPlan::Node & node);
 
 /// Convert an OUTER join whose null-extended rows cannot survive above it, when the proof comes from
 /// arbitrarily higher in the plan (a filter, or the conditions of an enclosing INNER/SEMI join).
 /// This pass is complementary to `tryConvertOuterJoinToInnerJoin`, which only sees the filter directly
-/// above but handles all filter shapes where this one matches a subset.
-void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+/// above but handles all filter shapes where this one matches a subset. Returns whether it converted a join.
+bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
 
 /// A separate tree traverse to apply sorting properties after *InOrder optimizations.
 void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
@@ -466,6 +549,17 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Whether the streams of the plan of `node`, in their order, are consecutive ranges of one data part: a `ReadFromMergeTree`
+/// reads one part in order, and the steps above it keep every stream.
+bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node);
+
+/// Tells a sorting that merges streams read in order that they are consecutive ranges of one data part, if
+/// `givesConsecutiveRangesOfOnePart` holds for its input. Then the sorting concatenates them.
+/// If the input is a `UnionStep` or a `Merge` table, every branch or table that reads one data part concatenates its own streams,
+/// but only if the sorting uses buffering, has a prefetch budget, and has no limit and no `LIMIT BY` pre-filter.
+/// For a `Merge` table, the steps between it and the sorting must also compute nothing.
+void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node);
 
 /// Lets an offset based parallel replicas read use several replicas of a shard only if no consumer needs stream order.
 void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root);

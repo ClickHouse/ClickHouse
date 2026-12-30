@@ -15,6 +15,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsUInt64 output_format_compression_zstd_window_log;
     extern const SettingsSnappyMode snappy_mode;
@@ -88,7 +89,9 @@ StorageObjectStorageSink::StorageObjectStorageSink(
         chosen_compression_method,
         static_cast<int>(settings[Setting::output_format_compression_level]),
         static_cast<int>(settings[Setting::output_format_compression_zstd_window_log]),
-        settings[Setting::snappy_mode]);
+        settings[Setting::snappy_mode],
+        DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
+        settings[Setting::max_generic_compression_threads]);
 
     writer = FormatFactory::instance().getOutputFormatParallelIfPossible(
         format, *write_buf, *sample_block, context, format_settings_, std::move(format_filter_info));
@@ -164,7 +167,7 @@ PartitionedStorageObjectStorageSink::PartitionedStorageObjectStorageSink(
     , object_storage(object_storage_)
     , configuration(configuration_)
     , query_settings(configuration_->getQuerySettings(context_))
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , sample_block(sample_block_)
     , context(context_)
     , write_access_check(std::move(write_access_check_))

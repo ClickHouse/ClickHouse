@@ -3,5 +3,9 @@
         <database>system</database>
         <table>query_log</table>
         <storage_policy>broken_s3</storage_policy>
+        <!-- Only `SYSTEM FLUSH LOGS` must flush the log: `test_node_with_query_log_on_s3` expects
+             the flush after the S3 fault injection to lose the entries, and a periodic flush
+             before the injection takes effect would write them. -->
+        <flush_interval_milliseconds>3600000</flush_interval_milliseconds>
     </query_log>
 </clickhouse>

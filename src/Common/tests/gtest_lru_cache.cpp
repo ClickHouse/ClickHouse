@@ -120,3 +120,70 @@ TEST(LRUCache, noOnRemoveEntryCallback)
     ASSERT_TRUE(value != nullptr);
     ASSERT_TRUE(*value == 20);
 }
+
+namespace
+{
+
+/// Copying throws `std::bad_alloc` after `copies_before_failure` successful copies.
+struct ThrowingCopyKey
+{
+    explicit ThrowingCopyKey(int value_) : value(value_) {}
+
+    ThrowingCopyKey(const ThrowingCopyKey & other) : value(other.value)
+    {
+        if (copies_before_failure == 0)
+        {
+            copies_before_failure = -1;
+            throw std::bad_alloc();
+        }
+        if (copies_before_failure > 0)
+            --copies_before_failure;
+    }
+
+    bool operator==(const ThrowingCopyKey & other) const { return value == other.value; }
+
+    int value;
+    static inline int copies_before_failure = -1;
+};
+
+struct ThrowingCopyKeyHash
+{
+    size_t operator()(const ThrowingCopyKey & key) const { return std::hash<int>()(key.value); }
+};
+
+}
+
+TEST(LRUCache, failedSetLeavesNoEntry)
+{
+    using Cache = DB::CacheBase<ThrowingCopyKey, int, ThrowingCopyKeyHash>;
+    using Policy = DB::LRUCachePolicy<ThrowingCopyKey, int, ThrowingCopyKeyHash>;
+
+    size_t failed_sets = 0;
+    for (int copies = 0;; ++copies)
+    {
+        Cache cache{std::make_unique<Policy>(
+            CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
+        ThrowingCopyKey::copies_before_failure = copies;
+        try
+        {
+            cache.set(ThrowingCopyKey(1), std::make_shared<int>(10));
+        }
+        catch (const std::bad_alloc &)
+        {
+            ++failed_sets;
+            ThrowingCopyKey::copies_before_failure = -1;
+            ASSERT_EQ(cache.count(), 0);
+            ASSERT_FALSE(cache.contains(ThrowingCopyKey(1)));
+
+            cache.set(ThrowingCopyKey(2), std::make_shared<int>(20));
+            cache.set(ThrowingCopyKey(1), std::make_shared<int>(10));
+            ASSERT_TRUE(cache.contains(ThrowingCopyKey(1)));
+            ASSERT_FALSE(cache.contains(ThrowingCopyKey(2)));
+            continue;
+        }
+        ThrowingCopyKey::copies_before_failure = -1;
+        ASSERT_TRUE(cache.contains(ThrowingCopyKey(1)));
+        break;
+    }
+    ASSERT_GE(failed_sets, 2);
+}

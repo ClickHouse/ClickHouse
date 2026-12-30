@@ -42,10 +42,10 @@ ColumnsDescription StorageSystemQuotas::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Quota name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Quota ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Storage of quotas. Possible value: 'users.xml' if a quota configured in the users.xml file, 'disk' if a quota configured by an SQL-query."},
-        {"keys", std::make_shared<DataTypeArray>(std::make_shared<DataTypeEnum8>(getKeyTypeEnumValues())),
+        {"name", make_intrusive<DataTypeString>(), "Quota name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Quota ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Storage of quotas. Possible value: 'users.xml' if a quota configured in the users.xml file, 'disk' if a quota configured by an SQL-query."},
+        {"keys", make_intrusive<DataTypeArray>(make_intrusive<DataTypeEnum8>(getKeyTypeEnumValues())),
             "Key specifies how the quota should be shared. If two connections use the same quota and key, they share the same amounts of resources. Values: "
             "[] — All users share the same quota, "
             "['user_name'] — Connections with the same user name share the same quota, "
@@ -57,19 +57,19 @@ ColumnsDescription StorageSystemQuotas::getColumnsDescription()
             "['user_name', 'client_key'] — Connections with the same client_key share the same quota. If a key isn't provided by a client, the quota is tracked for `user_name`, "
             "['client_key', 'ip_address'] — Connections with the same client_key share the same quota. If a key isn't provided by a client, the quota is tracked for ip_address."
         },
-        {"durations", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>()), "Time interval lengths in seconds."},
-        {"apply_to_all", std::make_shared<DataTypeUInt8>(),
+        {"durations", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>()), "Time interval lengths in seconds."},
+        {"apply_to_all", make_intrusive<DataTypeUInt8>(),
             "Logical value. It shows which users the quota is applied to. Values: "
             "0 — The quota applies to users specify in the apply_to_list. "
             "1 — The quota applies to all users except those listed in apply_to_except."
         },
-        {"apply_to_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "List of user names/roles that the quota should be applied to."},
-        {"apply_to_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "List of user names/roles that the quota should not apply to."},
-        {"ipv4_prefix_bits", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"apply_to_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "List of user names/roles that the quota should be applied to."},
+        {"apply_to_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "List of user names/roles that the quota should not apply to."},
+        {"ipv4_prefix_bits", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Number of prefix bits for IPv4 address masking. "
             "Connections from the same subnet share the same quota. Only used when key is `ip_address` or `forwarded_ip_address`."
         },
-        {"ipv6_prefix_bits", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"ipv6_prefix_bits", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Number of prefix bits for IPv6 address masking. "
             "Connections from the same subnet share the same quota. Only used when key is `ip_address` or `forwarded_ip_address`."
         }
@@ -87,20 +87,30 @@ void StorageSystemQuotas::fillData(MutableColumns & res_columns, ContextPtr cont
     std::vector<UUID> ids = access_control.findAll<Quota>();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
     auto & column_key_types = assert_cast<ColumnInt8 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData()).getData();
-    auto & column_key_types_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_key_types_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_durations = assert_cast<ColumnUInt32 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData()).getData();
-    auto & column_durations_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_durations_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
+    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
     auto & column_apply_to_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_apply_to_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_ipv4_prefix_bits = assert_cast<ColumnNullable &>(*res_columns[column_index++]);
-    auto & column_ipv6_prefix_bits = assert_cast<ColumnNullable &>(*res_columns[column_index++]);
+    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
+    auto & column_ipv4_prefix_bits = assert_cast<ColumnNullable &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_ipv6_prefix_bits = assert_cast<ColumnNullable &>(*res_columns[column_index]);
+    ++column_index;
 
     for (const auto & id : ids)
     {

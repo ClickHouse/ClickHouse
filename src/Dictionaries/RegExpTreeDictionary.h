@@ -37,6 +37,9 @@ public:
         bool require_nonempty;
         DictionaryLifetime lifetime;
         bool use_async_executor = false;
+        /// Limits of `max_hyperscan_regexp_length` and `max_hyperscan_regexp_total_length` for the patterns compiled by Vectorscan, 0 means unlimited.
+        size_t max_hyperscan_regexp_length = 0;
+        size_t max_hyperscan_regexp_total_length = 0;
     };
 
     const std::string name = "RegExpTree";
@@ -96,6 +99,7 @@ public:
     Pipe read(const Names & columns, size_t max_block_size, size_t num_streams) const override;
 
     /// `read` returns the tree nodes.
+    Block getReadHeader(Block requested_header) const override;
     bool supportsReverseLookup() const override { return false; }
 
     ColumnPtr getColumn(
@@ -110,8 +114,10 @@ public:
 
         if (is_short_circuit)
         {
-            IColumn::Filter & default_mask = std::get<RefFilter>(default_or_filter).get();
-            return getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_mask).front();
+            Filters default_masks;
+            ColumnPtr result = getColumns({attribute_name}, {attribute_type}, key_columns, key_types, default_masks).front();
+            std::get<RefFilter>(default_or_filter).get() = std::move(default_masks.front());
+            return result;
         }
 
         const ColumnPtr & default_values_column = std::get<RefDefault>(default_or_filter).get();
@@ -182,12 +188,13 @@ private:
     void initGraph();
 
     using RefDefaultMap = std::reference_wrapper<const UnorderedMapWithMemoryTracking<String, ColumnPtr>>;
-    using DefaultMapOrFilter = std::variant<RefDefaultMap, RefFilter>;
+    using RefFilterMap = std::reference_wrapper<UnorderedMapWithMemoryTracking<String, IColumn::Filter>>;
+    using DefaultMapOrFilterMap = std::variant<RefDefaultMap, RefFilterMap>;
     UnorderedMapWithMemoryTracking<String, ColumnPtr> match(
-        const ColumnString::Chars & keys_data,
-        const ColumnString::Offsets & keys_offsets,
+        ColumnString::CharsView keys_data,
+        ColumnString::OffsetsView keys_offsets,
         const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
-        DefaultMapOrFilter default_or_filter,
+        DefaultMapOrFilterMap default_or_filter,
         std::optional<size_t> collect_values_limit) const;
 
     class AttributeCollector;

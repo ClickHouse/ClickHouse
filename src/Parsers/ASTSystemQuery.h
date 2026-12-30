@@ -1,18 +1,20 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/IAST.h>
 
 namespace Poco::JSON { class Object; }
 #include <Parsers/SyncReplicaMode.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <base/EnumReflection.h>
 
 #include "config.h"
 
 #if USE_XRAY
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <variant>
+#include <Common/VectorWithMemoryTracking.h>
 #endif
 
 namespace DB
@@ -31,6 +33,7 @@ public:
         CLEAR_CONNECTIONS_CACHE,
         PREWARM_MARK_CACHE,
         PREWARM_PRIMARY_INDEX_CACHE,
+        PREWARM_VECTOR_SIMILARITY_INDEX_CACHE,
         CLEAR_MARK_CACHE,
         CLEAR_PRIMARY_INDEX_CACHE,
         CLEAR_STATISTICS_CACHE,
@@ -45,12 +48,14 @@ public:
         CLEAR_COLUMNS_CACHE,
         CLEAR_MMAP_CACHE,
         CLEAR_QUERY_CONDITION_CACHE,
+        CLEAR_AI_CALL_RESULT_CACHE,
         CLEAR_ENCRYPTION_HEADERS_CACHE,
         CLEAR_QUERY_CACHE,
         CLEAR_COMPILED_EXPRESSION_CACHE,
         CLEAR_ICEBERG_METADATA_CACHE,
         CLEAR_PAIMON_METADATA_CACHE,
         CLEAR_PARQUET_METADATA_CACHE,
+        CLEAR_VORTEX_METADATA_CACHE,
         CLEAR_POINT_IN_POLYGON_CACHE,
         CLEAR_FILESYSTEM_CACHE,
         CLEAR_DISTRIBUTED_CACHE,
@@ -181,10 +186,12 @@ public:
 
     ASTPtr database;
     ASTPtr table;
+    ASTPtr index;
     ASTPtr query_settings;
 
     String getDatabase() const;
     String getTable() const;
+    String getIndex() const;
 
     void setDatabase(const String & name);
     void setTable(const String & name);
@@ -246,16 +253,15 @@ public:
         RESUME
     };
     FailPointAction fail_point_action = FailPointAction::UNSPECIFIED;
+    SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
 
     String delta_kernel_tracing_level;
 
     String coverage_test_name;
 
-    SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
+    Strings src_replicas;
 
-    std::vector<String> src_replicas;
-
-    std::vector<std::pair<String, String>> tables;
+    VectorWithMemoryTracking<std::pair<String, String>> tables;
 
     ServerType server_type;
 
@@ -266,7 +272,7 @@ public:
     String instrumentation_handler_name;
     Instrumentation::EntryType instrumentation_entry_type{};
     std::optional<std::variant<UInt64, Instrumentation::All, String>> instrumentation_point;
-    std::vector<InstrumentArgument> instrumentation_arguments;
+    VectorWithMemoryTracking<InstrumentArgument> instrumentation_arguments;
     String instrumentation_subquery;
 #endif
 
@@ -289,6 +295,7 @@ public:
 
         if (database) { res->database = database->clone(); res->children.push_back(res->database); }
         if (table) { res->table = table->clone(); res->children.push_back(res->table); }
+        if (index) { res->index = index->clone(); res->children.push_back(res->index); }
         if (query_settings) { res->query_settings = query_settings->clone(); res->children.push_back(res->query_settings); }
         if (backup_source) { res->backup_source = backup_source->clone(); res->children.push_back(res->backup_source); }
         if (scheduled_merge_parts) { res->scheduled_merge_parts = scheduled_merge_parts->clone(); res->children.push_back(res->scheduled_merge_parts); }
@@ -296,10 +303,7 @@ public:
         return res;
     }
 
-    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override
-    {
-        return removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
-    }
+    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override;
 
     QueryKind getQueryKind() const override { return QueryKind::System; }
 

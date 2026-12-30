@@ -28,6 +28,7 @@
 #include "Poco/DOM/AutoPtr.h"
 #include "Poco/SAX/XMLReader.h"
 #include "Poco/SAX/AttributesImpl.h"
+#include "Poco/SAX/SAXException.h"
 
 
 namespace Poco {
@@ -43,6 +44,8 @@ DOMBuilder::DOMBuilder(XMLReader& xmlReader, NamePool* pNamePool):
 	_pDocument(0),
 	_pParent(0),
 	_pPrevious(0),
+	_pLocator(0),
+	_depth(0),
 	_inCDATA(false),
 	_namespaces(true)
 {
@@ -131,6 +134,8 @@ void DOMBuilder::setupParse()
 	_pDocument  = new Document(_pNamePool);
 	_pParent    = _pDocument;
 	_pPrevious  = 0;
+	_pLocator   = 0;
+	_depth      = 0;
 	_inCDATA    = false;
 	_namespaces = _xmlReader.getFeature(XMLReader::FEATURE_NAMESPACES);
 }
@@ -173,6 +178,7 @@ void DOMBuilder::unparsedEntityDecl(const XMLString& name, const XMLString* publ
 
 void DOMBuilder::setDocumentLocator(const Locator* loc)
 {
+	_pLocator = loc;
 }
 
 
@@ -188,6 +194,13 @@ void DOMBuilder::endDocument()
 
 void DOMBuilder::startElement(const XMLString& uri, const XMLString& localName, const XMLString& qname, const Attributes& attributes)
 {
+	if (_depth >= MAX_DEPTH)
+	{
+		poco_check_ptr (_pLocator);
+		throw SAXParseException("Too many nested elements", *_pLocator);
+	}
+	++_depth;
+
 	AutoPtr<Element> pElem = _namespaces ? _pDocument->createElementNS(uri, qname.empty() ? localName : qname) : _pDocument->createElement(qname);
 
 	const AttributesImpl& attrs = dynamic_cast<const AttributesImpl&>(attributes);
@@ -204,6 +217,7 @@ void DOMBuilder::startElement(const XMLString& uri, const XMLString& localName, 
 
 void DOMBuilder::endElement(const XMLString& uri, const XMLString& localName, const XMLString& qname)
 {
+	--_depth;
 	_pPrevious = _pParent;
 	_pParent   = static_cast<AbstractContainerNode*>(_pParent->parentNode());
 }

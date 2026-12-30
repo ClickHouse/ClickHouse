@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "نُقل الاختيار التكيفي لمرمّز الضغط إلى المرحلة التجريبية."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "أصبح الاختيار التكيفي لمرمّز الضغط جاهزًا لبيئة الإنتاج ومفعّلًا افتراضيًا."}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "نُقل الاختيار التكيفي لمرمّز الضغط إلى المرحلة التجريبية."}]}]} />
 
 عند تفعيله، تختار عمليات الدمج والتعديلات برنامج ترميز لكل كتلة للأعمدة التي تستخدم برنامج الترميز الافتراضي (من دون عبارة `CODEC` أو مع `CODEC(Default)`).
 وتشمل الخيارات برنامج الترميز الافتراضي للجدول (راجع الإعداد `default_compression_codec`) و`NONE` وبرامج ترميز متخصصة مناسبة لنوع العمود، ويُجرَّب كلٌّ منها منفردًا، ثم متبوعًا ببرنامج الترميز الافتراضي إذا كان ضغطًا عامّ الغرض مثل `LZ4` أو `ZSTD`.
@@ -99,12 +97,25 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "تفعيل دمج تحديثات قناع الصفوف افتراضيًا"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "تفعيل دمج تحديثات قناع الصفوف افتراضيًا"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "نُقل هذا التغيير إلى الإصدار 26.8 وهو مُسجَّل هناك."}]}]} />
 
 يدمج أوامر `UPDATE _row_exists = 0` المنفردة المتجاورة عند تعديل
 جزء بيانات من نوع Wide بتنسيق التخزين Full، مع بقاء أوامر التعديل المحفوظة
 وإصداراتها دون تغيير.
 اضبطه على false لتنفيذ كل أمر على حدة.
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**الأسماء البديلة**: `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "إعداد جديد"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "نقل البحث عن عبارة إلى المرحلة التجريبية (Beta) وتمكينه افتراضيًا. إضافة اسم بديل للإعداد `allow_experimental_text_index_phrase_search`."}]}]} />
+
+يتيح إنشاء فهارس نصية باستخدام الوسيطة `support_phrase_search`،
+التي تخزّن مواضع الرموز لدعم المطابقة التامة للعبارات.
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

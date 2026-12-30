@@ -38,15 +38,15 @@ jemalloc, so a regression case under `#if USE_JEMALLOC` (or under any other guar
 false with a sanitizer) is registered on none of them and the job could never validate it.
 When every one of them compiled the overlay and left a declared case unregistered, the job
 therefore builds one more "before" binary on `UNSANITIZED_BUILD_TYPE`, the build without a
-sanitizer, where such a case exists. That costs a third cold build only for those PRs.
+sanitizer, where such a case exists. That costs a third full build only for those PRs.
 
 Like the functional/integration validators, this job only checks the "before" side.
 The complementary "the touched tests PASS on the PR binary" side is delegated to the
-regular `Unit tests (asan_ubsan)` job, which compiles and runs the full suite —
+regular `Unit tests (arm_asan_ubsan)` job, which compiles and runs the full suite —
 including the new test — on the PR binary; a regression test that is itself broken
 makes that job red and blocks the PR.  That delegation is per build type: the counterpart
-of the build type that reproduced is the `Unit tests (<that build type's sanitizer>)` job, so
-a bug reproduced on the `arm_tsan` build type is complemented by `Unit tests (tsan)`.
+of the build type that reproduced is the `Unit tests (<that build type>)` job, so
+a bug reproduced on the `arm_tsan` build type is complemented by `Unit tests (arm_tsan)`.
 Delegating it also lets this job avoid a direct dependency on the PR's
 `UNITTEST_ARM_ASAN_UBSAN` artifact.
 
@@ -83,10 +83,10 @@ BEFORE_BINARY = f"{BEFORE_SRC}/build/src/unit_tests_dbms"
 # Build types the "before" binary is validated on, in order. A test whose failure mode
 # needs a sanitizer the build type lacks passes there either way, so one build type cannot
 # separate "the test does not catch the bug" from "this build cannot observe it". Every build
-# type is a cold build, so the list stops at two and `arm_msan` remains a blind spot.
+# type is a full build, so the list stops at two and `arm_msan` remains a blind spot.
 BEFORE_BUILD_TYPES = (BuildTypes.ARM_ASAN_UBSAN, BuildTypes.ARM_TSAN)
 
-# The build type without a sanitizer. It is not validated by default (a third cold build for
+# The build type without a sanitizer. It is not validated by default (a third full build for
 # every bugfix PR), only when every build type above compiled the overlaid tests and left a
 # case declared in them unregistered: sanitizer builds have no jemalloc, so a case under
 # `#if USE_JEMALLOC`, or under another guard that is false with a sanitizer, exists only here.
@@ -486,13 +486,8 @@ def configure_before_binary(info, build_type):
         print("WARNING: sccache server failed to start, build will proceed without it")
     Shell.check("sccache --show-stats", verbose=True)
 
-    # NOTE: this is a cold build (~1h, ~0% sccache hits). sccache keys bake in the
-    # absolute build path (via `-ffile-prefix-map` and preprocessed `# line` markers),
-    # and master's cache was populated by builds at `/ClickHouse`, so building the
-    # worktree at `ci/tmp/before_src` misses all of it. This is accepted: no other job
-    # requires this one's artifacts, so the cold build delays nothing but the final
-    # report. Bind-mounting the worktree onto `/ClickHouse` to recover hits does
-    # NOT work — sccache's server compiles in its own mount namespace, not the client's.
+    # The source and build directories are sccache base directories (`cmake/ccache.cmake`), so this build at
+    # `ci/tmp/before_src` shares the build job's cache entries.
     #
     # Reuse the exact flags the build job uses for this build type, but point the source
     # tree, build dir, and toolchain file at the merge-base worktree (the only path the

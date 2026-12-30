@@ -19,7 +19,7 @@ namespace DB
 
 ColumnsDescription StorageSystemHypotheticalProjections::getColumnsDescription()
 {
-    auto projection_type_datatype = std::make_shared<DataTypeEnum8>(
+    auto projection_type_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Normal",    static_cast<UInt8>(ProjectionDescription::Type::Normal)},
@@ -28,14 +28,14 @@ ColumnsDescription StorageSystemHypotheticalProjections::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "Database name"},
-        {"table",    std::make_shared<DataTypeString>(), "Table name"},
-        {"name",     std::make_shared<DataTypeString>(), "Projection name"},
+        {"database", make_intrusive<DataTypeString>(), "Database name"},
+        {"table",    make_intrusive<DataTypeString>(), "Table name"},
+        {"name",     make_intrusive<DataTypeString>(), "Projection name"},
         {"type",     std::move(projection_type_datatype), "Projection type"},
-        {"sorting_key", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Projection sorting key"},
-        {"query",    std::make_shared<DataTypeString>(), "Projection SELECT query, empty for the INDEX ... TYPE ... form"},
-        {"definition", std::make_shared<DataTypeString>(), "Full projection declaration as written"},
-        {"settings", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+        {"sorting_key", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Projection sorting key"},
+        {"query",    make_intrusive<DataTypeString>(), "Projection SELECT query, empty for the INDEX ... TYPE ... form"},
+        {"definition", make_intrusive<DataTypeString>(), "Full projection declaration as written"},
+        {"settings", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
                      "Projection settings from WITH SETTINGS"},
     };
 }
@@ -69,29 +69,46 @@ void StorageSystemHypotheticalProjections::fillData(
             continue;
 
         size_t col = 0;
-        res_columns[col++]->insert(database_name);
-        res_columns[col++]->insert(table_name);
-        res_columns[col++]->insert(entry.projection.name);
-        res_columns[col++]->insert(entry.projection.type);
+        res_columns[col]->insert(database_name);
+        ++col;
+        res_columns[col]->insert(table_name);
+        ++col;
+        res_columns[col]->insert(entry.projection.name);
+        ++col;
+        res_columns[col]->insert(entry.projection.type);
+        ++col;
 
         Array sorting_key;
         for (const auto & column : entry.projection.metadata->getSortingKeyColumns())
             sorting_key.push_back(column);
-        res_columns[col++]->insert(sorting_key);
+        res_columns[col]->insert(sorting_key);
+        ++col;
 
         const auto * declaration = entry.projection.definition_ast
             ? entry.projection.definition_ast->as<ASTProjectionDeclaration>()
             : nullptr;
         if (declaration && declaration->query)
-            res_columns[col++]->insert(declaration->query->formatForLogging());
+        {
+            res_columns[col]->insert(declaration->query->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
         /// the query column is empty for the INDEX form, so always expose the whole declaration
         if (entry.projection.definition_ast)
-            res_columns[col++]->insert(entry.projection.definition_ast->formatForLogging());
+        {
+            res_columns[col]->insert(entry.projection.definition_ast->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
         Map settings_map;
         if (declaration && declaration->with_settings)
@@ -104,7 +121,8 @@ void StorageSystemHypotheticalProjections::fillData(
                 settings_map.push_back(std::move(pair));
             }
         }
-        res_columns[col++]->insert(settings_map);
+        res_columns[col]->insert(settings_map);
+        ++col;
     }
 }
 

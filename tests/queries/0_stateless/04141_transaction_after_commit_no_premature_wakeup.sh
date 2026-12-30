@@ -7,7 +7,7 @@
 #
 # Reproduces the race exposed under `fault_probability_after_commit` on slow storage:
 #   - `transaction_force_unknown_state_after_commit` deterministically takes the
-#     "connection lost after commit" code path in `TransactionLog::commitTransaction`,
+#     "connection lost after commit" code path in `TransactionManager::commitTransaction`,
 #     so finalization is deferred to `runUpdatingThread`.
 #   - `transaction_after_commit_pause` pauses the background thread inside
 #     `MergeTreeTransaction::afterCommit` at the boundary between the atomic CSN flip

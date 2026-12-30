@@ -66,8 +66,10 @@ ClickHouse Cloud では、Prometheus エンドポイントを提供していま�
 * フィルタ済みメトリクスのオプション: オプションの `filtered_metrics=true` パラメーターにより、1000 を超える利用可能なメトリクスのうち 125 個の「ミッションクリティカル」なメトリクスに payload を絞り込み、コスト最適化と監視対象の明確化を容易にします
 * キャッシュされたメトリクス配信: 1 分ごとに更新される materialized view を使用して、本番システムのクエリ負荷を最小限に抑えます
 
+組織レベルのエンドポイントは非推奨となり、今後は[自動サービス検出](/ja/products/cloud/features/monitoring/prometheus#automatic-service-discovery)の利用が推奨されます。新規の組織ではすでに無効化されており、既存の組織でも 2027-01-01 に無効化されます。移行の詳細については、Cloud の [Prometheus ドキュメント](/ja/products/cloud/features/monitoring/prometheus)を参照してください。
+
 <Note>
-  このアプローチはサービスの idling の挙動を考慮しており、サービスがクエリをアクティブに処理していない場合のコスト最適化を可能にします。この API エンドポイントでは、ClickHouse Cloud API の credentials を使用します。エンドポイント設定の詳細については、Cloud の [Prometheus documentation](/ja/products/cloud/features/monitoring/prometheus) を参照してください。
+  このアプローチはサービスの アイドル化 の挙動を考慮しており、サービスがクエリをアクティブに処理していない場合のコスト最適化を可能にします。この API エンドポイントでは、ClickHouse Cloud API の credentials を使用します。エンドポイント設定の詳細については、Cloud の [Prometheus documentation](/ja/products/cloud/features/monitoring/prometheus) を参照してください。
 </Note>
 
 <ObservabilityIntegrations />
