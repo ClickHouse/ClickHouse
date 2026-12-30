@@ -16,7 +16,7 @@
 #   - A symbol is localized only when another definition exists in a library
 #     that the final binary links, so the link always resolves it to that copy.
 #   - Symbols Rust defines that nothing else provides (crate FFI entry points
-#     such as prql_to_sql, Rust runtime helpers, and even libm functions absent
+#     such as polyglot_transpile, Rust runtime helpers, and even libm functions absent
 #     from these references) are never in the intersection and are left untouched.
 #
 # Functions like memcpy/memset appear only as undefined references in the Rust
