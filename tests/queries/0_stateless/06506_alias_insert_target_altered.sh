@@ -83,4 +83,6 @@ $CLICKHOUSE_CLIENT --query "
 
     OPTIMIZE TABLE buffer6;
     SELECT 'Before the sink is created, flush of a Buffer', x FROM (SELECT x FROM t6 UNION ALL SELECT x FROM other6);
+
+    DROP TABLE buffer6, a1, a2, a3, a4, a5, a6, view1, t1, t2, t3, t4, t5, t6, other6;
 "
