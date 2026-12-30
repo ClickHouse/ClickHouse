@@ -1,15 +1,11 @@
-#include "config.h"
-
 #include <gtest/gtest.h>
 
 #include <Common/ProxyConfiguration.h>
 #include <Poco/URI.h>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPSClientSession.h>
-#endif
 
 namespace DB
 {
@@ -76,8 +72,6 @@ TEST(ProxyCredentials, UserInfoIsNotDecodedByPocoURI)
     Poco::URI::decode(password, decoded_password);
     ASSERT_EQ(decoded_password, "p%41ss:word");
 }
-
-#if USE_SSL
 
 namespace
 {
@@ -149,7 +143,5 @@ TEST(ProxyCredentials, HTTPSSessionDoesNotSendCredentialsInsideTunnel)
     session.proxyAuthenticate(request);
     ASSERT_FALSE(request.has("Proxy-Authorization"));
 }
-
-#endif
 
 }

@@ -17,6 +17,8 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
+#include <algorithm>
+
 namespace DB::ErrorCodes
 {
 extern const int NOT_IMPLEMENTED;
@@ -58,7 +60,7 @@ IcebergDataObjectInfo::IcebergDataObjectInfo(
     Iceberg::ProcessedManifestFileEntryPtr data_manifest_file_entry_,
     const String & resolved_storage_path_,
     Int32 schema_id_relevant_to_iterator_,
-    std::vector<std::pair<String, Field>> identity_partition_columns_)
+    std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns_)
     : ObjectInfo(RelativePathWithMetadata(resolved_storage_path_))
     , info{
           data_manifest_file_entry_->parsed_entry->file_path_key,
@@ -291,11 +293,39 @@ void IcebergObjectSerializableInfo::serializeForClusterFunctionProtocol(WriteBuf
     }
     if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_COLUMNS)
     {
-        writeVarUInt(identity_partition_columns.size(), out);
-        for (const auto & [name, value] : identity_partition_columns)
+        const bool sites_are_sent = protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_PATHS;
+
+        /// The older layout implies a whole-column site named after the field, so it carries only such columns.
+        std::vector<const IdentityPartitionColumn *> sent_columns;
+        sent_columns.reserve(identity_partition_columns.size());
+        for (const auto & column : identity_partition_columns)
         {
-            writeStringBinary(name, out);
-            writeFieldBinary(value, out);
+            const bool joined_name_is_a_site = std::ranges::any_of(
+                column.injection_sites, [&](const auto & site) { return site.second.empty() && site.first == column.name; });
+            if (sites_are_sent || joined_name_is_a_site)
+                sent_columns.push_back(&column);
+        }
+
+        writeVarUInt(sent_columns.size(), out);
+        for (const auto * column : sent_columns)
+        {
+            writeStringBinary(column->name, out);
+            writeFieldBinary(column->value, out);
+        }
+
+        if (sites_are_sent)
+        {
+            for (const auto * column : sent_columns)
+            {
+                writeVarUInt(column->injection_sites.size(), out);
+                for (const auto & [header_name, remaining] : column->injection_sites)
+                {
+                    writeStringBinary(header_name, out);
+                    writeVarUInt(remaining.size(), out);
+                    for (const auto & segment : remaining)
+                        writeStringBinary(segment, out);
+                }
+            }
         }
     }
 }
@@ -313,13 +343,14 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     readVarInt(sequence_number, in);
     readStringBinary(file_format, in);
 
+    /// Every count below comes from the peer, so the containers grow with the data read, not with the counts.
     {
         size_t pos_delete_obj_size = 0;
         readVarUInt(pos_delete_obj_size, in);
-        position_deletes_objects.resize(pos_delete_obj_size);
+        position_deletes_objects.clear();
         for (size_t i = 0; i < pos_delete_obj_size; ++i)
         {
-            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects[i];
+            Iceberg::PositionDeleteObject & pos_delete_obj = position_deletes_objects.emplace_back();
             readStringBinary(pos_delete_obj.file_path, in);
             readStringBinary(pos_delete_obj.file_format, in);
             size_t has_reference_path = 0;
@@ -352,10 +383,10 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
     {
         size_t eq_delete_obj_size = 0;
         readVarUInt(eq_delete_obj_size, in);
-        equality_deletes_objects.resize(eq_delete_obj_size);
+        equality_deletes_objects.clear();
         for (size_t i = 0; i < eq_delete_obj_size; ++i)
         {
-            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects[i];
+            Iceberg::EqualityDeleteObject & eq_delete_obj = equality_deletes_objects.emplace_back();
             readStringBinary(eq_delete_obj.file_path, in);
             readStringBinary(eq_delete_obj.file_format, in);
             readVarInt(eq_delete_obj.schema_id, in);
@@ -422,12 +453,34 @@ void IcebergObjectSerializableInfo::deserializeForClusterFunctionProtocol(ReadBu
         size_t identity_partition_columns_size = 0;
         readVarUInt(identity_partition_columns_size, in);
         identity_partition_columns.clear();
-        identity_partition_columns.reserve(identity_partition_columns_size);
         for (size_t i = 0; i < identity_partition_columns_size; ++i)
         {
             String name;
             readStringBinary(name, in);
-            identity_partition_columns.emplace_back(std::move(name), readFieldBinary(in));
+            Field value = readFieldBinary(in);
+            /// An older peer sends no sites: the name alone is the whole-column site.
+            identity_partition_columns.push_back(
+                Iceberg::IdentityPartitionColumn{name, {{name, Names{}}}, std::move(value)});
+        }
+    }
+    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_PATHS)
+    {
+        for (auto & column : identity_partition_columns)
+        {
+            size_t sites_size = 0;
+            readVarUInt(sites_size, in);
+            column.injection_sites.clear();
+            for (size_t i = 0; i < sites_size; ++i)
+            {
+                String header_name;
+                readStringBinary(header_name, in);
+                size_t remaining_size = 0;
+                readVarUInt(remaining_size, in);
+                Names remaining;
+                for (size_t j = 0; j < remaining_size; ++j)
+                    readStringBinary(remaining.emplace_back(), in);
+                column.injection_sites.emplace_back(std::move(header_name), std::move(remaining));
+            }
         }
     }
 }
