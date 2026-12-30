@@ -5,6 +5,7 @@
 #include <IO/LimitReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadHelpers.h>
+#include <algorithm>
 
 namespace DB
 {
@@ -34,9 +35,9 @@ static bool canParallelParseJSON(PeekableReadBuffer & buf, const FormatSettings 
     /// within one chunk, respecting a smaller `input_format_json_max_object_size` as well.
     const size_t max_object_size = settings.json.max_row_size_for_json_each_row;
     const size_t limit = max_object_size ? std::min(min_chunk_bytes, max_object_size) : min_chunk_bytes;
+    skipBOMIfExists(buf);
     {
         LimitReadBuffer prefix(buf, {.read_no_more = limit});
-        skipBOMIfExists(prefix);
         skipWhitespaceIfAny(prefix);
         if (prefix.eof() || *prefix.position() != '{' || !JSONUtils::trySkipRowForJSONEachRow(prefix))
             return false;

@@ -719,21 +719,11 @@ void registerFileSegmentationEngineJSONEachRow(FormatFactory & factory)
         };
     };
     factory.registerFileSegmentationEngineCreator("JSON", creator);
-    factory.registerFileSegmentationEngineCreator("JSONEachRow", creator);
-    factory.registerFileSegmentationEngineCreator("JSONStringsEachRow", creator);
-    factory.registerFileSegmentationEngineCreator("JSONLines", creator);
-    factory.registerFileSegmentationEngineCreator("NDJSON", creator);
-    factory.registerFileSegmentationEngineCreator("JSONL", creator);
-}
-
-void registerParallelParsingCheckerJSONEachRow(FormatFactory & factory);
-void registerParallelParsingCheckerJSONEachRow(FormatFactory & factory)
-{
-    factory.registerParallelParsingChecker("JSONEachRow", JSONUtils::canParallelParseJSONEachRow);
-    factory.registerParallelParsingChecker("JSONStringsEachRow", JSONUtils::canParallelParseJSONEachRow);
-    factory.registerParallelParsingChecker("JSONLines", JSONUtils::canParallelParseJSONEachRow);
-    factory.registerParallelParsingChecker("NDJSON", JSONUtils::canParallelParseJSONEachRow);
-    factory.registerParallelParsingChecker("JSONL", JSONUtils::canParallelParseJSONEachRow);
+    for (const auto * name : {"JSONEachRow", "JSONStringsEachRow", "JSONLines", "NDJSON", "JSONL", "JSONAsString", "JSONAsObject"})
+    {
+        factory.registerFileSegmentationEngineCreator(name, creator);
+        factory.registerParallelParsingChecker(name, JSONUtils::canParallelParseJSONEachRow);
+    }
 }
 
 void registerJSONEachRowSchemaReader(FormatFactory & factory);

@@ -25,8 +25,8 @@ class PeekableReadBuffer : public BufferWithOwnMemory<ReadBuffer>
 
 public:
     explicit PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_ = 0);
-
     explicit PeekableReadBuffer(ReadBufferUniquePtr sub_buf_);
+
     ~PeekableReadBuffer() override;
 
     void prefetch(Priority priority) override { sub_buf->prefetch(priority); }

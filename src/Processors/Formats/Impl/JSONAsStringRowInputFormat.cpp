@@ -1,7 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/JSONAsStringRowInputFormat.h>
-#include <Formats/JSONUtils.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <base/find_symbols.h>
@@ -280,24 +279,6 @@ SELECT * FROM json_square_brackets;
 )DOCS_MD"});
 }
 
-void registerFileSegmentationEngineJSONAsString(FormatFactory & factory);
-void registerFileSegmentationEngineJSONAsString(FormatFactory & factory)
-{
-    factory.registerFileSegmentationEngineCreator("JSONAsString", [](const FormatSettings & settings) -> FormatFactory::FileSegmentationEngine
-    {
-        return [max_row_size = settings.json.max_row_size_for_json_each_row](ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
-        {
-            return JSONUtils::fileSegmentationEngineJSONEachRow(in, memory, min_bytes, max_rows, max_row_size);
-        };
-    });
-}
-
-void registerParallelParsingCheckerJSONAsString(FormatFactory & factory);
-void registerParallelParsingCheckerJSONAsString(FormatFactory & factory)
-{
-    factory.registerParallelParsingChecker("JSONAsString", JSONUtils::canParallelParseJSONEachRow);
-}
-
 void registerJSONAsStringSchemaReader(FormatFactory & factory);
 void registerJSONAsStringSchemaReader(FormatFactory & factory)
 {
@@ -378,24 +359,6 @@ SELECT time, json FROM json_as_object FORMAT JSONEachRow
 
 ## Format settings {#format-settings}
 )DOCS_MD"});
-}
-
-void registerParallelParsingCheckerJSONAsObject(FormatFactory & factory);
-void registerParallelParsingCheckerJSONAsObject(FormatFactory & factory)
-{
-    factory.registerParallelParsingChecker("JSONAsObject", JSONUtils::canParallelParseJSONEachRow);
-}
-
-void registerFileSegmentationEngineJSONAsObject(FormatFactory & factory);
-void registerFileSegmentationEngineJSONAsObject(FormatFactory & factory)
-{
-    factory.registerFileSegmentationEngineCreator("JSONAsObject", [](const FormatSettings & settings) -> FormatFactory::FileSegmentationEngine
-    {
-        return [max_row_size = settings.json.max_row_size_for_json_each_row](ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
-        {
-            return JSONUtils::fileSegmentationEngineJSONEachRow(in, memory, min_bytes, max_rows, max_row_size);
-        };
-    });
 }
 
 void registerJSONAsObjectSchemaReader(FormatFactory & factory);
