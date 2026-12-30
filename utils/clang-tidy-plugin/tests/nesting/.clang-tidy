@@ -1,0 +1,7 @@
+# The fixtures of this directory are written for blocks of 10 lines, fewer than the default of the checks,
+# so a case stays short enough to read.
+InheritParentConfig: true
+CheckOptions:
+  clickhouse-early-exit-else.LineThreshold: 10
+  clickhouse-early-exit-tail.LineThreshold: 10
+  clickhouse-early-exit-trailing.LineThreshold: 10

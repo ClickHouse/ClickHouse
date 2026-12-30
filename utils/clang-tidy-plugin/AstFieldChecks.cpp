@@ -1,4 +1,5 @@
-/// The clang-tidy checks of the ClickHouse code, in a module that clang-tidy loads with `--load`:
+/// The clang-tidy checks of the fields of AST classes, in the module of the checks of the ClickHouse code
+/// that clang-tidy loads with `--load`. The other checks of the module are in `NestingChecks.cpp`.
 ///
 ///   clickhouse-ast-owning-field             a field of a class derived from `DB::IAST` holds an owning pointer
 ///                                           to an AST node

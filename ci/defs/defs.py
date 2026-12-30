@@ -415,6 +415,10 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     # changes. Configured exactly like `arm_tidy`.
     # See ci/jobs/scripts/clang_tidy_ast_ownership.py.
     ARM_TIDY_AST_OWNERSHIP = "arm_tidy_ast_ownership"
+    # The checks of nesting on the lines a pull request changes. Configured
+    # exactly like `arm_tidy`.
+    # See ci/jobs/scripts/clang_tidy_nesting.py.
+    ARM_TIDY_NESTING = "arm_tidy_nesting"
     AMD_DARWIN = "amd_darwin"
     ARM_DARWIN = "arm_darwin"
     # Cross-build for Windows (mingw-w64). It links a native PE `clickhouse.exe`, runs it under
@@ -451,6 +455,7 @@ class JobNames:
     LIBCXX_EXTERNAL_THREADING = "Libcxx external threading tests"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
     AST_OWNERSHIP_CHANGED_LINES = "AST ownership (changed lines)"
+    NESTING_CHANGED_LINES = "Nesting (changed lines)"
     BUILD = "Build"
     UNITTEST = "Unit tests"
     STATELESS = "Stateless tests"
