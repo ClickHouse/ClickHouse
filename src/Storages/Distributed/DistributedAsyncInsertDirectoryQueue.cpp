@@ -514,7 +514,8 @@ void DistributedAsyncInsertDirectoryQueue::processFile(std::string & file_path, 
         remote.initialize();
 
         bool compression_expected = connection->getCompression() == Protocol::Compression::Enable;
-        writeRemoteConvert(distributed_header, remote, compression_expected, in, log);
+        writeRemoteConvert(
+            distributed_header, remote, compression_expected, in, insert_settings, storage.getContext(), log);
         remote.onFinish();
     }
     catch (Exception & e)

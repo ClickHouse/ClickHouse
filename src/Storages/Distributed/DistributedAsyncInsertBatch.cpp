@@ -297,6 +297,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 {
     IConnectionPool::Entry connection;
     std::unique_ptr<RemoteInserter> remote;
+    Settings insert_settings;
     bool compression_expected = false;
 
     /// Since the batch is sent as a whole (in case of failure, the whole batch
@@ -319,7 +320,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 
             if (!remote)
             {
-                Settings insert_settings = *distributed_header.insert_settings;
+                insert_settings = *distributed_header.insert_settings;
                 insert_settings.applyChanges(settings_changes);
 
                 auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
@@ -340,7 +341,9 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
                     distributed_header.client_info);
                 remote->initialize();
             }
-            writeRemoteConvert(distributed_header, *remote, compression_expected, in, parent.log);
+            writeRemoteConvert(
+                distributed_header, *remote, compression_expected, in, insert_settings,
+                parent.storage.getContext(), parent.log);
         }
 
         if (remote)
@@ -407,7 +410,9 @@ void DistributedAsyncInsertBatch::sendSeparateFiles(const SettingsChanges & sett
                     distributed_header.client_info);
                 remote.initialize();
 
-                writeRemoteConvert(distributed_header, remote, compression_expected, in, parent.log);
+                writeRemoteConvert(
+                    distributed_header, remote, compression_expected, in, insert_settings,
+                    parent.storage.getContext(), parent.log);
                 remote.onFinish();
 
                 auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
