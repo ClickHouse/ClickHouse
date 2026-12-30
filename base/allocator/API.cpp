@@ -292,6 +292,23 @@ label_oom:
     return nullptr;
 }
 
+/// On the generic `pthread_getspecific` TSD path a deallocation can run after the TSD of the thread has been torn
+/// down. Fetching the TSD there would allocate and publish a fresh wrapper in the middle of the teardown, which is
+/// never reclaimed. Instead, the object is given straight back to its arena without a TSD. This bypasses the
+/// per-thread bookkeeping of the normal path, which is acceptable for these rare frees at thread teardown: a sampled
+/// object stays counted as live in the heap profile, `opt.junk` is not applied, the size of a sized deallocation is
+/// not checked, and the thread events (decay, tcache GC, deallocation stats) do not fire. Returns true if the object
+/// was deallocated. The check is a compile-time `false` with the other TSD implementations.
+/// jemalloc: dealloc_no_tsd
+ALLOCATOR_ALWAYS_INLINE bool deallocateWithoutThreadState(void * ptr)
+{
+    if (!ThreadStateStorage::teardownDone())
+        return false;
+
+    internalDeallocateFull(nullptr, ptr, /* thread_cache */ nullptr, /* alloc_context */ nullptr, /* is_internal */ false, /* slow_path */ true);
+    return true;
+}
+
 /// jemalloc: do_realloc_nonnull_zero
 void * doReallocNonNullZero(void * ptr)
 {
@@ -305,6 +322,9 @@ void * doReallocNonNullZero(void * ptr)
     }
     else if (options.zero_realloc_action == ZeroReallocAction::Free)
     {
+        if (ALLOCATOR_UNLIKELY(deallocateWithoutThreadState(ptr)))
+            return nullptr;
+
         ThreadState & thread_state = ThreadState::fetch();
 
         ThreadCache * thread_cache = threadCacheGetFromIdx(thread_state, THREAD_CACHE_IDX_AUTOMATIC, /* slow */ true, /* is_alloc */ false);
@@ -470,6 +490,14 @@ ALLOCATOR_NOINLINE void freeDefault(void * ptr)
 {
     if (ALLOCATOR_LIKELY(ptr != nullptr))
     {
+        /// Extent hooks and system calls on the slow paths may change `errno`; `free` must preserve it.
+        int saved_errno = errno;
+        if (ALLOCATOR_UNLIKELY(deallocateWithoutThreadState(ptr)))
+        {
+            errno = saved_errno;
+            return;
+        }
+
         /// We avoid setting up tsd fully (e.g. tcache, arena binding) based on only free() calls -- other activities
         /// trigger the minimal to full transition. This is because free() may happen during thread shutdown after tls
         /// deallocation: if a thread never had any malloc activities until then, a fully-setup tsd won't be destructed
@@ -488,14 +516,23 @@ ALLOCATOR_NOINLINE void freeDefault(void * ptr)
                 = threadCacheGetFromIdx(thread_state, THREAD_CACHE_IDX_AUTOMATIC, /* slow */ true, /* is_alloc */ false);
             internalFree(thread_state, ptr, thread_cache, /* slow */ true);
         }
+
+        errno = saved_errno;
     }
 }
 
 /// jemalloc: sdallocx_default
 ALLOCATOR_NOINLINE void sizedDeallocateWithFlagsDefault(void * ptr, size_t size, int flags)
 {
+    int saved_errno = errno;
     ALLOCATOR_ASSERT(ptr != nullptr);
     ALLOCATOR_ASSERT(mallocInitialized() || mallocIsInitializer());
+
+    if (ALLOCATOR_UNLIKELY(deallocateWithoutThreadState(ptr)))
+    {
+        errno = saved_errno;
+        return;
+    }
 
     ThreadState & thread_state = ThreadState::fetchMin();
     bool fast = thread_state.fast();
@@ -513,6 +550,8 @@ ALLOCATOR_NOINLINE void sizedDeallocateWithFlagsDefault(void * ptr, size_t size,
     {
         internalSizedFree(thread_state, ptr, usable_size, thread_cache, true);
     }
+
+    errno = saved_errno;
 }
 
 /// The constructor is here (not in Init.cpp) so that the unit tests, which link only the internals, do not
@@ -757,6 +796,9 @@ JEMALLOC_EXPORT void JEMALLOC_NOTHROW je_dallocx(void * ptr, int flags)
 {
     ALLOCATOR_ASSERT(ptr != nullptr);
     ALLOCATOR_ASSERT(mallocInitialized() || mallocIsInitializer());
+
+    if (ALLOCATOR_UNLIKELY(deallocateWithoutThreadState(ptr)))
+        return;
 
     ThreadState & thread_state = ThreadState::fetchMin();
     bool fast = thread_state.fast();

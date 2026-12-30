@@ -48,6 +48,7 @@ constinit bool ThreadStateTLS::is_booted = false;
 constinit bool ThreadStateMallocThreadCleanup::is_booted = false;
 
 constinit pthread_key_t ThreadStateGeneric::key{};
+constinit pthread_key_t ThreadStateGeneric::thread_initialized_key{};
 constinit bool ThreadStateGeneric::is_booted = false;
 constinit ThreadStateGeneric::Wrapper ThreadStateGeneric::boot_wrapper{};
 
@@ -676,6 +677,8 @@ void ThreadStateGeneric::cleanupWrapper(void * arg)
             return;
         }
     }
+    /// Leave `thread_initialized_key` set. It has no destructor and intentionally outlives the TSD wrapper, so later
+    /// calls can distinguish this fully torn down thread from one that has never initialized the TSD.
     mallocThreadStateDeallocate(wrapper);
 }
 
@@ -685,6 +688,11 @@ void ThreadStateGeneric::wrapperSet(Wrapper * wrapper)
     if (ALLOCATOR_UNLIKELY(!is_booted))
         return;
     if (pthread_setspecific(key, static_cast<void *>(wrapper)) != 0)
+    {
+        writeMessage("<jemalloc>: Error setting TSD\n");
+        abort();
+    }
+    if (pthread_setspecific(thread_initialized_key, static_cast<void *>(&thread_initialized_key)) != 0)
     {
         writeMessage("<jemalloc>: Error setting TSD\n");
         abort();
@@ -727,6 +735,13 @@ bool ThreadStateGeneric::boot0()
     block.data = &boot_wrapper;
     if (pthread_key_create(&key, &cleanupWrapper) != 0)
         return true;
+    /// This key has no destructor. It records that the current thread once had the TSD, so a later null `key` value
+    /// means that the teardown has finished rather than that the initialization has not happened yet.
+    if (pthread_key_create(&thread_initialized_key, nullptr) != 0)
+    {
+        pthread_key_delete(key);
+        return true;
+    }
     is_booted = true;
     wrapperSet(&boot_wrapper);
     initFinish(&block);

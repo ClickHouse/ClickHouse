@@ -432,6 +432,9 @@ struct ThreadStateTLS
     /// jemalloc: tsd_get_allocates
     static constexpr bool get_allocates = false;
 
+    /// The TSD is never torn down to an absent state. jemalloc: tsd_teardown_done
+    static constexpr bool teardownDone() { return false; }
+
     /// jemalloc: tsd_boot0. Returns true on error.
     static bool boot0();
     /// jemalloc: tsd_boot1
@@ -449,6 +452,9 @@ struct ThreadStateMallocThreadCleanup
 {
     static bool is_booted;
     static constexpr bool get_allocates = false;
+
+    /// jemalloc: tsd_teardown_done
+    static constexpr bool teardownDone() { return false; }
 
     /// jemalloc: tsd_cleanup_wrapper. Returns true if it must be called again.
     static bool cleanupWrapper();
@@ -496,6 +502,10 @@ struct ThreadStateGeneric
     };
 
     static pthread_key_t key;
+    /// A key without a destructor, set together with `key`. It outlives the wrapper, so that a null `key` value
+    /// after it is set means that the teardown of this thread has finished, rather than that the TSD was not
+    /// initialized yet. jemalloc: tsd_thread_initialized_tsd
+    static pthread_key_t thread_initialized_key;
     static bool is_booted;
     /// Used before and while booting. jemalloc: tsd_boot_wrapper
     static Wrapper boot_wrapper;
@@ -528,6 +538,12 @@ struct ThreadStateGeneric
 
     static bool boot0();
     static void boot1();
+
+    /// jemalloc: tsd_teardown_done
+    static ALLOCATOR_ALWAYS_INLINE bool teardownDone()
+    {
+        return is_booted && pthread_getspecific(key) == nullptr && pthread_getspecific(thread_initialized_key) != nullptr;
+    }
 
     static ALLOCATOR_ALWAYS_INLINE ThreadState * get(bool init)
     {
