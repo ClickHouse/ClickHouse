@@ -2349,7 +2349,6 @@ GetColumnsOptions QueryAnalyzer::buildGetColumnsOptions(QueryTreeNodePtr & match
     return GetColumnsOptions(static_cast<GetColumnsOptions::Kind>(get_columns_options_kind)).withVirtuals(virtuals_kind, VirtualsMaterializationPlace::All);
 }
 
-/// The query itself or all queries of a union, also of the nested ones.
 static void collectQueries(const QueryTreeNodePtr & query_or_union_node, std::vector<QueryNode *> & queries)
 {
     if (auto * query_node = query_or_union_node->as<QueryNode>())
@@ -2359,9 +2358,8 @@ static void collectQueries(const QueryTreeNodePtr & query_or_union_node, std::ve
             collectQueries(node, queries);
 }
 
-/// Equal expressions hold equal values only if each column reads the same table expression: the same column of
-/// two identical table expressions on the two sides of an outer JOIN holds different values.
-/// `isEqual` also ignores custom type names, so it does not tell the constant `true` (`Bool`) from `1` (`UInt8`).
+/// `isEqual` nodes can hold different values: columns of two identical table expressions on the two sides of an outer JOIN,
+/// and the constants `true` (`Bool`) and `1` (`UInt8`), because custom type names are not compared.
 static bool holdSameValues(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
 {
     std::vector<std::pair<const IQueryTreeNode *, const IQueryTreeNode *>> nodes{{&lhs, &rhs}};
