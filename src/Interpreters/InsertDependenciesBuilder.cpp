@@ -70,6 +70,7 @@
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
@@ -89,7 +90,6 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
-#include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -566,7 +566,7 @@ static bool hasSubquery(const IAST & ast)
 /// A tree can miss a table of the other one, for example if a subquery is folded.
 static bool haveSameTableColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
 {
-    std::map<IQueryTreeNode::Hash, StorageMetadataPtr> tables;
+    MapWithMemoryTracking<IQueryTreeNode::Hash, StorageMetadataPtr> tables;
     bool same_columns = true;
 
     auto check_table = [&](const QueryTreeNodePtr & node)
@@ -698,20 +698,19 @@ private:
         written_columns_recorded = true;
     }
 
-    /// Whether the query gives a value to every column of the view, except for columns with a `DEFAULT`, and to nothing else.
-    bool hasNamesOfViewColumns(const Block & header) const
+    /// Whether the definition can have other names than the result. A column of the view that is missing in the result is one that
+    /// the query does not give, unless it is named by an expression (`_subquery_<N>` or a function call), like the ones of the definition.
+    bool canHaveOtherNames(const Block & header) const
     {
         size_t found = 0;
-        for (const auto & column : view_metadata->getColumns())
+        for (const auto & column : view_metadata->getColumns().getOrdinary())
         {
-            if (column.default_desc.kind != ColumnDefaultKind::Default)
-                continue;
             if (header.has(column.name))
                 ++found;
-            else if (!column.default_desc.expression)
-                return false;
+            else if (column.name.starts_with("_subquery_") || column.name.contains('('))
+                return true;
         }
-        return found == header.columns();
+        return found != header.columns();
     }
 
     /// The analyzer can name an expression differently when it executes the subqueries: the number in `_subquery_<N>` can change, a folded
@@ -770,7 +769,7 @@ private:
             pipeline = interpreter.buildQueryPipeline();
 
             /// The analysis is the one that `CREATE` does. It executes no subqueries.
-            if (has_subquery && !hasNamesOfViewColumns(pipeline.getHeader()))
+            if (has_subquery && canHaveOtherNames(pipeline.getHeader()))
             {
                 InterpreterSelectQueryAnalyzer definition(
                     select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource());

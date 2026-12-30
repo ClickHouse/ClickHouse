@@ -31,4 +31,4 @@ mv_shifted after refresh	3	6	7	1	0
 rmv_from_src	1	6	1
 rmv_from_src	2	6	1
 rmv_from_src	3	6	1
-mv_dropped	1	6	5	9
+mv_dropped	1	6	5	0	9

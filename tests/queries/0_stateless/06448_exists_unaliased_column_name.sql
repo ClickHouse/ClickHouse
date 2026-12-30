@@ -133,7 +133,7 @@ SELECT 'rmv_from_src', * FROM rmv_from_src ORDER BY a;
 -- A table that only the branch that is not taken reads can be dropped.
 CREATE TABLE src_dropped (a Int32) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE dropped (a Int32) ENGINE = MergeTree ORDER BY a;
-CREATE MATERIALIZED VIEW mv_dropped (a Int32, x UInt8, `_subquery_1` UInt8, y UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
+CREATE MATERIALIZED VIEW mv_dropped (a Int32, x UInt8, `_subquery_1` UInt8, y UInt8, z UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
     SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
 DROP TABLE dropped;
 INSERT INTO src_dropped VALUES (1);
