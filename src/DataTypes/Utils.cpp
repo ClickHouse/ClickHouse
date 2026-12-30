@@ -518,7 +518,6 @@ std::optional<bool> isSameAggregateState(const ColumnAggregateFunction & lhs, si
 namespace
 {
 
-/// The time zone of a `DateTime` or `DateTime64` type without an explicit time zone, null for any other type.
 const DateLUTImpl * tryGetImplicitTimeZone(const IDataType & type)
 {
     const TimezoneMixin * time_zone = nullptr;
@@ -647,7 +646,6 @@ DataTypePtr setReceivedImplicitTimeZones(const DataTypePtr & type, const VectorW
             }
         }
 
-        /// `rewriteTypeTree` does the same for a type whose children have changed.
         if (result != element && element->hasCustomName())
         {
             auto customization = element->getCustomName()->rederiveFor(result, rewrite_nested);
