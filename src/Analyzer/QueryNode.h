@@ -742,6 +742,13 @@ public:
     /// Resolve query node projection columns
     void resolveProjectionColumns(NamesAndTypes projection_columns_value);
 
+    /// Add a projection column to a resolved query node
+    void addProjectionColumn(QueryTreeNodePtr node, NameAndTypePair column)
+    {
+        getProjection().getNodes().push_back(std::move(node));
+        projection_columns.push_back(std::move(column));
+    }
+
     /// Clear query node projection columns
     void clearProjectionColumns()
     {

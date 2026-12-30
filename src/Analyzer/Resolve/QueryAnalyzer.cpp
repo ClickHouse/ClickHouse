@@ -2194,7 +2194,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
   *
   * Example: SELECT * FROM test_table AS t1, test_table AS t2;
   */
-void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
+void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodesWithNames & column_nodes_with_names,
     const TableExpressionNodePtr & table_expression_node,
     const IdentifierResolveScope & scope)
 {
@@ -2269,9 +2269,8 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
         else if (auto * union_node = table_expression_node->as<UnionNode>(); union_node && union_node->isCTE())
             forced_qualifier = union_node->getCTEName();
 
-        for (const auto & column_node : column_nodes)
+        for (const auto & [column_node, column_name] : column_nodes_with_names)
         {
-            const auto & column_name = column_node->as<ColumnNode &>().getColumnName();
             if (forced_qualifier.empty())
                 node_to_projection_name.emplace(column_node, column_name);
             else
@@ -2286,9 +2285,8 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
       */
     std::vector<std::string> column_qualified_identifier_parts;
 
-    for (const auto & column_node : column_nodes)
+    for (const auto & [column_node, column_name] : column_nodes_with_names)
     {
-        const auto & column_name = column_node->as<ColumnNode &>().getColumnName();
         column_qualified_identifier_parts = Identifier(column_name).getParts();
 
         /// Iterate over additional column qualifications and apply them if needed
@@ -2351,6 +2349,129 @@ GetColumnsOptions QueryAnalyzer::buildGetColumnsOptions(QueryTreeNodePtr & match
     return GetColumnsOptions(static_cast<GetColumnsOptions::Kind>(get_columns_options_kind)).withVirtuals(virtuals_kind, VirtualsMaterializationPlace::All);
 }
 
+/// The query itself or all queries of a union, also of the nested ones.
+static void collectQueries(const QueryTreeNodePtr & query_or_union_node, std::vector<QueryNode *> & queries)
+{
+    if (auto * query_node = query_or_union_node->as<QueryNode>())
+        queries.push_back(query_node);
+    else if (auto * union_node = query_or_union_node->as<UnionNode>())
+        for (const auto & node : union_node->getQueries().getNodes())
+            collectQueries(node, queries);
+}
+
+/// Equal expressions hold equal values only if each column reads the same table expression: the same column of
+/// two identical table expressions on the two sides of an outer JOIN holds different values.
+/// `isEqual` also ignores custom type names, so it does not tell the constant `true` (`Bool`) from `1` (`UInt8`).
+static bool holdSameValues(const IQueryTreeNode & lhs, const IQueryTreeNode & rhs)
+{
+    std::vector<std::pair<const IQueryTreeNode *, const IQueryTreeNode *>> nodes{{&lhs, &rhs}};
+    while (!nodes.empty())
+    {
+        auto [lhs_node, rhs_node] = nodes.back();
+        nodes.pop_back();
+
+        if (const auto * lhs_column = lhs_node->as<ColumnNode>())
+        {
+            auto lhs_source = lhs_column->getColumnSourceOrNull();
+            if (lhs_source && lhs_source->getNodeType() != QueryTreeNodeType::LAMBDA_ARGS
+                && lhs_source != rhs_node->as<ColumnNode>()->getColumnSourceOrNull())
+                return false;
+        }
+
+        if (const auto * lhs_constant = lhs_node->as<ConstantNode>())
+        {
+            if (!isSameType(*lhs_constant->getResultType(), *rhs_node->getResultType()))
+                return false;
+        }
+
+        const auto & lhs_children = lhs_node->getChildren();
+        const auto & rhs_children = rhs_node->getChildren();
+        for (size_t i = 0; i < lhs_children.size(); ++i)
+            if (lhs_children[i])
+                nodes.emplace_back(lhs_children[i].get(), rhs_children[i].get());
+    }
+    return true;
+}
+
+/// Unique names for the columns of a subquery that share a name but not a value, by position.
+static std::unordered_map<size_t, String> getRepeatedColumns(const QueryTreeNodePtr & table_expression_node, const NamesAndTypes & columns)
+{
+    std::unordered_map<std::string_view, std::vector<size_t>> name_to_positions;
+    for (size_t position = 0; position < columns.size(); ++position)
+        name_to_positions[columns[position].name].push_back(position);
+
+    if (name_to_positions.size() == columns.size())
+        return {};
+
+    std::vector<QueryNode *> queries;
+    collectQueries(table_expression_node, queries);
+
+    NameSet used_names;
+    for (const auto * query : queries)
+    {
+        /// The target of `INTERPOLATE` is found by the output name, an added output would not be interpolated.
+        if (query->hasInterpolate() && !query->getInterpolate()->as<ListNode &>().getNodes().empty())
+            return {};
+
+        for (const auto & column : query->getProjectionColumns())
+            used_names.insert(column.name);
+    }
+
+    auto are_same_columns = [&](size_t lhs, size_t rhs)
+    {
+        return std::ranges::all_of(queries, [&](const QueryNode * query)
+        {
+            const auto & projection_nodes = query->getProjection().getNodes();
+            const auto & projection_columns = query->getProjectionColumns();
+            return isSameType(*projection_columns[lhs].type, *projection_columns[rhs].type)
+                && projection_nodes[lhs]->isEqual(*projection_nodes[rhs], {.compare_aliases = false})
+                && holdSameValues(*projection_nodes[lhs], *projection_nodes[rhs]);
+        });
+    };
+
+    std::unordered_map<size_t, String> position_to_unique_name;
+    for (const auto & [_, positions] : name_to_positions)
+    {
+        if (std::ranges::all_of(positions, [&](size_t position) { return position == positions.front() || are_same_columns(positions.front(), position); }))
+            continue;
+
+        for (size_t position : positions)
+        {
+            auto unique_name = fmt::format("__duplicate_column_{}", position);
+            while (used_names.contains(unique_name))
+                unique_name += '_';
+            position_to_unique_name.emplace(position, std::move(unique_name));
+        }
+    }
+
+    return position_to_unique_name;
+}
+
+static void addOutputsForRepeatedColumns(const QueryTreeNodePtr & table_expression_node, const std::map<size_t, ColumnNodePtr> & repeated_column_nodes)
+{
+    if (repeated_column_nodes.empty())
+        return;
+
+    std::vector<QueryNode *> queries;
+    collectQueries(table_expression_node, queries);
+
+    for (auto * query : queries)
+    {
+        for (const auto & [position, column_node] : repeated_column_nodes)
+        {
+            auto projection_node = query->getProjection().getNodes()[position]->clone();
+            auto type = query->getProjectionColumns()[position].type;
+            query->addProjectionColumn(std::move(projection_node), {column_node->getColumnName(), std::move(type)});
+        }
+    }
+}
+
+static bool hasWithFill(const QueryNode & query_node)
+{
+    return std::ranges::any_of(
+        query_node.getOrderBy().getNodes(), [](const QueryTreeNodePtr & node) { return node->as<SortNode &>().withFill(); });
+}
+
 QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithNames(const QueryTreeNodePtr & matcher_node,
     const TableExpressionNodePtr & table_expression_node,
     const NamesAndTypes & matched_columns,
@@ -2361,15 +2482,25 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     /** Use resolved columns from table expression data in nearest query scope if available.
       * It is important for ALIAS columns to use column nodes with resolved ALIAS expression.
       */
-    const AnalysisTableExpressionData * table_expression_data = nullptr;
-    const auto * nearest_query_scope = scope.getNearestQueryScope();
+    AnalysisTableExpressionData * table_expression_data = nullptr;
+    std::unordered_map<size_t, String> repeated_columns;
+    auto * nearest_query_scope = scope.getNearestQueryScope();
     if (nearest_query_scope)
+    {
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
-    QueryTreeNodes matched_column_nodes;
+        /// `WITH FILL` and `ARRAY JOIN` change the values of columns that the rest of the query reads by name.
+        const bool in_array_join = scope.resolving_join_on_expression
+            && scope.resolving_join_on_expression->getNodeType() == QueryTreeNodeType::ARRAY_JOIN;
+        if (isQueryOrUnionNode(table_expression_node) && !in_array_join && !hasWithFill(nearest_query_scope->scope_node->as<QueryNode &>()))
+            repeated_columns = getRepeatedColumns(table_expression_node, matched_columns);
+    }
 
-    for (const auto & column : matched_columns)
+    QueryTreeNodesWithNames matched_column_nodes_with_names;
+
+    for (size_t position = 0; position < matched_columns.size(); ++position)
     {
+        const auto & column = matched_columns[position];
         const auto & column_name = column.name;
         if (!matcher_node_typed.isMatchingColumn(column_name))
             continue;
@@ -2379,27 +2510,27 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
           */
         if (table_expression_data && !matcher_node_typed.isColumnDiscardedByTransformers(column_name))
         {
+            if (auto it = repeated_columns.find(position); it != repeated_columns.end())
+            {
+                auto & column_node = table_expression_data->repeated_column_nodes[position];
+                if (!column_node)
+                    column_node = std::make_shared<ColumnNode>(NameAndTypePair(it->second, column.type), table_expression_node);
+                matched_column_nodes_with_names.emplace_back(column_node, column_name);
+                continue;
+            }
+
             if (auto column_node = table_expression_data->tryGetColumnNode(column_name))
             {
-                matched_column_nodes.emplace_back(std::move(column_node));
+                matched_column_nodes_with_names.emplace_back(std::move(column_node), column_name);
                 continue;
             }
         }
 
-        matched_column_nodes.emplace_back(std::make_shared<ColumnNode>(column, table_expression_node));
+        matched_column_nodes_with_names.emplace_back(std::make_shared<ColumnNode>(column, table_expression_node), column_name);
     }
 
     const auto & qualify_matched_column_nodes_scope = nearest_query_scope ? *nearest_query_scope : scope;
-    qualifyColumnNodesWithProjectionNames(matched_column_nodes, table_expression_node, qualify_matched_column_nodes_scope);
-
-    QueryAnalyzer::QueryTreeNodesWithNames matched_column_nodes_with_names;
-    matched_column_nodes_with_names.reserve(matched_column_nodes.size());
-
-    for (auto && matched_column_node : matched_column_nodes)
-    {
-        auto column_name = matched_column_node->as<ColumnNode &>().getColumnName();
-        matched_column_nodes_with_names.emplace_back(std::move(matched_column_node), std::move(column_name));
-    }
+    qualifyColumnNodesWithProjectionNames(matched_column_nodes_with_names, table_expression_node, qualify_matched_column_nodes_scope);
 
     return matched_column_nodes_with_names;
 }
@@ -2447,9 +2578,13 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         if (nearest_query_scope->using_joins_count == 0)
             return;
 
-        for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
+        for (auto & [matched_column_node, matched_column_name] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
+
+            /// The join changes the type of its key only, and an added output is never a key.
+            if (matched_column_node_typed.getColumnName() != matched_column_name)
+                continue;
 
             Identifier explicit_identifier = matched_qualified_identifier;
             explicit_identifier.push_back(matched_column_node_typed.getColumnName());
@@ -2918,11 +3053,25 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
 
             auto & table_expression_column_nodes_with_names = table_expressions_column_nodes_with_names_stack.back();
 
-            for (auto & [table_expression_column_node, _] : table_expression_column_nodes_with_names)
+            for (auto & [table_expression_column_node, column_name] : table_expression_column_nodes_with_names)
             {
                 auto array_join_resolved_expression = identifier_resolver.tryResolveExpressionFromArrayJoinExpressions(table_expression_column_node,
                         table_expression,
                         scope);
+
+                /// `ARRAY JOIN` reads a repeated column by its name.
+                const auto * column_node = table_expression_column_node->as<ColumnNode>();
+                if (!array_join_resolved_expression && column_node && column_node->getColumnName() != column_name)
+                {
+                    auto column_source = column_node->getColumnSource();
+                    auto column_node_by_name = isQueryOrUnionNode(column_source)
+                        ? nearest_query_scope->getTableExpressionDataOrThrow(column_source).tryGetColumnNode(column_name)
+                        : nullptr;
+                    if (column_node_by_name)
+                        array_join_resolved_expression = identifier_resolver.tryResolveExpressionFromArrayJoinExpressions(
+                            column_node_by_name, table_expression, scope);
+                }
+
                 if (array_join_resolved_expression)
                     table_expression_column_node = std::move(array_join_resolved_expression);
             }
@@ -7661,7 +7810,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         auto try_resolve_identifier_from_query_projection = [this, &find_aliased_node_in_query](
                                                                    const String & identifier_full_name_,
                                                                    const TableExpressionNodePtr & left_table_expression,
-                                                                   const IdentifierResolveScope & scope_) -> QueryTreeNodePtr
+                                                                   IdentifierResolveScope & scope_) -> QueryTreeNodePtr
         {
             const QueryNode * query_node = scope_.scope_node ? scope_.scope_node->as<QueryNode>() : nullptr;
             if (!query_node)
@@ -7755,6 +7904,10 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                     && (left_table_expression->getNodeType() == QueryTreeNodeType::JOIN
                         || left_table_expression->getNodeType() == QueryTreeNodeType::CROSS_JOIN))
                     return nullptr;
+
+                /// The data of the table expressions is a copy, but the outputs for the repeated columns are added by the query.
+                for (const auto & [table_expression, table_expression_data] : left_subquery_scope.table_expression_node_to_data)
+                    scope_.getTableExpressionDataOrThrow(table_expression).repeated_column_nodes = table_expression_data.repeated_column_nodes;
 
                 /// Create ColumnNode with expression from parent projection
                 return std::make_shared<ColumnNode>(std::move(column_name_type), projection_node,
@@ -9104,6 +9257,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
 
     query_node_typed.resolveProjectionColumns(std::move(projection_columns));
+
+    /// Must be last: the hash of a column covers its source, and the maps of the scope are keyed by hashes.
+    for (const auto & [table_expression_node, table_expression_data] : scope.table_expression_node_to_data)
+        addOutputsForRepeatedColumns(table_expression_node, table_expression_data.repeated_column_nodes);
 }
 
 void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, IdentifierResolveScope & scope)

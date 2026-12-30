@@ -5,6 +5,8 @@
 #include <Analyzer/Identifier.h>
 #include <DataTypes/NestedUtils.h>
 
+#include <map>
+
 namespace DB
 {
 
@@ -54,6 +56,9 @@ struct AnalysisTableExpressionData
     mutable bool column_membership_sets_populated = false;
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
+    /// Nodes of the columns of a subquery that share a name but not a value, by position. A matcher reads them under unique names,
+    /// `addOutputsForRepeatedColumns` adds these outputs to the subquery.
+    std::map<size_t, ColumnNodePtr> repeated_column_nodes;
 
     void ensureColumnMembershipSetsArePopulated() const;
 

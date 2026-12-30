@@ -389,6 +389,8 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
     }
 }
 
+}
+
 /// Apply `deduplicateProjectionAliases` to every `SELECT` in the AST, including
 /// nested subqueries. Each subquery is its own alias scope and the whole AST is
 /// re-analyzed on the remote replica, so the duplicate-alias conflict can occur at
@@ -404,6 +406,9 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
     for (const auto & child : ast->children)
         deduplicateProjectionAliasesRecursive(child);
 }
+
+namespace
+{
 
 /// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
 /// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
