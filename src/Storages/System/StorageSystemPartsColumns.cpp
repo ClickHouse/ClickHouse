@@ -95,11 +95,16 @@ bool fillColumnModificationTimes(
     const size_t num_columns = part_columns.size();
     times.resize(num_columns);
 
-    /// Below this many files per worker the dispatch overhead outweighs the work itself.
+    /// Below this many files per chunk the dispatch overhead outweighs the work itself. The number of
+    /// chunks is rounded down and the columns are spread evenly over them, so no chunk is much smaller
+    /// than this, and a part with fewer than twice as many columns is handled serially, without
+    /// dispatching to the pool at all.
     /// The worker count is capped so that one query cannot take over the shared IO pool;
     /// same cap as `StorageSystemDetachedParts`.
-    constexpr size_t columns_per_task = 32;
+    constexpr size_t min_columns_per_task = 64;
     constexpr size_t max_workers = 35;
+    const size_t target_num_tasks = std::max<size_t>(1, num_columns / min_columns_per_task);
+    const size_t columns_per_task = (num_columns + target_num_tasks - 1) / target_num_tasks;
     const size_t num_tasks = (num_columns + columns_per_task - 1) / columns_per_task;
     const size_t num_workers = std::min(max_workers, num_tasks);
 
@@ -116,7 +121,7 @@ bool fillColumnModificationTimes(
     /// Set once the query is cancelled or out of time, so that no new chunks are started.
     std::atomic<bool> stopped = false;
 
-    auto fill_task = [&part, &query_status, &task_begins, &times, &stopped, num_columns](size_t task)
+    auto fill_task = [&part, &query_status, &task_begins, &times, &stopped, num_columns, columns_per_task](size_t task)
     {
         if (stopped.load(std::memory_order_relaxed))
             return;
