@@ -62,6 +62,9 @@ public:
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
+    /// `StorageProxy` hands the mutations to the nested table, which would let `ALTER TABLE ... DELETE` and `UPDATE`
+    /// change the replica bypassing `checkMutationIsPossible` and `mutate` above. The mutations stay with this table.
+    StoragePtr getStorageForMutations(const ContextPtr & /*context*/) const override { return nullptr; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
     void checkAlterPartitionIsPossible(

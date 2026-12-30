@@ -142,7 +142,12 @@ def test_rows_and_queries(started_cluster, mysql):
 
     # The tables are what the tables of MySQL are.
     assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"INSERT INTO {db}.t VALUES (5, 'five', 5, now())")
-    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"ALTER TABLE {db}.t DELETE WHERE id = 1")
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(
+        f"ALTER TABLE {db}.t DELETE WHERE id = 1 SETTINGS mutations_sync = 2"
+    )
+    assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(
+        f"ALTER TABLE {db}.t UPDATE amount = 0 WHERE id = 1 SETTINGS mutations_sync = 2"
+    )
     assert "QUERY_NOT_ALLOWED" in node.query_and_get_error(f"DROP TABLE {db}.t")
     assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(f"TRUNCATE ALL TABLES FROM {db}")
     assert "TABLE_IS_READ_ONLY" in node.query_and_get_error(
