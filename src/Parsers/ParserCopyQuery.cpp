@@ -292,6 +292,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     std::optional<String> delimiter_value;
     std::optional<String> null_value;
     std::optional<String> quote_value;
+    bool format_seen = false;
     bool header_seen = false;
     bool header_requested = false;
     bool stray_literal = false;
@@ -305,6 +306,16 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     /// parenthesis, a boolean with no `HEADER` before it or an `AS` with no option before it. The command is
     /// rejected rather than run with whatever options were understood.
     bool malformed = false;
+    auto parse_format = [&](const String & name)
+    {
+        if (format_seen)
+            malformed = true;
+        else
+            setCopyFormat(node, name);
+        format_seen = true;
+        pending = PendingOption::None;
+    };
+
     /// `WITH` may only introduce the option list.
     bool is_first_token = true;
 
@@ -342,13 +353,11 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
                     node->unsupported_option = "a FORMAT without a name";
                     break;
                 }
-                setCopyFormat(node, String(pos->begin, pos->end));
-                pending = PendingOption::None;
+                parse_format(String(pos->begin, pos->end));
             }
             else if (isCopyFormatKeyword(lower))
             {
-                setCopyFormat(node, lower);
-                pending = PendingOption::None;
+                parse_format(lower);
             }
             else if (lower == "with")
             {
@@ -362,11 +371,23 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
                     malformed = true;
             }
             else if (lower == "delimiter")
+            {
+                if (delimiter_value)
+                    malformed = true;
                 pending = PendingOption::Delimiter;
+            }
             else if (lower == "null")
+            {
+                if (null_value)
+                    malformed = true;
                 pending = PendingOption::Null;
+            }
             else if (lower == "quote")
+            {
+                if (quote_value)
+                    malformed = true;
                 pending = PendingOption::Quote;
+            }
             else if (lower == "header")
             {
                 if (header_seen)
@@ -425,16 +446,24 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
         }
         else
         {
-            /// Parentheses and commas carry no option value. The parentheses have to balance.
-            if (pos->type == TokenType::OpeningRoundBracket)
+            const auto type = pos->type;
+            if (type == TokenType::OpeningRoundBracket)
                 ++paren_depth;
-            else if (pos->type == TokenType::ClosingRoundBracket && paren_depth > 0)
+            else if (type == TokenType::ClosingRoundBracket && paren_depth > 0)
                 --paren_depth;
-            else if (pos->type != TokenType::Comma)
+            else if (type != TokenType::Comma)
                 malformed = true;
-            else if (paren_depth > 0 && pending == PendingOption::Header)
+            else if (paren_depth > 0)
+            {
+                /// A comma ends a bare HEADER, but cannot separate an option from its required value.
+                if (pending != PendingOption::None && pending != PendingOption::Header)
+                    stray_literal = true;
                 pending = PendingOption::None;
+            }
             ++pos;
+            if (paren_depth > 0 && (type == TokenType::OpeningRoundBracket || type == TokenType::Comma)
+                && (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket))
+                malformed = true;
         }
         is_first_token = false;
     }
