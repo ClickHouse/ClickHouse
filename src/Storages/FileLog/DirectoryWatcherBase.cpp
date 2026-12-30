@@ -520,9 +520,8 @@ void DirectoryWatcherBase::onTimer()
 
     /// Track identities by inode so a rename is recognized even when the source is recreated in the same window
     /// (`a -> b` plus a fresh `a` stays a MOVED pair, preserving the offset). An inode is trusted for move detection
-    /// only when it maps to exactly one name on both sides (guards against hard links).
+    /// only when the snapshot has it under exactly one name. Of its current names (hard links), one is the new name.
     std::map<UInt64, size_t> snapshot_inode_count;
-    std::map<UInt64, size_t> current_inode_count;
     std::map<UInt64, std::string> snapshot_inode_name;
     std::map<UInt64, std::string> current_inode_name;
     for (const auto & [name, state] : snapshot)
@@ -531,26 +530,29 @@ void DirectoryWatcherBase::onTimer()
         snapshot_inode_name[state.inode] = name;
     }
     for (const auto & [name, state] : current_files_inodes)
-    {
-        ++current_inode_count[state.inode];
         current_inode_name[state.inode] = name;
-    }
 
-    /// True if `inode` uniquely identifies one name on each side and those names differ, i.e. it
-    /// is a rename of that inode from its old name to its new name.
+    /// True if `inode` had one name, does not have it anymore, and has another one, i.e. it is a rename of that inode
+    /// from its old name to `current_inode_name`.
     auto is_rename = [&](UInt64 inode)
     {
         auto sc = snapshot_inode_count.find(inode);
-        auto cc = current_inode_count.find(inode);
-        if (sc == snapshot_inode_count.end() || cc == current_inode_count.end() || sc->second != 1 || cc->second != 1)
+        if (sc == snapshot_inode_count.end() || sc->second != 1 || !current_inode_name.contains(inode))
             return false;
+        const auto & old_name = snapshot_inode_name.at(inode);
         /// An unlinked name is not a rename source, even when a hard link brings its inode back.
-        if (deleted_files.contains(snapshot_inode_name.at(inode)))
+        if (deleted_files.contains(old_name))
             return false;
         /// Nor is a file that lost a link and gained a name the path matches (the last scan listed all such names): it is new.
         if (unlinked_inodes.contains(inode) && owner.storage.fileNameMatches(current_inode_name.at(inode)))
             return false;
-        return snapshot_inode_name.at(inode) != current_inode_name.at(inode);
+        auto it = current_files_inodes.find(old_name);
+        return it == current_files_inodes.end() || it->second.inode != inode;
+    };
+
+    auto is_rename_target = [&](const std::string & name, UInt64 inode)
+    {
+        return is_rename(inode) && current_inode_name.at(inode) == name;
     };
 
     /// A name keeps its identity if it exists on both sides with the same inode and was not
@@ -569,7 +571,7 @@ void DirectoryWatcherBase::onTimer()
     std::vector<std::string> move_targets;
     for (const auto & [name, state] : current_files_inodes)
     {
-        if (!same_identity(snapshot, name, state.inode) && is_rename(state.inode))
+        if (is_rename_target(name, state.inode))
             move_targets.push_back(name);
     }
 
@@ -648,7 +650,7 @@ void DirectoryWatcherBase::onTimer()
     /// Arrived identities that are genuinely new (including a name whose inode was replaced).
     for (const auto & [name, state] : current_files_inodes)
     {
-        if (same_identity(snapshot, name, state.inode) || is_rename(state.inode))
+        if (same_identity(snapshot, name, state.inode) || is_rename_target(name, state.inode))
             continue;
         changed = true;
         if (eventMask() & DW_ITEM_ADDED)
@@ -664,7 +666,7 @@ void DirectoryWatcherBase::onTimer()
         const DarwinDirectoryWatchState::FileState * previous = nullptr;
         if (same_identity(snapshot, name, state.inode))
             previous = &snapshot.at(name);
-        else if (is_rename(state.inode))
+        else if (is_rename_target(name, state.inode))
             previous = &snapshot.at(snapshot_inode_name.at(state.inode));
         else
             continue;
