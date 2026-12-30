@@ -148,10 +148,7 @@ public:
         {
             auto set = getSetElementsForConstantValue(
                 in_first_argument->getResultType(), scalar_column, in_second_argument->getResultType(),
-                GetSetElementParams{
-                    .transform_null_in = settings[Setting::transform_null_in],
-                    .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
-                });
+                planner_context.getQueryContext());
             auto set_element_types = getSetElementTypes(set, function_node->getFunctionName(), settings);
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
 
