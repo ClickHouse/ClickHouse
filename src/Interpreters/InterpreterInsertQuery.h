@@ -165,7 +165,6 @@ private:
     /// so the combined pipeline with the RETURNING query must not widen it.
     bool returning_insert_views_serial = false;
     bool explain_only = false;
-    /// Set for an insert with `no_destination`.
     std::shared_ptr<const InsertDependenciesBuilder> streaming_insert_dependencies;
     void addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res);
 

@@ -227,7 +227,6 @@ Chunk RabbitMQSource::generateImpl()
         drive_stopwatch.emplace(CLOCK_MONOTONIC_COARSE);
 
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
-    /// The headers can be large and a message can have many rows, so they are stored once per message.
     if (headers_position)
         virtual_columns[*headers_position] = ColumnReplicated::create(std::move(virtual_columns[*headers_position]));
     EmptyReadBuffer empty_buf;

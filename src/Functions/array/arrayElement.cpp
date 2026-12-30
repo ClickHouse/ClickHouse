@@ -243,8 +243,7 @@ private:
     [[nodiscard]] ColumnPtr executeReplicated(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
 
-    /// The case when all rows of the same array have the same index, e.g. `values[indexOf(names, 'x')]`: the result is computed once per
-    /// array and stays replicated. Returns nullptr in the other cases.
+    /// Returns nullptr if the index differs between rows of the same array.
     [[nodiscard]] ColumnPtr tryExecuteReplicatedWithOneIndexPerArray(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
 
@@ -3766,7 +3765,6 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
             ColumnReplicated::create(std::move(nested_res), compact.compact_indexes));
     }
 
-    /// A result of small elements would be expanded again.
     /// For a NULL index and a result that cannot be NULL, the number under the NULL is used, and it can differ between "equal" indexes.
     if (isLazyReplicationUseful(col_array->getDataPtr()) && !(args[1].type->isNullable() && !result_type->isNullable()))
         if (auto res = tryExecuteReplicatedWithOneIndexPerArray(args, result_type, input_rows_count))
@@ -3826,7 +3824,6 @@ ColumnPtr FunctionArrayElement<mode>::tryExecuteReplicatedWithOneIndexPerArray(
     if (!replicated_array.hasManyRepeatedRows(0, input_rows_count))
         return nullptr;
 
-    /// The rows of an array are usually adjacent, so this finds different indexes early, before anything is allocated.
     size_t previous_array = replication_indexes.getIndexAt(0);
     for (size_t i = 1; i < input_rows_count; ++i)
     {

@@ -128,8 +128,7 @@ public:
     Chain createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const;
     bool isViewsInvolved() const;
 
-    /// Returns true if no query of a direct dependent view reads `virtual_column` of the source table. Then the caller does not have
-    /// to fill it, and the views get the block without it. Can return false for a column that no view reads.
+    /// Returns true if no direct dependent view reads `virtual_column` of the source table. Then the views get the block without it.
     /// Call it before the pipeline runs.
     bool trySkipVirtualColumn(const String & virtual_column) const;
 
@@ -332,7 +331,6 @@ private:
 
     mutable SquashingProcessorsMap squashing_processors;
 
-    /// The columns for which `trySkipVirtualColumn` returned true, shared with the transforms that execute the view queries.
     const std::shared_ptr<NameSet> skipped_virtual_columns = std::make_shared<NameSet>();
 
     ViewErrorsRegistryPtr views_error_registry;

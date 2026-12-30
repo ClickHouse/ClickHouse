@@ -129,8 +129,7 @@ Pipe StorageValues::read(
 
     Chunk chunk(block.getColumns(), block.rows());
 
-    /// The columns of the chunk can be replicated. The header must not have replicated columns,
-    /// because it is compared with the headers of other parts of the query.
+    /// The header is compared with the headers of other parts of the query, so it must not have replicated columns.
     auto header = block.cloneEmpty();
     for (auto & column : header)
         column.column = column.column->convertToFullColumnIfReplicated();

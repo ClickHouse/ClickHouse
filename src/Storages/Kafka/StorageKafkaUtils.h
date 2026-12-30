@@ -94,8 +94,7 @@ bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
 
-/// Adds the headers of a message with `rows` rows (at least one). The headers can be large and a message can have many rows, so
-/// `_headers.name` and `_headers.value` get one row per message, and `headers_indexes` has the number of the message for each row.
+/// Adds one row to `_headers.name` and `_headers.value`, and its position to `headers_indexes` for each of the `rows` (at least one).
 void insertHeaders(
     const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns, ColumnIndex & headers_indexes);
 
