@@ -346,14 +346,21 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
             else if (lower == "format")
             {
                 ++pos;
-                if (pos->isEnd() || pos->type != TokenType::BareWord)
+                std::optional<String> name;
+                if (pos->type == TokenType::BareWord)
+                    name.emplace(pos->begin, pos->end);
+                else if (pos->type == TokenType::StringLiteral)
+                    name = stringLiteralValue(pos->begin, pos->end);
+
+                if (!name)
                 {
-                    /// A `FORMAT` with no name is malformed; record it (rather than throwing, which would
-                    /// tear the connection down) so the handler rejects it with a clean `ErrorResponse`.
+                    /// Consume the rest of e.g. (FORMAT, HEADER) so the handler can report the missing name.
                     node->unsupported_option = "a FORMAT without a name";
-                    break;
+                    while (!isEndOfStatement(pos))
+                        ++pos;
+                    return true;
                 }
-                parse_format(String(pos->begin, pos->end));
+                parse_format(*name);
             }
             else if (isCopyFormatKeyword(lower))
             {

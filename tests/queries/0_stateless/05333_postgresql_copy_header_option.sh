@@ -105,6 +105,13 @@ query("COPY copy_header TO STDOUT WITH (FORMAT csv)")
 query("COPY copy_header FROM STDIN WITH (FORMAT csv)", b"x,1\n")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER on)")
 
+# asyncpg sends the format name as a string literal.
+query("COPY copy_header TO STDOUT WITH (FORMAT 'csv', HEADER true)")
+query("COPY copy_header TO STDOUT WITH (FORMAT 'binary')")
+query("COPY copy_header TO STDOUT WITH (FORMAT 'JSONEachRow')")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, FORMAT 'text')")
+query("COPY copy_header TO STDOUT WITH (FORMAT, HEADER)")
+
 # Inside parentheses, the value of `HEADER` must be a boolean.
 query("COPY copy_header TO STDOUT WITH (HEADER csv)")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER DELIMITER ',')")
