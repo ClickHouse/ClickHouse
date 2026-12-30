@@ -212,6 +212,14 @@ namespace
                 return pos + format.bytes(pos);
         };
 
+        const auto takes = [&](const char * record, UInt64 hash) ALWAYS_INLINE
+        {
+            if constexpr (requires { filter.takes(hash); })
+                return filter.takes(hash);
+            else
+                return filter.takes(format, record, hash);
+        };
+
         const auto walk_ranges = [&]<bool with_prefetch>() ALWAYS_INLINE
         {
             /// A range is cold until its records are read, and the hardware prefetchers start a new stream
@@ -246,7 +254,7 @@ namespace
                 }
                 const char * next = next_record(ahead, ahead_end);
                 const UInt64 hash = format.hash(table, ahead);
-                if (filter.takes(hash))
+                if (takes(ahead, hash))
                     prefetchStagedKey<Key>(table, format, ahead, hash);
                 ahead = next;
             };
@@ -266,7 +274,7 @@ namespace
                         prefetch_next();
                     const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
                     const UInt64 hash = format.hash(table, record);
-                    if (filter.takes(hash))
+                    if (takes(record, hash))
                     {
                         apply(record, hash);
                         ++walk.taken;
@@ -727,27 +735,37 @@ private:
 
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
     /// during its callback because the next read reuses its buffer. The read stays out of line
-    /// to keep the code for units that did not spill small.
-    template <typename F>
-    void NO_INLINE forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
+    /// to keep the code for units that did not spill small. Both merge passes check the keys
+    /// against the partition and the recorded bounds before applying their filters.
+    template <typename Filter, typename F>
+    void NO_INLINE forEachSpilledBlock(const Filter & filter, F && f, ThreadPool * read_ahead = nullptr) const
     {
         const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
-        const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
-        {
-            if (is_cancelled.load(std::memory_order_seq_cst))
-                return false;
-            if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
-            task.ranges.clear();
-            task.ranges.emplace_back(block.data(), block.size());
-            if (kind == BlockKind::NullGroup || streamed)
-                static_cast<void>(group_format.checkedEnd(task.ranges.front(), kind == BlockKind::NullGroup, streamed != nullptr));
-            f(kind, task.ranges, group_format, streamed);
-            return true;
-        };
         for (size_t partition = first_partition; partition < end_partition; ++partition)
+        {
+            const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
+            {
+                if (is_cancelled.load(std::memory_order_seq_cst))
+                    return false;
+                if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
+                task.ranges.clear();
+                task.ranges.emplace_back(block.data(), block.size());
+                if (kind == BlockKind::NullGroup || streamed)
+                    static_cast<void>(group_format.checkedEnd(task.ranges.front(), kind == BlockKind::NullGroup, streamed != nullptr));
+
+                if constexpr (supports_adaptive_range<Method>)
+                {
+                    const AdaptiveRangeSpillFilter checked{filter, session.record_key_range, session.layout, partition};
+                    f(kind, task.ranges, group_format, streamed, checked);
+                }
+                else
+                    f(kind, task.ranges, group_format, streamed, filter);
+                return true;
+            };
             if (!session.spill_streams.ofPartition(partition).readBack(read_block, read_ahead))
                 return;
+        }
     }
 
     [[nodiscard]] size_t largeStateBytes() const
@@ -1023,7 +1041,8 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
     };
 
     size_t skipped = 0;
-    forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream * streamed)
+    forEachSpilledBlock(filter, [&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format,
+                                    SpilledGroupStream * streamed, const auto & spill_filter)
     {
         if (streamed && !task.large_states.empty() && task.large_state_bytes + streamed->size > task.large_state_batch_bytes)
             flush();
@@ -1031,10 +1050,10 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
         {
             case BlockKind::StagedRecords:
                 skipped += aggregator.drainAdaptivePartition<Method, adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(
-                    table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
+                    table, arena, ranges, spill_filter, task.record_places, task.records, task.diverged_records);
                 break;
             case BlockKind::Groups:
-                skipped += aggregator.drainSpilledGroups(group_format, table, arena, ranges, filter, task, streamed);
+                skipped += aggregator.drainSpilledGroups(group_format, table, arena, ranges, spill_filter, task, streamed);
                 break;
             case BlockKind::NullGroup:
                 if constexpr (keeps_null_key_slot<Method>)
@@ -1152,32 +1171,33 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     /// A count-first unit ranks by a count among other aggregates, so its staged records carry arguments.
     /// It reads those in memory first and then the blocks on disk, whose keys need copying.
     chassert(aggregator.adaptive_argument_layout && !aggregator.is_simple_count);
-    const auto count_staged = [&]<bool copy_keys>(const AdaptiveRecordRanges & ranges)
+    const auto count_staged = [&]<bool copy_keys>(const AdaptiveRecordRanges & ranges, const auto & record_filter)
     {
         visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(
             *aggregator.adaptive_argument_layout, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
             [&](const auto & format)
             {
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, format, top_k);
+                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, record_filter, format, top_k);
             });
     };
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
-        count_staged.template operator()</*copy_keys=*/false>(ranges);
+        count_staged.template operator()</*copy_keys=*/false>(ranges, filter);
     });
     if (!session.spill_streams.hasSpilled())
         return pruned_records;
 
     constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
-    forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream *)
+    forEachSpilledBlock(filter, [&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format,
+                                    SpilledGroupStream *, const auto & spill_filter)
     {
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                count_staged.template operator()<copy_keys>(ranges);
+                count_staged.template operator()<copy_keys>(ranges, spill_filter);
                 break;
             case BlockKind::Groups:
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, group_format, top_k);
+                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, spill_filter, group_format, top_k);
                 break;
             case BlockKind::NullGroup:
                 if (!keep_null_key)

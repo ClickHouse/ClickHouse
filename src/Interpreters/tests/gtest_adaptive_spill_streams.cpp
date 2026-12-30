@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <base/unaligned.h>
 #include <Common/Exception.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveSpillStreams.h>
+#include <Interpreters/AdaptiveAggregation/MergeTable.h>
 #include <Interpreters/AdaptiveAggregation/SpilledGroupRecord.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -53,6 +55,47 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
     const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
+}
+
+TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
+{
+    struct All
+    {
+        static bool takes(UInt64) { return true; }
+    };
+
+    const All all;
+    const AdaptiveKeyRange keys{1, 4095};
+    const auto layout = AdaptivePartitionLayout::forProducers(1, 0, false);
+    const StagedFixedKeyRecord<UInt64, true> staged(sizeof(UInt64));
+    const SpilledGroupRecord group{StagedFixedKeyRecord<UInt64, false>(sizeof(UInt64)), {/*with_rank=*/false}};
+    const SpilledGroupStates states{.bytes = "\x01"};
+
+    for (const UInt64 key : {keys.max, UInt64{0}, UInt64{1} << 63})
+    {
+        const UInt64 hash = HashCRC32<UInt64>{}(key);
+        const size_t partition = layout.partitionOf(hash);
+        const AdaptiveRangeSpillFilter filter{all, keys, layout, partition};
+
+        std::string staged_record(staged.bytesForKey(sizeof(key), 1), '\0');
+        unalignedStore<UInt64>(staged.writeHeader(staged_record.data(), hash, sizeof(key), 1), key);
+        std::string group_record(group.bytesFor(key, states), '\0');
+        group.write(group_record.data(), key, hash, states);
+
+        if (key == keys.max)
+        {
+            EXPECT_TRUE(filter.takes(staged, staged_record.data(), hash));
+            EXPECT_TRUE(filter.takes(group, group_record.data(), hash));
+            const AdaptiveRangeSpillFilter other{all, keys, layout, partition ^ 1};
+            EXPECT_THROW((void)other.takes(staged, staged_record.data(), hash), DB::Exception);
+            EXPECT_THROW((void)other.takes(group, group_record.data(), hash), DB::Exception);
+        }
+        else
+        {
+            EXPECT_THROW((void)filter.takes(staged, staged_record.data(), hash), DB::Exception);
+            EXPECT_THROW((void)filter.takes(group, group_record.data(), hash), DB::Exception);
+        }
+    }
 }
 
 /// The limit on temporary data breaks the stream in the middle of the first append. The next append to the same

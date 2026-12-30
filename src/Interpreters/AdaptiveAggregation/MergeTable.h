@@ -2,6 +2,7 @@
 
 #include <base/crc32c.h>
 #include <base/getL2CacheSize.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/RangeHashTable.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/Aggregator.h>
@@ -14,6 +15,30 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
+
+/// A range table omits the key bits fixed by the partition. A key from another partition can
+/// alias a valid slot even when it lies inside the bounds recorded before the spill.
+template <typename Filter>
+struct AdaptiveRangeSpillFilter
+{
+    const Filter & filter;
+    const AdaptiveKeyRange & keys;
+    const AdaptivePartitionLayout & layout;
+    size_t partition;
+
+    [[nodiscard]] bool takes(const auto & format, const char * record, UInt64 hash) const
+    {
+        const UInt64 key = format.readKey(record, hash);
+        if (key < keys.min || key > keys.max || layout.partitionOf(hash) != partition) [[unlikely]]
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected key {} in adaptive aggregation spill partition {}", key, partition);
+        return filter.takes(hash);
+    }
+};
 
 /// The top 11 CRC32C bits distinguish every key in an aligned run of 2,048 integers. A merge
 /// unit fixes some of these bits through its partitions. Complete them with enough bits of the
