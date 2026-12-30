@@ -276,7 +276,7 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
         }
         case AVRO_KIND_ENUM:
         {
-            if (info.symbol_count < 128)
+            if (info.symbol_count <= 128)
             {
                 EnumValues<Int8>::Values values;
                 values.reserve(info.symbol_count);
@@ -284,7 +284,7 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
                     values.emplace_back(std::string(node.symbol(i)), static_cast<Int8>(i));
                 return make_intrusive<DataTypeEnum8>(std::move(values));
             }
-            if (info.symbol_count < 32768)
+            if (info.symbol_count <= 32768)
             {
                 EnumValues<Int16>::Values values;
                 values.reserve(info.symbol_count);
