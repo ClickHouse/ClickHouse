@@ -58,7 +58,6 @@ public:
         size_t groups;
         bool counts;
         bool compares;
-        bool use_key_range;
 
         [[nodiscard]] bool needsKeyBytes() const { return width > sizeof(UInt64) || compares; }
     };
@@ -66,7 +65,7 @@ public:
     enum class Storage : UInt8
     {
         Word,
-        Bitmap,
+        Dense,
         PackedCount,
         Wide,
         Indirect,
@@ -83,19 +82,23 @@ public:
     {
         if (groups)
             ranks.resize(capacity * groups);
-        if (storage == Storage::Bitmap)
+        if (storage == Storage::Dense)
         {
             base = range.base(capacity);
-            cells.resize(capacity / 64);
-            return;
+            if (!layout.counts)
+                cells.resize(capacity / 64);
         }
-        if (storage == Storage::Wide)
+        else if (storage == Storage::Wide)
         {
             states.resize(capacity);
             identities.resize(capacity * width);
         }
         else
+        {
             cells.resize(capacity);
+            if (storage != Storage::Indirect)
+                fingerprints.resize(capacity);
+        }
         if (layout.counts)
         {
             if (storage == Storage::PackedCount)
@@ -149,7 +152,7 @@ public:
         UInt32 slot = skip;
         bool found = false;
 
-        /// A packed count can update the word it matched without loading the cell again.
+        /// A dense or packed count can update the cell it matched without loading it again.
         UInt64 word = 0;
     };
 
@@ -181,7 +184,7 @@ public:
     /// Zero marks an empty word. A packed cell uses a nonzero offset code, so its interval
     /// can include the key zero.
     template <Storage layout>
-    ALWAYS_INLINE Lookup findOrInsert(UInt64 hash, UInt64 key)
+    ALWAYS_INLINE Lookup findOrInsert(UInt64 hash, UInt64 key, bool require_repeat = true)
     {
         static_assert(layout == Storage::Word || layout == Storage::PackedCount);
         UInt64 code = key;
@@ -197,7 +200,7 @@ public:
 
         return probe<layout>(
             hash,
-            [code] { return code; },
+            [&] { return (require_repeat && !seenBefore(hash)) ? 0 : code; },
             [code](UInt64 stored)
             {
                 if constexpr (layout == Storage::PackedCount)
@@ -217,13 +220,23 @@ public:
             [&](UInt64 offset) { return identity.matches(identities.data() + offset); });
     }
 
-    /// The first producer to set a bit writes the key. Once set, a hit needs only a load.
-    /// The bit index also identifies the key's ranks when the record has ordering groups.
-    ALWAYS_INLINE Lookup testAndSet(UInt64 key)
+    /// A dense key identifies its slot by offset. The first producer claims the slot and writes the
+    /// record. A count acts as its own presence bit. Mark it full until the writer publishes the real
+    /// count, so concurrent producers keep their own records in the meantime.
+    template <bool counts>
+    ALWAYS_INLINE Lookup findOrInsertDense(UInt64 key)
     {
         const UInt64 offset = common::subIgnoreOverflow(key, base);
         if (offset >= capacity)
             return {};
+        if constexpr (counts)
+        {
+            std::atomic_ref<UInt8> counter(counters[offset]);
+            UInt8 value = counter.load(std::memory_order_relaxed);
+            const bool found = value != 0
+                || !counter.compare_exchange_strong(value, staged_multiplicity_max, std::memory_order_relaxed);
+            return {static_cast<UInt32>(offset), found, value};
+        }
         const UInt64 bit = UInt64{1} << (offset % 64);
         std::atomic_ref<UInt64> word(cells[offset / 64]);
         const bool found = (word.load(std::memory_order_relaxed) & bit) || (word.fetch_or(bit, std::memory_order_relaxed) & bit);
@@ -277,22 +290,17 @@ public:
     {
         if constexpr (layout == Storage::PackedCount)
         {
-            /// A carry into the key would corrupt it. A racing addition leaves the record
-            /// to its own writer, even for a single row.
+            /// A carry into the key would corrupt it. Check that the entire count fits before adding it.
             const auto count = static_cast<UInt8>(lookup.word);
             return count && stagedMultiplicityTakes(count, rows)
                 && std::atomic_ref<UInt64>(cells[lookup.slot]).compare_exchange_strong(
                     lookup.word, lookup.word + rows, std::memory_order_relaxed);
         }
 
-        std::atomic_ref<UInt64> counter(counters[lookup.slot]);
-        UInt64 old = counter.load(std::memory_order_relaxed);
-        if (!old || old >= staged_multiplicity_max)
-            return false;
-        if (rows == 1)
-            return counter.fetch_add(1, std::memory_order_relaxed) < staged_multiplicity_max;
-        return stagedMultiplicityTakes(static_cast<UInt32>(old), rows)
-            && counter.compare_exchange_strong(old, old + rows, std::memory_order_relaxed);
+        std::atomic_ref<UInt8> counter(counters[lookup.slot]);
+        UInt8 count = layout == Storage::Dense ? static_cast<UInt8>(lookup.word) : counter.load(std::memory_order_relaxed);
+        return count && stagedMultiplicityTakes(count, rows)
+            && counter.compare_exchange_strong(count, static_cast<UInt8>(count + rows), std::memory_order_relaxed);
     }
 
     void publish(UInt32 slot, char * target)
@@ -302,19 +310,16 @@ public:
         if (storage == Storage::PackedCount)
             std::atomic_ref<UInt64>(cells[slot]).fetch_or(count, std::memory_order_relaxed);
         else
-            std::atomic_ref<UInt64>(counters[slot]).store(count, std::memory_order_relaxed);
+            std::atomic_ref<UInt8>(counters[slot]).store(static_cast<UInt8>(count), std::memory_order_relaxed);
     }
 
-    /// A single-row addition that raced the last free place can overshoot the cap. Its caller
-    /// kept the record, so only the rows up to the cap belong to the first record.
     void flush()
     {
         for (size_t i = 0; i < targets.size(); ++i)
             if (targets[i])
             {
-                const auto count = storage == Storage::PackedCount
-                    ? static_cast<UInt8>(cells[i]) : std::min<UInt64>(staged_multiplicity_max, counters[i]);
-                writeStagedMultiplicity(targets[i], static_cast<UInt32>(count));
+                const auto count = storage == Storage::PackedCount ? static_cast<UInt8>(cells[i]) : counters[i];
+                writeStagedMultiplicity(targets[i], count);
             }
     }
 
@@ -336,12 +341,24 @@ private:
                 return Storage::Wide;
             return Storage::Indirect;
         }
-        if (layout.use_key_range && range.fits(layout.counts ? packed_key_capacity : layout.capacity))
-        {
-            chassert(!layout.compares && (!layout.groups || !layout.counts));
-            return layout.counts ? Storage::PackedCount : Storage::Bitmap;
-        }
+        if (range.fits(layout.capacity))
+            return Storage::Dense;
+        if (layout.counts && !layout.groups && range.fits(packed_key_capacity))
+            return Storage::PackedCount;
         return Storage::Word;
+    }
+
+    /// A sparse key competes for a slot only after a probable repeat across producers. An unrelated
+    /// key can overwrite the hint or match it by chance. Only an exact key match can skip a record.
+    ALWAYS_INLINE bool seenBefore(UInt64 hash)
+    {
+        /// The low bits select the slot. Use the high byte of the routing hash and reserve zero for empty.
+        const auto fingerprint = std::max<UInt8>(1, static_cast<UInt8>(hash >> 24));
+        std::atomic_ref<UInt8> previous(fingerprints[hash & (capacity - 1)]);
+        if (previous.load(std::memory_order_relaxed) == fingerprint)
+            return true;
+        previous.store(fingerprint, std::memory_order_relaxed);
+        return false;
     }
 
     /// An indirect cell publishes the bytes behind its offset. A word holds the key itself,
@@ -358,9 +375,8 @@ private:
             if (!stored)
             {
                 const auto code = make_code();
-                if constexpr (indirect)
-                    if (!code)
-                        return {skip, false};
+                if (!code)
+                    return {skip, false};
                 if (cell.compare_exchange_strong(stored, code, indirect ? std::memory_order_acq_rel : std::memory_order_relaxed))
                     return {slot, false};
             }
@@ -400,9 +416,10 @@ private:
     Array<UInt64> cells;
     Array<UInt8> states;
     Array<UInt64> ranks;
-    Array<UInt64> counters;
+    Array<UInt8> counters;
     Array<char *> targets;
     PODArray<char> identities;
+    Array<UInt8> fingerprints;
     std::atomic<size_t> next{1};
 };
 
