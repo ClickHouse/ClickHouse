@@ -69,46 +69,6 @@ struct StatFuncTwoArg
 };
 
 
-/// The input types only affect how values enter the moments. All pairs with the same moments
-/// and result type share the calculation of the final statistic.
-template <typename ResultType, typename Data>
-ResultType NO_INLINE getStatisticsResult(const Data & data, StatisticsFunctionKind kind)
-{
-    switch (kind)
-    {
-        case StatisticsFunctionKind::varPop:
-        case StatisticsFunctionKind::covarPop:
-            return data.getPopulation();
-        case StatisticsFunctionKind::varSamp:
-        case StatisticsFunctionKind::covarSamp:
-            return data.getSample();
-        case StatisticsFunctionKind::stddevPop:
-            return std::sqrt(data.getPopulation());
-        case StatisticsFunctionKind::stddevSamp:
-            return std::sqrt(data.getSample());
-        case StatisticsFunctionKind::skewPop:
-        case StatisticsFunctionKind::skewSamp:
-        {
-            const ResultType variance = kind == StatisticsFunctionKind::skewPop ? data.getPopulation() : data.getSample();
-            if (variance > 0)
-                return static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(variance), 1.5));
-            return std::numeric_limits<ResultType>::quiet_NaN();
-        }
-        case StatisticsFunctionKind::kurtPop:
-        case StatisticsFunctionKind::kurtSamp:
-        {
-            const ResultType variance = kind == StatisticsFunctionKind::kurtPop ? data.getPopulation() : data.getSample();
-            if (variance > 0)
-                return static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(variance), 2.0));
-            return std::numeric_limits<ResultType>::quiet_NaN();
-        }
-        case StatisticsFunctionKind::corr:
-            return data.get();
-    }
-    UNREACHABLE();
-}
-
-
 template <typename StatFunc>
 class AggregateFunctionVarianceSimple final
     : public IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>
@@ -263,8 +223,91 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
+        const auto & data = this->data(place);
         auto & dst = static_cast<ColVecResult &>(to).getData();
-        dst.push_back(getStatisticsResult<ResultType>(this->data(place), kind));
+
+        switch (kind)
+        {
+            case StatisticsFunctionKind::varPop:
+            {
+                dst.push_back(data.getPopulation());
+                break;
+            }
+            case StatisticsFunctionKind::varSamp:
+            {
+                dst.push_back(data.getSample());
+                break;
+            }
+            case StatisticsFunctionKind::stddevPop:
+            {
+                dst.push_back(std::sqrt(data.getPopulation()));
+                break;
+            }
+            case StatisticsFunctionKind::stddevSamp:
+            {
+                dst.push_back(std::sqrt(data.getSample()));
+                break;
+            }
+            case StatisticsFunctionKind::skewPop:
+            {
+                ResultType var_value = data.getPopulation();
+
+                if (var_value > 0)
+                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(var_value), 1.5)));
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
+            case StatisticsFunctionKind::skewSamp:
+            {
+                ResultType var_value = data.getSample();
+
+                if (var_value > 0)
+                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(var_value), 1.5)));
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
+            case StatisticsFunctionKind::kurtPop:
+            {
+                ResultType var_value = data.getPopulation();
+
+                if (var_value > 0)
+                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(var_value), 2.0)));
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
+            case StatisticsFunctionKind::kurtSamp:
+            {
+                ResultType var_value = data.getSample();
+
+                if (var_value > 0)
+                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(var_value), 2.0)));
+                else
+                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
+
+                break;
+            }
+            case StatisticsFunctionKind::covarPop:
+            {
+                dst.push_back(data.getPopulation());
+                break;
+            }
+            case StatisticsFunctionKind::covarSamp:
+            {
+                dst.push_back(data.getSample());
+                break;
+            }
+            case StatisticsFunctionKind::corr:
+            {
+                dst.push_back(data.get());
+                break;
+            }
+        }
     }
 
 private:
