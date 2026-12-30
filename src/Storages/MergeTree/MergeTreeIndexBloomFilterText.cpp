@@ -502,9 +502,9 @@ bool MergeTreeConditionBloomFilterText::extractAtomFromTree(const RPNBuilderTree
             auto arg = function_node.getArgumentAt(0);
             if (auto json_info = tryMatchNodeToJSONIndex(arg, index_columns, "JSONAllPaths", json_argument_types))
             {
-                auto arg_type = arg.getDAGNode()->result_type;
-                /// It doesn't make sense to use bloom filter for isNotNull on non-Nullable type, as isNotNull will be always true.
-                if (!canContainNull(*arg_type))
+                /// Where a missing path does not read NULL, e.g. for a non-Nullable type, isNotNull holds there.
+                auto missing_path_column = createMissingJSONPathColumn(arg);
+                if (!missing_path_column || !missing_path_column->isNullAt(0))
                     return false;
 
                 out.key_column = json_info->header_position;
@@ -666,6 +666,12 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
 
+    /// `LIKE` matches the string representation of the whole value. The index stores the raw bytes
+    /// of `IPv6` and the individual elements of `Array(String)`, so check the haystack before unwrapping arrays.
+    if ((function_name == "like" || function_name == "notLike")
+        && !isStringOrFixedString(removeLowCardinalityAndNullable(key_node.getDAGNode()->result_type)))
+        return false;
+
     /// Try JSON subcolumn detection early, before the string-type check.
     /// JSON path comparison values may not be strings (e.g., json.a.b = 1 where value is UInt8),
     /// but we tokenize the *path* string against the JSONAllPaths index, not the value.
@@ -673,8 +679,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     {
         if (auto json_info = tryMatchNodeToJSONIndex(key_node, index_columns, "JSONAllPaths", json_argument_types))
         {
-            auto key_type = key_node.getDAGNode()->result_type;
-            if (!isJSONPathFilterSafe(key_type, value_field, value_type))
+            if (!isJSONPathFilterSafe(key_node, value_field, value_type))
                 return false;
 
             out.key_column = json_info->header_position;
