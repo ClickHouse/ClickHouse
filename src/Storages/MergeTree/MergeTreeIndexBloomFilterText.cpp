@@ -60,7 +60,7 @@ void MergeTreeIndexGranuleBloomFilterText::serializeBinary(WriteBuffer & ostr) c
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempt to write empty fulltext index {}.", backQuote(index_name));
 
     for (const auto & bloom_filter : bloom_filters)
-        ostr.write(reinterpret_cast<const char *>(bloom_filter.getFilter().data()), params.filter_size);
+        bloom_filter.serialize(ostr);
 }
 
 void MergeTreeIndexGranuleBloomFilterText::deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version)
@@ -70,7 +70,7 @@ void MergeTreeIndexGranuleBloomFilterText::deserializeBinary(ReadBuffer & istr, 
 
     for (auto & bloom_filter : bloom_filters)
     {
-        istr.readStrict(reinterpret_cast<char *>(bloom_filter.getFilter().data()), params.filter_size);
+        bloom_filter.deserialize(istr);
     }
     has_elems = true;
 }

@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <IO/ArraysLittleEndian.h>
 
 #include <libdivide-config.h>
 #include <libdivide.h>
@@ -196,6 +197,21 @@ size_t BloomFilter::findHashPairs(const BloomFilterHashPair * pairs, size_t coun
 void BloomFilter::clear()
 {
     filter.assign(words, 0);
+}
+
+void BloomFilter::serialize(WriteBuffer & out) const
+{
+    writeArrayLittleEndian(filter.data(), size / sizeof(UnderType), out);
+    UnderType last_word = filter.back();
+    transformEndianness<std::endian::little>(last_word);
+    out.write(reinterpret_cast<const char *>(&last_word), size % sizeof(UnderType));
+}
+
+void BloomFilter::deserialize(ReadBuffer & in)
+{
+    in.readStrict(reinterpret_cast<char *>(filter.data()), size);
+    for (auto & word : filter)
+        transformEndianness<std::endian::native, std::endian::little>(word);
 }
 
 bool BloomFilter::contains(const BloomFilter & bf)

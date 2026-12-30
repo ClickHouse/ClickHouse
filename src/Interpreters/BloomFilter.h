@@ -14,6 +14,9 @@
 namespace DB
 {
 
+class ReadBuffer;
+class WriteBuffer;
+
 /// The maximum size in bytes of a single bloom filter.
 static constexpr size_t MAX_BLOOM_FILTER_SIZE = 1 << 30;
 
@@ -63,6 +66,10 @@ public:
     static BloomFilterHashPair computeHashPair(const char * data, size_t len, UInt64 seed_);
 
     void clear();
+
+    /// Write and read exactly `getFilterSizeBytes` bytes, the words are little-endian on every platform.
+    void serialize(WriteBuffer & out) const;
+    void deserialize(ReadBuffer & in);
 
     void addHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed);
     [[nodiscard]] bool findHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed) const;
