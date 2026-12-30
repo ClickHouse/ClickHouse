@@ -6357,6 +6357,16 @@ Connection pool push/pop retries number for PostgreSQL table engine and database
     DECLARE(Bool, postgresql_connection_pool_auto_close_connection, false, R"(
 Close connection before returning connection to the pool.
 )", 0) \
+    DECLARE(Bool, postgresql_decode_bytea, true, R"(
+Read `bytea` and `bytea[]` columns of PostgreSQL into `String` and `FixedString` as bytes, and write such columns from bytes.
+It applies to the `postgresql` table function, the `PostgreSQL` table and database engines, and dictionaries with the PostgreSQL source.
+A condition on such a column is evaluated by ClickHouse and is not sent to PostgreSQL.
+
+If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
+
+A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
+)", 0, \
+        {"27.1", false, true, "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}) \
     DECLARE(Float, postgresql_fault_injection_probability, 0.0f, R"(
 Approximate probability of failing internal (for replication) PostgreSQL queries. Valid value is in interval [0.0f, 1.0f]
 )", 0, \
@@ -12833,7 +12843,6 @@ Make distributed query plan.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
-- `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
 )", BETA, \

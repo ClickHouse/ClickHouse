@@ -40,23 +40,26 @@ Use your collector's public HTTPS endpoint, for example `https://YOUR_COLLECTOR_
 ## Create the log drain {#create-drain}
 
 1. In the Supabase dashboard, open your project and go to **Project Settings → Log Drains**.
-2. Click **Add destination** and select **OpenTelemetry Protocol (OTLP)**.
-3. Enter these values:
+2. Select **OpenTelemetry Protocol (OTLP)**. If the project already has a drain, open the menu next to **Add destination** to find it.
+3. Enter these values. For the header, click **Add a new header** and enter the name and the value in separate fields. Leave the `Content-Type` header as it is.
 
 ```text
+Name:              clickhouse
 OTLP Endpoint:     https://YOUR_OTEL_ENDPOINT:4318/v1/logs
 Protocol:          HTTP/Protobuf
 Gzip Compression:  On
 Custom Headers:    Authorization: Bearer YOUR_API_KEY
 ```
 
-4. Save the destination.
+4. Click **Save destination**. Supabase shows what the drain adds to your bill. Confirm with **Add destination**.
 
-Include the `/v1/logs` path in the endpoint. To check the connection, open the menu next to the drain in the list and click **Test connection**.
+Include the `/v1/logs` path in the endpoint. To check the connection and the key, open the menu next to the drain in the list and click **Test connection**. The test doesn't send a log.
 
 ## Verify {#verify}
 
 Use your project, for example with an API request or a sign-in, then open **Search** in ClickHouse Observability and select your logs source. Supabase sends a batch every second, or sooner once 250 events are waiting. It forwards new logs only, not earlier ones.
+
+Each Supabase log source, such as Postgres or Auth, arrives as its own service, and `service.namespace` holds your project's reference ID.
 
 Supabase sends the log message as the event name, so look for it in `EventName`, for example with `EventName:authorized`. `Body` holds the event's other fields as JSON. A search without a field name covers `Body` only, so it doesn't find the message.
 
@@ -65,4 +68,4 @@ Supabase sends the log message as the event name, so look for it in `EventName`,
 - **Nothing arrives.** Check that the endpoint ends in `/v1/logs` and that the header value is `Bearer`, a space, and your API key.
 - **Log Drains asks you to upgrade.** Log drains need a Pro, Team, or Enterprise plan.
 
-This guide covers logs. For more on drains and their other destinations, see [Log drains](https://supabase.com/docs/guides/observability/log-drains) in the Supabase docs. Supabase offers Postgres metrics separately, as a Prometheus endpoint that a collector scrapes.
+This guide covers logs. For more on drains and their other destinations, see [Log drains](https://supabase.com/docs/guides/observability/log-drains) in the Supabase docs. To create drains from a script, use the [Management API](https://supabase.com/docs/reference/api/v2-create-log-drain). Supabase offers Postgres metrics separately, as a Prometheus endpoint that a collector scrapes.
