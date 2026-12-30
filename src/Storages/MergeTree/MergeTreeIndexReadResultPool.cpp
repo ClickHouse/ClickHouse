@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 
+#include <Interpreters/Context.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
@@ -30,6 +31,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UncompressedCachePtr uncompressed_cache_,
     VectorSimilarityIndexCachePtr vector_similarity_index_cache_,
     MergeTreeReaderSettings reader_settings_,
+    ContextPtr context_,
     LoggerPtr log_)
     : skip_indexes(std::move(skip_indexes_))
     , key_condition_rpn_template(key_condition_rpn_template_)
@@ -38,6 +40,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     , uncompressed_cache(std::move(uncompressed_cache_))
     , vector_similarity_index_cache(std::move(vector_similarity_index_cache_))
     , reader_settings(std::move(reader_settings_))
+    , context(std::move(context_))
     , log(std::move(log_))
 {
 }
@@ -75,6 +78,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(const RangesInDataPart & p
             vector_similarity_index_cache.get(),
             use_for_disjunctions,
             partial_eval_results,
+            context->getProcessListElementSafe(),
             log).first;
 
         LOG_DEBUG(log, "Index {} has dropped {}/{} granules in part {}", index_and_condition.index->index.name,

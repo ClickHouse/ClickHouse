@@ -128,7 +128,7 @@ std::pair<StoragePtr, MergeTreeIndexPtr> TableFunctionMergeTreeTextIndex::resolv
             source_index_name, index_desc.type);
 
     auto text_index = MergeTreeIndexFactory::instance().get(index_desc);
-    StorageMergeTreeTextIndex::checkAccess(context, source_table_ptr->getStorageID(), *text_index);
+    StorageMergeTreeTextIndex::checkAccess(context, *source_table_ptr, *text_index);
     return {std::move(source_table_ptr), std::move(text_index)};
 }
 

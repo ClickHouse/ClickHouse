@@ -5,11 +5,17 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <IO/Operators.h>
+#include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 
 
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 ColumnQBit::ColumnQBit(MutableColumnPtr && tuple_, size_t dimension_)
     : tuple(std::move(tuple_))
@@ -154,7 +160,13 @@ void ColumnQBit::prepareForSquashing(const Columns & source_columns, size_t fact
     Columns source_tuple_columns;
     source_tuple_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
-        source_tuple_columns.push_back(assert_cast<const ColumnQBit &>(*source_column).getTuple());
+    {
+        const auto * source_qbit = typeid_cast<const ColumnQBit *>(source_column.get());
+        if (!source_qbit)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not QBit, but {}", getName(), source_column->getName());
+
+        source_tuple_columns.push_back(source_qbit->getTuple());
+    }
     tuple->prepareForSquashing(source_tuple_columns, factor);
 }
 
