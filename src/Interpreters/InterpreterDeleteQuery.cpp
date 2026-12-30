@@ -6,12 +6,15 @@
 #include <Core/ServerSettings.h>
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -71,6 +74,17 @@ BlockIO InterpreterDeleteQuery::execute()
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
+
+    /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        {delete_query.predicate},
+        table_id,
+        delete_query.cluster.empty() ? table : nullptr,
+        getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is read-only");
@@ -82,6 +96,8 @@ BlockIO InterpreterDeleteQuery::execute()
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
@@ -100,7 +116,10 @@ BlockIO InterpreterDeleteQuery::execute()
         MutationCommand mut_command;
 
         mut_command.type = MutationCommand::Type::DELETE;
-        mut_command.predicate = delete_query.predicate;
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do.
+        mut_command.predicate = delete_query.predicate->clone();
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        visitor.visit(mut_command.predicate);
 
         mutation_commands.emplace_back(mut_command);
 

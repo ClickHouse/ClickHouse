@@ -22,19 +22,12 @@
 
 #include <boost/functional/hash.hpp>
 
-#include <fmt/ranges.h>
-
 using namespace DB;
 
 namespace
 {
 
 using Values = std::vector<Field>;
-
-std::string toString(const Values & value)
-{
-    return fmt::format("({})", fmt::join(value, ", "));
-}
 
 /** We rely that FieldVisitorAccurateLess will have strict weak ordering for any Field values including
   * NaN, Null and containers (Array, Tuple, Map) that contain NaN or Null. But right now it does not properly
@@ -327,13 +320,13 @@ struct PartsRangesIterator
         return true;
     }
 
+    /// No key values: logs can be sent to a client that may not read the key columns.
     void dump(WriteBuffer & buffer) const
     {
         buffer << "Part index " << part_index;
         buffer << " event " << (event == PartsRangesIterator::EventType::RangeStart ? "Range Start" : "Range End");
         buffer << " range begin " << range.begin;
-        buffer << " end " << range.end;
-        buffer << " value " << ::toString(value) << '\n';
+        buffer << " end " << range.end << '\n';
     }
 
     [[maybe_unused]] String toString() const
@@ -825,20 +818,8 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     {
         auto & layer = result_layers[i];
 
-        if (in_reverse_order)
-        {
-            LOG_TEST(logger, "Layer {} {} filter values in [{}, {}))",
-                i,
-                layer.getDescriptions().describe(),
-                i < borders.size() ? ::toString(borders[i]) : "-inf", i ? ::toString(borders[i - 1]) : "+inf");
-        }
-        else
-        {
-            LOG_TEST(logger, "Layer {} {} filter values in ({}, {}])",
-                i,
-                layer.getDescriptions().describe(),
-                i ? ::toString(borders[i - 1]) : "-inf", i < borders.size() ? ::toString(borders[i]) : "+inf");
-        }
+        /// No border values: logs can be sent to a client that may not read the key columns.
+        LOG_TEST(logger, "Layer {} {}", i, layer.getDescriptions().describe());
 
         std::stable_sort(
             layer.begin(),
@@ -1219,19 +1200,12 @@ Pipes readByLayers(
         auto actions = ExpressionAnalyzer(filter_function, syntax_result, context).getActionsDAG(false);
         reorderColumns(actions, merging_pipes[i].getHeader(), filter_function->getColumnName());
         ExpressionActionsPtr expression_actions = std::make_shared<ExpressionActions>(std::move(actions));
-        auto description = in_reverse_order ? fmt::format(
-                                                  "filter values in [{}, {})",
-                                                  i < borders.size() ? ::toString(borders[i]) : "-inf",
-                                                  i ? ::toString(borders[i - 1]) : "+inf")
-                                            : fmt::format(
-                                                  "filter values in ({}, {}]",
-                                                  i ? ::toString(borders[i - 1]) : "-inf",
-                                                  i < borders.size() ? ::toString(borders[i]) : "+inf");
         merging_pipes[i].addSimpleTransform(
             [&](const SharedHeader & header)
             {
                 auto step = std::make_shared<FilterSortedStreamByRange>(header, expression_actions, filter_function->getColumnName(), true);
-                step->setDescription(description);
+                /// EXPLAIN shows the description to users who may not read the key columns, so it has no key values.
+                step->setDescription("filter values in the primary key range of the layer");
                 return step;
             });
     }

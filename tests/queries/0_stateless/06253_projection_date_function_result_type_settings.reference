@@ -1,0 +1,34 @@
+dateTrunc, INSERT with another value
+p	dateTrunc(\'hour\', dt)	DateTime64(0, \'UTC\')
+2022-12-12 12:00:00	DateTime64(0, \'UTC\')	3
+2022-12-12 13:00:00	DateTime64(0, \'UTC\')	4
+dateTrunc, defined with another value
+p	dateTrunc(\'hour\', dt)	DateTime64(0, \'UTC\')
+2022-12-12 12:00:00	DateTime64(0, \'UTC\')	3
+2022-12-12 13:00:00	DateTime64(0, \'UTC\')	4
+toStartOfHour, INSERT with another value
+p	toStartOfHour(dt)	DateTime(\'UTC\')
+2022-12-12 12:00:00	DateTime(\'UTC\')	3
+2022-12-12 13:00:00	DateTime(\'UTC\')	4
+greatCircleDistance, INSERT with another value
+p	greatCircleDistance(lon1, lat1, lon2, lat2)	Float64
+0	Float64	7
+JSON_VALUE, INSERT with another value
+p	JSON_VALUE(s, \'$.a\')	String
+x	String	3
+y	String	4
+if of constant strings, INSERT with another value
+p	if(c, \'a\', \'b\')	String
+2	2
+a	String	4
+b	String	8
+tupleElement with a default, INSERT with another value
+p	tupleElement(tuple(x), \'x\', toString(x))	String
+1	2
+1	String	1
+2	String	1
+implicit minmax_count projection of dateTrunc, read with another value
+2022-12-12 12:00:00	2022-12-12 14:00:00	DateTime64(0, \'UTC\')	2
+2022-12-12 12:00:00	2022-12-12 14:00:00	DateTime(\'UTC\')	2
+implicit minmax_count projection, ALTER with another value
+2022-12-12 12:00:00	2022-12-12 14:00:00	DateTime64(0, \'UTC\')	2

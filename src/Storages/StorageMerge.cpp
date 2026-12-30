@@ -1,6 +1,7 @@
 #include <functional>
 #include <iterator>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -50,9 +51,11 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ReadInOrderOptimizer.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMerge.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -762,6 +765,18 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 database_name,
                 table_name,
                 RowPolicyFilterType::SELECT_FILTER);
+            /// `Merge` reads matched tables directly, so include the target policy when a matched table is an `Alias`.
+            if (const auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+            {
+                const auto target_storage_id = alias->getTargetTable()->getStorageID();
+                auto target_row_policy_filter = modified_context->getRowPolicyFilter(
+                    target_storage_id.getDatabaseName(),
+                    target_storage_id.getTableName(),
+                    RowPolicyFilterType::SELECT_FILTER);
+                row_policy_filter_ptr = combineRowPolicyFilters(
+                    std::move(row_policy_filter_ptr), std::move(target_row_policy_filter));
+            }
+
             if (row_policy_filter_ptr && !row_policy_filter_ptr->isAlwaysTrue())
             {
                 row_policy_data_opt = RowPolicyData(row_policy_filter_ptr, storage, modified_context);
@@ -1499,7 +1514,12 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                     {
 
                         if  (!granted_select_on_all_tables)
-                            access->checkAccess(AccessType::SELECT, iterator->databaseName(), iterator->name(), column_names);
+                            access->checkAccess(
+                                AccessType::SELECT,
+                                iterator->databaseName(),
+                                iterator->name(),
+                                storage->getInMemoryMetadataPtr()->getColumns().getColumnNamesForSelectAccessCheck(
+                                    column_names, query_context, StorageID(iterator->databaseName(), iterator->name())));
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
                         res.emplace_back(iterator->databaseName(), storage, std::move(table_lock), iterator->name());
@@ -1878,9 +1898,14 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
         if (!has_select_access)
         {
             const auto metadata = table->getInMemoryMetadataPtr();
-            for (const auto & column : metadata->getColumns())
+            const auto & columns = metadata->getColumns();
+            for (const auto & column : columns)
             {
-                if (access->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
+                if (access->isGranted(
+                        AccessType::SELECT,
+                        id.database_name,
+                        id.table_name,
+                        columns.getColumnNamesForSelectAccessCheck({column.name}, ctx, id).front()))
                 {
                     has_select_access = true;
                     break;

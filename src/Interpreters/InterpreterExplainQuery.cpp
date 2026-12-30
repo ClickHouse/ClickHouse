@@ -777,6 +777,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     /// EXPLAIN is to get a good picture of how the query will execute after *static* planning.
     /// Hence disable any optimizations that stagger the planning or introduce variablility due to caches.
     auto explain_query_context = Context::createCopy(query_context);
+    /// The queries planned here are only described, which `StorageView::read` needs to know.
+    explain_query_context->setIsExplain(true);
     explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
     explain_query_context->setSetting("use_query_condition_cache", false);
     InterpreterSetQuery::applySettingsFromQuery(query, explain_query_context);
@@ -965,6 +967,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
                 auto insert_context = Context::createCopy(getContext());
+                insert_context->setIsExplain(true);
                 InterpreterInsertQuery insert(
                     ast.getExplainedQuery(),
                     insert_context,
