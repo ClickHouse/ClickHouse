@@ -34,6 +34,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/PreparedSets.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <base/sort.h>
 
 #include <ranges>
@@ -48,6 +49,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <Core/UUID.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -797,19 +799,24 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    const auto view_context = metadata_snapshot->getSQLSecurityOverriddenContext(context);
-    if (isSealed(*metadata_snapshot, context, view_context))
+    if (isSealed(*metadata_snapshot, context))
         return nullptr;
 
-    /// The query of such a view runs in another database than the reader's, so a name without a database is a different table here.
-    /// Without a current database it does not resolve, and the view is read without parallel replicas. Each replica repeats this
-    /// check from its own current database and has to get the same answer.
+    /// The query of such a view sees neither the current database nor the temporary tables of the reader, so a name without a
+    /// database is a different table here. Without both it does not resolve, and the view is read without parallel replicas.
+    /// Each replica repeats this check from its own session and has to get the same answer.
     ContextPtr lookup_context = context;
     if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER || metadata_snapshot->sql_security_type == SQLSecurityType::NONE)
     {
-        auto context_without_database = Context::createCopy(context);
-        context_without_database->setCurrentDatabaseUnchecked("", /*allow_empty=*/ true);
-        lookup_context = std::move(context_without_database);
+        auto isolated_context = Context::createCopy(context);
+        /// A name that cannot exist: some lookups, like the one of the table function `loop`, do not accept an empty name.
+        isolated_context->setCurrentDatabaseUnchecked("_no_current_database_" + toString(UUIDHelpers::generateV4()));
+        /// Temporary tables are also looked up in the query context and in the session context.
+        isolated_context->setQueryContext(isolated_context);
+        isolated_context->setSessionContext(isolated_context);
+        for (const auto & [name, _] : isolated_context->getExternalTables())
+            isolated_context->removeExternalTable(name);
+        lookup_context = std::move(isolated_context);
     }
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;

@@ -3683,7 +3683,7 @@ To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with
 
 Since version 27.1, the query of a `SQL SECURITY DEFINER` view runs in the default database of the definer, and the query of a `SQL SECURITY NONE` view in the [`default_database`](/reference/settings/server-settings/settings/default#default_database) of the server.
 The current database of the user who reads the view is not used.
-This matters for names that the view stores without a database: the table of `joinGet`, a parameterized view, and tables in the body of a SQL function.
+This matters for names that the view stores without a database, such as the table of `joinGet`, a parameterized view, or a table in the body of a SQL function.
 It also changes the result of `currentDatabase()`.
 
 If such a name is in another database, write it with the database, or set the default database of the definer: `ALTER USER alice DEFAULT DATABASE db`.

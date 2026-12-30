@@ -19,16 +19,18 @@ definer_mv="definer_mv_${u}"
 definer_pr="definer_pr_${u}"
 reader="reader_${u}"
 is_allowed="is_allowed_${u}"
+local_dir="${CLICKHOUSE_TMP}/${u}"
 
 cleanup()
 {
+    rm -rf "${local_dir:?}"
     # A definer cannot be dropped while an object uses it, so the objects are dropped first, with SYNC.
     ${CLICKHOUSE_CLIENT} --query "
         DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
         DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
         DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_definer_setting,
             ${db}.v_none, ${db}.v_invoker, ${db}.v_join, ${db}.v_function, ${db}.v_parameterized, ${db}.names_parameterized,
-            ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in, ${db}.v_pr_bare SYNC;
+            ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in, ${db}.v_pr_bare, ${db}.v_pr_loop SYNC;
         DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
         DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain, ${db}.pr SYNC;
         DROP FUNCTION IF EXISTS ${is_allowed};
@@ -200,13 +202,58 @@ echo "--- parallel replicas over the view: a table without a database, every row
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TEMPORARY TABLE pr (id UInt64);
     CREATE VIEW ${db}.v_pr_bare DEFINER = ${definer_pr} SQL SECURITY DEFINER AS SELECT id FROM pr WHERE id IN (SELECT id FROM pr);
+    GRANT CREATE TEMPORARY TABLE ON *.* TO ${definer_pr};
+    CREATE VIEW ${db}.v_pr_loop DEFINER = ${definer_pr} SQL SECURITY DEFINER AS SELECT id FROM loop(pr) LIMIT 3;
     CREATE TABLE ${rdb}.pr (id UInt64) ENGINE = MergeTree ORDER BY id;
     INSERT INTO ${rdb}.pr VALUES (10);
 "
+temporary_table="CREATE TEMPORARY TABLE pr (id UInt64) ENGINE = MergeTree ORDER BY id; INSERT INTO pr VALUES (20);"
 for database in "${rdb}" "${db}"
 do
-    ${CLICKHOUSE_CLIENT} --query "
-        USE ${database};
-        SET ${parallel_replicas}, parallel_replicas_local_plan = 0;
-        SELECT count(), sum(id) FROM ${db}.v_pr_bare"
+    # The view does not see the temporary table of the reader either.
+    for prepare in "" "${temporary_table}"
+    do
+        ${CLICKHOUSE_CLIENT} --query "
+            USE ${database};
+            ${prepare}
+            SET ${parallel_replicas}, parallel_replicas_local_plan = 0;
+            SELECT count(), sum(id) FROM ${db}.v_pr_bare"
+    done
 done
+# The table function looks the database up by its name.
+${CLICKHOUSE_CLIENT} --query "
+    USE ${rdb};
+    SET ${parallel_replicas};
+    SELECT 'loop', countIf(id <= 3) FROM ${db}.v_pr_loop"
+
+echo "--- a NONE view does not run in the database of the system profile"
+mkdir -p "${local_dir}"
+cat > "${local_dir}/users.xml" <<EOF
+<clickhouse>
+    <profiles>
+        <default></default>
+        <system><database>system</database></system>
+    </profiles>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>::/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </default>
+    </users>
+    <quotas>
+        <default></default>
+    </quotas>
+</clickhouse>
+EOF
+cat > "${local_dir}/config.xml" <<EOF
+<clickhouse>
+    <users_config>users.xml</users_config>
+    <system_profile>system</system_profile>
+</clickhouse>
+EOF
+${CLICKHOUSE_LOCAL} --config-file "${local_dir}/config.xml" --query "
+    CREATE VIEW default.v_none SQL SECURITY NONE AS SELECT currentDatabase() AS d;
+    SELECT currentDatabase(), d FROM default.v_none"

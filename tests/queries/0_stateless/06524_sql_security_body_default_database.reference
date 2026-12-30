@@ -34,3 +34,8 @@ dict_none	rdb
 --- parallel replicas over the view: a table without a database, every row is returned once
 3	6
 3	6
+3	6
+3	6
+loop	3
+--- a NONE view does not run in the database of the system profile
+system	default
