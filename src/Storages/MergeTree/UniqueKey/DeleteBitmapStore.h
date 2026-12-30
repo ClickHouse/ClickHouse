@@ -29,7 +29,6 @@ inline bool isSettledCSN(CSN csn)
     return Tx::isCommittedCSN(csn) || csn == Tx::NonTransactionalCSN;
 }
 
-class IDataPartStorage;
 class IMergeTreeDataPart;
 class DataPartsAnyLock;
 class MergeTreeData;
@@ -51,12 +50,12 @@ public:
     /// The newest committed bitmap
     ConstDeleteBitmapPtr readLatestBitmap(const MergeTreePartInfo & part) const;
 
-    /// The files in `part`'s own directory, sorted by version. `system.parts` introspection, NOT a resolution
+    /// The bitmaps in `part`'s own pack, sorted by version. `system.parts` introspection, NOT a resolution
     std::vector<DeleteBitmapFileOps::BitmapFile> listBitmaps(const MergeTreePartInfo & part) const;
 
-    /// Index the bitmap files `part` holds. Announcing the same directory twice adds nothing the
+    /// Index the bitmaps `part`'s pack holds. Announcing the same part twice adds nothing the
     /// second time.
-    void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
+    void loadPart(const IMergeTreeDataPart & part);
 
     /// Forget the index entries and the cached bitmaps of parts that are no longer in
     /// {Active, Outdated}.
@@ -75,7 +74,8 @@ public:
     ///
     /// `csn == 0` means the holder wrote it, so the version is the holder's own `creation_csn` --
     /// unknown until the commit point, which is why the file name leaves it out. Non-zero means a
-    /// merge carried it in, and the name records the version it arrived with.
+    /// merge carried it in, and the name records the newest version in it: the file has every version
+    /// of the target that the merge's sources held.
     struct BitmapLink
     {
         MergeTreePartInfo target;
@@ -84,14 +84,26 @@ public:
         bool operator==(const BitmapLink & other) const = default;
     };
 
-    /// One file a merge has to copy into its result: the link it will hold afterwards, and
-    /// where the bytes are until then. `held_in` is a live handle on the source part, so the
-    /// directory the copy reads from cannot be reclaimed while this is in hand.
+    /// One file a merge writes into its result: the link it will hold afterwards, and the source files it is the
+    /// union of. Each `File::held_in` is a live handle on a source part, so the directory it reads cannot be
+    /// reclaimed while this is in hand.
     struct CarriedBitmap
     {
+        struct File
+        {
+            DataPartPtr held_in;
+            DeleteBitmapFileOps::BitmapFile file;
+        };
+
         BitmapLink link;
-        std::shared_ptr<const IMergeTreeDataPart> held_in;
-        DeleteBitmapFileOps::BitmapFile file;
+        /// The versions of `link.target` to union; `link.csn` is the newest
+        std::vector<File> files;
+
+        /// Adds version `csn` of `target`, held in `held_in`; `link.csn` stays the newest
+        void addFile(const MergeTreePartInfo & target, CSN csn, DataPartPtr held_in, DeleteBitmapFileOps::BitmapFile file);
+
+        /// The union of `files`. Throws if a source's directory lacks its file.
+        [[nodiscard]] DeleteBitmap readUnion() const;
     };
 
     /// Whether removing `part` would take the only copy of some other part's kills with it,
@@ -100,7 +112,7 @@ public:
     /// caller passes the lock it has rather than letting this take a second one.
     bool isPinned(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
 
-    /// The bitmaps a merge has to copy into its result: everything its retiring `sources` hold
+    /// The bitmaps a merge has to write into its result, one per target: everything its retiring `sources` hold
     /// for a target that is NOT itself being merged. Throws if a source cannot be resolved -- it
     /// may hold kills, and a merge that silently skips them resurrects rows.
     /// A target no reader can see any more is skipped.
@@ -111,16 +123,16 @@ public:
     void registerLinks(const MergeTreePartInfo & holder, const std::vector<BitmapLink> & links);
 
 private:
-    /// A bitmap file sits in the part that WROTE it, for good -- nothing moves it afterwards -- so
+    /// A bitmap sits in the pack of the part that WROTE it, for good -- nothing moves it afterwards -- so
     /// the index links the two ends and a read follows the link to the bytes.
     ///
-    ///     entries               PartEntry of all_1_1_0 (the target)     the files those rows name
+    ///     entries               PartEntry of all_1_1_0 (the target)     the bitmaps those rows name
     ///     +-----------+         +-----------------------------+
     ///     | all_1_1_0 |-------->| mutex   this part's lock    |
     ///     +-----------+         | outward  = []               |
     ///     | all_5_5_0 |         | inward   = [all_9_9_0]      |--+
     ///     +-----------+         +-----------------------------+  |      all_9_9_0/
-    ///     | all_9_9_0 |--+                                       +->      delete_bitmap_for_all_1_1_0.rbm
+    ///     | all_9_9_0 |--+                                       +->      delete_bitmaps.packed: 0_all_1_1_0
     ///     +-----------+  |      PartEntry of all_9_9_0 (the holder) |
     ///                    |      +-----------------------------+     |
     ///                    +----->| outward  = [all_1_1_0]      |-----+
@@ -185,6 +197,10 @@ private:
     PartEntryPtr getOrCreateEntry(const MergeTreePartInfo & part) const;
     PartEntryPtr findEntry(const MergeTreePartInfo & part) const;
 
+    /// Throws ABORTED if `entry` is no longer the one indexed for `part`. The removals a reader can overtake (a drop,
+    /// a force-detach) erase it under the exclusive parts lock that takes the part out of the set.
+    void throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const;
+
     /// The part in {Active, Outdated}, or null. The returned pointer IS the pin on its directory.
     DataPartPtr findPart(const MergeTreePartInfo & info) const;
 
@@ -200,13 +216,15 @@ private:
 
     std::vector<BitmapLink> getOutwardLinks(const MergeTreePartInfo & holder) const;
 
+    static bool isHeldByContainingPart(const HeldBy & link, const MergeTreePartInfo & holder);
+
     void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
 
-    /// Whether a committed part other than `holder` already carries version `csn` of `target`,
-    /// which is what lets `holder` go without losing the kill.
+    /// Whether a committed part other than `holder` already carries version `csn` of `target`, which is what lets
+    /// `holder` go without losing the kill. A newer csn's union counts too once no snapshot can see `holder`.
     bool hasPublishedInwardLink(
         const MergeTreePartInfo & target,
-        const MergeTreePartInfo & holder,
+        const IMergeTreeDataPart & holder,
         CSN csn,
         const DataPartsAnyLock & lock) const;
 
@@ -232,13 +250,14 @@ private:
 
     /// The csn of every version <= `snapshot_csn`, oldest first. A version is a delta, so the read
     /// owes the union of all of them and not just the newest.
-    std::vector<CSN> versionsUpTo(PartEntry & entry, CSN snapshot_csn) const;
+    /// The flag says whether the list is complete: no version can land at or below its newest csn later.
+    std::pair<std::vector<CSN>, bool> versionsUpTo(PartEntry & entry, CSN snapshot_csn) const;
 
-    /// Grab the parts holding the specified versions.
-    std::vector<Version> pinVersions(const MergeTreePartInfo & part, PartEntry & entry, const std::vector<CSN> & csns) const;
+    /// Grab the parts holding the versions at or below `newest`.
+    std::vector<Version> pinVersions(PartEntry & entry, CSN newest) const;
 
     /// Read one version's bytes, from whichever of the two names its writer filed it under.
-    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const Version & version) const;
+    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const;
 
     LoggerPtr log;
     /// Co-owned with `Context`, so it cannot dangle; null when bitmap caching is off.
