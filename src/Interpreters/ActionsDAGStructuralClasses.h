@@ -6,6 +6,7 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <functional>
 #include <map>
 #include <optional>
 
@@ -77,9 +78,15 @@ public:
         /// and `KeyCondition` converts the constants to the type of the key column. A function of such inputs still needs the same
         /// argument types, or `IFunctionBase::hasSameResultFor`.
         bool match_inputs_by_name = false;
+
+        /// Rewrites the body of a lambda before it is compared, without changing its values.
+        std::function<ActionsDAG(const Node &)> normalize_lambda_body = {};
     };
 
     explicit ActionsDAGStructuralClasses(Options options_);
+
+    /// Compare two subtrees without classifying unrelated outputs of either DAG.
+    static bool areEquivalent(const Node & lhs, const Node & rhs, Options options);
 
     /// Gives a class to every node of `dag` and keeps it. The nodes must live as long as this object.
     void addNodes(const ActionsDAG & dag);
@@ -169,7 +176,7 @@ private:
     ClassId addSubtree(const Node * root, Scope & scope);
     NodeClasses classify(const Node & node, Scope & scope);
     ClassId getInputClass(const Node & node, const Scope & scope);
-    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data, bool keep);
+    ClassId getConstantClass(const DataTypePtr & type, const IColumn & data, const Scope & scope);
     /// The class of a function call. `substitute` replaces the function name and uses the substitute classes of the arguments.
     ClassId getFunctionClass(const Node & node, const Scope & scope, bool substitute);
     ClassId getLambdaClass(

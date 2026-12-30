@@ -408,6 +408,7 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     const IndexDescription & index_description)
     : index_name(index_description.name)
     , max_rows(max_rows_)
+    , index_expression(index_description.expression)
     , index_data_types(index_description.data_types)
     , condition(buildCondition(index_description, filter_dag, context))
 {
@@ -416,10 +417,14 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
 
     /// The same name of such an index expression does not give the same value, so no condition can use it.
-    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(index_description.expression->getActionsDAG());
-    for (const auto & column : index_description.sample_block)
-        if (!name_dependent_columns.contains(column.name))
-            key_columns.emplace(column.name, column.type);
+    const auto & dag = index_expression->getActionsDAG();
+    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(dag);
+    for (size_t i = 0; i < dag.getOutputs().size(); ++i)
+    {
+        const auto & name = dag.getOutputs()[i]->result_name;
+        if (!name_dependent_columns.contains(name))
+            key_columns.emplace(name, i);
+    }
 
     if (!filter_dag.predicate)
         return;
@@ -691,6 +696,16 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     return *result_node;
 }
 
+const ActionsDAG::Node * MergeTreeIndexConditionSet::findKeyColumn(const RPNBuilderTreeNode & node) const
+{
+    const IndexExpressionMatcher operand(node);
+    auto it = key_columns.find(operand.getName());
+    if (it == key_columns.end())
+        return nullptr;
+    const auto * key = index_expression->getActionsDAG().getOutputs()[it->second];
+    return operand.matches(*key) ? key : nullptr;
+}
+
 const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDAG::Node & node, ActionsDAG & result_dag, const ContextPtr & context, std::unordered_map<String, const ActionsDAG::Node *> & key_column_inputs) const
 {
     /// Function, literal or column
@@ -718,15 +733,10 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
 
     RPNBuilderTreeNode tree_node(node_to_check, context);
 
-    /// A deterministic function like `plus(blockSize(), 1)` passes the check above, but its name still does not
-    /// make it the key column with the same name.
-    auto column_name = tree_node.getColumnName();
-    if (auto key_column_it = key_columns.find(column_name);
-        key_column_it != key_columns.end() && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+    if (const auto * key = findKeyColumn(tree_node); key && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
     {
-        /// A name match does not imply a type match: the query-side node can carry a `Nullable` the
-        /// granule does not.
-        const auto & index_type = key_column_it->second;
+        const auto & column_name = key->result_name;
+        const auto & index_type = key->result_type;
         const bool restore_nullable = !node.result_type->equals(*index_type);
 
         /// INPUT cannot be re-typed: a second input under the same name would be
@@ -890,8 +900,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
         return true;
     if (node.type == ActionsDAG::ActionType::FUNCTION)
     {
-        auto column_name = tree_node.getColumnName();
-        if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
+        if (findKeyColumn(tree_node) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
             return false;
 
         auto function_name = node.function_base->getName();
@@ -923,8 +932,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
             [&](const auto & arg) { return checkDAGUseless(*arg, context, sets_to_prepare, /*atomic=*/ true); });
     }
 
-    auto column_name = tree_node.getColumnName();
-    return !key_columns.contains(column_name);
+    return !findKeyColumn(tree_node);
 }
 
 

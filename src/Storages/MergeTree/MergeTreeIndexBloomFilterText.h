@@ -70,10 +70,11 @@ public:
             const ActionsDAG::Node * predicate,
             ContextPtr context,
             const Block & index_sample_block,
+            ExpressionActionsPtr index_expression_,
             const BloomFilterParameters & params_,
             TokenizerPtr token_extactor_,
             IsShadowingColumn is_column_shadowing_map_subcolumn_,
-            JSONIndexArgumentTypes json_argument_types_);
+            IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_);
 
     ~MergeTreeConditionBloomFilterText() override = default;
 
@@ -149,15 +150,15 @@ private:
         const Field & value_field,
         RPNElement & out);
 
-    std::optional<size_t> getKeyIndex(const std::string & key_column_name);
+    std::optional<size_t> getKeyIndex(const IndexExpressionMatcher & operand, std::string_view function = {}) const;
     bool tryPrepareSetBloomFilter(const RPNBuilderTreeNode & left_argument, const RPNBuilderTreeNode & right_argument, RPNElement & out);
 
     static bool createFunctionEqualsCondition(
         RPNElement & out, const Field & value, const BloomFilterParameters & params, TokenizerPtr tokenizer);
 
-    Names index_columns;
-    /// Argument types of the JSON index functions of this index, by position in `index_columns`.
-    JSONIndexArgumentTypes json_argument_types;
+    ExpressionActionsPtr index_expression;
+    JSONIndexColumns json_index_columns;
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn;
     DataTypes index_data_types;
     BloomFilterParameters params;
 

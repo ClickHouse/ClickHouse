@@ -4033,7 +4033,7 @@ Match the expressions of the `WHERE`/`PREWHERE` condition with the expressions o
 
 Two expressions match when they read the same columns and call the same functions with the same result types on matching arguments; constants match when they have the same type and the same value. A constant argument of an arithmetic function matches a constant of another integer type with the same value, if the result types are equal. For example, with an `Int64` column `x` and `ORDER BY x + 1`, the condition `x + toInt32(1) = 10` uses the primary key. With a `UInt64` column `x` it does not, because `x + toInt32(1)` is `Int64` and `x + 1` is `UInt64`.
 
-When the setting is disabled, the expressions match by their names, as in earlier versions. A filter column named like a key expression is then not used for the analysis of that key.
+When the setting is disabled, the expressions must also have the same name. In either mode, a stored column named `lower(s)` and the function call `lower(s)` are different expressions.
 )", 0, \
         {"27.1", false, true, "New setting to match the condition with the key expressions by their structure during index analysis, instead of by their names."}) \
     DECLARE(Bool, analyze_index_with_space_filling_curves, true, R"(

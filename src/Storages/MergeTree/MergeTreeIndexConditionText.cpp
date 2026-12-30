@@ -306,19 +306,22 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     const ActionsDAG::Node * predicate,
     ContextPtr context_,
     const Block & index_sample_block,
-    const std::optional<String> & normalized_index_column_name_,
+    ExpressionActionsPtr index_expression_,
+    ExpressionActionsPtr normalized_index_expression_,
     TokenizerPtr tokenizer_,
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
-    JSONIndexArgumentTypes json_argument_types_,
+    IsShadowingJSONSubcolumn is_shadowing_json_subcolumn_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
-    , json_argument_types(std::move(json_argument_types_))
+    , index_expression(std::move(index_expression_))
+    , json_index_columns(collectJSONIndexColumns(*index_expression))
+    , is_shadowing_json_subcolumn(std::move(is_shadowing_json_subcolumn_))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
-    , normalized_index_column_name(normalized_index_column_name_)
+    , normalized_index_expression(std::move(normalized_index_expression_))
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
@@ -598,9 +601,15 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
+bool MergeTreeIndexConditionText::hasIndexForColumn(const IndexExpressionMatcher & operand, std::string_view function) const
+{
+    return operand.matches(*index_expression->getActionsDAG().getOutputs().front(), function)
+        || (normalized_index_expression && operand.matches(*normalized_index_expression->getActionsDAG().getOutputs().front(), function));
+}
+
 bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
 {
-    return hasIndexForColumn(unwrapLosslessConversion(RPNBuilderTreeNode(&node, getContext())).getColumnName());
+    return hasIndexForColumn(IndexExpressionMatcher(unwrapLosslessConversion(RPNBuilderTreeNode(&node, getContext()))));
 }
 
 std::optional<String> MergeTreeIndexConditionText::tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const
@@ -1574,10 +1583,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         direct_read_mode = TextIndexDirectReadMode::None;
     }
 
-    auto index_column_name = index_column_node.getColumnName();
-    bool has_index_column = hasIndexForColumn(index_column_name);
-    bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
-    bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
+    const IndexExpressionMatcher operand(index_column_node);
+    bool has_index_column = hasIndexForColumn(operand);
+    bool has_map_keys_column = hasIndexForColumn(operand, "mapKeys");
+    bool has_map_values_column = hasIndexForColumn(operand, "mapValues");
 
     /// An index on an array stores individual elements, while `LIKE` and `ILIKE` match the whole array
     /// converted to `String`. An index on `JSONAllValues` can still provide a hint for a JSON path below.
@@ -1601,7 +1610,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
     }
-    else if (tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
+    else if (tryMatchNodeToJSONIndex(index_column_node, json_index_columns, "JSONAllValues", is_shadowing_json_subcolumn))
     {
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
@@ -2367,7 +2376,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
 
     std::optional<String> key_const_value;
 
-    if (isMap(required_column.type) && header.has(fmt::format("mapKeys({})", required_column.name)))
+    if (isMap(required_column.type) && hasIndexForColumn(IndexExpressionMatcher(required_column.name), "mapKeys"))
     {
         /// Try to find the `arrayElement` function in the DAG and extract the constant string key.
         std::vector<const ActionsDAG::Node *> stack;
@@ -2416,7 +2425,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
             return false;
 
         auto & [map_column_name, serialized_key] = *parsed;
-        if (!header.has(fmt::format("mapKeys({})", map_column_name)))
+        if (!hasIndexForColumn(IndexExpressionMatcher(map_column_name), "mapKeys"))
             return false;
 
         key_const_value = std::move(serialized_key);
@@ -2461,7 +2470,7 @@ std::optional<String> MergeTreeIndexConditionText::tryGetMapElementKeyForIndexCo
         if (function.getArgumentsSize() != 2 || function.getFunctionName() != "arrayElement")
             return std::nullopt;
 
-        if (!hasIndexForColumn(function.getArgumentAt(0).getColumnName()))
+        if (!hasIndexForColumn(IndexExpressionMatcher(function.getArgumentAt(0))))
             return std::nullopt;
 
         Field key_field;
@@ -2474,12 +2483,16 @@ std::optional<String> MergeTreeIndexConditionText::tryGetMapElementKeyForIndexCo
     }
 
     /// `m['key']` after the subcolumn rewrite (`optimize_functions_to_subcolumns`).
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), is_column_shadowing_map_subcolumn);
+    const auto * input = node.getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT)
+        return std::nullopt;
+
+    auto parsed = tryParseMapSubcolumnName(input->result_name, is_column_shadowing_map_subcolumn);
     if (!parsed)
         return std::nullopt;
 
     auto & [map_column_name, serialized_key] = *parsed;
-    if (!hasIndexForColumn(map_column_name))
+    if (!hasIndexForColumn(IndexExpressionMatcher(map_column_name)))
         return std::nullopt;
 
     /// `serializeText` is the identity for the String keys this index requires, so this is the raw key.
@@ -2615,7 +2628,7 @@ bool MergeTreeIndexConditionText::traverseMapContainsKeyValueNode(
     if (tokenizer->getType() != ITokenizer::Type::KeyValuePairs)
         return false;
 
-    if (!hasIndexForColumn(function_node.getArgumentAt(0).getColumnName()))
+    if (!hasIndexForColumn(IndexExpressionMatcher(function_node.getArgumentAt(0))))
         return false;
 
     /// FixedString excluded: its padding is compared away by the function but not stored in the token,
@@ -2657,18 +2670,21 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementValue(const RPNBuilderTre
         const auto function = node.toFunctionNode();
         if (function.getArgumentsSize() == 2 && function.getFunctionName() == "arrayElement")
         {
-            const auto column_name = function.getArgumentAt(0).getColumnName();
-            return hasIndexForColumn(fmt::format("mapValues({})", column_name));
+            return hasIndexForColumn(IndexExpressionMatcher(function.getArgumentAt(0)), "mapValues");
         }
         return false;
     }
 
     /// Handle `map.key_<serialized_key>` subcolumn form.
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), is_column_shadowing_map_subcolumn);
+    const auto * input = node.getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT)
+        return false;
+
+    auto parsed = tryParseMapSubcolumnName(input->result_name, is_column_shadowing_map_subcolumn);
     if (!parsed)
         return false;
     auto & [map_column_name, serialized_key] = *parsed;
-    return hasIndexForColumn(fmt::format("mapValues({})", map_column_name));
+    return hasIndexForColumn(IndexExpressionMatcher(map_column_name), "mapValues");
 }
 
 bool MergeTreeIndexConditionText::traverseMapElementValueNode(
@@ -2789,7 +2805,7 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
     const auto & required_column = required_columns.front();
 
     /// Try to match the required column to a JSON subcolumn with JSONAllPaths index.
-    auto json_info = tryMatchJSONSubcolumnToIndex(required_column.name, header, "JSONAllPaths", json_argument_types);
+    auto json_info = tryMatchJSONSubcolumnToIndex(required_column.name, json_index_columns, "JSONAllPaths", is_shadowing_json_subcolumn);
     if (!json_info)
         return false;
 
@@ -2811,12 +2827,12 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
 std::optional<RPNBuilderTreeNode> MergeTreeIndexConditionText::getIndexedArrayJoinArgument(const RPNBuilderTreeNode & node, bool & padded) const
 {
     auto argument = node.getArrayJoinArgument();
-    if (!argument || hasIndexForColumn(argument->getColumnName()))
+    if (!argument || hasIndexForColumn(IndexExpressionMatcher(*argument)))
         return argument;
     if (!argument->isFunction() || argument->toFunctionNode().getFunctionName() != "emptyArrayToSingle")
         return std::nullopt;
     auto array = argument->toFunctionNode().getArgumentAt(0);
-    if (!hasIndexForColumn(array.getColumnName()))
+    if (!hasIndexForColumn(IndexExpressionMatcher(array)))
         return std::nullopt;
     padded = true;
     return array;
@@ -2856,12 +2872,12 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         /// `arrayJoin(arr) IN (set)` needs an element in the set, like `hasAny(arr, set)`
         if (getIndexedArrayJoinArgument(node, padded))
             return true;
-        if (hasIndexForColumn(node.getColumnName()))
+        if (hasIndexForColumn(IndexExpressionMatcher(node)))
         {
             has_index_for_argument = true;
             return true;
         }
-        return tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types).has_value();
+        return tryMatchNodeToJSONIndex(node, json_index_columns, "JSONAllValues", is_shadowing_json_subcolumn).has_value();
     };
 
     const bool lhs_is_tuple = lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple";

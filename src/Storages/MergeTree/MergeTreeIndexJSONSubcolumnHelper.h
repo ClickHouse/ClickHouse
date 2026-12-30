@@ -3,8 +3,8 @@
 #include <functional>
 #include <optional>
 #include <string_view>
+#include <vector>
 
-#include <Core/Block.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
 
@@ -13,19 +13,21 @@ namespace DB
 
 class ExpressionActions;
 
-/// The type of the argument of every JSON index function of an index expression, by position in the
-/// index sample block. Only positions whose index column is a function over a `JSON` column are
-/// present, which is what the matchers below can match a subcolumn against.
-using JSONIndexArgumentTypes = std::unordered_map<size_t, DataTypePtr>;
+/// Only a call on a column can index paths of that column.
+struct JSONIndexColumn
+{
+    String function_name;
+    String column_name;
+    DataTypePtr type;
+    size_t position;
+};
+
+using JSONIndexColumns = std::vector<JSONIndexColumn>;
+JSONIndexColumns collectJSONIndexColumns(const ExpressionActions & index_expression);
 
 /// Whether another column claims the subcolumn `name` of `json_column`, e.g. a column `j.a` beside `JSON` `j`.
 using IsShadowingJSONSubcolumn = std::function<bool(std::string_view name, std::string_view json_column)>;
 
-/// Collect the argument types of the JSON index functions of an index expression.
-JSONIndexArgumentTypes collectJSONIndexArgumentTypes(const ExpressionActions & index_expression);
-
-/// Information extracted from a column name that references a JSON subcolumn
-/// matched against a JSONAllPaths(...) index column.
 struct JSONSubcolumnIndexInfo
 {
     String json_column_name;       /// e.g., "json"
@@ -33,53 +35,21 @@ struct JSONSubcolumnIndexInfo
     size_t header_position;        /// position of JSONAllPaths column in the index header
 };
 
-/// Try to match a column name from the filter DAG to a JSON index column in the header.
-/// Scans the index columns, not the dot positions of `column_name`, so cost is independent of the
-/// name's length. JSON columns whose own names contain dots are handled (e.g., `my.json` JSON or
-/// `t Tuple(json JSON)` with index on `JSONAllPaths(t.json)`); the shortest matching one wins.
-///
-/// The `json_function_name` parameter specifies which index function to look for (e.g. "JSONAllPaths",
-/// "JSONAllValues").
-///
-/// Returns nullopt if:
-///   - No matching index column is found in the header
-///   - The subcolumn is a sub-object access (^ prefix) or a combined literal+sub-object access (@ prefix)
-///   - The subcolumn reaches inside a declared typed path of the `JSON` type (see the implementation)
-///   - Another column claims the name (`is_shadowing_subcolumn`)
+/// The shortest matching `JSON` column owns a dynamic path, unless shadowed by another column.
 std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     const String & column_name,
-    const Block & header,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
+    const JSONIndexColumns & index_columns,
+    std::string_view json_function_name,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn);
 
-/// Overload that works with a list of index column names instead of a Block.
-std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
-    const String & column_name,
-    const Names & index_columns,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
+class RPNBuilderTreeNode;
 
-class RPNBuilderTreeNode; /// forward declaration to avoid heavy include
-
-/// Like `tryMatchJSONSubcolumnToIndex`, but also handles CAST / `::` syntax.
-/// Given a tree node, tries direct column-name match first, then unwraps
-/// `CAST(json.path, 'Type')` / `_CAST(json.path, 'Type')` and retries.
+/// Match a column or a cast of a column, e.g. `json.path::String`.
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const RPNBuilderTreeNode & node,
-    const Block & header,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
-
-/// Overload that works with a list of index column names instead of a Block.
-std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
-    const RPNBuilderTreeNode & node,
-    const Names & index_columns,
-    const String & json_function_name,
-    const JSONIndexArgumentTypes & json_argument_types,
-    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
+    const JSONIndexColumns & index_columns,
+    std::string_view json_function_name,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn);
 
 /// A one-row column with what a key expression matched by `tryMatchNodeToJSONIndex` reads where the JSON path
 /// is missing, or nullptr if that is unknown. It may be NULL. A type default is the one a cast of a NULL `Dynamic`

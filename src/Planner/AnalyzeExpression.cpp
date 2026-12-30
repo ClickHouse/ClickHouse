@@ -10,6 +10,7 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/ConvertEmptyStringComparisonToFunctionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -261,7 +262,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context,
     bool build_subquery_sets,
-    const std::optional<Names> & identifier_typo_hint_columns = {})
+    const std::optional<Names> & identifier_typo_hint_columns = {},
+    bool rewrite_empty_string_comparisons = false)
 {
     /// Ensure the AST is an expression list, because QueryNode projection expects a ListNode.
     ASTPtr expr_list_ast = expression_ast;
@@ -380,6 +382,12 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// of the expression as the user wrote it.
     auto expression_list = buildQueryTree(expr_list_ast, execution_context);
     analyzer.resolve(expression_list, fake_table_expression, execution_context);
+
+    if (rewrite_empty_string_comparisons)
+    {
+        execution_context->setSetting("optimize_empty_string_comparisons", true);
+        ConvertEmptyStringComparisonToFunctionPass().run(expression_list, execution_context);
+    }
 
     AssertNoAggregatesOrWindowsVisitor().visit(expression_list);
 
@@ -644,9 +652,11 @@ ActionsDAG analyzeExpressionToActionsDAG(
     bool add_aliases,
     bool project_result,
     bool build_subquery_sets,
-    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets)
+    std::vector<FutureSetFromSubqueryPtr> * unbuilt_subquery_sets,
+    bool rewrite_empty_string_comparisons)
 {
-    auto core = buildExpressionCoreDAG(expression_ast, available_columns, context, build_subquery_sets);
+    auto core = buildExpressionCoreDAG(
+        expression_ast, available_columns, context, build_subquery_sets, /* identifier_typo_hint_columns */ {}, rewrite_empty_string_comparisons);
     if (unbuilt_subquery_sets)
         *unbuilt_subquery_sets = std::move(core.unbuilt_subquery_sets);
     auto & actions = core.actions;

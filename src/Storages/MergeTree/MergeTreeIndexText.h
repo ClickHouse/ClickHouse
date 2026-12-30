@@ -830,8 +830,8 @@ public:
     std::unique_ptr<IPostingListCodec> posting_list_codec;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
     MergeTreeIndexTextPostprocessorPtr postprocessor;
-    /// Name of the index expression rewritten as `optimize_empty_string_comparisons` rewrites queries.
-    std::optional<String> normalized_index_column_name;
+    /// The index expression rewritten as `optimize_empty_string_comparisons` rewrites queries.
+    ExpressionActionsPtr normalized_index_expression;
     /// Shared by all conditions created by this index object, i.e. by the whole query, see `TextIndexAutomatonBudget`.
     TextIndexAutomatonBudgetPtr automaton_budget = std::make_shared<TextIndexAutomatonBudget>();
 };

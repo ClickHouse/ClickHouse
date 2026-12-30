@@ -20,6 +20,7 @@
 #include <Common/SipHash.h>
 #include <Common/ServerOwnedMemory.h>
 
+#include <algorithm>
 #include <numeric>
 #include <typeindex>
 
@@ -118,10 +119,37 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
                 return true;
         }
 
+        /// A typed path of a `JSON` column is a `JSON` column of its own, e.g. `j.a` of `j JSON(a JSON)`.
+        auto indexed = columns.tryGetColumn(options, String(json_column));
+        if (indexed && indexed->isSubcolumn())
+        {
+            /// `name` must be read inside the indexed subcolumn: `j.a.b` of `j JSON(a JSON, a.b String)` is the typed path `a.b`.
+            auto resolved = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), String(name));
+            if (!resolved || !resolved->isSubcolumn() || resolved->getNameInStorage() != indexed->getNameInStorage())
+                return true;
+
+            const auto indexed_info = indexed->getTypeInStorage()->tryGetSubcolumnInfo(indexed->getSubcolumnName());
+            const auto resolved_info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+            if (!indexed_info || !resolved_info || indexed_info->substreams_path.size() > resolved_info->substreams_path.size())
+                return true;
+
+            auto is_same_substream = [](const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
+            {
+                return lhs.type == rhs.type && lhs.name_of_substream == rhs.name_of_substream
+                    && lhs.variant_element_name == rhs.variant_element_name && lhs.object_path_name == rhs.object_path_name
+                    && lhs.bucket == rhs.bucket;
+            };
+            if (!std::equal(
+                    indexed_info->substreams_path.begin(), indexed_info->substreams_path.end(), resolved_info->substreams_path.begin(),
+                    is_same_substream))
+                return true;
+        }
+
         for (size_t end = json_column.find('.'); end != std::string_view::npos; end = json_column.find('.', end + 1))
         {
             auto prefix = columns.tryGetColumn(options, String(json_column.substr(0, end)));
-            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type))))
+            if (prefix && isObject(removeNullable(removeLowCardinality(prefix->type)))
+                && (!indexed || indexed->getNameInStorage() != prefix->getNameInStorage()))
                 return true;
         }
         return false;

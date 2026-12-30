@@ -49,7 +49,6 @@ struct ActionsDAGWithInversionPushDown
     explicit ActionsDAGWithInversionPushDown(const ActionsDAG::Node * predicate_, const ContextPtr & context, bool boolean_context);
 };
 
-
 struct DeterministicKeyTransformDag
 {
     ExpressionActionsPtr actions;
@@ -623,7 +622,7 @@ private:
         RPN atoms;
     };
 
-    /// The classes of the nodes of the key and of the filter when they match by structure (`analyze_index_match_key_by_structure`).
+    /// The structural classes of the key and filter nodes.
     struct KeyStructure
     {
         /// The key nodes are added when the condition is built, the filter nodes when they are looked up.
@@ -631,7 +630,7 @@ private:
         /// The key nodes of each class.
         std::unordered_map<size_t, std::vector<const ActionsDAG::Node *>> key_nodes_by_class;
         /// The key column of each class of a key output.
-        std::unordered_map<size_t, String> key_column_by_class;
+        std::unordered_map<size_t, const ActionsDAG::Node *> key_column_by_class;
     };
 
     /// A subexpression of the key that a node of the filter computes.
@@ -639,13 +638,11 @@ private:
     {
         /// The name of one of the key nodes.
         String name;
-        /// The key nodes with the same structure as the filter node. Empty if the nodes match by name: then all the key nodes
-        /// named `name`.
         std::vector<const ActionsDAG::Node *> nodes;
 
         [[nodiscard]] bool contains(const ActionsDAG::Node & key_node) const
         {
-            return nodes.empty() ? key_node.result_name == name : std::ranges::find(nodes, &key_node) != nodes.end();
+            return std::ranges::contains(nodes, &key_node);
         }
     };
 
@@ -654,17 +651,10 @@ private:
     {
         /// Expression which is used for key condition.
         const ExpressionActionsPtr key_expr;
-        /// The nodes of `key_expr` by their names for index analysis (see `getKeyNodeNameForIndexAnalysis`). A predicate node
-        /// with the same name (`RPNBuilderTreeNode::getColumnName`) computes the same value. The DAG names a node otherwise,
-        /// e.g. `plus(x, 1_UInt8)`, and the key columns have the names from the AST, so the rest of the analysis uses the name
-        /// of the node in the DAG, see `findKeyName`.
-        /// Empty if `key_structure` is set or if there is no filter.
-        const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
-        /// Set if the filter matches the key by structure, not by names.
-        const std::shared_ptr<KeyStructure> key_structure;
-        /// Filter columns named like a node the key computes (not like a column it reads).
-        /// An atom reading one of them is not analyzed against this key.
-        const NameSet columns_named_like_key_expressions;
+        const KeyStructure key_structure;
+        /// Without `analyze_index_match_key_by_structure`, a filter node must also have the name of the key node for index analysis
+        /// (see `getKeyNodeNameForIndexAnalysis`). A name alone cannot distinguish a column from a function.
+        const bool require_matching_names;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
@@ -765,9 +755,6 @@ private:
     /// the comparison `flag != 0`, which may produce several atoms, including for derived keys.
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
 
-    /// The name in the key DAG of the key node with the name `index_name` for index analysis, or an empty string if there is none.
-    static String findKeyName(const BuildInfo & info, const String & index_name);
-    /// The same for `node`, also by its `moduloLegacy` spelling.
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a
     /// predicate whose constant is not one of the function arguments as written (`LIKE
@@ -837,7 +824,7 @@ private:
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
     /// The classes of the key nodes for the matching by structure.
-    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+    static KeyStructure makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns, const ContextPtr & context);
 
     /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
     /// a `moduloLegacy` of a partition key.
@@ -1099,10 +1086,8 @@ private:
 
     struct SpaceFillingCurveArgument
     {
-        String name;
         DataTypePtr type;
-        /// The class of the input node of the key expression, if the key matches by structure.
-        std::optional<size_t> structural_class;
+        size_t structural_class;
     };
 
     struct SpaceFillingCurveDescription

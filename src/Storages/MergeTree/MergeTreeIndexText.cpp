@@ -12,6 +12,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/Logger.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -26,14 +27,17 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -46,6 +50,7 @@
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
+#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/MergeTree/SmallFloat.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
@@ -3078,53 +3083,50 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
 namespace
 {
 
-/// Rewrites `x = ''` / `x != ''` to `empty(x)` / `notEmpty(x)`, like `optimize_empty_string_comparisons` does in queries.
-void normalizeColumnExpression(ASTPtr & ast)
+bool hasEmptyStringComparison(const ASTPtr & ast)
 {
-    for (auto & child : ast->children)
-        normalizeColumnExpression(child);
-
     const auto * function = ast->as<ASTFunction>();
-    if (!function || (function->name != "equals" && function->name != "notEquals")
-        || !function->arguments || function->arguments->children.size() != 2)
-        return;
-
-    auto is_empty_string_literal = [](const ASTPtr & node)
+    if (function && (function->name == "equals" || function->name == "notEquals") && function->arguments)
     {
-        const auto * literal = node->as<ASTLiteral>();
-        return literal && literal->value.getType() == Field::Types::String && literal->value.safeGet<String>().empty();
-    };
+        for (const auto & argument : function->arguments->children)
+            if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String
+                && literal->value.safeGet<String>().empty())
+                return true;
+    }
 
-    const auto & arguments = function->arguments->children;
-    ASTPtr expression;
-
-    if (is_empty_string_literal(arguments[1]))
-        expression = arguments[0];
-    else if (is_empty_string_literal(arguments[0]))
-        expression = arguments[1];
-    else
-        return;
-
-    ast = makeASTFunction(function->name == "equals" ? "empty" : "notEmpty", expression);
+    return std::ranges::any_of(ast->children, hasEmptyStringComparison);
 }
 
-/// Queries are analyzed with `optimize_empty_string_comparisons`, index expressions are not, so an index such as
-/// `arrayFilter(s -> s != '', arr)` is never matched by name (issue #111788). Returns the name of the index
-/// expression after the same rewrite, or `std::nullopt` if it does not change.
-std::optional<String> getNormalizedIndexColumnName(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
+ExpressionActionsPtr getNormalizedIndexExpression(const IndexDescription & index, const MergeTreeIndexTextPreprocessor & preprocessor)
 {
-    /// A text index is always defined on a single expression.
     if (!index.expression_list_ast || index.expression_list_ast->children.size() != 1)
         return {};
 
-    ASTPtr normalized = preprocessor.getIndexExpressionAST()->clone();
-    normalizeColumnExpression(normalized);
+    const auto & expression = preprocessor.getIndexExpressionAST();
+    if (!hasEmptyStringComparison(expression))
+        return {};
 
-    String name = normalized->getColumnName();
+    /// The query optimizer rewrites comparisons of `String` with `''` but leaves those of `Enum` intact.
+    /// The time zone is the one of the index expression (see `IndexDescription`), not of the query that loads the index.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
+    const auto context = Context::getGlobalContextInstance();
+    auto dag = analyzeExpressionToActionsDAG(
+        expression, index.expression->getRequiredColumnsWithTypes(), context,
+        /*add_aliases=*/ true, /*project_result=*/ true, /*build_subquery_sets=*/ true, /*unbuilt_subquery_sets=*/ nullptr,
+        /*rewrite_empty_string_comparisons=*/ true);
+    /// The rewrite changes the names of the arguments, and so the values of such functions as `formatRow`.
+    if (!getNamesDependingOnArgumentNames(dag).empty())
+        return {};
+
+    const auto * output = dag.getOutputs().front();
+    /// Give constants the same names as in the filter.
+    const ActionsDAGWithInversionPushDown normalized(output, context, /*boolean_context=*/ false);
+    const auto name = RPNBuilderTreeNode(normalized.predicate, context).getColumnName();
     if (index.sample_block.has(name))
         return {};
 
-    return name;
+    dag.getOutputs() = {&dag.addAlias(*output, name)};
+    return std::make_shared<ExpressionActions>(std::move(dag));
 }
 
 }
@@ -3141,7 +3143,7 @@ MergeTreeIndexText::MergeTreeIndexText(
     , posting_list_codec(std::move(posting_list_codec_))
     , preprocessor(std::make_shared<MergeTreeIndexTextPreprocessor>(params.preprocessor, index_))
     , postprocessor(std::make_shared<MergeTreeIndexTextPostprocessor>(params.postprocessor, index_))
-    , normalized_index_column_name(getNormalizedIndexColumnName(index_, *preprocessor))
+    , normalized_index_expression(getNormalizedIndexExpression(index_, *preprocessor))
 {
 }
 
@@ -3212,8 +3214,8 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
-        preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
+        predicate, context, index.sample_block, index.expression, normalized_index_expression, tokenizer.get(),
+        preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), getJSONSubcolumnShadowingCheck(),
         automaton_budget);
 }
 
