@@ -2329,7 +2329,10 @@ private:
                 {
                     verdict[undecided_rows[k]] = field_verdict[k];
                     if (field_verdict[k] == 0)
-                        undecided_rows[num_remaining++] = undecided_rows[k];
+                    {
+                        undecided_rows[num_remaining] = undecided_rows[k];
+                        ++num_remaining;
+                    }
                 }
                 undecided_rows.resize(num_remaining);
             }
@@ -2525,7 +2528,10 @@ private:
                     else if (std::min(array_bounds(sides[0], row).second, array_bounds(sides[1], row).second) <= window_end)
                         verdict[row] = length_verdict(row);
                     else
-                        undecided_rows[num_remaining++] = row;
+                    {
+                        undecided_rows[num_remaining] = row;
+                        ++num_remaining;
+                    }
                 }
                 undecided_rows.resize(num_remaining);
                 window_begin = window_end;
@@ -2597,7 +2603,11 @@ private:
         auto grouped = ColumnUInt64::create(gathered.num_elements);
         auto & grouped_data = grouped->getData();
         for (size_t j = 0; j < gathered.num_elements; ++j)
-            grouped_data[group_fill[positions[j] - min_position]++] = j;
+        {
+            size_t & fill = group_fill[positions[j] - min_position];
+            grouped_data[fill] = j;
+            ++fill;
+        }
 
         PaddedPODArray<Int8> group_verdict;
         for (size_t group = 0; group < num_positions; ++group)

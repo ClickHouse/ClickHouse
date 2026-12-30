@@ -512,11 +512,12 @@ public:
             {
                 if (!undecided[i])
                     continue;
-                if (!element_data[j++])
+                if (!element_data[j])
                 {
                     res_data[i] = 0;
                     undecided[i] = 0;
                 }
+                ++j;
             }
         }
 
