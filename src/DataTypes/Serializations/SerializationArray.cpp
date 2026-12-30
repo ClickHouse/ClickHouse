@@ -636,7 +636,7 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
 
             skipWhitespaceIfAny(istr);
 
-            if (*istr.position() == ']')
+            if (!istr.eof() && *istr.position() == ']')
                 break;
 
             if constexpr (throw_exception)

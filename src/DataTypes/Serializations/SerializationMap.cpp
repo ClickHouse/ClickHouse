@@ -304,7 +304,7 @@ ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & 
 
             skipWhitespaceIfAny(istr);
 
-            if (*istr.position() == '}')
+            if (!istr.eof() && *istr.position() == '}')
                 break;
 
             if constexpr (throw_exception)
