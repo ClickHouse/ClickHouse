@@ -80,6 +80,18 @@ public:
         return stream_settings;
     }
 
+    /// The text of the `additional_table_filters` entry that only the alias of the table expression selects, or empty.
+    /// It does not apply the filter. It makes two reads of a table different when unique table aliases hide that their filters differ.
+    [[nodiscard]] const String & getFilterSelectedByAlias() const
+    {
+        return filter_selected_by_alias;
+    }
+
+    void setFilterSelectedByAlias(String value)
+    {
+        filter_selected_by_alias = std::move(value);
+    }
+
     /// Dump into buffer
     void dump(WriteBuffer & buffer) const;
 
@@ -94,6 +106,7 @@ private:
     std::optional<Rational> sample_size_ratio;
     std::optional<Rational> sample_offset_ratio;
     std::optional<StreamSettings> stream_settings;
+    String filter_selected_by_alias;
 };
 
 void serializeRational(TableExpressionModifiers::Rational val, WriteBuffer & out);
@@ -104,7 +117,8 @@ inline bool operator==(const TableExpressionModifiers & lhs, const TableExpressi
     return lhs.hasFinal() == rhs.hasFinal()
         && lhs.getSampleSizeRatio() == rhs.getSampleSizeRatio()
         && lhs.getSampleOffsetRatio() == rhs.getSampleOffsetRatio()
-        && lhs.getStreamSettings() == rhs.getStreamSettings();
+        && lhs.getStreamSettings() == rhs.getStreamSettings()
+        && lhs.getFilterSelectedByAlias() == rhs.getFilterSelectedByAlias();
 }
 
 inline bool operator!=(const TableExpressionModifiers & lhs, const TableExpressionModifiers & rhs)

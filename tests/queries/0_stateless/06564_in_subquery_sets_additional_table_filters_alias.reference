@@ -1,0 +1,29 @@
+WHERE, both orders
+[1,2,3]
+[1,2,3]
+[1,3,4]
+[1,3,4]
+SELECT, filters for both aliases
+1	1	0
+2	0	0
+3	0	1
+4	0	1
+SELECT, a filter for one alias
+1	1	1
+2	0	1
+3	0	1
+4	0	1
+ORDER BY
+[1,3,4,2]
+LIMIT BY
+[1,2,3]
+GROUP BY, a function of a key
+3
+GROUP BY, an aggregate function of a key
+[(0,1),(1,0)]
+GROUPING SETS
+[(0,2),(1,2)]
+number of sets: no filters, equal filters, different filters
+1
+1
+2

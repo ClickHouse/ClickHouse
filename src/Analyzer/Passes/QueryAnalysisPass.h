@@ -72,13 +72,16 @@ public:
     /** Construct query analysis pass for query or union analysis.
       * Available columns are extracted from query node join tree.
       * `replaced_storage` is the view source that the interpreter swaps into the query tree after the passes.
+      * `record_filters_selected_by_alias`: see `TableExpressionModifiers::getFilterSelectedByAlias`. It changes the names of the sets of `IN`,
+      * so it is not for a query whose header is already known to the one who reads its result.
       */
     explicit QueryAnalysisPass(
         bool only_analyze_ = false,
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        bool record_filters_selected_by_alias_ = false);
 
     /** Construct query analysis pass for expression or list of expressions analysis.
       * Available expression columns are extracted from table expression.
@@ -110,6 +113,7 @@ private:
     const StoragePtr replaced_storage;
     const bool view_source_in_subqueries = false;
     const bool allow_compound_table_identifier_qualification = true;
+    const bool record_filters_selected_by_alias = false;
 };
 
 }
