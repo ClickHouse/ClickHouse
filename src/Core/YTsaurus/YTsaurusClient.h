@@ -1,7 +1,4 @@
 #pragma once
-#include "config.h"
-
-#if USE_YTSAURUS
 
 #include <Core/YTsaurus/YTsaurusQueries.h>
 #include <Core/Block_fwd.h>
@@ -169,5 +166,3 @@ private:
 using YTsaurusTableLockPtr = std::shared_ptr<YTsaurusTableLock>;
 
 }
-
-#endif
