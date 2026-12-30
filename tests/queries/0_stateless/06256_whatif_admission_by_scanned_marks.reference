@@ -1,6 +1,0 @@
-TOO_MANY_SIMULTANEOUS_QUERIES
-empirical_status: ok
-sampled_marks:    100
-TOO_MANY_SIMULTANEOUS_QUERIES
-marks:       4
-reason:       The query reads some parts of the table from projection \'p\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read

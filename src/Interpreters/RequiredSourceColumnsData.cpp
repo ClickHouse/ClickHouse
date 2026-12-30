@@ -27,9 +27,7 @@ void RequiredSourceColumnsData::addColumnIdentifier(const ASTIdentifier & node)
 
     /// There should be no complex cases after query normalization. Names to aliases: one-to-many.
     String alias = node.tryGetAlias();
-    auto & name_info = required_names[node.name()];
-    if (!alias.empty())
-        name_info.aliases.insert(alias);
+    required_names[node.name()].addInclusion(alias);
 }
 
 bool RequiredSourceColumnsData::addArrayJoinAliasIfAny(const IAST & ast)
@@ -45,6 +43,14 @@ bool RequiredSourceColumnsData::addArrayJoinAliasIfAny(const IAST & ast)
 void RequiredSourceColumnsData::addArrayJoinIdentifier(const ASTIdentifier & node)
 {
     array_join_columns.insert(node.name());
+}
+
+size_t RequiredSourceColumnsData::nameInclusion(const String & name) const
+{
+    auto it = required_names.find(name);
+    if (it != required_names.end())
+        return it->second.appears;
+    return 0;
 }
 
 NameSet RequiredSourceColumnsData::requiredColumns() const

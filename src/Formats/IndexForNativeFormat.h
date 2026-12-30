@@ -2,7 +2,6 @@
 
 #include <Core/Names.h>
 #include <Formats/MarkInCompressedFile.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -20,16 +19,16 @@ struct IndexOfOneColumnForNativeFormat
 {
     String name;
     String type;
-    MarkInCompressedFile location{};
+    MarkInCompressedFile location;
 };
 
 /** The index for the data block. */
 struct IndexOfBlockForNativeFormat
 {
-    using Columns = VectorWithMemoryTracking<IndexOfOneColumnForNativeFormat>;
+    using Columns = std::vector<IndexOfOneColumnForNativeFormat>;
 
-    size_t num_columns{};
-    size_t num_rows{};
+    size_t num_columns;
+    size_t num_rows;
     Columns columns;
 
     /// Reads the index for the data block.
@@ -39,16 +38,16 @@ struct IndexOfBlockForNativeFormat
     void write(WriteBuffer & ostr) const;
 
     /// Returns the index only for the required columns.
-    [[nodiscard]] IndexOfBlockForNativeFormat extractIndexForColumns(const NameSet & required_columns) const;
+    IndexOfBlockForNativeFormat extractIndexForColumns(const NameSet & required_columns) const;
 };
 
 /** The whole index. */
 struct IndexForNativeFormat
 {
-    using Blocks = VectorWithMemoryTracking<IndexOfBlockForNativeFormat>;
+    using Blocks = std::vector<IndexOfBlockForNativeFormat>;
     Blocks blocks;
 
-    [[nodiscard]] bool empty() const { return blocks.empty(); }
+    bool empty() const { return blocks.empty(); }
     void clear() { blocks.clear(); }
 
     /// Reads the index.
@@ -58,7 +57,7 @@ struct IndexForNativeFormat
     void write(WriteBuffer & ostr) const;
 
     /// Returns the index only for the required columns.
-    [[nodiscard]] IndexForNativeFormat extractIndexForColumns(const NameSet & required_columns) const;
+    IndexForNativeFormat extractIndexForColumns(const NameSet & required_columns) const;
 };
 
 }

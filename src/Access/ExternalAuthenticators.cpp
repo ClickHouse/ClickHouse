@@ -1,16 +1,15 @@
-#include <Common/StringUtils.h>
 #include <Access/ExternalAuthenticators.h>
 #include <Access/LDAPClient.h>
 #include <Access/SettingsAuthResponseParser.h>
 #include <Access/resolveSetting.h>
 #include <Common/Exception.h>
-#include <Common/FailPoint.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/ClientInfo.h>
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <optional>
@@ -22,11 +21,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-}
-
-namespace FailPoints
-{
-    extern const char external_authenticators_pause_after_ldap_check[];
 }
 
 namespace
@@ -51,7 +45,7 @@ void parseLDAPSearchParams(LDAPClient::SearchParams & params, const Poco::Util::
     if (has_scope)
     {
         auto scope = config.getString(prefix + ".scope");
-        toLowerASCII(scope);
+        boost::algorithm::to_lower(scope);
 
         if (scope == "base")           params.scope = LDAPClient::SearchParams::Scope::BASE;
         else if (scope == "one_level") params.scope = LDAPClient::SearchParams::Scope::ONE_LEVEL;
@@ -128,7 +122,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_enable_tls)
     {
         String enable_tls_lc_str = config.getString(ldap_server_config + ".enable_tls");
-        toLowerASCII(enable_tls_lc_str);
+        boost::to_lower(enable_tls_lc_str);
 
         if (enable_tls_lc_str == "starttls")
             params.enable_tls = LDAPClient::Params::TLSEnable::YES_STARTTLS;
@@ -141,7 +135,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_tls_minimum_protocol_version)
     {
         String tls_minimum_protocol_version_lc_str = config.getString(ldap_server_config + ".tls_minimum_protocol_version");
-        toLowerASCII(tls_minimum_protocol_version_lc_str);
+        boost::to_lower(tls_minimum_protocol_version_lc_str);
 
         if (tls_minimum_protocol_version_lc_str == "ssl2")
             params.tls_minimum_protocol_version = LDAPClient::Params::TLSProtocolVersion::SSL2;
@@ -162,7 +156,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_tls_require_cert)
     {
         String tls_require_cert_lc_str = config.getString(ldap_server_config + ".tls_require_cert");
-        toLowerASCII(tls_require_cert_lc_str);
+        boost::to_lower(tls_require_cert_lc_str);
 
         if (tls_require_cert_lc_str == "never")
             params.tls_require_cert = LDAPClient::Params::TLSRequireCert::NEVER;
@@ -225,7 +219,7 @@ void parseKerberosParams(GSSAcceptorContext::Params & params, const Poco::Util::
         if (bracket_pos != std::string::npos)
             key.resize(bracket_pos);
 
-        toLowerASCII(key);
+        boost::algorithm::to_lower(key);
 
         reealm_key_count += (key == "realm");
         principal_keys_count += (key == "principal");
@@ -319,7 +313,7 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
         if (bracket_pos != std::string::npos)
             key.resize(bracket_pos);
 
-        toLowerASCII(key);
+        boost::algorithm::to_lower(key);
 
         ldap_servers_key_count += (key == "ldap_servers");
         kerberos_keys_count += (key == "kerberos");
@@ -407,8 +401,7 @@ static UInt128 computeParamsHash(const LDAPClient::Params & params, const LDAPCl
 }
 
 bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const BasicCredentials & credentials,
-    const LDAPClient::RoleSearchParamsList * role_search_params, LDAPClient::SearchResultsList * role_search_results,
-    std::chrono::steady_clock::time_point * check_timestamp) const
+    const LDAPClient::RoleSearchParamsList * role_search_params, LDAPClient::SearchResultsList * role_search_results) const
 {
     std::optional<LDAPClient::Params> params;
     UInt128 params_hash = 0;
@@ -461,8 +454,6 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
                     {
                         if (role_search_results)
                             *role_search_results = entry.last_successful_role_search_results;
-                        if (check_timestamp)
-                            *check_timestamp = entry.last_successful_authentication_timestamp;
 
                         return true;
                     }
@@ -482,9 +473,6 @@ bool ExternalAuthenticators::checkLDAPCredentials(const String & server, const B
     LDAPSimpleAuthClient client(params.value());
     const auto result = client.authenticate(role_search_params, role_search_results);
     const auto current_check_timestamp = std::chrono::steady_clock::now();
-    if (check_timestamp)
-        *check_timestamp = current_check_timestamp;
-    FailPointInjection::pauseFailPoint(FailPoints::external_authenticators_pause_after_ldap_check);
 
     // Update the cache, but only if this is the latest check and the server is still configured in a compatible way.
     if (result)
@@ -584,11 +572,7 @@ bool ExternalAuthenticators::checkHTTPBasicCredentials(
     auto params = getHTTPAuthenticationParams(server);
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
 
-    auto [is_ok, settings_from_auth_server, settings_error]
-        = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
-
-    if (settings_error)
-        std::rethrow_exception(settings_error);
+    auto [is_ok, settings_from_auth_server] = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
 
     if (is_ok)
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));

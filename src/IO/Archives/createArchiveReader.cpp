@@ -21,12 +21,16 @@ std::shared_ptr<IArchiveReader> createArchiveReader(const String & path_to_archi
 
 std::shared_ptr<IArchiveReader> createArchiveReader(
     const String & path_to_archive,
-    const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
-    size_t archive_size)
+    [[maybe_unused]] const std::function<std::unique_ptr<SeekableReadBuffer>()> & archive_read_function,
+    [[maybe_unused]] size_t archive_size)
 {
     if (hasSupportedZipExtension(path_to_archive))
     {
+#if USE_MINIZIP
         return std::make_shared<ZipArchiveReader>(path_to_archive, archive_read_function, archive_size);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "minizip library is disabled");
+#endif
     }
     else if (hasSupportedTarExtension(path_to_archive))
     {
@@ -40,7 +44,7 @@ std::shared_ptr<IArchiveReader> createArchiveReader(
     {
 #if USE_LIBARCHIVE
         if (archive_read_function)
-            return std::make_shared<SevenZipArchiveReader>(path_to_archive, archive_read_function, archive_size);
+            throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "7z archive supports only local files reading");
         else
             return std::make_shared<SevenZipArchiveReader>(path_to_archive);
 #else

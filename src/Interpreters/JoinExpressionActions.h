@@ -1,8 +1,5 @@
 #pragma once
 
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Core/Block_fwd.h>
 #include <Interpreters/ActionsDAG.h>
 #include <ranges>
 #include <boost/dynamic_bitset.hpp>
@@ -13,17 +10,11 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 enum class JoinConditionOperator : UInt8
 {
     And,
     Or,
     Equals,
-    NotEquals,
     NullSafeEquals,
     Less,
     LessOrEquals,
@@ -34,9 +25,6 @@ enum class JoinConditionOperator : UInt8
 
 std::string_view toString(JoinConditionOperator op);
 
-/// The operator for the same inequality with the operands exchanged: `a < b` <=> `b > a`.
-JoinConditionOperator reverseInequalityOperator(JoinConditionOperator op);
-
 /// BitSet is wrapper on top of boost::dynamic_bitset
 /// which allows operations on bitsets of different sizes
 class BitSet
@@ -46,15 +34,6 @@ private:
 
 public:
     BitSet() = default;
-
-    BitSet(size_t num_bits, UInt64 value) : bitset(num_bits, value) {}
-
-    static BitSet fromUInt(std::unsigned_integral auto value)
-    {
-        using T = decltype(value);
-        constexpr size_t num_bits = sizeof(T) * 8;
-        return BitSet(num_bits, static_cast<UInt64>(value));
-    }
 
     static BitSet allSet(size_t size)
     {
@@ -103,13 +82,6 @@ public:
         return BitSet(lhs.bitset | rhs.bitset);
     }
 
-    /// Returns this & ~other (set difference).
-    BitSet andNot(const BitSet & other) const
-    {
-        adjustSize(*this, other);
-        return BitSet(bitset & ~other.bitset);
-    }
-
     void shift(size_t pos)
     {
         if (pos == 0)
@@ -144,9 +116,6 @@ public:
 private:
     friend struct std::hash<BitSet>;
 
-    friend bool isSubsetOf(const BitSet & lhs, const BitSet & rhs);
-    friend bool areIntersecting(const BitSet & lhs, const BitSet & rhs);
-
     static void adjustSize(const BitSet & lhs, const BitSet & rhs)
     {
         auto max_size = std::max(lhs.bitset.size(), rhs.bitset.size());
@@ -163,116 +132,30 @@ private:
 
 String toString(const BitSet & bitset);
 
-inline bool isSubsetOf(const BitSet & lhs, const BitSet & rhs)
-{
-    size_t common_size = std::min(lhs.bitset.size(), rhs.bitset.size());
-    for (size_t i = 0; i < common_size; ++i)
-        if (lhs.bitset[i] && !rhs.bitset[i])
-            return false;
-    for (size_t i = common_size; i < lhs.bitset.size(); ++i)
-        if (lhs.bitset[i])
-            return false;
-    return true;
-}
-
-inline bool areIntersecting(const BitSet & lhs, const BitSet & rhs)
-{
-    if (lhs.bitset.size() < rhs.bitset.size())
-        return areIntersecting(rhs, lhs);
-
-    for (size_t i = 0; i < rhs.bitset.size(); ++i)
-        if (lhs.bitset[i] && rhs.bitset[i])
-            return true;
-
-    return false;
-}
-
+inline bool isSubsetOf(const BitSet & lhs, const BitSet & rhs) { return (lhs & rhs) == lhs; }
 
 class JoinActionRef;
-
-/// The column that an `INPUT` of the join expressions reads: a relation and a position in the header of that relation.
-/// A binary join has the relations 0 (left) and 1 (right). A join graph numbers its leaves.
-struct JoinInputSlot
-{
-    size_t relation = 0;
-    size_t position = 0;
-
-    bool operator==(const JoinInputSlot &) const = default;
-};
 
 class JoinExpressionActions
 {
 public:
     using NodeRawPtr = const ActionsDAG::Node *;
-    using NodeToSourceMapping = UnorderedMapWithMemoryTracking<NodeRawPtr, BitSet>;
-    using InputSlots = UnorderedMapWithMemoryTracking<NodeRawPtr, JoinInputSlot>;
-
-    /// The state that moves with the DAG from one `JoinExpressionActions` to another.
-    struct Detached
-    {
-        ActionsDAG actions_dag;
-        InputSlots input_slots;
-        /// See `JoinActionRef::setSourceRelations`.
-        NodeToSourceMapping explicit_sources;
-    };
+    using NodeToSourceMapping = std::unordered_map<NodeRawPtr, BitSet>;
 
     JoinExpressionActions();
-    /// One input per header column, the left header first. Each input reads the column at its position.
     JoinExpressionActions(const Block & left_header, const Block & right_header);
-    /// `input_slots` has exactly the inputs of `actions_dag`.
-    JoinExpressionActions(ActionsDAG && actions_dag, InputSlots input_slots);
-    /// For a DAG that comes without slots: the side of an input is the header that has its name.
-    /// The n-th input of a name on a side reads the n-th column of that name.
-    /// `error_code` is thrown when `actions_dag` does not match the headers.
-    JoinExpressionActions(
-        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, int error_code = ErrorCodes::LOGICAL_ERROR);
-    /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`. The position follows the same rule of names.
-    JoinExpressionActions(
-        const Block & left_header,
-        const Block & right_header,
-        ActionsDAG && actions_dag,
-        const VectorWithMemoryTracking<JoinTableSide> & input_sides,
-        int error_code = ErrorCodes::LOGICAL_ERROR);
+    JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
-    [[nodiscard]] JoinActionRef findNode(const String & column_name, bool is_input = false, bool throw_if_not_found = true) const;
-    JoinActionRef addInput(const String & column_name, const DataTypePtr & type, JoinInputSlot slot);
+    JoinActionRef findNode(const String & column_name, bool is_input = false, bool throw_if_not_found = true) const;
+    JoinActionRef addInput(const String & column_name, const DataTypePtr & type, size_t source_relation);
 
-    [[nodiscard]] std::shared_ptr<ActionsDAG> getActionsDAG() const;
+    std::shared_ptr<ActionsDAG> getActionsDAG() const;
 
-    [[nodiscard]] const InputSlots & getInputSlots() const;
-    [[nodiscard]] JoinInputSlot getInputSlot(NodeRawPtr input) const;
-
-    /// The inverse of the slots: for each header, the input that reads each position, or nullptr.
-    /// Checks every input of the DAG: its slot is inside its header, the column there has its name,
-    /// and no other input has the same slot.
-    [[nodiscard]] VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> inputsByRelation(const SharedHeaders & headers) const;
-    /// The checks of `inputsByRelation`, and that an input reads every column of every header.
-    void checkInputSlots(const SharedHeaders & headers) const;
-
-    /// Replaces the slots after a change of the inputs or of the layout of a header. `input_slots` has exactly the
-    /// inputs of the DAG. Assignments of nodes that are no longer in the DAG go away.
-    void rebindInputs(InputSlots input_slots);
-
-    /// Removes the actions that the outputs do not need and binds the inputs that remain: exactly those of `input_slots`.
-    /// A node that folds to a constant keeps the relations that it read. Returns whether a node went away.
-    bool removeUnusedActions(InputSlots input_slots);
-
-    /// Exchanges the relations 0 and 1.
-    void swapRelations();
-
-    /// Leaves this object empty.
-    Detached detach();
-
-    /// Appends the DAG of `other`. Its relations get the numbers from `relation_shift`.
-    void absorb(JoinExpressionActions && other, size_t relation_shift);
-
-    /// Adds assignments that another `JoinExpressionActions` checked, for nodes that moved here with their subgraphs.
-    void addSourceAssignments(NodeToSourceMapping assignments);
-
-    /// The relations assigned to nodes that read no input: by `JoinActionRef::setSourceRelations` and for a folded node.
-    [[nodiscard]] const NodeToSourceMapping & getSourceAssignments() const;
+    void resetNodeSources(NodeToSourceMapping expression_sources);
+    void setNodeSources(const NodeToSourceMapping & expression_sources);
+    std::pair<ActionsDAG, NodeToSourceMapping> detachActionsDAG();
 
     template <std::ranges::range Range>
     requires std::convertible_to<std::ranges::range_value_t<Range>, JoinActionRef>
@@ -282,7 +165,7 @@ public:
         return ActionsDAG::cloneSubDAG(nodes, /* remove_aliases= */ false);
     }
 
-    static ActionsDAG getSubDAG(const JoinActionRef & action);
+    static ActionsDAG getSubDAG(JoinActionRef action);
 
     JoinExpressionActions(const JoinExpressionActions &) = delete;
     JoinExpressionActions & operator=(const JoinExpressionActions &) = delete;
@@ -322,47 +205,41 @@ public:
     };
 
     template <typename F>
-    static JoinActionRef transform(const VectorWithMemoryTracking<JoinActionRef> & actions, F && func)
+    static JoinActionRef transform(const std::vector<JoinActionRef> & actions, F && func)
     {
         auto data_ptr = getData(actions);
         auto nodes = std::ranges::to<std::vector>(actions | std::views::transform([](const auto & action) { return action.getNode(); }));
         return JoinActionRef(func(getActionsDAG(*data_ptr), std::move(nodes)), data_ptr);
     }
 
-    [[nodiscard]] NodeRawPtr getNode() const;
+    NodeRawPtr getNode() const;
 
-    [[nodiscard]] ColumnWithTypeAndName getColumn() const;
-    [[nodiscard]] const String & getColumnName() const;
-    [[nodiscard]] DataTypePtr getType() const;
+    ColumnWithTypeAndName getColumn() const;
+    const String & getColumnName() const;
+    DataTypePtr getType() const;
 
     operator bool() const { return node_ptr != nullptr; } /// NOLINT
 
-    [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getArguments(bool recursive = false) const;
+    std::vector<JoinActionRef> getArguments(bool recursive = false) const;
 
-    /// Assigns the relations to the node and to everything below it. Only for a node that reads no input,
-    /// such as a constant argument of `USING`: the relations of any other node follow from its inputs.
     void setSourceRelations(const BitSet & source_relations) const;
-    /// The reference is valid until the slots or the assignments change.
-    [[nodiscard]] const BitSet & getSourceRelations() const;
-    [[nodiscard]] bool fromLeft() const;
-    [[nodiscard]] bool fromRight() const;
-    [[nodiscard]] bool fromNone() const;
-    [[nodiscard]] bool isFromSameActions(const JoinActionRef & other) const;
+    BitSet getSourceRelations() const;
+    bool fromLeft() const;
+    bool fromRight() const;
+    bool fromNone() const;
+    bool isFromSameActions(const JoinActionRef & other) const;
 
-    [[nodiscard]] bool isFunction(JoinConditionOperator op) const;
-    [[nodiscard]] std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> asBinaryPredicate() const;
+    bool isFunction(JoinConditionOperator op) const;
+    std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> asBinaryPredicate() const;
 
-    /// Follow alias chain to the underlying non-alias node.
-    [[nodiscard]] JoinActionRef resolveAliases() const;
-
-    [[nodiscard]] String dump() const;
+    String dump() const;
 
     friend bool operator==(const JoinActionRef & left, const JoinActionRef & right) { return left.node_ptr == right.node_ptr; }
     friend struct std::hash<JoinActionRef>;
 
 private:
-    [[nodiscard]] std::shared_ptr<JoinExpressionActions::Data> getData() const;
-    static std::shared_ptr<JoinExpressionActions::Data> getData(const VectorWithMemoryTracking<JoinActionRef> & actions);
+    std::shared_ptr<JoinExpressionActions::Data> getData() const;
+    static std::shared_ptr<JoinExpressionActions::Data> getData(const std::vector<JoinActionRef> & actions);
     static ActionsDAG & getActionsDAG(JoinExpressionActions::Data & data_);
 
     NodeRawPtr node_ptr = nullptr;

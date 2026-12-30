@@ -7,7 +7,6 @@ import snappy
 import sys
 import urllib
 import zipfile
-import zstandard
 
 
 PRESETS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "presets")
@@ -15,11 +14,6 @@ PRESETS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "presets
 sys.path.insert(1, os.path.join(os.path.dirname(os.path.realpath(__file__)), "pb2"))
 import prompb.remote_pb2 as remote_pb2
 import prompb.types_pb2 as types_pb2
-import prompb.io.prometheus.write.v2.types_pb2 as write_v2_pb2
-
-
-WRITE_V1_CONTENT_TYPE = "application/x-protobuf;proto=prometheus.WriteRequest"
-WRITE_V2_CONTENT_TYPE = "application/x-protobuf;proto=io.prometheus.write.v2.Request"
 
 
 # Converts time series data
@@ -40,63 +34,6 @@ def convert_time_series_to_protobuf(time_series):
                 types_pb2.Sample(timestamp=timestamp_ms, value=value)
             )
         write_request.timeseries.append(dest_timeseries)
-    return write_request
-
-
-class WriteV2RequestBuilder:
-    def __init__(self):
-        self.request = write_v2_pb2.Request()
-        self.request.symbols.append("")
-        self._refs = {"": 0}
-
-    def ref(self, text):
-        ref = self._refs.get(text)
-        if ref is None:
-            ref = len(self.request.symbols)
-            self._refs[text] = ref
-            self.request.symbols.append(text)
-        return ref
-
-    # `metadata` is (metric_type, help, unit). The message is always set, as a Go sender such as Prometheus sets it.
-    def add_series(self, labels, samples=None, histograms=(), metadata=None):
-        series = self.request.timeseries.add()
-        for name, value in labels.items():
-            series.labels_refs.extend([self.ref(name), self.ref(value)])
-        for timestamp, value in (samples or {}).items():
-            series.samples.add(timestamp=int(round(timestamp * 1000)), value=value)
-        series.histograms.extend(histograms)
-        series.metadata.SetInParent()
-        if metadata:
-            metric_type, help_text, unit = metadata
-            series.metadata.type = write_v2_pb2.Metadata.MetricType.Value(metric_type)
-            series.metadata.help_ref = self.ref(help_text)
-            series.metadata.unit_ref = self.ref(unit)
-        return series
-
-
-def convert_time_series_to_write_v2_protobuf(time_series):
-    builder = WriteV2RequestBuilder()
-    for labels, samples in time_series:
-        builder.add_series(labels, samples)
-    return builder.request
-
-
-# Converts metrics metadata
-# [ (metric_family_name, metric_type, help, unit), ... ]
-# to a protobuf message of type remote_pb2.WriteRequest.
-# `metric_type` is the name of a value of the types_pb2.MetricMetadata.MetricType enum,
-# e.g. "COUNTER" or "GAUGE".
-def convert_metrics_metadata_to_protobuf(metrics_metadata):
-    write_request = remote_pb2.WriteRequest()
-    for metric_family_name, metric_type, help, unit in metrics_metadata:
-        write_request.metadata.append(
-            types_pb2.MetricMetadata(
-                metric_family_name=metric_family_name,
-                type=types_pb2.MetricMetadata.MetricType.Value(metric_type),
-                help=help,
-                unit=unit,
-            )
-        )
     return write_request
 
 
@@ -144,70 +81,28 @@ def load_preset_from_file(preset_file):
 
 
 # Sends a protobuf message of type remote_pb2.WriteRequest to specified host and port via the RemoteWrite protocol.
-def send_protobuf_to_remote_write(
-    host, port, path, write_request_proto, content_encoding="snappy", headers=None
-):
-    response = get_response_to_remote_write(
-        host, port, path, write_request_proto, content_encoding, headers=headers
-    )
+def send_protobuf_to_remote_write(host, port, path, write_request_proto):
+    response = get_response_to_remote_write(host, port, path, write_request_proto)
     check_remote_write_response(response)
 
 
-def compress_remote_write_request(serialized_proto, content_encoding):
-    if content_encoding == "snappy":
-        return snappy.compress(data=serialized_proto)
-    if content_encoding == "zstd":
-        return zstandard.compress(serialized_proto)
-    # Deliberately send uncompressed data with an unsupported Content-Encoding
-    # so that tests can check how the server rejects it.
-    return serialized_proto
-
-
-def get_response_to_remote_write(
-    host,
-    port,
-    path,
-    write_request_proto,
-    content_encoding="snappy",
-    content_type="application/x-protobuf",
-    headers=None,
-):
+def get_response_to_remote_write(host, port, path, write_request_proto):
     url = f"http://{host}:{port}/{path.strip('/')}"
-    print(
-        f"Posting {url} with Content-Encoding: {content_encoding}, Content-Type: {content_type}"
-    )
-    request_headers = {
-        "Content-Encoding": content_encoding,
-        "Content-Type": content_type,
-        "User-Agent": requests.utils.default_user_agent(),
-        "X-Prometheus-Remote-Write-Version": "0.1.0",
-    }
-    request_headers.update(headers or {})
+    print(f"Posting {url}")
     response = requests.post(
         url,
-        data=compress_remote_write_request(
-            write_request_proto.SerializeToString(), content_encoding
-        ),
-        headers=request_headers,
+        data=snappy.compress(data=write_request_proto.SerializeToString()),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
     )
     print(
         f"Status code: {response.status_code} {http.HTTPStatus(response.status_code).phrase}"
     )
     return response
-
-
-def get_response_to_remote_write_v2(
-    host, port, path, write_request_proto, content_encoding="snappy"
-):
-    return get_response_to_remote_write(
-        host,
-        port,
-        path,
-        write_request_proto,
-        content_encoding=content_encoding,
-        content_type=WRITE_V2_CONTENT_TYPE,
-        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
-    )
 
 
 def check_remote_write_response(response):
@@ -217,39 +112,19 @@ def check_remote_write_response(response):
         raise Exception(f"Got unexpected status code {response.status_code}")
 
 
-def assert_remote_write_v2_written_headers(
-    response, samples_written, histograms_written=0
-):
-    assert response.headers.get("X-Prometheus-Remote-Write-Samples-Written") == str(
-        samples_written
-    )
-    assert response.headers.get("X-Prometheus-Remote-Write-Histograms-Written") == str(
-        histograms_written
-    )
-    assert response.headers.get("X-Prometheus-Remote-Write-Exemplars-Written") == "0"
-
-
-def assert_no_remote_write_v2_written_headers(response):
-    for kind in ("Samples", "Histograms", "Exemplars"):
-        assert f"X-Prometheus-Remote-Write-{kind}-Written" not in response.headers
-
-
 # Prepares a protobuf of type remote_pb2.ReadRequest to read time series via the RemoteRead protocol.
 def convert_read_request_to_protobuf(
-    metric_name_regexp, start_timestamp, end_timestamp, matchers=None
+    metric_name_regexp, start_timestamp, end_timestamp
 ):
     read_request = remote_pb2.ReadRequest()
     query = remote_pb2.Query()
     query.start_timestamp_ms = int(round(float(start_timestamp) * 1000))
     query.end_timestamp_ms = int(round(float(end_timestamp) * 1000))
-    if matchers is None:
-        matchers = [(types_pb2.LabelMatcher.Type.RE, "__name__", metric_name_regexp)]
-    for matcher_type, name, value in matchers:
-        matcher = types_pb2.LabelMatcher()
-        matcher.type = matcher_type
-        matcher.name = name
-        matcher.value = value
-        query.matchers.append(matcher)
+    matcher = types_pb2.LabelMatcher()
+    matcher.type = types_pb2.LabelMatcher.Type.RE
+    matcher.name = "__name__"
+    matcher.value = metric_name_regexp
+    query.matchers.append(matcher)
     read_request.queries.append(query)
     return read_request
 
@@ -263,8 +138,7 @@ def receive_protobuf_from_remote_read(host, port, path, read_request_proto):
 def get_response_to_remote_read(host, port, path, read_request_proto):
     url = f"http://{host}:{port}/{path.strip('/')}"
     print(f"Posting {url}")
-    # The remote-read protocol uses POST: Prometheus answers 405 to anything else, ClickHouse accepts both.
-    response = requests.post(
+    response = requests.get(
         url,
         data=snappy.compress(data=read_request_proto.SerializeToString()),
         headers={
@@ -291,52 +165,46 @@ def extract_protobuf_from_remote_read_response(response):
 
 
 # Executes an instant query using Prometheus HTTP API.
-# `params` is a dict {"param_name": "param_value", ...} of additional URL query parameters.
 def execute_query_via_http_api(
-    host, port, path, query, timestamp=None, params=None, expect_error=False
+    host, port, path, query, timestamp=None, expect_error=False
 ):
-    response = get_response_to_http_api_query(host, port, path, query, timestamp, params)
+    response = get_response_to_http_api_query(host, port, path, query, timestamp)
     if expect_error:
         return extract_error_from_http_api_response(response)
     return extract_data_from_http_api_response(response)
 
 
 # Executes a range query using Prometheus HTTP API.
-# `params` is a dict {"param_name": "param_value", ...} of additional URL query parameters.
 def execute_range_query_via_http_api(
-    host, port, path, query, start_timestamp, end_timestamp, step, params=None, expect_error=False
+    host, port, path, query, start_timestamp, end_timestamp, step, expect_error=False
 ):
     response = get_response_to_http_api_range_query(
-        host, port, path, query, start_timestamp, end_timestamp, step, params
+        host, port, path, query, start_timestamp, end_timestamp, step
     )
     if expect_error:
         return extract_error_from_http_api_response(response)
     return extract_data_from_http_api_response(response)
 
 
-def get_response_to_http_api_query(host, port, path, query, timestamp=None, params=None):
+def get_response_to_http_api_query(host, port, path, query, timestamp=None):
     escaped_query = urllib.parse.quote_plus(query, safe="")
     url = f"http://{host}:{port}/{path.strip('/')}?query={escaped_query}"
     if timestamp is not None:
         url += f"&time={timestamp}"
-    for name, value in (params or {}).items():
-        url += f"&{urllib.parse.quote_plus(str(name), safe='')}={urllib.parse.quote_plus(str(value), safe='')}"
     return get_response_to_http_api(url)
 
 
 def get_response_to_http_api_range_query(
-    host, port, path, query, start_timestamp, end_timestamp, step, params=None
+    host, port, path, query, start_timestamp, end_timestamp, step
 ):
     escaped_query = urllib.parse.quote_plus(query, safe="")
     url = f"http://{host}:{port}/{path.strip('/')}?query={escaped_query}&start={start_timestamp}&end={end_timestamp}&step={step}"
-    for name, value in (params or {}).items():
-        url += f"&{urllib.parse.quote_plus(str(name), safe='')}={urllib.parse.quote_plus(str(value), safe='')}"
     return get_response_to_http_api(url)
 
 
-def get_response_to_http_api(url, headers=None):
+def get_response_to_http_api(url):
     print(f"Requesting {url}")
-    response = requests.get(url, headers=headers or {})
+    response = requests.get(url)
     print(
         f"Status code: {response.status_code} {http.HTTPStatus(response.status_code).phrase}"
     )
@@ -346,16 +214,12 @@ def get_response_to_http_api(url, headers=None):
 def extract_data_from_http_api_response(response):
     if response.status_code != requests.codes.ok:
         print(f"Response: {response.text}")
-        raise Exception(
-            f"Got response with unexpected status code {response.status_code}: {response.text}"
-        )
+        raise Exception(f"Got unexpected status code {response.status_code}")
     response_json = response.json()
-    status = response_json.get("status")
+    status = response_json["status"] if "status" in response_json else ""
     if status != "success":
         print(f"Response: {response.text}")
-        raise Exception(
-            f"Got response with unexpected status {status}: {response.text}"
-        )
+        raise Exception(f"Got response with unexpected status: {status}")
     return json.dumps(response_json["data"])
 
 
@@ -363,25 +227,14 @@ def extract_error_from_http_api_response(response):
     if response.status_code == requests.codes.ok:
         print(f"Response: {response.text}")
         raise Exception(
-            f"Expected an error but succeeded with status_code={response.status_code}: {response.text}"
+            f"Expected an error but succeeded with response {response.text}"
         )
-    response_json = response.json()
-    status = response_json.get("status")
-    if status != "error":
-        raise Exception(f"Error response missing status=error: {response.text}")
-    if "error" not in response_json:
-        raise Exception(f"Error response missing 'error' field: {response.text}")
-    return response_json["error"]
+    return response.text
 
 
 # Returns whether the differences between correspondent values of two HTTP API responses are not greater than `eps`.
-# If `ordered` is False, the series of a "vector" result are compared regardless of their order.
 # Also may return False if any response has unexpected structure.
-def http_api_response_close_to(response1, response2, eps=0, ordered=True):
-    if not ordered:
-        response1 = sort_series_of_vector(response1)
-        response2 = sort_series_of_vector(response2)
-
+def http_api_response_close_to(response1, response2, eps=0):
     if response1 == response2:
         return True
 
@@ -482,20 +335,6 @@ def http_api_response_close_to(response1, response2, eps=0, ordered=True):
 
     # Unexpected result_type
     return False
-
-
-# The series of an instant vector have no defined order, so they are sorted by labels before comparing.
-def sort_series_of_vector(response):
-    data = json.loads(response)
-    if (
-        isinstance(data, dict)
-        and data.get("resultType") == "vector"
-        and isinstance(data.get("result"), list)
-    ):
-        data["result"] = sorted(
-            data["result"], key=lambda ts: sorted(ts.get("metric", {}).items())
-        )
-    return json.dumps(data)
 
 
 def time_value_pair_close_to(time_value_pair1, time_value_pair2, eps):

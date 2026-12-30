@@ -13,15 +13,15 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing']
-columns:        ['default.async_insert_landing.id']
+columns:        []
 views:          []
 exception_code: 0
 
 Row 2:
 ──────
 type:           QueryFinish
-read_rows:      4
-read_bytes:     16
+read_rows:      0
+read_bytes:     0
 written_rows:   4
 written_bytes:  16
 result_rows:    4
@@ -30,7 +30,7 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing']
-columns:        ['default.async_insert_landing.id']
+columns:        []
 views:          []
 exception_code: 0
 
@@ -58,15 +58,15 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing','default.async_insert_target']
-columns:        ['default.async_insert_landing.id']
+columns:        []
 views:          ['default.async_insert_mv']
 exception_code: 0
 
 Row 2:
 ──────
 type:           QueryFinish
-read_rows:      6
-read_bytes:     24
+read_rows:      3
+read_bytes:     12
 written_rows:   6
 written_bytes:  24
 result_rows:    6
@@ -75,7 +75,7 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing','default.async_insert_target']
-columns:        ['default.async_insert_landing.id','default.async_insert_target.id']
+columns:        ['default.async_insert_landing.id']
 views:          ['default.async_insert_mv']
 exception_code: 0
 
@@ -122,15 +122,15 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing','default.async_insert_target']
-columns:        ['default.async_insert_landing.id']
+columns:        []
 views:          ['default.async_insert_mv']
 exception_code: 0
 
 Row 2:
 ──────
 type:           QueryFinish
-read_rows:      6
-read_bytes:     24
+read_rows:      3
+read_bytes:     12
 written_rows:   3
 written_bytes:  12
 result_rows:    3
@@ -139,7 +139,7 @@ query:          INSERT INTO default.async_insert_landing (id) SETTINGS wait_for_
 query_kind:     AsyncInsertFlush
 databases:      ['default']
 tables:         ['default.async_insert_landing','default.async_insert_target']
-columns:        ['default.async_insert_landing.id','default.async_insert_target.id']
+columns:        ['default.async_insert_landing.id']
 views:          ['default.async_insert_mv']
 exception_code: 0
 

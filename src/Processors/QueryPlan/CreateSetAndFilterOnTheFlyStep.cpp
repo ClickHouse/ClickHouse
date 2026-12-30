@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/Transforms/CreateSetAndFilterOnTheFlyTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -11,7 +10,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Processors/IProcessor.h>
 #include <Processors/PingPongProcessor.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 
 namespace DB
 {
@@ -63,21 +61,21 @@ public:
     /// Thread-safe.
     void connectPorts(PortPair rhs_ports, IProcessor * proc)
     {
-        chassert(!rhs_ports.first->isConnected() && !rhs_ports.second->isConnected());
+        assert(!rhs_ports.first->isConnected() && !rhs_ports.second->isConnected());
 
         std::lock_guard lock(mux);
         if (input_port || output_port)
         {
-            chassert(input_port && output_port);
-            chassert(!input_port->isConnected());
+            assert(input_port && output_port);
+            assert(!input_port->isConnected());
             connect(*rhs_ports.second, *input_port);
             connect(*output_port, *rhs_ports.first, /* reconnect= */ true);
         }
         else
         {
             std::tie(input_port, output_port) = rhs_ports;
-            chassert(input_port && output_port);
-            chassert(!input_port->isConnected() && !output_port->isConnected());
+            assert(input_port && output_port);
+            assert(!input_port->isConnected() && !output_port->isConnected());
 
             dummy_input_port = std::make_unique<InputPort>(output_port->getHeader(), proc);
             connect(*output_port, *dummy_input_port);
@@ -135,7 +133,7 @@ void CreateSetAndFilterOnTheFlyStep::transformPipeline(QueryPipelineBuilder & pi
     });
 
     Block input_header = pipeline.getHeader();
-    auto pipeline_transform = [&input_header, this](const OutputPortRawPtrs & ports)
+    auto pipeline_transform = [&input_header, this](OutputPortRawPtrs ports)
     {
         Processors result_transforms;
 
@@ -164,14 +162,13 @@ void CreateSetAndFilterOnTheFlyStep::transformPipeline(QueryPipelineBuilder & pi
         auto output_it = outputs.begin();
         for (size_t i = 0; i < outputs.size() - 1; ++i)
         {
-            auto & port = *output_it;
-            ++output_it;
+            auto & port = *output_it++;
             auto transform = std::make_shared<FilterBySetOnTheFlyTransform>(port.getSharedHeader(), column_names, filtering_set);
             transform->setDescription("Filter rows using other join table side's set");
             connect(port, transform->getInputPort());
             result_transforms.emplace_back(std::move(transform));
         }
-        chassert(output_it == std::prev(outputs.end()));
+        assert(output_it == std::prev(outputs.end()));
         result_transforms.emplace_back(std::move(stream_balancer));
 
         return result_transforms;
@@ -203,6 +200,11 @@ void CreateSetAndFilterOnTheFlyStep::updateOutputHeader()
     own_set->setHeader(getColumnSubset(*input_headers[0], column_names));
 
     output_header = input_headers.front();
+}
+
+bool CreateSetAndFilterOnTheFlyStep::isColumnPartOfSetKey(const String & column_name) const
+{
+    return std::find(column_names.begin(), column_names.end(), column_name) != column_names.end();
 }
 
 }

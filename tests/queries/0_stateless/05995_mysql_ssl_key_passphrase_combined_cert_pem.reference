@@ -1,6 +1,0 @@
---- a passphrase without a key or a certificate
-rejected: no client key
---- a passphrase with a combined PEM in ssl_cert_pem
-accepted
---- a passphrase with ssl_key_pem
-accepted

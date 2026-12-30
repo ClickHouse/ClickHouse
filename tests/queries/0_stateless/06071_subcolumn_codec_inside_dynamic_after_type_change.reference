@@ -1,8 +1,0 @@
-rejected
-t_codec_dynamic	Tuple(String UInt8)	{'String':'CODEC(LZ4)'}
-t_codec_json	Tuple(b UInt8)	{'b':'CODEC(ZSTD(1))'}
-t_codec_variant	Tuple(String UInt8)	{'String':'CODEC(LZ4)'}
-2	15
-accepted
-Tuple(b UInt16)	{'b':'CODEC(ZSTD(1))'}
-2	15

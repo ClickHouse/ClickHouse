@@ -15,7 +15,7 @@ done
 
 # Redirect server logs to /dev/null to suppress sporadic `ConnectionGroup: Too many active sessions` warnings
 # that appear in stderr when many S3 connections are opened across parallel tests.
-MY_CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_parsing_to_custom_serialization 1 --parallel_replicas_for_cluster_engines 0 --optimize_trivial_insert_select 0 --server_logs_file=/dev/null"
+MY_CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_parsing_to_custom_serialization 1 --parallel_replicas_for_cluster_engines 0 --server_logs_file=/dev/null"
 
 $MY_CLICKHOUSE_CLIENT --query "
     DROP TABLE IF EXISTS t_insert_mem;
@@ -61,10 +61,7 @@ $MY_CLICKHOUSE_CLIENT --query "SELECT * FROM file('$filename', LineAsString) FOR
 
 $MY_CLICKHOUSE_CLIENT --query "
     SELECT count() FROM t_insert_mem;
-    -- sipHash64(*) reads all 250 columns of the sparse wide table, each column stream borrowing a
-    -- distributed cache connection; together they can exhaust a single cache service's pool and starve
-    -- parallel distributed cache tests. This integrity check does not need the cache, so bypass it.
-    SELECT (SELECT sum(sipHash64(*)) FROM t_insert_mem) = (SELECT sum(sipHash64(*)) FROM t_reference) SETTINGS force_read_through_distributed_cache = 0;
+    SELECT (SELECT sum(sipHash64(*)) FROM t_insert_mem) = (SELECT sum(sipHash64(*)) FROM t_reference);
 
     SELECT serialization_kind, count() FROM system.parts_columns
     WHERE table = 't_insert_mem' AND database = '$CLICKHOUSE_DATABASE'

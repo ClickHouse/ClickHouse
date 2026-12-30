@@ -18,9 +18,7 @@ UInt64 PositionProvider::next()
 {
     if (index >= positions.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough positions in a row index entry of ORC file");
-    const UInt64 position = positions[index];
-    ++index;
-    return position;
+    return positions[index++];
 }
 
 
@@ -193,7 +191,7 @@ void OutputByteStream::write(const char * data, size_t size)
     }
 }
 
-void OutputByteStream::recordPosition(VectorWithMemoryTracking<UInt64> & positions) const
+void OutputByteStream::recordPosition(std::vector<UInt64> & positions) const
 {
     if (compressor)
     {

@@ -7,12 +7,13 @@ import os.path
 import sys
 import tempfile
 
+import pytest
 
 script_dir = os.path.dirname(os.path.realpath(__file__))
 backupview_dir = os.path.abspath(os.path.join(script_dir, ".."))
 if backupview_dir not in sys.path:
     sys.path.append(backupview_dir)
-from clickhouse_backupview import FileInfo, open_backup
+from clickhouse_backupview import S3, FileInfo, open_backup
 
 
 def calculate_num_files(dir):
@@ -140,13 +141,3 @@ def test_backupview_1():
             assert calculate_total_size(temp_dir) == num_bytes
             assert num_files == 32
             assert num_bytes == 1728
-
-
-def test_extract_all_with_output_path(tmp_path):
-    with open_backup(os.path.join(script_dir, "test_backup_1.zip")) as backup:
-        backup.extract_all(out=str(tmp_path), out_path="snapshot")
-
-        target = tmp_path / "snapshot"
-        assert list(tmp_path.iterdir()) == [target]
-        for name in backup.get_files():
-            assert (target / name.lstrip("/")).read_bytes() == backup.read_file(name)

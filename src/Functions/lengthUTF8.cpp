@@ -22,9 +22,8 @@ namespace
 struct LengthUTF8Impl
 {
     static constexpr auto is_fixed_to_constant = false;
-    static constexpr auto is_volume_reducing = true;
 
-    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<UInt64> & res, size_t input_rows_count)
+    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<UInt64> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -34,32 +33,32 @@ struct LengthUTF8Impl
         }
     }
 
-    static void vectorFixedToConstant(ColumnString::CharsView /*data*/, size_t /*n*/, UInt64 & /*res*/, size_t)
+    static void vectorFixedToConstant(const ColumnString::Chars & /*data*/, size_t /*n*/, UInt64 & /*res*/, size_t)
     {
     }
 
-    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<UInt64> & res, size_t input_rows_count)
+    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<UInt64> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
             res[i] = UTF8::countCodePoints(&data[i * n], n);
     }
 
-    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<UInt64> &, size_t)
+    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<UInt64> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function lengthUTF8 to Array argument");
     }
 
-    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t &, PaddedPODArray<UInt64> &, size_t)
+    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t &, PaddedPODArray<UInt64> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function lengthUTF8 to UUID argument");
     }
 
-    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t &, PaddedPODArray<UInt64> &, size_t)
+    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t &, PaddedPODArray<UInt64> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function lengthUTF8 to IPv6 argument");
     }
 
-    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t &, PaddedPODArray<UInt64> &, size_t)
+    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t &, PaddedPODArray<UInt64> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function lengthUTF8 to IPv4 argument");
     }
@@ -77,7 +76,6 @@ REGISTER_FUNCTION(LengthUTF8)
 {
     FunctionDocumentation::Description description = R"(
 Returns the length of a string in Unicode code points rather than in bytes or characters.
-To calculate the length of a string in bytes, use the [`length`](/reference/functions/regular-functions/array-functions#length) function.
 It assumes that the string contains valid UTF-8 encoded text.
 If this assumption is violated, no exception is thrown and the result is undefined.
 
