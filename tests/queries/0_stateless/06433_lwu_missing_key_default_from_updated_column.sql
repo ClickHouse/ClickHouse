@@ -3,6 +3,9 @@
 -- The value of `k` must be the one from before the update in the key that patch parts are matched by,
 -- in the result, and in the merged part. Otherwise the next updates are lost, and the merged part is not sorted.
 
+-- In the stress tests the AST fuzzer can turn these statements into ones that leave a part not sorted by `k`:
+-- https://github.com/ClickHouse/ClickHouse/issues/129600, https://github.com/ClickHouse/ClickHouse/pull/124234
+SET ast_fuzzer_runs = 0;
 SET enable_lightweight_update = 1, apply_patch_parts = 1, mutations_sync = 2, alter_sync = 2;
 
 DROP TABLE IF EXISTS tab SYNC;

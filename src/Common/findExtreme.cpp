@@ -38,7 +38,7 @@ template <class Comparator> using NativeComparator = typename NativeComparatorT<
 template <typename T, bool is_min, bool add_all_elements, bool add_if_cond_zero>
 static NO_INLINE void findExtremeWideImpl(
     const T * __restrict ptr,
-    const UInt8 * __restrict condition_map [[maybe_unused]],
+    const UInt8 * __restrict condition_map,
     size_t i,
     size_t count,
     T * __restrict accumulator)
@@ -66,7 +66,7 @@ MULTITARGET_FUNCTION_ARM_SVE(
         template <has_find_extreme_implementation T, typename ComparatorClass, bool add_all_elements, bool add_if_cond_zero>
         static std::optional<T>),
     findExtremeImpl,
-    MULTITARGET_FUNCTION_BODY((const T * __restrict ptr, const UInt8 * __restrict condition_map [[maybe_unused]], size_t row_begin, size_t row_end) /// NOLINT
+    MULTITARGET_FUNCTION_BODY((const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t row_begin, size_t row_end) /// NOLINT
 {
     size_t count = row_end - row_begin;
     ptr += row_begin;
@@ -179,7 +179,7 @@ MULTITARGET_FUNCTION_ARM_SVE(
 /// Given a vector of T finds the extreme (MIN or MAX) value
 template <has_find_extreme_implementation T, class ComparatorClass, bool add_all_elements, bool add_if_cond_zero>
 static std::optional<T>
-findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map [[maybe_unused]], size_t start, size_t end)
+findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end)
 {
 #if USE_ARM_MULTITARGET_CODE
     if (isArchSupported(TargetArch::ARM_SVE))
@@ -190,7 +190,7 @@ findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map [[m
 
 template <underlying_has_find_extreme_implementation T, class ComparatorClass, bool add_all_elements, bool add_if_cond_zero>
 static std::optional<T>
-findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map [[maybe_unused]], size_t start, size_t end)
+findExtreme(const T * __restrict ptr, const UInt8 * __restrict condition_map, size_t start, size_t end)
 {
     using U = NativeType<T>;
     auto ret = findExtreme<U, detail::NativeComparator<ComparatorClass>, add_all_elements, add_if_cond_zero>(
