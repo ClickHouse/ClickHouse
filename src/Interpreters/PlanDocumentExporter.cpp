@@ -1974,6 +1974,16 @@ private:
         return project;
     }
 
+    static String joinSetOperationName(JoinSetOperation set_operation)
+    {
+        switch (set_operation)
+        {
+            case JoinSetOperation::None: return {};
+            case JoinSetOperation::IntersectDistinct: return "intersect";
+            case JoinSetOperation::ExceptDistinct: return "except";
+        }
+    }
+
     Relation exportJoin(const JoinStepLogical & join, Relation left, Relation right)
     {
         const auto & join_operator = join.getJoinOperator();
@@ -2018,6 +2028,7 @@ private:
         if (!conditions.empty())
             node.condition = formatExpression(makeConjunction(std::move(conditions)));
         node.join_algorithm = joinAlgorithmText(join);
+        node.join_set_operation = joinSetOperationName(join_operator.set_operation);
 
         Relation joined{.node = document.nodes.size() - 1, .columns = std::move(all_columns)};
 
@@ -2490,10 +2501,6 @@ private:
         if (distinct_columns != NameSet(input.columns.begin(), input.columns.end()))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a `DISTINCT` by a part of the columns of its input has no form in a plan document");
-
-        /// Above the join for `INTERSECT DISTINCT` the step removes no rows: the join returns each row one time.
-        if (distinct.isDeduplicationSkipped())
-            return input;
 
         const bool is_partial = distinct.isPreliminary();
         if (!is_partial && set_operations_without_distinct.erase(input.node) != 0)

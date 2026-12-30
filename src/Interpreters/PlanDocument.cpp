@@ -345,6 +345,7 @@ void visitFieldsOfKind(Fields & fields, Node & node)
             fields.optional("kind", node.join_kind, "inner");
             fields.optional("strictness", node.join_strictness, "all");
             fields.optional("algorithm", node.join_algorithm);
+            fields.optional("set_operation", node.join_set_operation);
             /// A cross join returns each pair of rows, so it has no condition.
             if (node.join_kind != "cross")
                 fields.required("on", node.condition);

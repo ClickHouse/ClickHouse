@@ -956,6 +956,8 @@ private:
                 "Plan document: the join node '{}' with the strictness '{}' must have the kind left or right",
                 node.id, node.join_strictness);
 
+        const auto set_operation = setOperationOfJoin(node);
+
         join_path.push_back(JoinInput{.join = index, .input = 0});
         auto left = importNode(node.inputs[0]);
         join_path.back().input = 1;
@@ -997,15 +999,147 @@ private:
         node_context->setSetting("join_use_nulls", false);
         if (!node.join_algorithm.empty())
             node_context->setSetting("join_algorithm", node.join_algorithm);
+        if (set_operation != JoinSetOperation::None)
+            node_context->setSetting("allow_dynamic_type_in_join_keys", true);
 
         auto plan = planSelect(index, select, makeInputs(std::move(left), std::move(right)), node_context);
         if (joins_that_wait_for_saved_rows.contains(index))
             readRightInputToTheEndFirst(plan, node);
+        if (set_operation != JoinSetOperation::None)
+            markSetOperation(findJoinStep(plan, node), set_operation, node, left_names.size(), right_names.size());
         if (!node.join_algorithm.empty())
             keepStatedAlgorithm(findJoinStep(plan, node));
         if (node.runtime_filters_at)
             joins_with_stated_filters.emplace(&findJoinStep(plan, node), index);
         return plan;
+    }
+
+    static JoinSetOperation setOperationOfJoin(const Node & node)
+    {
+        const auto & name = node.join_set_operation;
+        if (name.empty())
+            return JoinSetOperation::None;
+        if (name != "intersect" && name != "except")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: unknown set operation '{}' of the join node '{}', expected one of: intersect, except", name, node.id);
+
+        const bool is_intersect = name == "intersect";
+        const bool can_execute = is_intersect
+            ? node.join_kind == "inner" && node.join_strictness == "any"
+            : node.join_strictness == "anti";
+        if (!can_execute)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' with the set operation '{}' must have {}", node.id, name,
+                is_intersect ? "the kind inner and the strictness any" : "the strictness anti");
+        if (!node.join_algorithm.empty() && node.join_algorithm != "hash")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' has a set operation, so its algorithm can only be hash, and not '{}'",
+                node.id, node.join_algorithm);
+        return is_intersect ? JoinSetOperation::IntersectDistinct : JoinSetOperation::ExceptDistinct;
+    }
+
+    struct SetOperationKey
+    {
+        const ActionsDAG::Node * left = nullptr;
+        const ActionsDAG::Node * right = nullptr;
+    };
+
+    /// The two columns that a condition such as `x <=> y` compares, or nothing for another condition.
+    static std::optional<SetOperationKey> tryGetSetOperationKey(const JoinActionRef & condition)
+    {
+        const auto [comparison, first, second] = condition.asBinaryPredicate();
+        if (comparison != JoinConditionOperator::NullSafeEquals)
+            return {};
+        const auto & left = first.fromLeft() ? first : second;
+        const auto & right = first.fromLeft() ? second : first;
+        if (!left.fromLeft() || !right.fromRight())
+            return {};
+        return SetOperationKey{.left = left.getNode()->getWithoutAlias(), .right = right.getNode()->getWithoutAlias()};
+    }
+
+    /// The result of such a join is a set of whole rows, so its condition must compare each column of the two inputs.
+    static void markSetOperation(
+        JoinStepLogical & join, JoinSetOperation set_operation, const Node & node, size_t left_columns, size_t right_columns)
+    {
+        auto & join_operator = join.getJoinOperator();
+        SetWithMemoryTracking<const ActionsDAG::Node *> compared_left;
+        SetWithMemoryTracking<const ActionsDAG::Node *> compared_right;
+        for (const auto & condition : join_operator.expression)
+        {
+            if (const auto key = tryGetSetOperationKey(condition))
+            {
+                compared_left.insert(key->left);
+                compared_right.insert(key->right);
+            }
+        }
+
+        const size_t conditions = join_operator.expression.size();
+        if (!join_operator.residual_filter.empty() || conditions != left_columns || conditions != right_columns
+            || compared_left.size() != conditions || compared_right.size() != conditions)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the `on` expression of the join node '{}' with the set operation '{}' must compare each column of the "
+                "first input with one column of the second input by `<=>`, and have no other conditions",
+                node.id, node.join_set_operation);
+        join_operator.set_operation = set_operation;
+    }
+
+    /// The set operation of the join below, when each of its rows comes to the root of `plan` with all columns of the set
+    /// operation. Rows that the join made different are then still different.
+    static JoinSetOperation setOperationWithWholeRows(const QueryPlan & plan)
+    {
+        const auto * plan_node = plan.getRootNode();
+        const auto names = plan_node->step->getOutputHeader()->getNames();
+        NameSet columns(names.begin(), names.end());
+        while (true)
+        {
+            const auto * expression = typeid_cast<const ExpressionStep *>(plan_node->step.get());
+            const auto * filter = typeid_cast<const FilterStep *>(plan_node->step.get());
+            if (!expression && !filter)
+                break;
+            const auto & actions = expression ? expression->getExpression() : filter->getExpression();
+            if (actions.hasArrayJoin())
+                return JoinSetOperation::None;
+            columns = columnsOfInputWithSameValues(actions, columns);
+            plan_node = plan_node->children.front();
+        }
+
+        const auto * join = typeid_cast<const JoinStepLogical *>(plan_node->step.get());
+        if (!join || join->getJoinOperator().set_operation == JoinSetOperation::None)
+            return JoinSetOperation::None;
+
+        SetWithMemoryTracking<const ActionsDAG::Node *> values;
+        for (const auto * output : join->getActionsDAG().getOutputs())
+            if (columns.contains(output->result_name))
+                values.insert(output->getWithoutAlias());
+
+        const auto & join_operator = join->getJoinOperator();
+        const bool is_intersect = join_operator.set_operation == JoinSetOperation::IntersectDistinct;
+        const bool returns_rows_of_left = is_intersect || join_operator.kind == JoinKind::Left;
+        const bool returns_rows_of_right = is_intersect || join_operator.kind == JoinKind::Right;
+        for (const auto & condition : join_operator.expression)
+        {
+            const auto key = tryGetSetOperationKey(condition);
+            const bool has_value = key
+                && ((returns_rows_of_left && values.contains(key->left)) || (returns_rows_of_right && values.contains(key->right)));
+            if (!has_value)
+                return JoinSetOperation::None;
+        }
+        return join_operator.set_operation;
+    }
+
+    /// The input columns whose values the expression returns without a change in one of `columns`.
+    static NameSet columnsOfInputWithSameValues(const ActionsDAG & expression, const NameSet & columns)
+    {
+        NameSet result;
+        for (const auto & column : columns)
+        {
+            const auto * output = expression.tryFindInOutputs(column);
+            if (!output)
+                result.insert(column);
+            else if (const auto * value = output->getWithoutAlias(); value->type == ActionsDAG::ActionType::INPUT)
+                result.insert(value->result_name);
+        }
+        return result;
     }
 
     /// A runtime filter removes the algorithms that do not read the right input to the end first. Without this the join could
@@ -1431,21 +1565,30 @@ private:
 
     /// `DISTINCT` by all columns of the input. The two steps of the plan are the same as the planner makes for
     /// `SELECT DISTINCT`: the first removes a part of the equal rows in each stream, the second removes the rest.
-    /// A `partial` node is only the first of them.
+    /// A `partial` node is only the first of them. Above a join with a set operation the planner makes only the second step.
     QueryPlan importDistinct(size_t index)
     {
         auto plan = importInput(index);
         const auto & header = plan.getCurrentHeader();
         const DistinctStep::Settings settings(context->getSettingsRef());
+        const bool is_partial = document.nodes[index].phase == Phase::Partial;
+        const auto set_operation = is_partial ? JoinSetOperation::None : setOperationWithWholeRows(plan);
 
-        auto preliminary = std::make_unique<DistinctStep>(header, settings, /*limit_hint_=*/ 0, header->getNames(), /*pre_distinct_=*/ true);
-        preliminary->setStepDescription("Preliminary DISTINCT");
-        plan.addStep(std::move(preliminary));
-        if (document.nodes[index].phase == Phase::Partial)
-            return plan;
+        if (set_operation == JoinSetOperation::None)
+        {
+            auto preliminary = std::make_unique<DistinctStep>(header, settings, /*limit_hint_=*/ 0, header->getNames(), /*pre_distinct_=*/ true);
+            preliminary->setStepDescription("Preliminary DISTINCT");
+            plan.addStep(std::move(preliminary));
+            if (is_partial)
+                return plan;
+        }
 
         auto step = std::make_unique<DistinctStep>(header, settings, /*limit_hint_=*/ 0, header->getNames(), /*pre_distinct_=*/ false);
         step->setStepDescription("DISTINCT");
+        if (set_operation == JoinSetOperation::IntersectDistinct)
+            step->skipDeduplication();
+        else if (set_operation == JoinSetOperation::ExceptDistinct)
+            step->markDeduplicatesExceptJoin();
         /// After it saved rows on disk, the step puts them in the order of its input again.
         if (isOrderUsedAbove(index) && isSortedInOneStream(QueryPlanOptimizations::getSortingProperty(*plan.getRootNode())))
             step->preserveInputOrder();

@@ -37,13 +37,14 @@
   {"id": "project_14", "op": "project", "input": "intersect_9", "columns": ["l_kind"]},
   {"id": "except_15", "op": "except", "inputs": ["project_14", "project_13"]}]}
 -- the documents of queries: `INTERSECT DISTINCT` is a join in the plan of a query, `EXCEPT ALL` is its own step
-{"version": 1, "result": "project_6", "nodes": [
+{"version": 1, "result": "distinct_7", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS __set_operation_0_0"]},
   {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
   {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS __set_operation_1_0"]},
-  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "strictness": "any", "algorithm": "hash", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0)", "columns": ["__set_operation_0_0"]},
-  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0 AS l_kind"]}]}
+  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "strictness": "any", "algorithm": "hash", "set_operation": "intersect", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0)", "columns": ["__set_operation_0_0"]},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0 AS l_kind"]},
+  {"id": "distinct_7", "op": "distinct", "input": "project_6"}]}
 {"version": 1, "result": "except_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS l_kind"]},

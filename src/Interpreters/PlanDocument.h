@@ -81,6 +81,16 @@ inline constexpr std::string_view PLAN_DOCUMENT_SCALAR_PREFIX = "__plan_scalar_"
 /// In a document with exchanges the list cannot be empty, and a place is a `read` or an `exchange` node below an
 /// exchange. The server that runs a task moves the filters in the task on its own.
 ///
+/// The server runs `INTERSECT DISTINCT` and `EXCEPT DISTINCT` of a query as a join of the two inputs by all their columns.
+/// Such a `join` node has the field `set_operation`: `intersect` with the kind `inner` and the strictness `any`, or `except`
+/// with the strictness `anti`. It is a hash join, the limits for the size of a join do not apply to it, and its keys can
+/// be `Dynamic`. The limits of `DISTINCT` apply to the `distinct` node above it. An `except` join of the kind `left` can
+/// return equal rows, and that node removes them:
+///
+///   {"id": "j", "op": "join", "inputs": ["a", "b"], "strictness": "any", "set_operation": "intersect", "on": "x <=> y",
+///    "columns": ["x"]},
+///   {"id": "d", "op": "distinct", "input": "j"}
+///
 /// An aggregation or a sort with a limit can have two phases, with the exchange between them. The `partial` node says
 /// what the operator does, and its `final` node has only the phase:
 ///
@@ -239,6 +249,8 @@ struct PlanDocument
         String join_kind;
         String join_strictness;
         String join_algorithm;
+        /// `join`: `intersect` or `except` when the join executes this set operation. Empty in other joins.
+        String join_set_operation;
         /// `join`: positions in `nodes`. Not set: the server chooses the places of the runtime filter.
         std::optional<VectorWithMemoryTracking<size_t>> runtime_filters_at;
 
