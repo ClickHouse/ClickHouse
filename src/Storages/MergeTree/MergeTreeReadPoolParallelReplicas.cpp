@@ -161,8 +161,9 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
         size_t need_marks = 0;
         MarkRanges cut_ranges;
         MarkRangesPtr read_request_map;
+        size_t response_number = 0;
 
-        if (!cutRangesToRead(part_idx, need_marks, cut_ranges, read_request_map))
+        if (!cutRangesToRead(part_idx, need_marks, cut_ranges, read_request_map, response_number))
             return nullptr;
 
         MarkRanges task_ranges;
@@ -192,7 +193,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
                     break;
 
                 MarkRanges more_ranges;
-                if (!cutMoreRangesToRead(part_idx, need_marks - marks_collected, more_ranges))
+                if (!cutMoreRangesToRead(part_idx, need_marks - marks_collected, response_number, more_ranges))
                     break;
 
                 cut_ranges = std::move(more_ranges);
@@ -210,7 +211,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
 }
 
 bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
-    size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read, MarkRangesPtr & read_request_map)
+    size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read, MarkRangesPtr & read_request_map, size_t & response_number)
 {
     std::lock_guard lock(mutex);
 
@@ -259,7 +260,9 @@ bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
             return false;
 
         buffered_ranges = std::move(response->description);
+        ++buffered_response_number;
     }
+    response_number = buffered_response_number;
 
     if (buffered_ranges.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No tasks to read. This is a bug");
@@ -294,13 +297,19 @@ bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
     return true;
 }
 
-bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(size_t part_idx, size_t need_marks, MarkRanges & ranges_to_read)
+bool MergeTreeReadPoolParallelReplicas::cutMoreRangesToRead(
+    size_t part_idx, size_t need_marks, size_t response_number, MarkRanges & ranges_to_read)
 {
     std::lock_guard lock(mutex);
 
     /// Continue only while the coordinator assignment goes on with the same part: a read task
     /// must not span multiple parts. Do not request more ranges from the coordinator here.
     if (buffered_ranges.empty())
+        return false;
+
+    /// While this thread refined its cut, another one could have replaced the buffer. The ranges of a part are sorted only
+    /// within a response, and the ranges of a read task must be sorted.
+    if (response_number != buffered_response_number)
         return false;
 
     const auto & current_task = buffered_ranges.front();
