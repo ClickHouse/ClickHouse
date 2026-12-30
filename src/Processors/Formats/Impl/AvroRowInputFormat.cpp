@@ -1022,7 +1022,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 auto keys_serialization = keys_type->getDefaultSerialization();
                 if (check_int_range && !settings_with_int_range_check)
                 {
-                    settings_with_int_range_check.emplace(settings);
+                    settings_with_int_range_check = std::make_unique<FormatSettings>(settings);
                     settings_with_int_range_check->check_integer_text_overflow = true;
                 }
                 const FormatSettings & keys_settings = check_int_range ? *settings_with_int_range_check : settings;

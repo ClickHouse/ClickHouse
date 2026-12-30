@@ -185,7 +185,7 @@ private:
     /// `UInt8` is written as `int`, but an `int` in the file does not have to fit into `UInt8`.
     bool check_int_range = false;
     /// For map keys, which Avro stores as text.
-    std::optional<FormatSettings> settings_with_int_range_check;
+    std::unique_ptr<FormatSettings> settings_with_int_range_check;
 
     bool null_as_default = false;
 
