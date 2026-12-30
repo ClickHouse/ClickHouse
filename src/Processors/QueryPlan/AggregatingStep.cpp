@@ -1312,9 +1312,18 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
     /// (e.g., extending an Enum). We need to adapt the input header to match the expected output types.
     /// See https://github.com/ClickHouse/ClickHouse/issues/56334
     auto adapted_header = std::make_shared<Block>();
+    const NameSet aggregate_names = [&]
+    {
+        NameSet names;
+        for (const auto & aggregate : description.aggregates)
+            names.insert(aggregate.column_name);
+        return names;
+    }();
     for (const auto & column : *input_header)
     {
-        if (output_header->has(column.name))
+        /// The output of a final aggregation has the results under the names of the states, so its types are not for them.
+        const bool is_state_of_result = description.final && aggregate_names.contains(column.name);
+        if (output_header->has(column.name) && !is_state_of_result)
         {
             /// Use the type from expected output header for columns that exist in output
             const auto & expected_column = output_header->getByName(column.name);
@@ -1322,7 +1331,7 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
         }
         else
         {
-            /// Keep original for columns not in output (e.g., intermediate aggregate states)
+            /// Keep original for the aggregate states and the columns not in output
             adapted_header->insert(column.cloneEmpty());
         }
     }
