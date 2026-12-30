@@ -3187,10 +3187,9 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     != get_result.replicas_same_region.end();
 
             String source_replica_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica);
-            bool fetched = false;
-            try
+            const bool fetched = fetchCountingSameRegionFailure(entry, fetching_from_same_region, [&]
             {
-                fetched = fetchPart(part_name,
+                return fetchPart(part_name,
                     metadata_snapshot,
                     zookeeper_info.zookeeper_name,
                     source_replica_path,
@@ -3198,20 +3197,10 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     entry.quorum,
                     /* zookeeper_ */ nullptr,
                     /* try_fetch_shared= */ true);
-            }
-            catch (...)
-            {
-                if (fetching_from_same_region)
-                    deferEntryForSameRegionSource(entry);
-                throw;
-            }
+            });
 
             if (!fetched)
-            {
-                if (fetching_from_same_region)
-                    deferEntryForSameRegionSource(entry);
                 return false;
-            }
         }
         catch (Exception & e)
         {
@@ -3257,6 +3246,27 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
     }
 
     return true;
+}
+
+
+bool StorageReplicatedMergeTree::fetchCountingSameRegionFailure(
+    LogEntry & entry, bool source_in_same_region, const std::function<bool()> & fetch)
+{
+    bool fetched = false;
+    try
+    {
+        fetched = fetch();
+    }
+    catch (...)
+    {
+        if (source_in_same_region)
+            deferEntryForSameRegionSource(entry);
+        throw;
+    }
+
+    if (!fetched && source_in_same_region)
+        deferEntryForSameRegionSource(entry);
+    return fetched;
 }
 
 
@@ -3900,19 +3910,21 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
                 = shouldPreferSameRegionSource(entry) && isReplicaInSameRegion(zookeeper_path, part_desc->replica);
             try
             {
-                auto [fetched_part, temporary_part_lock] = fetcher.fetchSelectedPart(
-                    metadata_snapshot, getContext(), part_desc->found_new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
-                    address.host, address.replication_port, timeouts, credentials->getUser(), credentials->getPassword(),
-                    interserver_scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
-                part_desc->res_part = fetched_part;
-                part_desc->temporary_part_lock = std::move(temporary_part_lock);
+                fetchCountingSameRegionFailure(entry, fetching_from_same_region, [&]
+                {
+                    auto [fetched_part, temporary_part_lock] = fetcher.fetchSelectedPart(
+                        metadata_snapshot, getContext(), part_desc->found_new_part_name, zookeeper_info.zookeeper_name, source_replica_path,
+                        address.host, address.replication_port, timeouts, credentials->getUser(), credentials->getPassword(),
+                        interserver_scheme, replicated_fetches_throttler, false, TMP_PREFIX_REPLACE_PARTITION_FROM + "fetch_");
+                    part_desc->res_part = fetched_part;
+                    part_desc->temporary_part_lock = std::move(temporary_part_lock);
+                    return true;
+                });
             }
             catch (...)
             {
                 /// This download does not go through `fetchPart`, so it is counted here.
                 ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
-                if (fetching_from_same_region)
-                    deferEntryForSameRegionSource(entry);
                 throw;
             }
 
@@ -4082,16 +4094,11 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(LogEntry & entry)
         /// A failed transfer from a replica of this region counts towards the same-region wait of the entry,
         /// so that after it expires the source is chosen among all replicas of the shard.
         const bool fetching_from_same_region = prefer_same_region && isReplicaInSameRegion(entry.source_shard, replica);
-        try
+        fetchCountingSameRegionFailure(entry, fetching_from_same_region, [&]
         {
             part = get_part();
-        }
-        catch (...)
-        {
-            if (fetching_from_same_region)
-                deferEntryForSameRegionSource(entry);
-            throw;
-        }
+            return true;
+        });
         // The fetched part is valuable and should not be cleaned like a temp part.
         part->is_temp = false;
         part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / entry.new_part_name), true);

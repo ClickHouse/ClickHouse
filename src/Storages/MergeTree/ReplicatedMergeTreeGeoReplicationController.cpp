@@ -95,7 +95,6 @@ private:
         /// Runs on the background schedule pool and issues ZooKeeper requests (both directly and through the
         /// `before_election` / `on_leader` callbacks), so it must set a component for the mandatory tracking.
         auto component_guard = Coordination::setCurrentComponent("LeaderElection::threadFunction");
-        bool success = false;
 
         try
         {
@@ -121,23 +120,20 @@ private:
             std::string get_path_value;
             if (!zookeeper.tryGetWatch(path + "/" + *my_node_it, get_path_value, nullptr, task->getWatchCallback()))
                 task->schedule();
-
-            success = true;
         }
         catch (const KeeperException & e)
         {
             DB::tryLogCurrentException(log);
 
-            if (e.code == Coordination::Error::ZSESSIONEXPIRED)
-                return;
+            /// After the session expires, the election is started again with a new session, so there is nothing to retry.
+            if (e.code != Coordination::Error::ZSESSIONEXPIRED)
+                task->scheduleAfter(time_wait_ms);
         }
         catch (...)
         {
             DB::tryLogCurrentException(log);
-        }
-
-        if (!success)
             task->scheduleAfter(time_wait_ms);
+        }
     }
 };
 

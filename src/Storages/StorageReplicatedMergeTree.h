@@ -748,6 +748,12 @@ private:
     /// expired: from then on the source of the entry is chosen among all replicas regardless of their region.
     bool deferEntryForSameRegionSource(LogEntry & entry);
 
+    /// Runs `fetch`, which downloads a part for `entry` and returns whether it succeeded. If the download fails (throws
+    /// or returns false) and `source_in_same_region`, the failure counts towards the same-region wait of the entry (see
+    /// `deferEntryForSameRegionSource`), so that an in-region source that cannot send the part does not block the entry
+    /// indefinitely. Exceptions are propagated.
+    bool fetchCountingSameRegionFailure(LogEntry & entry, bool source_in_same_region, const std::function<bool()> & fetch);
+
     /** Updates the queue.
       */
     void queueUpdatingTask();
