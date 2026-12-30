@@ -1,6 +1,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -12,6 +13,8 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/BlockIO.h>
@@ -26,6 +29,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
+#include <Common/logger_useful.h>
 
 
 namespace DB
@@ -35,6 +39,8 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
+    extern const SettingsBool optimize_throw_if_noop;
+    extern const SettingsUInt64 parallel_distributed_insert_select;
 }
 
 namespace ErrorCodes
@@ -44,6 +50,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ACCESS_DENIED;
+    extern const int CANNOT_ASSIGN_OPTIMIZE;
 }
 
 namespace
@@ -145,6 +152,8 @@ NameSet StorageAlias::filterColumnsGrantedThroughChain(
         /// reach, and every name in the chain is authorized.
         if (!authorized.emplace(alias->target_database, alias->target_table).second)
             break;
+        if (alias->isTargetInExternalDatabase())
+            break;
 
         alias_holder = alias->tryGetTargetTable();
         alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
@@ -231,9 +240,14 @@ public:
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock()))
         , WithContext(context_)
         , storage(storage_)
-        , non_materialized_header(metadata_snapshot_->getSampleBlockNonMaterialized())
+        , insert_header(getHeader())
         , async_insert(async_insert_)
     {
+        /// A MATERIALIZED column without an expression is computed by the storage behind the target, which rejects an explicit value.
+        const auto & columns = metadata_snapshot_->getColumns();
+        for (const auto & column : columns.getMaterialized())
+            if (!columns.hasDefault(column.name))
+                insert_header.erase(column.name);
     }
 
     ~AliasSink() override
@@ -264,6 +278,13 @@ public:
 
         std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
         insert->table_id = target->getStorageID();
+
+        auto insert_columns = make_intrusive<ASTExpressionList>();
+        for (const auto & column : insert_header)
+            insert_columns->children.push_back(make_intrusive<ASTIdentifier>(column.name));
+        insert->columns = insert_columns;
+        insert->children.push_back(insert_columns);
+
         ASTPtr query_ptr(insert.release());
 
         auto insert_context = Context::createCopy(getContext());
@@ -285,14 +306,16 @@ public:
         /// Alias matches a direct insert: async batches select async dedup settings and skip the
         /// strict block-limit squashing that would slice their multi-token DeduplicationInfo and
         /// break its row/offset invariant.
-        /// Under strict limits the outer insert already squashed these chunks before attaching their deduplication info.
-        const bool already_squashed_strictly
-            = !async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits];
+        /// A direct INSERT has already squashed these chunks, and groups squashed after the fan-out depend on scheduling, so a retry
+        /// would hash differently. Under strict limits the chunks of a view are also squashed before getting their deduplication info.
+        const bool fed_by_view = getContext()->getInsertSource() == InsertSource::MaterializedView;
+        const bool already_squashed
+            = !fed_by_view || (!async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits]);
         InterpreterInsertQuery interpreter(
             query_ptr,
             insert_context,
-            /* allow_materialized */ false,
-            /* no_squash */ already_squashed_strictly,
+            /* allow_materialized */ true,
+            /* no_squash */ already_squashed,
             /* no_destination */ false,
             /* async_insert */ async_insert);
 
@@ -319,12 +342,12 @@ public:
 
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
 
-        Block non_materialized_block;
-        for (const auto & col : non_materialized_header)
-            non_materialized_block.insert(block.getByName(col.name));
+        Block insert_block;
+        for (const auto & col : insert_header)
+            insert_block.insert(block.getByName(col.name));
 
-        Chunk non_materialized_chunk(non_materialized_block.getColumns(), non_materialized_block.rows());
-        non_materialized_chunk.setChunkInfos(chunk.getChunkInfos().clone());
+        Chunk insert_chunk(insert_block.getColumns(), insert_block.rows());
+        insert_chunk.setChunkInfos(chunk.getChunkInfos().clone());
 
         /// The nested INSERT re-anchors the deduplication info to its own chunks (its squashing and
         /// `AddDeduplicationInfoTransform` call `updateOriginalBlock`). When this sink is fed by a
@@ -332,10 +355,10 @@ public:
         /// no longer match the rows the info's offsets describe, and computing a data hash after
         /// that re-anchoring would read out of the block's bounds. Cache the hashes now, while the
         /// info is still consistent.
-        if (auto deduplication_info = non_materialized_chunk.getChunkInfos().get<DeduplicationInfo>())
+        if (auto deduplication_info = insert_chunk.getChunkInfos().get<DeduplicationInfo>())
             deduplication_info->cacheDataHashes(data_hash_cache);
 
-        executor->push(std::move(non_materialized_chunk));
+        executor->push(std::move(insert_chunk));
     }
 
     void onFinish() override
@@ -365,7 +388,7 @@ public:
 
 private:
     StorageAlias & storage;
-    Block non_materialized_header;
+    Block insert_header;
     bool async_insert;
     bool check_preconditions_on_start = false;
     BlockIO block_io;
@@ -552,6 +575,9 @@ void StorageAlias::truncate(
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
 
+    /// Dropping an alias leaves the target intact, but truncating it must pass the target's drop check.
+    target_storage->checkTableCanBeDropped(local_context);
+
     /// The target is what executes the truncate, so it carries the lock its own engine needs, and the
     /// caller's holder is the alias's, not the target's. A MergeTree removes its data under its own
     /// locks; every other engine needs its readers excluded while its data goes away.
@@ -570,7 +596,7 @@ void StorageAlias::truncate(
 
 bool StorageAlias::optimize(
     const ASTPtr & query,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -592,6 +618,21 @@ bool StorageAlias::optimize(
                 local_context,
                 StorageID(target_database, target_table)));
     }
+
+    /// `deduplicate_by_columns` were resolved against `metadata_snapshot`, read before the target was resolved again here.
+    if (deduplicate && !deduplicate_by_columns.empty() && metadata_snapshot
+        && metadata_snapshot->getColumns().getNamesOfPhysical() != target_metadata->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(getLogger("StorageAlias"), message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
+    }
+
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
@@ -729,6 +770,15 @@ std::optional<CheckResult> StorageAlias::checkDataNext(DataValidationTasksPtr & 
     return tasks->target->checkDataNext(tasks->inner);
 }
 
+bool StorageAlias::isTargetInExternalDatabase() const
+{
+    /// A definition may name an empty database, which `tryGetDatabase` does not accept.
+    if (target_database.empty())
+        return false;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(target_database);
+    return database && database->isExternal() && database->ownsTables();
+}
+
 CancellationCode StorageAlias::killPartMoveToShard(const UUID & task_uuid)
 {
     return getTargetTable()->killPartMoveToShard(task_uuid);
@@ -741,6 +791,11 @@ void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_contex
 
 std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
 {
+    /// The target checks its own views, not the views of this alias.
+    if (local_context->getSettingsRef()[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
+        return {};
+
     return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }
 
@@ -917,7 +972,8 @@ void registerStorageAlias(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

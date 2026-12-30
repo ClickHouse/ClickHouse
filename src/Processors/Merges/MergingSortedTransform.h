@@ -17,7 +17,7 @@ public:
     MergingSortedTransform(
         SharedHeader header,
         size_t num_inputs,
-        const SortDescription & description,
+        const PositionalSortDescription & description,
         size_t max_block_size_rows,
         size_t max_block_size_bytes,
         std::optional<size_t> max_dynamic_subcolumns_,
@@ -35,7 +35,7 @@ public:
     /// TopN dynamic filtering: publish the value of the first sort column in the last row within the
     /// limit - the exact final threshold - once the merge gets there. The sorting transforms before the
     /// merge only publish the thresholds of their own streams, which can be much looser.
-    void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_, const String & sort_column_name, UInt64 limit_);
+    void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_, size_t sort_column_position, UInt64 limit_);
 
 protected:
     void onNewInput() override;
