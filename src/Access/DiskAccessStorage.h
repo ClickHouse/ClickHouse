@@ -31,6 +31,8 @@ public:
 
     void reload(ReloadMode reload_mode) override;
 
+    [[nodiscard]] size_t getGranteeCountHint() const override;
+
     bool exists(const UUID & id) const override;
 
     bool isBackupAllowed() const override { return backup_allowed; }

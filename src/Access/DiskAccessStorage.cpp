@@ -574,6 +574,12 @@ void DiskAccessStorage::reload(ReloadMode reload_mode)
 }
 
 
+size_t DiskAccessStorage::getGranteeCountHint() const
+{
+    std::lock_guard lock{mutex};
+    return memory_storage.getGranteeCountHint();
+}
+
 std::optional<UUID> DiskAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
     std::lock_guard lock{mutex};

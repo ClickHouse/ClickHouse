@@ -13,6 +13,14 @@ MemoryAccessStorage::MemoryAccessStorage(const String & storage_name_, AccessCha
 }
 
 
+size_t MemoryAccessStorage::getGranteeCountHint() const
+{
+    std::lock_guard lock{mutex};
+    return entries_by_name_and_type[static_cast<size_t>(AccessEntityType::USER)].size()
+        + entries_by_name_and_type[static_cast<size_t>(AccessEntityType::ROLE)].size();
+}
+
+
 std::optional<UUID> MemoryAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
     std::lock_guard lock{mutex};
