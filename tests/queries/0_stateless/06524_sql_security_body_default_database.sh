@@ -27,7 +27,8 @@ cleanup()
         DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
         DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
         DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_definer_setting,
-            ${db}.v_none, ${db}.v_invoker, ${db}.v_join, ${db}.v_function, ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in SYNC;
+            ${db}.v_none, ${db}.v_invoker, ${db}.v_join, ${db}.v_function, ${db}.v_parameterized, ${db}.names_parameterized,
+            ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in, ${db}.v_pr_bare SYNC;
         DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
         DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain, ${db}.pr SYNC;
         DROP FUNCTION IF EXISTS ${is_allowed};
@@ -53,7 +54,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE USER ${definer_db} DEFAULT DATABASE ${db};
     CREATE USER ${definer_setting} SETTINGS database = '${db}';
     CREATE USER ${definer_mv};
-    CREATE USER ${definer_pr} SETTINGS sql_security_view_isolation = 'transparent', parallel_replicas_allow_in_with_subquery = 0;
+    CREATE USER ${definer_pr} DEFAULT DATABASE ${db} SETTINGS sql_security_view_isolation = 'transparent', parallel_replicas_allow_in_with_subquery = 0;
     CREATE USER ${reader};
     GRANT SHOW DATABASES ON ${rdb}.* TO ${reader};
 "
@@ -95,27 +96,33 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO ${rdb}.names_allowed VALUES (2);
     CREATE FUNCTION ${is_allowed} AS (x) -> x IN (SELECT tenant FROM names_allowed);
 
+    CREATE VIEW ${db}.names_parameterized AS SELECT value FROM ${db}.data WHERE tenant = {t:UInt8};
+    CREATE VIEW ${rdb}.names_parameterized AS SELECT value FROM ${db}.data WHERE tenant = {t:UInt8} + 1;
+
     CREATE VIEW ${db}.v_join DEFINER = ${definer} SQL SECURITY DEFINER
         AS SELECT value FROM ${db}.data WHERE joinGet('names_join', 'ok', tenant) = 1;
     CREATE VIEW ${db}.v_function DEFINER = ${definer} SQL SECURITY DEFINER
         AS SELECT value FROM ${db}.data WHERE ${is_allowed}(tenant);
+    CREATE VIEW ${db}.v_parameterized DEFINER = ${definer} SQL SECURITY DEFINER
+        AS SELECT value FROM names_parameterized(t = 1);
 
     GRANT SELECT ON ${db}.* TO ${definer};
     GRANT SELECT ON ${rdb}.* TO ${definer};
     GRANT SHOW TABLES ON ${server_db}.* TO ${definer};
     GRANT SELECT ON ${db}.v_join TO ${reader};
     GRANT SELECT ON ${db}.v_function TO ${reader};
+    GRANT SELECT ON ${db}.v_parameterized TO ${reader};
 "
 read_from()
 {
-    ${CLICKHOUSE_CLIENT} --user "${reader}" --query "USE $1; SELECT value FROM ${db}.$2" 2>&1 | grep -o -m1 -E "row of r?db|UNKNOWN_TABLE"
+    ${CLICKHOUSE_CLIENT} --user "${reader}" --query "USE $1; SELECT value FROM ${db}.$2" 2>&1 | grep -o -m1 -E "row of r?db|UNKNOWN_TABLE|UNKNOWN_FUNCTION"
 }
-for view in v_join v_function
+for view in v_join v_function v_parameterized
 do
     echo "${view}, from rdb: $(read_from "${rdb}" "${view}")"
 done
 ${CLICKHOUSE_CLIENT} --query "ALTER USER ${definer} DEFAULT DATABASE ${db}"
-for view in v_join v_function
+for view in v_join v_function v_parameterized
 do
     echo "${view}, the definer has a default database, from rdb: $(read_from "${rdb}" "${view}"), from db: $(read_from "${db}" "${view}")"
 done
@@ -160,11 +167,10 @@ ${CLICKHOUSE_CLIENT} --query "
     USE ${rdb};
     SELECT countIf(explain LIKE '%ReadFromSealedView%') FROM (EXPLAIN SELECT id FROM ${db}.v_plain WHERE id = 1)"
 
-echo "--- parallel replicas over the view: rdb has no table of this name"
+echo "--- parallel replicas over the view: a table with a database is found from rdb"
 ${CLICKHOUSE_CLIENT} --query "
-    CREATE TEMPORARY TABLE pr (id UInt64);
-    CREATE VIEW ${db}.v_pr DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT id FROM pr;
     CREATE TABLE ${db}.pr (id UInt64) ENGINE = MergeTree ORDER BY id;
+    CREATE VIEW ${db}.v_pr DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT id FROM ${db}.pr;
     INSERT INTO ${db}.pr VALUES (1), (2), (3);
     GRANT SELECT ON ${db}.pr TO ${definer_db};
 "
@@ -189,3 +195,18 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CLIENT} --user "${reader}" --query "
     SET ${parallel_replicas}, parallel_replicas_local_plan = 0;
     SELECT count(), sum(id) FROM ${db}.v_pr_in"
+
+echo "--- parallel replicas over the view: a table without a database, every row is returned once"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TEMPORARY TABLE pr (id UInt64);
+    CREATE VIEW ${db}.v_pr_bare DEFINER = ${definer_pr} SQL SECURITY DEFINER AS SELECT id FROM pr WHERE id IN (SELECT id FROM pr);
+    CREATE TABLE ${rdb}.pr (id UInt64) ENGINE = MergeTree ORDER BY id;
+    INSERT INTO ${rdb}.pr VALUES (10);
+"
+for database in "${rdb}" "${db}"
+do
+    ${CLICKHOUSE_CLIENT} --query "
+        USE ${database};
+        SET ${parallel_replicas}, parallel_replicas_local_plan = 0;
+        SELECT count(), sum(id) FROM ${db}.v_pr_bare"
+done

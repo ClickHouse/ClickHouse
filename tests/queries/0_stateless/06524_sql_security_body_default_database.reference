@@ -12,8 +12,10 @@ v_invoker	rdb	rdb
 --- names that the view stores without a database
 v_join, from rdb: UNKNOWN_TABLE
 v_function, from rdb: UNKNOWN_TABLE
+v_parameterized, from rdb: UNKNOWN_FUNCTION
 v_join, the definer has a default database, from rdb: row of db, from db: row of db
 v_function, the definer has a default database, from rdb: row of db, from db: row of db
+v_parameterized, the definer has a default database, from rdb: row of db, from db: row of db
 --- materialized views: a refresh runs in the database of the view
 insert	empty	server default
 refresh	db	server default
@@ -22,10 +24,13 @@ dict_definer	rdb
 dict_none	rdb
 --- a view that hides rows stays sealed: rdb has a table of the same name without a row policy
 1
---- parallel replicas over the view: rdb has no table of this name
+--- parallel replicas over the view: a table with a database is found from rdb
 1
 1
 2
 3
 --- parallel replicas over the view: the reader has no grant on its table, every row is returned once
+3	6
+--- parallel replicas over the view: a table without a database, every row is returned once
+3	6
 3	6

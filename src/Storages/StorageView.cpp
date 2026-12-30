@@ -801,14 +801,15 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     if (isSealed(*metadata_snapshot, context, view_context))
         return nullptr;
 
-    /// Only the database comes from the context of the view's query: the rights and the settings are the reader's.
-    /// Unchecked, because that database can be dropped: then only the names without a database do not resolve.
+    /// The query of such a view runs in another database than the reader's, so a name without a database is a different table here.
+    /// Without a current database it does not resolve, and the view is read without parallel replicas. Each replica repeats this
+    /// check from its own current database and has to get the same answer.
     ContextPtr lookup_context = context;
-    if (const auto database = view_context->getCurrentDatabase(); !database.empty() && database != context->getCurrentDatabase())
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER || metadata_snapshot->sql_security_type == SQLSecurityType::NONE)
     {
-        auto context_with_database = Context::createCopy(context);
-        context_with_database->setCurrentDatabaseUnchecked(database);
-        lookup_context = std::move(context_with_database);
+        auto context_without_database = Context::createCopy(context);
+        context_without_database->setCurrentDatabaseUnchecked("", /*allow_empty=*/ true);
+        lookup_context = std::move(context_without_database);
     }
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
