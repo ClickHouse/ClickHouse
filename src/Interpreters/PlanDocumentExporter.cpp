@@ -23,6 +23,7 @@
 #include <Core/ConstantValue.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -949,7 +950,7 @@ private:
     {
         checkStackSize();
         if (const auto * save = typeid_cast<const SaveSubqueryResultToBufferStep *>(plan_node.step.get()))
-            node_that_saves_rows.emplace(save->getChunkBuffer().get(), &plan_node);
+            node_that_saves_rows.emplace(save->getBufferId(), &plan_node);
         for (const auto * child : plan_node.children)
             collectStepsThatSaveRows(*child);
     }
@@ -1050,7 +1051,7 @@ private:
             return withColumnsOf(exportSavedInput(*reference->getSubplanReferenceRoot()), *step.getOutputHeader());
         if (const auto * read = typeid_cast<const ReadFromCommonBufferStep *>(&step))
         {
-            const auto node_of_save_step = node_that_saves_rows.find(read->getChunkBuffer().get());
+            const auto node_of_save_step = node_that_saves_rows.find(read->getBufferId());
             if (node_of_save_step == node_that_saves_rows.end())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Plan document: a step of the plan reads rows that a step of another plan saves, which has no form "
@@ -2595,8 +2596,8 @@ private:
     size_t partial_sorts_without_final = 0;
     /// The positions of the `intersect` and `except` nodes with `DISTINCT` whose `DISTINCT` step is not exported yet.
     SetWithMemoryTracking<size_t> set_operations_without_distinct;
-    /// The plan node of the step that saves its rows to a buffer, by the buffer.
-    MapWithMemoryTracking<const ChunkBuffer *, const QueryPlan::Node *> node_that_saves_rows;
+    /// The plan node of the step that saves its rows to a buffer, by the id of the buffer.
+    MapWithMemoryTracking<UUID, const QueryPlan::Node *> node_that_saves_rows;
     /// What the document has for the input of such a step, by the plan node of the step.
     MapWithMemoryTracking<const QueryPlan::Node *, Relation> relation_of_saved_input;
     /// The names of all columns of the tables that the plan reads.

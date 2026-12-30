@@ -222,7 +222,7 @@ static SortingProperty applyOrder(
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
-        if (optimization_settings && prefix.size() == limit_by_step->getColumns().size())
+        if (optimization_settings && prefix.size() == limit_by_step->getColumnPositions().size())
             limit_by_step->applyOrder(prefix);
 
         /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
@@ -243,7 +243,7 @@ static SortingProperty applyOrder(
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, negative_limit_by_step->getColumns(), *negative_limit_by_step->getInputHeaders().front());
-        if (optimization_settings && prefix.size() == negative_limit_by_step->getColumns().size())
+        if (optimization_settings && prefix.size() == negative_limit_by_step->getColumnPositions().size())
             negative_limit_by_step->applyOrder(prefix);
 
         return std::move(*properties);

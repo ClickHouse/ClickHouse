@@ -22,7 +22,7 @@ Aggregating
    │     Parts: 1 | Granules: 200
    │     Output: day, item, amount
    │     Prewhere filter
-   │     Prewhere filter column:  amount MOD 2 = 0 AND item < 50
+   │     Prewhere filter column: amount MOD 2 = 0 AND item < 50
    │     Runtime filters: RF1(day, p_day from default.rf_promo)
    └──BuildRuntimeFilter (Build runtime join filter on p_day)
       │  Filter id: RF1
@@ -58,7 +58,7 @@ Aggregating
    │           Parts: 1 | Granules: 200
    │           Output: item, day, amount
    │           Prewhere filter
-   │           Prewhere filter column:  item < 50
+   │           Prewhere filter column: item < 50
    └──BuildRuntimeFilter (Build runtime join filter on p_day)
       │  Filter id: RF1
       │  Source table: default.rf_promo
@@ -92,7 +92,7 @@ Aggregating
    │        Parts: 1 | Granules: 200
    │        Output: amount, day, item
    │        Prewhere filter
-   │        Prewhere filter column:  amount MOD 2 = 0
+   │        Prewhere filter column: amount MOD 2 = 0
    └──BuildRuntimeFilter (Build runtime join filter on p_day)
       │  Filter id: RF1
       │  Source table: default.rf_promo
@@ -121,7 +121,7 @@ Aggregating
       │        Parts: 1 | Granules: 200
       │        Output: day, item, amount
       │        Prewhere filter
-      │        Prewhere filter column:  amount MOD 2 = 0 AND item < 50
+      │        Prewhere filter column: amount MOD 2 = 0 AND item < 50
       │        Runtime filters: RF1(day, p_day from default.rf_promo)
       └──BuildRuntimeFilter (Build runtime join filter on p_day)
          │  Filter id: RF1

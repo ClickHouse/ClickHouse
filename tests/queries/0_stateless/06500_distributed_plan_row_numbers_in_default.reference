@@ -12,7 +12,7 @@ GatherExchange
       Parts: 1 | Granules: 100
       Output: x, added
       Prewhere filter
-      Prewhere filter column:  x MOD 2 = 1
+      Prewhere filter column: x MOD 2 = 1
 -- after a merge
 Output: row_number
 
@@ -22,4 +22,4 @@ GatherExchange
       Parts: 1 | Granules: 100
       Output: row_number
       Prewhere filter
-      Prewhere filter column:  x MOD 2 = 1
+      Prewhere filter column: x MOD 2 = 1

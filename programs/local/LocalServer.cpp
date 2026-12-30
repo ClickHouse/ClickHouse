@@ -378,11 +378,15 @@ void LocalServer::processError(std::string_view query) const
             message = client_exception->message();
         }
 
-        error_stream << fmt::format("Received exception:\n{}\n", message) << flush;
+        /// musl defines `stderr` as `(stderr)` which triggers `-Wdisabled-macro-expansion`.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+        fmt::print(stderr, "Received exception:\n{}\n", message);
         if (is_interactive)
-            error_stream << "\n" << flush;
+            fmt::print(stderr, "\n");
         else
-            error_stream << fmt::format("(query: {})\n", query) << flush;
+            fmt::print(stderr, "(query: {})\n", query);
+#pragma clang diagnostic pop
     }
     else
     {
@@ -2227,10 +2231,10 @@ void LocalServer::processConfig()
         && hasAnySystemLogConfigured(config()))
         global_context->initializeSystemLogs();
 
-    std::string default_database = getClientConfiguration().getString("database", server_default_database);
-    if (default_database.empty())
+    const auto current_database = getClientConfiguration().getString("database", server_default_database);
+    if (current_database.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_database cannot be empty");
-    global_context->setCurrentDatabase(default_database);
+    global_context->setCurrentDatabase(current_database);
     /// An explicitly configured database (the `--database` option or a config-file `database` key)
     /// must also win as the `database` setting; the global context is exempt from the automatic
     /// mirroring in `setCurrentDatabase`, so without this a stale `database` value inherited from a
@@ -2238,7 +2242,10 @@ void LocalServer::processConfig()
     /// database. When no database is configured explicitly, the setting is left untouched so a
     /// profile-provided `database` keeps working as the default choice, like on the server.
     if (getClientConfiguration().has("database"))
+    {
+        default_database = current_database;
         global_context->setSetting("database", default_database);
+    }
 
     server_display_name = getClientConfiguration().getString("display_name", "");
 

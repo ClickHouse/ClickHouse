@@ -1419,6 +1419,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 {
                     /// A plan document has the plan of each set on its own, and not as steps of the plan.
                     optimization_settings.build_sets = false;
+                    /// In a document with exchanges a node has one use, so each use of a common subplan gets a copy of it.
+                    optimization_settings.distributed_plan_can_share_subplan_results = false;
                     plans_of_sets = copyPlansOfSets(plan);
                 }
                 optimization_settings.is_explain = true;

@@ -25,5 +25,5 @@ MergingAggregated
             Parts: 1 | Granules: 100
             Output: Empty
             Row level filter
-            Row level filter column:  x >= 0
+            Row level filter column: x >= 0
 1000

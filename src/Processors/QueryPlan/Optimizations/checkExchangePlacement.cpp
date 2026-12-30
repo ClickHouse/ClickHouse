@@ -7,6 +7,7 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -18,6 +19,7 @@
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ScatterExchangeStep.h>
@@ -26,6 +28,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Storages/System/StorageSystemOne.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
@@ -121,6 +124,8 @@ class PlacementChecker
 public:
     std::optional<String> run(const QueryPlan::Node & root)
     {
+        collectSharedResults(root);
+
         struct Frame
         {
             const QueryPlan::Node * node = nullptr;
@@ -166,6 +171,22 @@ public:
 
 private:
     std::optional<String> problem;
+    /// The number of tasks that read the result of a common subplan, by the id of its buffer.
+    MapWithMemoryTracking<UUID, size_t> tasks_of_shared_result;
+
+    void collectSharedResults(const QueryPlan::Node & root)
+    {
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (const auto * writer = typeid_cast<const CommonBufferExchangeStep *>(node->step.get()))
+                tasks_of_shared_result[writer->getBufferId()] = writer->getResultBucketCount();
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+    }
 
     static bool keepsKnownOrder(const IQueryPlanStep & step)
     {
@@ -278,9 +299,12 @@ private:
         return {};
     }
 
-    static Placement placementOfSource(const IQueryPlanStep & step)
+    Placement placementOfSource(const IQueryPlanStep & step) const
     {
         Placement placement;
+        if (const auto * reader = typeid_cast<const ReadFromCommonBufferStep *>(&step))
+            if (const auto tasks = tasks_of_shared_result.find(reader->getBufferId()); tasks != tasks_of_shared_result.end())
+                placement.tasks = tasks->second;
         if (const auto * read = typeid_cast<const ReadFromMergeTree *>(&step))
             placement.tasks = std::max<size_t>(1, read->getDistributedReadBucketCount());
 #if CLICKHOUSE_CLOUD

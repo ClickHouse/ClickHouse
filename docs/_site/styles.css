@@ -4475,3 +4475,17 @@ div:has(> #ch-product-availability) > #ch-page-ask-row {
     opacity: 1 !important;
     transform: translate(1px, -1px);
 }
+
+/* The original Shiki block remains available for print and without JavaScript. */
+@media screen {
+    .code-block:has(> ch-sql-example[ready]) {
+        padding: 0;
+        border-radius: 0 !important;
+    }
+    .code-block:has(> ch-sql-example[ready]) > :not(ch-sql-example) {
+        display: none !important;
+    }
+}
+@media print {
+    ch-sql-example { display: none !important; }
+}

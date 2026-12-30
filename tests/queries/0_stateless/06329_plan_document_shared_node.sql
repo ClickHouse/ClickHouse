@@ -4,7 +4,9 @@
 DROP TABLE IF EXISTS t_doc_orders;
 DROP TABLE IF EXISTS t_doc_customers;
 
-CREATE TABLE t_doc_orders (o_id UInt64, o_cust UInt64, o_total UInt64) ENGINE = MergeTree ORDER BY o_id;
+-- The optimizer estimates rows from the granules.
+CREATE TABLE t_doc_orders (o_id UInt64, o_cust UInt64, o_total UInt64) ENGINE = MergeTree ORDER BY o_id
+SETTINGS index_granularity = 1000, index_granularity_bytes = 0;
 CREATE TABLE t_doc_customers (c_id UInt64, c_region String) ENGINE = MergeTree ORDER BY c_id;
 INSERT INTO t_doc_orders SELECT number, number % 100, number % 1000 FROM numbers(10000);
 INSERT INTO t_doc_customers SELECT number, 'r' || toString(number % 5) FROM numbers(100);
@@ -82,6 +84,31 @@ RUN PLAN $plan${"version": 1, "result": "j", "nodes": [
 -- A plan for a cluster.
 SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
+-- Exchanges cost nothing, so a plan that splits the work is always the best one.
+SET param__internal_cascades_cost_config = '{"network_weight": 0, "sequential_weight": 0, "exchange_fixed_overhead": 0, "task_start_overhead": 0}';
+
+SELECT '-- a distributed plan reads the rows of `o1` two times from one exchange, and its document has a copy of the nodes for each use';
+SELECT count() FROM t_doc_orders AS o1
+WHERE o1.o_total > 990 AND EXISTS (SELECT 1 FROM t_doc_orders AS o2 WHERE o2.o_cust = o1.o_cust AND o2.o_id != o1.o_id)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, max_rows_to_group_by = 0,
+    enable_join_runtime_filters = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 0,
+    correlated_subqueries_use_in_memory_buffer = 1, correlated_subqueries_default_join_kind = 'right',
+    query_plan_convert_join_to_in = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+    query_plan_merge_filters = 1, query_plan_filter_push_down = 1, query_plan_merge_expressions = 1,
+    query_plan_remove_unused_columns = 1, query_plan_convert_any_join_to_semi_or_anti_join = 1,
+    query_plan_merge_filter_into_join_condition = 1;
+EXPLAIN plan_document = 1
+SELECT count() FROM t_doc_orders AS o1
+WHERE o1.o_total > 990 AND EXISTS (SELECT 1 FROM t_doc_orders AS o2 WHERE o2.o_cust = o1.o_cust AND o2.o_id != o1.o_id)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, max_rows_to_group_by = 0,
+    enable_join_runtime_filters = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 0,
+    correlated_subqueries_use_in_memory_buffer = 1, correlated_subqueries_default_join_kind = 'right',
+    query_plan_convert_join_to_in = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+    query_plan_merge_filters = 1, query_plan_filter_push_down = 1, query_plan_merge_expressions = 1,
+    query_plan_remove_unused_columns = 1, query_plan_convert_any_join_to_semi_or_anti_join = 1,
+    query_plan_merge_filter_into_join_condition = 1;
+
+SELECT '-- shared nodes in a plan for a cluster';
 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
   {"id": "big", "op": "read", "table": "t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 990"},
   {"id": "keys", "op": "project", "input": "big", "columns": ["o_cust AS big_cust"]},
