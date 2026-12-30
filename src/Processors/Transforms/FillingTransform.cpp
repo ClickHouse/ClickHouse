@@ -878,20 +878,29 @@ FillingTransform::FillingTransform(
 /// it can be necessary for suffix generation in case of WITH FILL .. TO is provided
 IProcessor::Status FillingTransform::prepare()
 {
-    if (input.isFinished() && !output.isFinished() && !has_input && !all_chunks_processed)
+    /// `ISimpleTransform::prepare` finishes the output when it sees the input finished, which a concurrent upstream can do
+    /// after a check made here. So until the suffix is generated, the base class is called only when it does not
+    /// check that: with a chunk to transform or to push, or with a chunk to pull.
+    if (!all_chunks_processed && !has_input && !has_output && !output.isFinished())
     {
-        logDebug("prepare()", "all chunks processed");
-        all_chunks_processed = true;
-
-        /// push output data to output port if we can
-        if (has_output && output.canPush())
+        if (!output.canPush())
         {
-            output.pushData(std::move(output_data));
-            has_output = false;
+            input.setNotNeeded();
+            return Status::PortFull;
         }
 
-        /// return Ready to call transform() for generating filling rows after latest chunk was processed
-        return Status::Ready;
+        if (input.isFinished())
+        {
+            logDebug("prepare()", "all chunks processed");
+            all_chunks_processed = true;
+
+            /// return Ready to call transform() for generating filling rows after latest chunk was processed
+            return Status::Ready;
+        }
+
+        input.setNeeded();
+        if (!input.hasData())
+            return Status::NeedData;
     }
 
     return ISimpleTransform::prepare();
