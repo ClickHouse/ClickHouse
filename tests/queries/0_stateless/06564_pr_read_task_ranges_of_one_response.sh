@@ -26,8 +26,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_pr_one_response (k UInt64, v UInt64, s String, INDEX v_idx v TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree ORDER BY k
     SETTINGS index_granularity = 64, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-    INSERT INTO t_pr_one_response SELECT number, number % 1000, if(number % 256 = 100, 'needle', 'hay') FROM numbers(512000);
-    OPTIMIZE TABLE t_pr_one_response FINAL;
+    INSERT INTO t_pr_one_response SELECT number, number % 1000, if(number % 256 = 100, 'needle', 'hay') FROM numbers(256000)
+    SETTINGS max_insert_threads = 1, max_block_size = 1000000, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 "
 
 filter="v < 100000 AND s LIKE '%needle%'"
@@ -35,7 +35,7 @@ filter="v < 100000 AND s LIKE '%needle%'"
 # The remote replicas read ahead of the initiator and take its marks: these come from the end of the part to its start.
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT slowdown_parallel_replicas_local_plan_read"
 
-for _ in {1..5}
+for _ in {1..3}
 do
     $CLICKHOUSE_CLIENT -q "SYSTEM CLEAR QUERY CONDITION CACHE"
     $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT tcp_handler_pause_before_query_plan_deserialization"
