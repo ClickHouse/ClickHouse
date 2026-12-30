@@ -24,12 +24,16 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/FunctionSecretArgumentsFinder.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Parsers/parseQuery.h>
 
+#include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageView.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -85,6 +89,63 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Looks for parameterized views whose definition the user may not see: that needs `SHOW COLUMNS`, as `SHOW CREATE` does.
+    struct FindHiddenParameterizedViewData : public WithContext
+    {
+        using TypeToVisit = const ASTTableExpression;
+
+        explicit FindHiddenParameterizedViewData(ContextPtr context_) : WithContext(context_) {}
+
+        bool found = false;
+
+        void visit(const ASTTableExpression & table_expr, const ASTPtr &)
+        {
+            if (found)
+                return;
+
+            auto query_context = getContext()->getQueryContext();
+            const auto table_id = getStorageID(table_expr, query_context);
+            if (!table_id)
+                return;
+
+            auto storage = DatabaseCatalog::instance().tryGetTable(table_id, query_context);
+            const auto * view = storage ? storage->as<StorageView>() : nullptr;
+            if (!view || !view->isParameterizedView())
+                return;
+
+            const auto view_id = storage->getStorageID();
+            found = !query_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, view_id.getDatabaseName(), view_id.getTableName());
+        }
+
+    private:
+        /// `InterpreterSelectQuery` inlines a parameterized view also when it is named without a call.
+        static StorageID getStorageID(const ASTTableExpression & table_expr, const ContextPtr & query_context)
+        {
+            if (table_expr.database_and_table_name)
+            {
+                const auto * identifier = table_expr.database_and_table_name->as<ASTTableIdentifier>();
+                return identifier ? query_context->tryResolveStorageID(identifier->getTableId()) : StorageID::createEmpty();
+            }
+
+            const auto * func = table_expr.table_function ? table_expr.table_function->as<ASTFunction>() : nullptr;
+            if (!func)
+                return StorageID::createEmpty();
+
+            /// The name is resolved as in `Context::executeTableFunction`, which `InterpreterSelectQuery` calls: there,
+            /// a view takes precedence over a table function of the same name.
+            if (func->isCompoundName())
+            {
+                std::vector<std::string> parts;
+                splitInto<'.'>(parts, func->name);
+                if (parts.size() == 2)
+                    return {parts[0], parts[1]};
+            }
+            return {query_context->getCurrentDatabase(), func->name};
+        }
+    };
+
+    using FindHiddenParameterizedViewVisitor = ConstInDepthNodeVisitor<ConstOneTypeMatcher<FindHiddenParameterizedViewData>, true>;
+
     struct ExplainAnalyzedSyntaxMatcher
     {
         struct Data : public WithContext
@@ -105,6 +166,13 @@ namespace
 
         static void visit(ASTSelectQuery & select, ASTPtr & node, Data & data)
         {
+            /// `InterpreterSelectQuery` leaves the definitions of the views used in nested queries in the AST,
+            /// so the check has to precede it and cover the whole query.
+            FindHiddenParameterizedViewData hidden_view(data.getContext());
+            FindHiddenParameterizedViewVisitor(hidden_view).visit(node);
+            if (hidden_view.found)
+                return;
+
             InterpreterSelectQuery interpreter(
                 node, data.getContext(), SelectQueryOptions(QueryProcessingStage::FetchColumns).analyze().modify());
 
