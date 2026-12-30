@@ -1283,11 +1283,16 @@ void VortexFileBucketInfo::serialize(WriteBuffer & buffer, size_t /*protocol_ver
 
 void VortexFileBucketInfo::deserialize(ReadBuffer & buffer, size_t /*protocol_version*/)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size = 0;
     readVarUInt(size, buffer);
-    bucket_ids.resize(size);
-    for (auto & bucket : bucket_ids)
+    bucket_ids.clear();
+    for (size_t i = 0; i < size; ++i)
+    {
+        size_t bucket = 0;
         readVarUInt(bucket, buffer);
+        bucket_ids.push_back(bucket);
+    }
 }
 
 String VortexFileBucketInfo::getIdentifier() const
