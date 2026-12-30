@@ -18,8 +18,32 @@ class Workflow:
     class Engine:
         PRAKTIKA = "praktika"
         GH_ACTIONS = "GHActions"
+        # A thin GitHub Actions "ignition" workflow is generated whose only job
+        # signs a trigger and POSTs it to the gh-trigger lambda; the real DAG
+        # then runs on the Praktika engine. Lets a SCHEDULE/DISPATCH workflow use
+        # GitHub for cron timing and the manual "Run workflow" UI button while
+        # doing no real work on GitHub-hosted runners.
+        GH_IGNITION = "GHIgnition"
 
-    class OrchestratorAI:
+        @classmethod
+        def is_native(cls, engine) -> bool:
+            """True if the workflow's real DAG runs on the Praktika (native)
+            engine. GH_IGNITION only adds a thin GitHub trigger workflow; its jobs
+            execute natively, so it behaves like PRAKTIKA for execution,
+            reporting, and the S3 repo snapshot."""
+            return engine in (cls.PRAKTIKA, cls.GH_IGNITION)
+
+    class AIAssist:
+        class DriveMode:
+            # Consult the advisor the moment a job fails (fast, per-failure, sees
+            # each failure in isolation).
+            EAGER = "eager"
+            # On a failure, stop dispatching not-yet-started jobs, let the
+            # in-flight wave drain, then consult once over the whole failure set
+            # (holistic — the model can correlate failures with a shared root
+            # cause and fix them in a single patch).
+            CONSOLIDATED = "consolidated"
+
         @dataclass
         class Config:
             # Master switch. False means the orchestrator behaves exactly as if
@@ -38,6 +62,40 @@ class Workflow:
             # Optional cap on how many CI runs one AI round may span. 0 disables
             # the cap.
             max_rounds: int = 0
+            # Job names (or globs) the advisor must never evaluate: a failure in
+            # one of these never opens a round or consults the model (e.g. an
+            # advisory allow_failure job like "Code Review"). They still appear
+            # in the advisor's full-DAG context, just never as a trigger.
+            # None (the default) means no exclusion filter.
+            exclude_jobs: Optional[List[str]] = None
+            # Job names (or globs) the advisor is allowed to evaluate: a failure
+            # only triggers the advisor when the job name matches one of these.
+            # None (the default) means no allow filter (every job is eligible).
+            # An empty list means nothing is allowed — the advisor never triggers.
+            # Applied together with exclude_jobs: a job must match allow_jobs AND
+            # not match exclude_jobs to trigger.
+            allow_jobs: Optional[List[str]] = None
+            # Extra project-specific guidance appended to the advisor's system
+            # prompt, keyed by job-name glob: {job_name_glob: guidance}. The
+            # "*" key applies to every consult; any other glob applies only when
+            # a job whose name matches it is part of the consult — so per-job
+            # steering (e.g. "Code Review": how to weigh review findings,
+            # "*Test*": when to patch an outdated test) only costs prompt budget
+            # on the consults it's relevant to. None/empty adds nothing. A plain
+            # string is accepted for back-compat and treated as {"*": text}.
+            extra_prompt: Optional[Dict[str, str]] = None
+            # Repo-relative path to a file whose contents are appended to the
+            # system prompt as always-on ("*") guidance — lets global guidance
+            # live as a versioned file in the repo instead of inline. Read
+            # best-effort from the checkout; a missing/unreadable file is
+            # ignored. When both are set, the inline "*" entry comes first, then
+            # the file contents.
+            extra_prompt_file: str = ""
+            # When the advisor consults on failures — see AIAssist.DriveMode.
+            # "eager" (default) consults per failure as it lands; "consolidated"
+            # holds dispatch of not-yet-started jobs on a failure, drains the
+            # in-flight wave, then consults once over the whole failure set.
+            drive_mode: str = "eager"
 
     @dataclass
     class Config:
@@ -65,11 +123,6 @@ class Workflow:
         # do a best effort to merge the PR if all jobs are successful
         enable_automerge: bool = False
         enable_merge_ready_status: bool = False
-        # Merge queue workflows only. When a job fails in a merge group and the same job
-        # passed in the group below it, remove the pull request of the group from the
-        # merge queue at once instead of leaving it there until the queue reaches it,
-        # see `merge_queue.py`. The token of the workflow must be allowed to do that.
-        enable_merge_queue_culprit_removal: bool = False
         enable_gh_summary_comment: bool = False
         # GitHub Actions engine only: post commit statuses for failed jobs.
         # Ignored (no-op) on the Praktika engine, which always publishes
@@ -95,7 +148,7 @@ class Workflow:
         # If enabled, CI events will be accumulated and stored, allowing users to subscribe to notifications via the Slack Praktika app
         enable_slack_feed: bool = False
         # Per-workflow orchestrator AI configuration. ``None`` disables it.
-        ai_orchestrator: Optional["Workflow.OrchestratorAI.Config"] = None
+        ai_assist: Optional["Workflow.AIAssist.Config"] = None
         # Optional orchestrator routing tag. Empty means the default/non-base
         # orchestrator pool. Workflows tagged "base" are only picked up by the
         # base orchestrator pool.
@@ -179,6 +232,85 @@ class Workflow:
                         res.append(job)
             return res
 
+        def _jobs_by_name(self):
+            return {job.name: job for job in self.jobs}
+
+        def is_job_chain_member(self, job_name) -> bool:
+            """True if this job is attached to a predecessor (a non-head job chain
+            member that the orchestrator must not dispatch on its own — its head's
+            runner runs it). See docs/job-chains.md."""
+            jobs = self.find_jobs(job_name)
+            return bool(jobs and getattr(jobs[0], "attached_to", ""))
+
+        def job_chain_head_name(self, job_name) -> str:
+            """Follow attach_to links up to the head of the chain. Returns
+            `job_name` itself when it is not attached to anything (a head or a
+            standalone job)."""
+            jobs_by_name = self._jobs_by_name()
+            cur = str(job_name)
+            seen = set()
+            while cur in jobs_by_name and getattr(jobs_by_name[cur], "attached_to", ""):
+                if cur in seen:
+                    break  # defensive: cycle (validator forbids it)
+                seen.add(cur)
+                cur = jobs_by_name[cur].attached_to
+            return cur
+
+        def is_job_chain_head(self, job_name) -> bool:
+            """True if this job is the head of a job chain (not attached to anything
+            itself, and at least one job attaches to it). The head is dispatched;
+            its runner runs the whole chain. See docs/job-chains.md."""
+            if self.is_job_chain_member(job_name):
+                return False
+            return len(self.get_job_chain(job_name)) > 1
+
+        def get_job_chain(self, head_name) -> List[str]:
+            """Ordered job names [head, m2, ..., mN] for the chain starting at
+            `head_name`; just [head_name] if nothing attaches to it."""
+            successor = {
+                job.attached_to: job.name
+                for job in self.jobs
+                if getattr(job, "attached_to", "")
+            }
+            chain = [str(head_name)]
+            cur = str(head_name)
+            seen = {cur}
+            while cur in successor:
+                cur = successor[cur]
+                if cur in seen:
+                    break  # defensive: cycle (validator forbids it)
+                seen.add(cur)
+                chain.append(cur)
+            return chain
+
+        def get_job_chains(self) -> List[List[str]]:
+            """All job chains as ordered job-name lists [head, ..., tail].
+            Only chains with at least one attachment are returned (a standalone
+            job is not a job chain)."""
+            jobs_by_name = self._jobs_by_name()
+            successor = {
+                job.attached_to: job.name
+                for job in self.jobs
+                if getattr(job, "attached_to", "")
+            }
+            chains = []
+            for head in successor:
+                head_job = jobs_by_name.get(head)
+                if head_job is None or getattr(head_job, "attached_to", ""):
+                    continue  # not a head (middle of a chain, or unknown)
+                chains.append(self.get_job_chain(head))
+            return chains
+
+        def job_chain_effective_runs_on(self, head_name) -> List[str]:
+            """The runs_on the whole job chain runs on: the last member (in chain
+            order) with promote_runs_on=True, else the head's runs_on."""
+            jobs_by_name = self._jobs_by_name()
+            effective = jobs_by_name[str(head_name)].runs_on
+            for nm in self.get_job_chain(head_name):
+                if getattr(jobs_by_name[nm], "promote_runs_on", False):
+                    effective = jobs_by_name[nm].runs_on
+            return effective
+
         def get_secret(self, name) -> Optional[Secret.Config]:
             name = str(name)
             names = []
@@ -205,8 +337,16 @@ class Workflow:
                 # The repo snapshot is built by the Config Workflow, so a native
                 # workflow needs one injected even if it enables nothing else.
                 or (
-                    self.engine == Workflow.Engine.PRAKTIKA
+                    Workflow.Engine.is_native(self.engine)
                     and Settings.ENABLE_S3_REPO_SNAPSHOT
+                )
+                # Submodule cache is prepared by the Config Workflow too; inject
+                # one when any job needs submodules so the archive and
+                # submodule_cache_hash exist for downstream restore, even if the
+                # workflow enables nothing else.
+                or (
+                    Settings.ENABLE_SUBMODULE_CACHE
+                    and any(job.needs_submodules for job in self.jobs)
                 )
             )
 

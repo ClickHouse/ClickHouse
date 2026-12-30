@@ -1,6 +1,5 @@
 ---
 sidebarTitle: 'Horizontal autoscaling'
-slug: /cloud/features/autoscaling/horizontal-autoscaling
 description: 'Configure horizontal autoscaling in ClickHouse Cloud'
 keywords: ['horizontal autoscaling', 'autoscaling', 'replicas', 'concurrent queries', 'scaling']
 title: 'Horizontal autoscaling'
@@ -49,7 +48,7 @@ New replicas only help if your clients connect to them. Long-lived connections s
 
 Configure clients in one of the following ways:
 
-- **HTTP protocol (recommended):** Connections are short-lived by default, so traffic spreads to new replicas automatically
+- **HTTP protocol (recommended):** The server closes connections that stay idle longer than its `keep_alive_timeout` (the value is returned in the `Keep-Alive` response header), so connections are often short-lived and traffic spreads to new replicas automatically; to make sure busy connections are also refreshed, set the maximum connection lifetime to approximately 30 seconds
 - **Native protocol:** Set the maximum connection lifetime to approximately 30 seconds so connections are re-established regularly
 
 ## Choose the right replica size {#choose-the-right-replica-size}
