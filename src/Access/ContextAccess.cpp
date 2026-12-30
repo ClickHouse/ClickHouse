@@ -93,7 +93,7 @@ namespace
 
 
 AccessRights ContextAccess::addImplicitAccessRights(
-    const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants)
+    const AccessRights & access, const ImplicitExpansionSettings & settings, bool limited_by_authentication_grants)
 {
     AccessFlags max_flags;
 
@@ -202,7 +202,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
 
     /// If "select_from_system_db_requires_grant" is enabled we provide implicit grants only for a few tables in the system database.
     /// So does a session limited by the GRANTS clause: the query logs there show the queries made with the user's other credentials.
-    if (access_control.doesSelectFromSystemDatabaseRequireGrant() || limited_by_authentication_grants)
+    if (settings.select_from_system_db_requires_grant || limited_by_authentication_grants)
     {
         static constexpr std::string_view always_accessible_tables[] = {
             /// Constant tables
@@ -258,7 +258,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
         /// (or the raw query log via `query_log.table = user_query_log`), which must not become world-readable.
         /// A session limited by the GRANTS clause does not get it: the records include the queries
         /// made with the other authentication methods of the user.
-        if (access_control.isUserQueryLogEnabled() && !limited_by_authentication_grants)
+        if (settings.user_query_log_enabled && !limited_by_authentication_grants)
             res.grant(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "user_query_log");
 
         if (max_flags.contains(AccessType::SHOW_USERS))
@@ -299,7 +299,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
     }
 
     /// If "select_from_information_schema_requires_grant" is enabled we don't provide implicit grants for the information_schema database.
-    if (!access_control.doesSelectFromInformationSchemaRequireGrant())
+    if (!settings.select_from_information_schema_requires_grant)
     {
         res.grant(AccessType::SELECT, DatabaseCatalog::INFORMATION_SCHEMA);
         res.grant(AccessType::SELECT, DatabaseCatalog::INFORMATION_SCHEMA_UPPERCASE);
@@ -316,7 +316,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
     {
         if (!creator.features.source_access_type)
         {
-            if (!access_control.doesTableEnginesRequireGrant())
+            if (!settings.table_engines_require_grant)
                 res.grant(AccessType::TABLE_ENGINE, engine_name);
         }
         else
@@ -338,7 +338,7 @@ AccessRights ContextAccess::addImplicitAccessRights(
     {
         if (!creator.features.source_access_type)
         {
-            if (!access_control.doesTableEnginesRequireGrant())
+            if (!settings.table_engines_require_grant)
                 res.grant(AccessType::TABLE_ENGINE, name);
         }
         else
@@ -553,8 +553,8 @@ void ContextAccess::calculateAccessRights() const
         mixed_access.makeIntersection(AccessRights{*params.authentication_grants});
 
     access = std::make_shared<AccessRights>(std::move(mixed_access));
-    access_with_implicit
-        = std::make_shared<AccessRights>(addImplicitAccessRights(*access, *access_control, params.authentication_grants != nullptr));
+    access_with_implicit = std::make_shared<AccessRights>(
+        addImplicitAccessRights(*access, access_control->getImplicitExpansionSettings(), params.authentication_grants != nullptr));
 
     if (trace_log)
     {

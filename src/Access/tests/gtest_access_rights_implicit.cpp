@@ -1,35 +1,13 @@
 #include <gtest/gtest.h>
 #include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
+#include <Access/ImplicitExpansionSettings.h>
 #include <IO/WriteBufferFromString.h>
 
 using namespace DB;
 
-namespace {
-
-/// Partial copy of ContextAccess::addImplicitAccessRights
-AccessFlags addImplicitPrivileges(AccessFlags flags,
-    const AccessFlags & /*min_flags_with_children*/,
-    const AccessFlags & max_flags_with_children,
-    const size_t level,
-    bool /*grant_option*/,
-    bool leaf_or_wildcard)
+namespace
 {
-    AccessFlags res = flags;
-
-    static const AccessFlags show_columns = AccessType::SHOW_COLUMNS;
-    static const AccessFlags show_tables = AccessType::SHOW_TABLES;
-
-    if (res & AccessFlags::allColumnFlags())
-        res |= show_columns;
-    if ((res & AccessFlags::allTableFlags())
-        || (level <= 2 && (res & show_columns))
-        || (leaf_or_wildcard && level == 2 && (max_flags_with_children & show_columns)))
-    {
-        res |= show_tables;
-    }
-
-    return res;
-}
 
 std::string dumpAccessRights(const AccessRights & root, const std::string & prefix)
 {
@@ -61,7 +39,7 @@ TEST(AccessRightsImplicitPrivileges, RevokeExplicitPrivilegeModify)
     SCOPED_TRACE(dumpAccessRights(root, "grant SELECT"));
     root.revoke(AccessType::SELECT, "default", "foo");
     SCOPED_TRACE(dumpAccessRights(root, "revoke SHOW_TABLES"));
-    root.modifyFlags(addImplicitPrivileges);
+    root = ContextAccess::addImplicitAccessRights(root, {});
     SCOPED_TRACE(dumpAccessRights(root, "modify"));
 
     ASSERT_FALSE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo"));
@@ -73,7 +51,7 @@ TEST(AccessRightsImplicitPrivileges, Table)
     AccessRights root;
     root.grant(AccessType::SELECT, "default", "foo");
     SCOPED_TRACE(dumpAccessRights(root, "grant"));
-    root.modifyFlags(addImplicitPrivileges);
+    root = ContextAccess::addImplicitAccessRights(root, {});
     SCOPED_TRACE(dumpAccessRights(root, "modify"));
 
     ASSERT_TRUE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo"));
@@ -97,7 +75,7 @@ TEST(AccessRightsImplicitPrivileges, Column)
     AccessRights root;
     root.grant(AccessType::SELECT, "default", "foo", "x");
     SCOPED_TRACE(dumpAccessRights(root, "grants"));
-    root.modifyFlags(addImplicitPrivileges);
+    root = ContextAccess::addImplicitAccessRights(root, {});
     SCOPED_TRACE(dumpAccessRights(root, "modify"));
 
     ASSERT_TRUE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo"));
@@ -109,7 +87,7 @@ TEST(AccessRightsImplicitPrivileges, TableWildcard)
 {
     AccessRights root;
     root.grantWildcard(AccessType::SELECT, "default", "foo");
-    root.modifyFlags(addImplicitPrivileges);
+    root = ContextAccess::addImplicitAccessRights(root, {});
     SCOPED_TRACE(dumpAccessRights(root, "grants"));
 
     ASSERT_TRUE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo"));
@@ -119,4 +97,16 @@ TEST(AccessRightsImplicitPrivileges, TableWildcard)
     ASSERT_TRUE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo"));
     ASSERT_FALSE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo_2"));
     ASSERT_TRUE(root.isGranted(AccessType::SHOW_TABLES, "default", "foo_3"));
+}
+
+TEST(AccessRightsImplicitPrivileges, UserQueryLog)
+{
+    ImplicitExpansionSettings settings{.select_from_system_db_requires_grant = true};
+    const AccessRights empty;
+    EXPECT_FALSE(ContextAccess::addImplicitAccessRights(empty, settings).isGranted(AccessType::SELECT, "system", "user_query_log"));
+
+    settings.user_query_log_enabled = true;
+    EXPECT_TRUE(ContextAccess::addImplicitAccessRights(empty, settings).isGranted(AccessType::SELECT, "system", "user_query_log"));
+    const auto limited = ContextAccess::addImplicitAccessRights(empty, settings, /* limited_by_authentication_grants= */ true);
+    EXPECT_FALSE(limited.isGranted(AccessType::SELECT, "system", "user_query_log"));
 }
