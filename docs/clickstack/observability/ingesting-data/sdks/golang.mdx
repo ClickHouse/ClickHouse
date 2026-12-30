@@ -10,6 +10,8 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
 
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
 Use the OpenTelemetry Go SDK to send logs, metrics, and traces to ClickHouse Observability.
 
 <ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
@@ -27,12 +29,15 @@ Configure [OTLP export over HTTP](https://opentelemetry.io/docs/languages/go/exp
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-go-app'
 ```
 
 </Tab>
@@ -44,6 +49,7 @@ Use your collector's OTLP HTTP endpoint and ingestion key. Use `http://` instead
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_COLLECTOR_HOST:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-go-app'
 ```
 
 </Tab>
@@ -51,6 +57,6 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 
 ## Verify ingestion {#verify-ingestion}
 
-Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and find your application's service name in Logs or Traces. If your application emits metrics, check Metrics after allowing time for export.
+Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and search Logs or Traces for `my-go-app` (or the service name you configured). If your application emits metrics, check Metrics after allowing time for export.
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Go documentation](https://opentelemetry.io/docs/languages/go/).
