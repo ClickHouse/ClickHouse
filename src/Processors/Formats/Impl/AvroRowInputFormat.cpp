@@ -109,10 +109,11 @@ size_t AvroInputStreamReadBufferAdapter::byteCount() const
 
 /// Helper to convert and insert a numeric value.
 /// Only floating-point to integer/float conversions can cause undefined behavior,
-/// so we only apply range checks for floating-point source types.
-/// Integer-to-integer conversions are always defined (may truncate/wrap).
+/// so floating-point source types are always checked for range.
+/// Integer-to-integer conversions are always defined (may truncate/wrap). They are checked only with `check_int_range`
+/// and only if the target is smaller: `UInt32` is stored as `int`, so its upper half has to wrap.
 template <typename Source, typename Target, typename Column, bool is_ipv4 = false>
-static void convertAndInsert(Column & column, Source value, TypeIndex type_index)
+static void convertAndInsert(Column & column, Source value, TypeIndex type_index, bool check_int_range)
 {
     auto insert = [&](Target value_to_insert)
     {
@@ -122,95 +123,85 @@ static void convertAndInsert(Column & column, Source value, TypeIndex type_index
             column.insertValue(value_to_insert);
     };
 
-    if constexpr (std::is_floating_point_v<Source>)
+    if constexpr (std::is_floating_point_v<Source> || sizeof(Target) < sizeof(Source))
     {
         // Float-to-integer, float-to-float overflow, and casting NaN to integer are UB - must check
-        Target converted;
-        if ((!std::is_floating_point_v<Target> && isNaN(value)) ||
-         !accurate::convertNumeric<Source, Target, /* strict= */ false>(value, converted))
+        if (std::is_floating_point_v<Source> || check_int_range)
         {
-            throw Exception(
-                ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-                "Cannot convert Avro value {} to {}", value, magic_enum::enum_name(type_index));
+            Target converted;
+            if ((!std::is_floating_point_v<Target> && isNaN(value)) ||
+             !accurate::convertNumeric<Source, Target, /* strict= */ false>(value, converted))
+            {
+                throw Exception(
+                    ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+                    "Cannot convert Avro value {} to {}", value, magic_enum::enum_name(type_index));
+            }
+            insert(converted);
+            return;
         }
-        insert(converted);
     }
-    else
-    {
-        // Integer-to-integer conversions are always defined (may truncate/wrap)
-        insert(static_cast<Target>(value));
-    }
+
+    // Integer-to-integer conversions are always defined (may truncate/wrap)
+    insert(static_cast<Target>(value));
 }
 
 /// Insert value with conversion to the column of target type.
 template <typename T>
-static void insertNumber(IColumn & column, WhichDataType type, T value)
+static void insertNumber(IColumn & column, WhichDataType type, T value, bool check_int_range = false)
 {
     switch (type.idx)
     {
         case TypeIndex::UInt8:
-            convertAndInsert<T, UInt8>(assert_cast<ColumnUInt8 &>(column), value, type.idx);
+            convertAndInsert<T, UInt8>(assert_cast<ColumnUInt8 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Date:
             [[fallthrough]];
         case TypeIndex::UInt16:
-            convertAndInsert<T, UInt16>(assert_cast<ColumnUInt16 &>(column), value, type.idx);
+            convertAndInsert<T, UInt16>(assert_cast<ColumnUInt16 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::DateTime:
             [[fallthrough]];
         case TypeIndex::UInt32:
-            convertAndInsert<T, UInt32>(assert_cast<ColumnUInt32 &>(column), value, type.idx);
+            convertAndInsert<T, UInt32>(assert_cast<ColumnUInt32 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::UInt64:
-            convertAndInsert<T, UInt64>(assert_cast<ColumnUInt64 &>(column), value, type.idx);
+            convertAndInsert<T, UInt64>(assert_cast<ColumnUInt64 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Int8:
-            convertAndInsert<T, Int8>(assert_cast<ColumnInt8 &>(column), value, type.idx);
+            convertAndInsert<T, Int8>(assert_cast<ColumnInt8 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Int16:
-            convertAndInsert<T, Int16>(assert_cast<ColumnInt16 &>(column), value, type.idx);
+            convertAndInsert<T, Int16>(assert_cast<ColumnInt16 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Date32:
             [[fallthrough]];
         case TypeIndex::Int32:
-            convertAndInsert<T, Int32>(assert_cast<ColumnInt32 &>(column), value, type.idx);
+            convertAndInsert<T, Int32>(assert_cast<ColumnInt32 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Int64:
-            convertAndInsert<T, Int64>(assert_cast<ColumnInt64 &>(column), value, type.idx);
+            convertAndInsert<T, Int64>(assert_cast<ColumnInt64 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Float32:
-            convertAndInsert<T, Float32>(assert_cast<ColumnFloat32 &>(column), value, type.idx);
+            convertAndInsert<T, Float32>(assert_cast<ColumnFloat32 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Float64:
-            convertAndInsert<T, Float64>(assert_cast<ColumnFloat64 &>(column), value, type.idx);
+            convertAndInsert<T, Float64>(assert_cast<ColumnFloat64 &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Decimal32:
-            convertAndInsert<T, Int32>(assert_cast<ColumnDecimal<Decimal32> &>(column), value, type.idx);
+            convertAndInsert<T, Int32>(assert_cast<ColumnDecimal<Decimal32> &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::Decimal64:
-            convertAndInsert<T, Int64>(assert_cast<ColumnDecimal<Decimal64> &>(column), value, type.idx);
+            convertAndInsert<T, Int64>(assert_cast<ColumnDecimal<Decimal64> &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::DateTime64:
-            convertAndInsert<T, Int64>(assert_cast<ColumnDecimal<DateTime64> &>(column), value, type.idx);
+            convertAndInsert<T, Int64>(assert_cast<ColumnDecimal<DateTime64> &>(column), value, type.idx, check_int_range);
             break;
         case TypeIndex::IPv4:
-            convertAndInsert<T, UInt32, ColumnIPv4, true>(assert_cast<ColumnIPv4 &>(column), value, type.idx);
+            convertAndInsert<T, UInt32, ColumnIPv4, true>(assert_cast<ColumnIPv4 &>(column), value, type.idx, check_int_range);
             break;
         default:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type is not compatible with Avro");
     }
-}
-
-/// `insertNumber` wraps an Avro `int` that does not fit into a smaller integer type. This throws instead.
-static void checkIntFitsIntoType(Int32 value, WhichDataType type)
-{
-    auto fits = [value]<typename Target>(Target converted) { return accurate::convertNumeric(value, converted); };
-
-    if ((type.isUInt8() && !fits(UInt8{})) || (type.isInt8() && !fits(Int8{}))
-        || (type.isUInt16() && !fits(UInt16{})) || (type.isInt16() && !fits(Int16{})))
-        throw Exception(
-            ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
-            "Cannot convert Avro value {} to {}", value, magic_enum::enum_name(type.idx));
 }
 
 template <typename DecimalType>
@@ -528,10 +519,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             {
                 return [target, check_range = check_int_range](IColumn & column, avro::Decoder & decoder)
                 {
-                    const Int32 value = decoder.decodeInt();
-                    if (check_range)
-                        checkIntFitsIntoType(value, target);
-                    insertNumber(column, target, value);
+                    insertNumber(column, target, decoder.decodeInt(), check_range);
                     return true;
                 };
             }
