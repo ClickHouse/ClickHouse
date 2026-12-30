@@ -90,7 +90,8 @@ SELECT 'ANY JOIN', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), 
 FROM (EXPLAIN SELECT r.order_number FROM returns_06070 AS r, (SELECT s1.order_number FROM sales_06070 AS s1 ANY INNER JOIN mid_06070 AS m ON s1.order_number = m.order_number WHERE s1.v != m.y) AS p WHERE r.order_number = p.order_number)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
--- Neither is a filter above a cross join, for now.
+-- A range between the two sides of a cross join is merged into its condition, so the cross join becomes an inner join
+-- and its tables join the reordering instead of building the cross product first.
 SELECT 'cross join', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
 FROM (EXPLAIN SELECT r.order_number FROM returns_06070 AS r, (SELECT m1.order_number FROM mid_06070 AS m1, mid_06070 AS m2 WHERE m1.y < m2.y) AS p WHERE r.order_number = p.order_number)
 WHERE explain LIKE '%⋈%' LIMIT 1;
