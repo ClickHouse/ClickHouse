@@ -19,8 +19,10 @@
 #include <Common/FieldVisitorWriteBinary.h>
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <unordered_map>
 
@@ -323,7 +325,7 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
     if (!null_count_covers_all_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize Basic statistics whose NULL count misses some rows");
 
-    writeIntBinary(row_count, buf);
+    writeBinaryLittleEndian(row_count, buf);
 
     UInt8 mask = 0;
     if (tracks_numeric)
@@ -334,7 +336,7 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
         mask |= BasicFeatureMask::DefaultCount;
     if (sum)
         mask |= BasicFeatureMask::ExactSum;
-    writeIntBinary(mask, buf);
+    writeBinaryLittleEndian(mask, buf);
 
     if (tracks_numeric)
     {
@@ -349,9 +351,9 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
         }
     }
     if (tracks_string)
-        writeIntBinary(string_total_bytes, buf);
+        writeBinaryLittleEndian(string_total_bytes, buf);
     if (has_default_count)
-        writeIntBinary(default_count, buf);
+        writeBinaryLittleEndian(default_count, buf);
     if (sum)
         sum->function.function->serialize(sum->state, buf);
 }
@@ -377,10 +379,10 @@ std::optional<UInt64> StatisticsBasic::getSerializedSize(StatisticsFileVersion v
 
 void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion version)
 {
-    readIntBinary(row_count, buf);
+    readBinaryLittleEndian(row_count, buf);
 
     UInt8 mask = 0;
-    readIntBinary(mask, buf);
+    readBinaryLittleEndian(mask, buf);
 
     if (mask & BasicFeatureMask::NumericMinMax)
     {
@@ -409,12 +411,12 @@ void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion versio
 
     if (mask & BasicFeatureMask::StringLengthSum)
     {
-        readIntBinary(string_total_bytes, buf);
+        readBinaryLittleEndian(string_total_bytes, buf);
     }
 
     has_default_count = (mask & BasicFeatureMask::DefaultCount) != 0;
     if (has_default_count)
-        readIntBinary(default_count, buf);
+        readBinaryLittleEndian(default_count, buf);
 
     /// The sum is the last field, so a type that does not track it may leave it unread.
     if (!(mask & BasicFeatureMask::ExactSum))
@@ -433,6 +435,37 @@ Field StatisticsBasic::getSum() const
     return (*column)[0];
 }
 
+/// For repeated integer keys, a small part of the key space can hold a large share of the rows.
+/// Fit a power distribution on [0, 1] to the measured mean. Its CDF is x^a and its mean is a/(a+1).
+/// Mirror it for a concentration near the maximum. A mean at the midpoint gives linear interpolation.
+template <typename T>
+static Float64 estimateLessWithSkew(const StatisticsBasic & stats, UInt64 rows, Float64 linear)
+{
+    const T min = stats.getMin().safeGet<T>();
+    const T max = stats.getMax().safeGet<T>();
+    /// Keep linear interpolation for sparse domains and when the stored `sum` could have overflowed.
+    T min_sum = 0;
+    T max_sum = 0;
+    if (static_cast<Int128>(max) - min + 1 >= rows
+        || common::mulOverflow(min, rows, min_sum) || common::mulOverflow(max, rows, max_sum))
+        return linear;
+
+    const auto sum_field = stats.getSum();
+    if (sum_field.getType() != stats.getMin().getType())
+        return linear;
+
+    const T sum = sum_field.safeGet<T>();
+    const auto lower = static_cast<Float64>(static_cast<Int128>(sum) - min_sum);
+    const auto upper = static_cast<Float64>(static_cast<Int128>(max_sum) - sum);
+    if (lower <= 0 || upper <= 0 || lower == upper)
+        return linear;
+
+    const auto count = static_cast<Float64>(rows);
+    if (lower < upper)
+        return count * std::pow(linear / count, lower / upper);
+    return -count * std::expm1(std::log1p(-linear / count) * (upper / lower));
+}
+
 std::optional<Float64> StatisticsBasic::estimateLess(const Field & val) const
 {
     if (!tracks_numeric)
@@ -449,7 +482,15 @@ std::optional<Float64> StatisticsBasic::estimateLess(const Field & val) const
     if (non_null == 0)
         return 0.0;
 
-    return StatisticsUtils::interpolateLessLinear(val, min, max, non_null, data_type);
+    const auto linear = StatisticsUtils::interpolateLessLinear(val, min, max, non_null, data_type);
+    if (hasSum() && min.getType() == max.getType() && linear && *linear > 0 && *linear < static_cast<Float64>(non_null))
+    {
+        if (min.getType() == Field::Types::UInt64)
+            return estimateLessWithSkew<UInt64>(*this, non_null, *linear);
+        if (min.getType() == Field::Types::Int64)
+            return estimateLessWithSkew<Int64>(*this, non_null, *linear);
+    }
+    return linear;
 }
 
 std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const

@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <algorithm>
 #include <bit>
 
@@ -45,7 +47,8 @@ Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload)
     for (const auto & key : keys)
     {
         columns[0]->insert(key);
-        columns[1]->insert(first_payload++);
+        columns[1]->insert(first_payload);
+        ++first_payload;
     }
     return Chunk(std::move(columns), keys.size());
 }
@@ -88,7 +91,8 @@ constexpr bool is_cached_key_cursor<SpecializedSingleColumnCachedKeySortCursor<C
 /// Both the default and the batch queue for one `key` column of this type compare cached keys.
 bool queuesCompareCachedKeys(const DataTypePtr & type)
 {
-    SortQueueVariants variants(DataTypes{type}, ascending());
+    const Block header{{type->createColumn(), type, "key"}};
+    SortQueueVariants variants(header, bindSortDescription(ascending(), header));
     auto is_cached = [](auto & queue) { return is_cached_key_cursor<typename QueueCursor<std::decay_t<decltype(queue)>>::Type>; };
     bool default_queue = variants.callOnVariant(is_cached);
     bool batch_queue = variants.callOnBatchVariant(is_cached);
@@ -120,7 +124,7 @@ TEST(MergeSorter, LimitedGroupRowsKeepFirstPayloadAcrossBatches)
                 chunks.push_back(makeChunk(*header, {}, 0));
                 chunks.push_back(makeChunk(*header, keys, 200));
                 chunks.push_back(makeChunk(*header, {keys[2], keys[4]}, 300));
-                MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit, MergeSorter::Mode::LimitGroupRows);
+                MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), block_size, limit, MergeSorter::Mode::LimitGroupRows);
                 std::vector<UInt64> expected{100, 201, 101, 203, 102};
                 if (limit && limit < expected.size())
                     expected.resize(limit);
@@ -138,7 +142,7 @@ TEST(MergeSorter, DuplicateBatchPrefixKeepsRemainingRange)
         Chunks chunks;
         chunks.push_back(makeChunk(*header, {1u, 5u}, 100));
         chunks.push_back(makeChunk(*header, {1u, 2u, 3u, 4u, 5u, 6u, 7u}, 200));
-        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, 0, MergeSorter::Mode::LimitGroupRows);
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), block_size, 0, MergeSorter::Mode::LimitGroupRows);
         EXPECT_EQ(readPayloads(sorter, block_size), (std::vector<UInt64>{100, 201, 202, 203, 101, 205, 206}));
     }
 }
@@ -150,7 +154,7 @@ TEST(MergeSorter, DuplicateOnlyReadsPreserveProgress)
     for (size_t index = 0; index < 9; ++index)
         chunks.push_back(makeChunk(*header, {1u}, index));
     chunks.push_back(makeChunk(*header, {2u}, 9));
-    MergeSorter sorter(header, std::move(chunks), ascending(), 2, 0, MergeSorter::Mode::LimitGroupRows);
+    MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 2, 0, MergeSorter::Mode::LimitGroupRows);
 
     auto first = sorter.read();
     ASSERT_EQ(first.getNumRows(), 1);
@@ -174,7 +178,7 @@ TEST(MergeSorter, ExhaustedDuplicateTailFinishes)
     Chunks chunks;
     chunks.push_back(makeChunk(*header, {1u}, 100));
     chunks.push_back(makeChunk(*header, {1u}, 200));
-    MergeSorter sorter(header, std::move(chunks), ascending(), 1, 0, MergeSorter::Mode::LimitGroupRows);
+    MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 1, 0, MergeSorter::Mode::LimitGroupRows);
     EXPECT_EQ(readPayloads(sorter, 1), (std::vector<UInt64>{100}));
 }
 
@@ -188,10 +192,11 @@ TEST(MergeSorter, CompositeKeysAndDescendingOrder)
     chunks.push_back(makeChunk(*header, {1u, 2u}, 100));
     chunks.push_back(makeChunk(*header, {1u, 2u}, 200));
     chunks.push_back(makeChunk(*header, {1u, 2u}, 100));
-    MergeSorter sorter(header, std::move(chunks), description, 2, 0, MergeSorter::Mode::LimitGroupRows);
+    MergeSorter sorter(header, std::move(chunks), bindSortDescription(description, *header), 2, 0, MergeSorter::Mode::LimitGroupRows);
     EXPECT_EQ(readPayloads(sorter, 2), (std::vector<UInt64>{200, 100, 201, 101}));
 }
 
+#if USE_ICU
 TEST(MergeSorter, CollationKeepsFirstRepresentation)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
@@ -200,7 +205,7 @@ TEST(MergeSorter, CollationKeepsFirstRepresentation)
     Chunks chunks;
     chunks.push_back(makeChunk(*header, {"a", "C"}, 100));
     chunks.push_back(makeChunk(*header, {"A", "b", "c"}, 200));
-    MergeSorter sorter(header, std::move(chunks), description, 2, 0, MergeSorter::Mode::LimitGroupRows);
+    MergeSorter sorter(header, std::move(chunks), bindSortDescription(description, *header), 2, 0, MergeSorter::Mode::LimitGroupRows);
     std::vector<String> keys;
     std::vector<UInt64> payloads;
     while (auto chunk = sorter.read())
@@ -214,6 +219,7 @@ TEST(MergeSorter, CollationKeepsFirstRepresentation)
     EXPECT_EQ(keys, (std::vector<String>{"a", "b", "C"}));
     EXPECT_EQ(payloads, (std::vector<UInt64>{100, 201, 101}));
 }
+#endif
 
 TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 {
@@ -223,7 +229,7 @@ TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
     Chunks chunks;
     chunks.push_back(makeChunk(*header, {-0., nan}, 100));
     chunks.push_back(makeChunk(*header, {0., other_nan}, 200));
-    MergeSorter sorter(header, std::move(chunks), ascending(), 1, 0, MergeSorter::Mode::LimitGroupRows);
+    MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 1, 0, MergeSorter::Mode::LimitGroupRows);
     std::vector<UInt64> bits;
     while (auto chunk = sorter.read())
         for (size_t row = 0; row < chunk.getNumRows(); ++row)
@@ -236,7 +242,7 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
     const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::LimitGroupRows})
     {
-        MergeSorter empty(header, {}, ascending(), 2, 0, mode);
+        MergeSorter empty(header, {}, bindSortDescription(ascending(), *header), 2, 0, mode);
         EXPECT_FALSE(empty.read());
         for (const size_t block_size : {1, 2, 64})
         {
@@ -246,7 +252,7 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
                 Chunks chunks;
                 chunks.push_back(makeChunk(*header, {}, 0));
                 chunks.push_back(makeChunk(*header, {1u, 2u, 3u}, 100));
-                MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit, mode);
+                MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), block_size, limit, mode);
                 std::vector<UInt64> expected{100, 101, 102};
                 if (limit && limit < expected.size())
                     expected.resize(limit);
@@ -264,7 +270,7 @@ TEST(MergeSorter, PreserveRowsKeepsDuplicates)
         Chunks chunks;
         chunks.push_back(makeChunk(*header, {1u, 1u, 2u}, 100));
         chunks.push_back(makeChunk(*header, {1u, 2u}, 200));
-        MergeSorter sorter(header, std::move(chunks), ascending(), 2, limit);
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 2, limit);
         std::vector<UInt64> expected{100, 101, 200, 102, 201};
         if (limit && limit < expected.size())
             expected.resize(limit);
@@ -292,7 +298,7 @@ TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
         auto columns = replicated.detachColumns();
         columns[0] = ColumnReplicated::create(columns[0]);
         chunks.emplace_back(std::move(columns), 2);
-        MergeSorter sorter(header, std::move(chunks), ascending(), 2, 0, mode);
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), 2, 0, mode);
         const std::vector<UInt64> expected = mode == MergeSorter::Mode::PreserveRows
             ? std::vector<UInt64>{100, 300, 200, 201, 301} : std::vector<UInt64>{100, 200, 201, 301};
         EXPECT_EQ(readPayloads(sorter, 2), expected);
@@ -312,7 +318,7 @@ TEST(MergeSorter, PreferredBytesRespectTheRowLimit)
             keys.emplace_back(key);
         Chunks chunks;
         chunks.push_back(makeChunk(*header, keys, 0));
-        MergeSorter sorter(header, std::move(chunks), ascending(), row_limit, 0, mode, byte_target);
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), row_limit, 0, mode, byte_target);
         EXPECT_LE(sorter.getMaxMergedBlockSize(), row_limit);
         if (byte_target && row_limit > 128)
             EXPECT_LT(sorter.getMaxMergedBlockSize(), row_limit);
@@ -322,7 +328,7 @@ TEST(MergeSorter, PreferredBytesRespectTheRowLimit)
             EXPECT_EQ(payloads[row], row);
     }
 
-    MergeSorter empty(header, {}, ascending(), 1024, 0, MergeSorter::Mode::PreserveRows, 4096);
+    MergeSorter empty(header, {}, bindSortDescription(ascending(), *header), 1024, 0, MergeSorter::Mode::PreserveRows, 4096);
     EXPECT_FALSE(empty.read());
 }
 
@@ -386,7 +392,7 @@ TEST(MergeSorter, FixedSizeColumnsGrowTogether)
             chunks.emplace_back(std::move(columns), chunk_keys[c].size());
         }
 
-        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit, mode);
+        MergeSorter sorter(header, std::move(chunks), bindSortDescription(ascending(), *header), block_size, limit, mode);
         size_t index = 0;
         while (auto chunk = sorter.read())
         {

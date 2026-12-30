@@ -29,7 +29,6 @@ inline bool isSettledCSN(CSN csn)
     return Tx::isCommittedCSN(csn) || csn == Tx::NonTransactionalCSN;
 }
 
-class IDataPartStorage;
 class IMergeTreeDataPart;
 class DataPartsAnyLock;
 class MergeTreeData;
@@ -51,12 +50,12 @@ public:
     /// The newest committed bitmap
     ConstDeleteBitmapPtr readLatestBitmap(const MergeTreePartInfo & part) const;
 
-    /// The files in `part`'s own directory, sorted by version. `system.parts` introspection, NOT a resolution
+    /// The bitmaps in `part`'s own pack, sorted by version. `system.parts` introspection, NOT a resolution
     std::vector<DeleteBitmapFileOps::BitmapFile> listBitmaps(const MergeTreePartInfo & part) const;
 
-    /// Index the bitmap files `part` holds. Announcing the same directory twice adds nothing the
+    /// Index the bitmaps `part`'s pack holds. Announcing the same part twice adds nothing the
     /// second time.
-    void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
+    void loadPart(const IMergeTreeDataPart & part);
 
     /// Forget the index entries and the cached bitmaps of parts that are no longer in
     /// {Active, Outdated}.
@@ -124,16 +123,16 @@ public:
     void registerLinks(const MergeTreePartInfo & holder, const std::vector<BitmapLink> & links);
 
 private:
-    /// A bitmap file sits in the part that WROTE it, for good -- nothing moves it afterwards -- so
+    /// A bitmap sits in the pack of the part that WROTE it, for good -- nothing moves it afterwards -- so
     /// the index links the two ends and a read follows the link to the bytes.
     ///
-    ///     entries               PartEntry of all_1_1_0 (the target)     the files those rows name
+    ///     entries               PartEntry of all_1_1_0 (the target)     the bitmaps those rows name
     ///     +-----------+         +-----------------------------+
     ///     | all_1_1_0 |-------->| mutex   this part's lock    |
     ///     +-----------+         | outward  = []               |
     ///     | all_5_5_0 |         | inward   = [all_9_9_0]      |--+
     ///     +-----------+         +-----------------------------+  |      all_9_9_0/
-    ///     | all_9_9_0 |--+                                       +->      delete_bitmap_for_all_1_1_0.rbm
+    ///     | all_9_9_0 |--+                                       +->      delete_bitmaps.packed: 0_all_1_1_0
     ///     +-----------+  |      PartEntry of all_9_9_0 (the holder) |
     ///                    |      +-----------------------------+     |
     ///                    +----->| outward  = [all_1_1_0]      |-----+
@@ -198,6 +197,10 @@ private:
     PartEntryPtr getOrCreateEntry(const MergeTreePartInfo & part) const;
     PartEntryPtr findEntry(const MergeTreePartInfo & part) const;
 
+    /// Throws ABORTED if `entry` is no longer the one indexed for `part`. The removals a reader can overtake (a drop,
+    /// a force-detach) erase it under the exclusive parts lock that takes the part out of the set.
+    void throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const;
+
     /// The part in {Active, Outdated}, or null. The returned pointer IS the pin on its directory.
     DataPartPtr findPart(const MergeTreePartInfo & info) const;
 
@@ -254,7 +257,7 @@ private:
     std::vector<Version> pinVersions(PartEntry & entry, CSN newest) const;
 
     /// Read one version's bytes, from whichever of the two names its writer filed it under.
-    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const Version & version) const;
+    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const;
 
     LoggerPtr log;
     /// Co-owned with `Context`, so it cannot dangle; null when bitmap caching is off.
