@@ -568,6 +568,10 @@ MutableColumnPtr tryFormTypedValueFastPath(
     const Reader::VariantSourceInfo & source_info,
     size_t num_rows)
 {
+    /// The typed value is of the whole source: a path of it is projected by the per-row path.
+    if (!output_info.source_subcolumn_name.empty())
+        return {};
+
     const bool use_exact_typed_value_output
         = !source_info.string_output_uses_json && !isComplexVariantExactOutputType(output_info.output_type);
     if (!use_exact_typed_value_output)
