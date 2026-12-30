@@ -4,6 +4,7 @@
 
 #if USE_AVRO
 
+#include <string_view>
 #include <unordered_set>
 
 #include <Common/Logger_fwd.h>
@@ -36,7 +37,10 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr context,
     LoggerPtr log,
-    Int32 current_schema_id);
+    Int32 current_schema_id,
+    Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
+    std::string_view operation);
 
 struct ReachableFilesResult
 {
@@ -61,6 +65,7 @@ ReachableFilesResult collectReachableFiles(
     const DataLakeStorageSettings & data_lake_settings,
     ContextPtr context,
     LoggerPtr log,
+    std::string_view operation,
     const std::shared_ptr<DataLake::ICatalog> & catalog = nullptr,
     const String & table_identifier = {});
 

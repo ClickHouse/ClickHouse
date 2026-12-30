@@ -27,5 +27,6 @@ argMax alone	results match: 1	fewer records: 1
 max before argMax	results match: 1	fewer records: 1
 min alone	results match: 1	fewer records: 1
 argAndMax alone	results match: 1	fewer records: 1
+the old name of the setting	results match: 1	fewer records: 1
 probing bypassed	results match: 1	fewer records: 1
 probing bypassed	1

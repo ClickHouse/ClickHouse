@@ -32,7 +32,7 @@ static DataTypePtr createNumericDataType(const ASTPtr & arguments)
                                 "of digits and number of digits following the decimal point", TypeName<T>);
         }
     }
-    return std::make_shared<DataTypeNumber<T>>();
+    return make_intrusive<DataTypeNumber<T>>();
 }
 
 bool isUInt64ThatCanBeInt64(const DataTypePtr & type)
@@ -313,38 +313,38 @@ Most other operations are not supported.
             .related = {"Float32", "Decimal"},
         });
 
-    factory.registerSimpleDataType("UInt128", [] { return DataTypePtr(std::make_shared<DataTypeUInt128>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UInt128", [] { return DataTypePtr(make_intrusive<DataTypeUInt128>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 128-bit unsigned integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "UInt128",
             .related = {"Int32"},
         });
-    factory.registerSimpleDataType("UInt256", [] { return DataTypePtr(std::make_shared<DataTypeUInt256>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UInt256", [] { return DataTypePtr(make_intrusive<DataTypeUInt256>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 256-bit unsigned integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "UInt256",
             .related = {"Int32"},
         });
-    factory.registerSimpleDataType("UInt512", [] { return DataTypePtr(std::make_shared<DataTypeUInt512>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UInt512", [] { return DataTypePtr(make_intrusive<DataTypeUInt512>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 512-bit unsigned integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "UInt512",
             .related = {"Int32"},
         });
 
-    factory.registerSimpleDataType("Int128", [] { return DataTypePtr(std::make_shared<DataTypeInt128>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("Int128", [] { return DataTypePtr(make_intrusive<DataTypeInt128>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 128-bit signed integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "Int128",
             .related = {"Int32"},
         });
-    factory.registerSimpleDataType("Int256", [] { return DataTypePtr(std::make_shared<DataTypeInt256>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("Int256", [] { return DataTypePtr(make_intrusive<DataTypeInt256>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 256-bit signed integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "Int256",
             .related = {"Int32"},
         });
-    factory.registerSimpleDataType("Int512", [] { return DataTypePtr(std::make_shared<DataTypeInt512>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("Int512", [] { return DataTypePtr(make_intrusive<DataTypeInt512>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "A 512-bit signed integer. See the `Int32` entry for the full documentation of the integer types.",
             .syntax = "Int512",
@@ -413,12 +413,12 @@ template class DataTypeNumber<Int512>;
 DataTypePtr getSmallestIndexesType(size_t num_indexes)
 {
     if (num_indexes <= std::numeric_limits<UInt8>::max() + 1ull)
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     if (num_indexes <= std::numeric_limits<UInt16>::max() + 1ull)
-        return std::make_shared<DataTypeUInt16>();
+        return make_intrusive<DataTypeUInt16>();
     if (num_indexes <= std::numeric_limits<UInt32>::max() + 1ull)
-        return std::make_shared<DataTypeUInt32>();
-    return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt32>();
+    return make_intrusive<DataTypeUInt64>();
 }
 
 }

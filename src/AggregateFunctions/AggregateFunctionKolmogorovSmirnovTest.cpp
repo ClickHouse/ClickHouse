@@ -52,13 +52,11 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         UInt64 n1 = x.size();
         UInt64 n2 = y.size();
 
-        const Float64 tol = 1e-7;
-
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
         while (pos_x < x.size() && pos_y < y.size())
         {
-            /// Compare with == first: equal infinities differ by NaN.
-            if (likely(x[pos_x] != y[pos_y] && fabs(x[pos_x] - y[pos_y]) >= tol))
+            /// Only equal values are ties: with a tolerance the statistic would depend on the scale of the values.
+            if (likely(x[pos_x] != y[pos_y]))
             {
                 if (x[pos_x] < y[pos_y])
                 {
@@ -72,11 +70,11 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
             else
             {
                 pos_tmp = pos_x + 1;
-                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
+                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x]))
                     pos_tmp++;
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
-                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
+                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y]))
                     pos_tmp++;
                 pos_y = pos_tmp;
             }
@@ -108,6 +106,7 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         else if (method == "exact" && nx_g >= std::numeric_limits<Int32>::max() / ny_g)
             method = "asymptotic";
 
+        const Float64 tol = 1e-7;
         Float64 p_value = std::numeric_limits<Float64>::infinity();
 
         if (method == "exact")
@@ -278,7 +277,7 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     bool allocatesMemoryInArena() const override { return true; }
@@ -287,8 +286,8 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -297,7 +296,7 @@ public:
             "p_value"
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );

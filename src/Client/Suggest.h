@@ -32,14 +32,14 @@ public:
     void load(ContextPtr context, const ConnectionParameters & connection_parameters, Int32 suggestion_limit, bool wait_for_load);
 
     /// Load suggestions through an already established connection, synchronously.
-    /// Errors are reported to `error_stream` (inside the embedded client, `std::cerr`
+    /// Errors are reported to `error_stream` (inside the embedded client, the standard error stream
     /// belongs to the server process, not to the user's terminal).
     void load(IServerConnection & connection,
               const ConnectionTimeouts & timeouts,
               Int32 suggestion_limit,
               const ClientInfo & client_info,
               const Settings & settings,
-              std::ostream & error_stream);
+              WriteBuffer & error_stream);
 
     /// Older server versions cannot execute the query loading suggestions.
     static constexpr int MIN_SERVER_REVISION = DBMS_MIN_PROTOCOL_VERSION_WITH_VIEW_IF_PERMITTED;

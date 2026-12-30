@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <Server.h>
 #include <Common/CurrentThread.h>
@@ -62,6 +63,8 @@
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/getMappedArea.h>
+#include <Common/setThreadName.h>
+#include <Common/ThreadPool.h>
 #include <Common/SignalHandlers.h>
 #include <Common/remapExecutable.h>
 #include <Common/FilesystemIsolation.h>
@@ -74,6 +77,8 @@
 #include <Common/FailPoint.h>
 #include <Common/CPUID.h>
 #include <Common/HTTPConnectionPool.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
@@ -102,6 +107,8 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryMetricLog.h>
+#include <Interpreters/TransactionManager.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
@@ -125,6 +132,7 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Storages/registerStorages.h>
 #include <Databases/registerDatabases.h>
@@ -150,6 +158,7 @@
 #include <Server/CloudPlacementInfo.h>
 #include <Server/DistributedQuery/ExchangeConnections.h>
 #include <Server/DistributedQuery/ExchangeServer.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
@@ -184,11 +193,9 @@
 #    include <Common/hasLinuxCapability.h>
 #endif
 
-#if USE_SSL
-#    include <Poco/Net/SecureServerSocket.h>
-#    include <Server/CertificateReloader.h>
-#    include <Server/ACME/Client.h>
-#endif
+#include <Poco/Net/SecureServerSocket.h>
+#include <Server/CertificateReloader.h>
+#include <Server/ACME/Client.h>
 
 #if USE_SSH && defined(OS_LINUX)
 #    include <Server/SSH/SSHPtyHandlerFactory.h>
@@ -270,9 +277,9 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 database_catalog_drop_table_concurrency;
     extern const ServerSettingsUInt64 database_catalog_shutdown_table_concurrency;
     extern const ServerSettingsString default_database;
-    extern const ServerSettingsString default_session_user;
     extern const ServerSettingsString insert_deduplication_version;
     extern const ServerSettingsBool disable_internal_dns_cache;
+    extern const ServerSettingsString public_macros;
     extern const ServerSettingsBool s3queue_disable_streaming;
     extern const ServerSettingsUInt64 stream_kafka_locks_refresh_polls;
     extern const ServerSettingsBool enable_read_through_distributed_cache;
@@ -292,6 +299,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 disk_connections_rcvbuf;
     extern const ServerSettingsUInt64 disk_connections_sndbuf;
     extern const ServerSettingsUInt64 streaming_exchange_rcvbuf;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_threads;
+    extern const ServerSettingsUInt64 distributed_query_temporary_files_remover_max_pending_files;
     extern const ServerSettingsUInt64 streaming_exchange_sndbuf;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv4;
     extern const ServerSettingsBool dns_allow_resolve_names_to_ipv6;
@@ -343,12 +352,15 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_size;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_max_entries;
     extern const ServerSettingsUInt64 io_thread_pool_queue_size;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
     extern const ServerSettingsBool jemalloc_enable_background_threads;
     extern const ServerSettingsUInt64 jemalloc_max_background_threads_num;
     extern const ServerSettingsUInt64 jemalloc_profiler_sampling_rate;
+    extern const ServerSettingsSeconds http_shutdown_poll_interval;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsString mark_cache_policy;
     extern const ServerSettingsUInt64 mark_cache_size;
@@ -401,8 +413,11 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_server_memory_usage;
     extern const ServerSettingsDouble max_server_memory_usage_to_ram_ratio;
     extern const ServerSettingsUInt64 max_table_num_to_warn;
+    extern const ServerSettingsUInt64 max_replicated_table_num_to_warn;
     extern const ServerSettingsUInt64 max_table_size_to_drop;
     extern const ServerSettingsUInt64 max_temporary_data_on_disk_size;
+    extern const ServerSettingsUInt64 max_temporary_data_on_disk_size_for_serialization_spills;
+    extern const ServerSettingsDouble max_temporary_data_on_disk_ratio_for_serialization_spills;
     extern const ServerSettingsUInt64 max_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_thread_pool_size;
     extern const ServerSettingsUInt64 max_unexpected_parts_loading_thread_pool_size;
@@ -422,6 +437,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsString mutation_workload;
     extern const ServerSettingsString query_condition_cache_policy;
     extern const ServerSettingsUInt64 query_condition_cache_size;
@@ -455,7 +471,6 @@ namespace ServerSetting
     extern const ServerSettingsBool workloads_respect_server_memory_limit;
     extern const ServerSettingsDouble workloads_server_memory_to_spill_ratio;
     extern const ServerSettingsBool implicit_default_workload;
-    extern const ServerSettingsBool cpu_slot_preemption;
     extern const ServerSettingsUInt64 cpu_slot_quantum_ns;
     extern const ServerSettingsUInt64 cpu_slot_preemption_timeout_ms;
     extern const ServerSettingsBool cpu_slot_parking;
@@ -609,8 +624,6 @@ namespace ProfileEvents
     extern const Event InterfacePostgreSQLReceiveBytes;
 }
 
-namespace fs = std::filesystem;
-
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseServer(int argc, char ** argv)
 {
@@ -621,7 +634,7 @@ int mainEntryClickHouseServer(int argc, char ** argv)
     /// Can be overridden by environment variable (cannot use server config at this moment).
     if (argc > 0)
     {
-        const char * env_watchdog = getenv("CLICKHOUSE_WATCHDOG_ENABLE"); // NOLINT(concurrency-mt-unsafe)
+        const char * env_watchdog = clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE");
         if (env_watchdog)
         {
             if (0 == strcmp(env_watchdog, "1"))
@@ -629,8 +642,12 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
+#if !defined(OS_WINDOWS)
+        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
+        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
+#endif
     }
 
     try
@@ -679,8 +696,8 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     Poco::trimInPlace(path);
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
-    if (!base.empty() && fs::path(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
+    if (!base.empty() && pathFromString(path).is_relative())
+        path = pathToGenericString(fs::weakly_canonical(pathFromString(base) / pathFromString(path)));
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -737,8 +754,7 @@ Poco::Net::SocketAddress Server::socketBindListen(
     const ServerSettings & server_settings,
     Poco::Net::ServerSocket & socket,
     const std::string & host,
-    UInt16 port,
-    [[maybe_unused]] bool secure) const
+    UInt16 port) const
 {
     return DB::socketBindListen(server_settings, socket, host, port, &logger());
 }
@@ -767,9 +783,8 @@ Strings getInterserverListenHosts(const Poco::Util::AbstractConfiguration & conf
     return getListenHosts(config);
 }
 
-/// The running listeners that authenticate users, each with the user that a connection without a user name gets.
+/// The running listeners that authenticate users.
 std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
-    const String & global_default_session_user,
     std::initializer_list<const std::vector<ProtocolServerAdapter> *> server_lists)
 {
     std::vector<UsersWithoutPasswordWarning::Listener> listeners;
@@ -784,11 +799,7 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
                 || server.getProtocolType() == ServerType::Type::INTERSERVER_HTTPS)
                 continue;
 
-            /// An endpoint of the `protocols` section can override the setting. The override is the one the handlers were
-            /// created with: the current configuration may differ for a server that a reload has not re-created.
-            listeners.push_back(
-                {.host = server.getListenHost(),
-                 .default_session_user = server.getDefaultSessionUser().value_or(global_default_session_user)});
+            listeners.push_back({.host = server.getListenHost()});
         }
     }
     return listeners;
@@ -924,7 +935,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = fs::current_path().string();
+    const std::string startup_directory = pathToString(fs::current_path());
     isolateFilesystem(
         mode,
         [&](bool with_supervisor)
@@ -1119,8 +1130,8 @@ void loadStartupScripts(const Poco::Util::AbstractConfiguration & config, const 
 }
 
 void initializeAzureSDKLogger(
-    [[ maybe_unused ]] const ServerSettings & server_settings,
-    [[ maybe_unused ]] int server_logs_level)
+    const ServerSettings & server_settings,
+    int server_logs_level)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!server_settings[ServerSetting::enable_azure_sdk_logging])
@@ -1154,6 +1165,8 @@ void initializeAzureSDKLogger(
         auto [poco_level, db_level] = azure_to_server_mapping.at(level);
         LOG_IMPL(azure_sdk_logger, db_level, poco_level, fmt::runtime(message));
     });
+#else
+    UNUSED(server_settings, server_logs_level);
 #endif
 }
 
@@ -1260,8 +1273,7 @@ try
         /// through Server::main is logged by a fully running logger (a stopped channel falls back to
         /// synchronous delivery, but anything already queued waits until the threads run again).
         /// The remap exception is stashed rather than rethrown directly, so the restart happens outside the
-        /// signal-blocking scope: the mask is restored first, and the logging threads get the same mask as
-        /// during a normal startup.
+        /// signal-blocking scope: the mask is restored first, and the logging threads inherit this thread's mask.
         std::exception_ptr remap_exception;
         size_t remapped_size = 0;
 #if USE_JEMALLOC
@@ -1270,8 +1282,7 @@ try
         {
             /// `BaseDaemon::initializeTerminationAndSignalProcessing` has already installed the signal handlers
             /// and started the signal listener thread. Block the asynchronously delivered handled signals in this
-            /// thread first, so that no new record can be queued into the signal pipe from here on. Nothing is
-            /// lost: the signal stays pending for the process and is delivered once the mask is restored below.
+            /// thread first. Once the listener is stopped below, they stay pending for the process: nothing is lost.
             BlockSignalsScope block_signals(asynchronousHandledSignals());
 
 #if USE_JEMALLOC
@@ -1328,8 +1339,8 @@ try
         startAsyncLoggingThreads();
 
         /// Restarted after the logging threads, so that if this throws, the exception is still logged normally.
-        /// A pending signal delivered when the mask was restored above only writes a record into the signal
-        /// pipe; the record waits there until the restarted listener thread picks it up, so it is not lost.
+        /// A pending process-directed signal waits for the restarted listener thread to take it, and a `SIGTSTP`
+        /// delivered when the mask was restored above only queues a record for it, so nothing is lost.
         startSignalListener();
 
         if (remap_exception)
@@ -1800,10 +1811,10 @@ try
                 LOG_INFO(log, "Closed Keeper TCP connections.");
         }
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
@@ -1911,7 +1922,7 @@ try
         server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
     std::string path_str = getCanonicalPath(String(server_settings[ServerSetting::path]), original_working_directory);
-    fs::path path = path_str;
+    fs::path path = pathFromString(path_str);
 
     /// Check that the process user id matches the owner of the data.
     assertProcessUserMatchesDataOwner(
@@ -2235,8 +2246,11 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    if (config().has("macros"))
-        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+    {
+        auto macros = std::make_unique<Macros>(config(), "macros", log);
+        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
+        global_context->setMacros(std::move(macros));
+    }
 
     /** Directory with 'flags': files indicating temporary settings for the server set by system administrator.
       * Flags may be cleared automatically after being applied by the server.
@@ -2255,7 +2269,7 @@ try
         std::string user_files_path = user_files_path_setting.changed
             ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
-        fs::create_directories(user_files_path);
+        fs::create_directories(pathFromString(user_files_path));
     }
 
     {
@@ -2270,7 +2284,7 @@ try
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
             ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-        fs::create_directories(dynamic_udf_path);
+        fs::create_directories(pathFromString(dynamic_udf_path));
     }
 
     /// top_level_domains_lists
@@ -2278,7 +2292,7 @@ try
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
             ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), config());
     }
 
     {
@@ -2393,6 +2407,7 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
+            global_context->setStreamingExchangeListenerPort(static_cast<UInt16>(streaming_exchange_port));
         }
     }
 
@@ -2407,6 +2422,12 @@ try
     if (config().getUInt("distributed_query.streaming_exchange_port", 0))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ExchangeServer is not supported on this platform");
     #endif
+
+    DistributedQueryTemporaryFilesRemover::instance().start(
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_threads],
+        server_settings[ServerSetting::distributed_query_temporary_files_remover_max_pending_files]);
+    /// Runs after the wait for the queries, so the remover gets the temporary files of all of them.
+    SCOPE_EXIT({ DistributedQueryTemporaryFilesRemover::instance().shutdown(std::chrono::seconds(10)); });
 
     /// Set up caches.
 
@@ -2624,6 +2645,15 @@ try
     }
     global_context->setParquetMetadataCache(parquet_metadata_cache_policy, parquet_metadata_cache_size, parquet_metadata_cache_max_entries, parquet_metadata_cache_size_ratio);
 #endif
+#if USE_VORTEX
+    size_t vortex_metadata_cache_size = server_settings[ServerSetting::vortex_metadata_cache_size];
+    if (vortex_metadata_cache_size > max_cache_size)
+    {
+        vortex_metadata_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vortex_metadata_cache_size));
+    }
+    global_context->setVortexMetadataCache(vortex_metadata_cache_size, server_settings[ServerSetting::vortex_metadata_cache_max_entries]);
+#endif
 
     Names allowed_disks_table_engines;
     splitInto<','>(allowed_disks_table_engines, server_settings[ServerSetting::allowed_disks_for_table_engines].value);
@@ -2778,9 +2808,7 @@ try
     {
         try
         {
-            warning.setListeners(getUserListeners(
-                global_context->getServerSettings()[ServerSetting::default_session_user],
-                {&servers, &servers_to_start_before_tables, &introspection_servers}));
+            warning.setListeners(getUserListeners({&servers, &servers_to_start_before_tables, &introspection_servers}));
         }
         catch (...)
         {
@@ -2854,7 +2882,16 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+            /// Parsed BEFORE config().replace below, for the same reason as above.
+            auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
+            const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
+
+            /// Right after the replacement, so that they never disagree with the live config if a later step throws.
+            global_context->setServerConnectionConfig(std::move(new_connection_config));
+            if (auto query_metric_log = global_context->getQueryMetricLog())
+                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());
@@ -2905,7 +2942,7 @@ try
                     formatReadableSizeWithBinarySuffix(current_physical_server_memory),
                     max_server_memory_usage_to_ram_ratio);
             }
-            else if (max_server_memory_usage > default_max_server_memory_usage)
+            else if (max_server_memory_usage_to_ram_ratio > 0 && max_server_memory_usage > default_max_server_memory_usage)
             {
                 max_server_memory_usage = default_max_server_memory_usage;
                 LOG_INFO(log, "Lowered setting 'max_server_memory_usage' to {}"
@@ -2982,7 +3019,11 @@ try
             /// File-only, so `remote_servers` ignores the command line: `Cluster` takes the server's own `tcp_port` from this configuration
             /// to find its local replicas, and with `-- --tcp_port` the replicas on the file's port would become remote.
             global_context->setClustersConfig(loaded_config, has_zookeeper);
-            global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
+            {
+                auto macros = std::make_unique<Macros>(config(), "macros", log);
+                macros->setPublicMacros(new_server_settings[ServerSetting::public_macros]);
+                global_context->setMacros(std::move(macros));
+            }
             global_context->setExternalAuthenticatorsConfig(config());
 
             global_context->setDashboardsConfig(config());
@@ -3003,6 +3044,7 @@ try
             global_context->setMaxPartitionSizeToDrop(new_server_settings[ServerSetting::max_partition_size_to_drop]);
             global_context->setMaxNamedCollectionNumToWarn(new_server_settings[ServerSetting::max_named_collection_num_to_warn]);
             global_context->setMaxTableNumToWarn(new_server_settings[ServerSetting::max_table_num_to_warn]);
+            global_context->setMaxReplicatedTableNumToWarn(new_server_settings[ServerSetting::max_replicated_table_num_to_warn]);
             global_context->setMaxViewNumToWarn(new_server_settings[ServerSetting::max_view_num_to_warn]);
             global_context->setMaxDictionaryNumToWarn(new_server_settings[ServerSetting::max_dictionary_num_to_warn]);
             global_context->setMaxDatabaseNumToWarn(new_server_settings[ServerSetting::max_database_num_to_warn]);
@@ -3169,7 +3211,6 @@ try
             global_context->setMutationWorkload(new_server_settings[ServerSetting::mutation_workload]);
             global_context->setThrowOnUnknownWorkload(new_server_settings[ServerSetting::throw_on_unknown_workload]);
             global_context->setCPUSlotPreemption(
-                new_server_settings[ServerSetting::cpu_slot_preemption],
                 new_server_settings[ServerSetting::cpu_slot_quantum_ns],
                 new_server_settings[ServerSetting::cpu_slot_preemption_timeout_ms]);
             global_context->setCPUSlotParking(new_server_settings[ServerSetting::cpu_slot_parking]);
@@ -3245,6 +3286,8 @@ try
             }
 
             global_context->updateStorageConfiguration(config());
+            /// The object storage for the temporary files of distributed queries is created again from the new config.
+            global_context->resetDistributedQueryTemporaryFilesStorage();
             global_context->updateInterserverCredentials(config());
 
             {
@@ -3289,11 +3332,12 @@ try
 #if USE_PARQUET
                 global_context->updateParquetMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
 #endif
+#if USE_VORTEX
+                global_context->updateVortexMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
+#endif
             }
 
-#if USE_SSL
             CertificateReloader::instance().tryReloadAll(config());
-#endif
             CompressionCodecEncrypted::Configuration::instance().tryLoad(config(), "encryption_codecs");
             global_context->reloadStatelessWorkersConfig(config());
             NamedCollectionFactory::instance().reloadFromConfig(config());
@@ -3394,10 +3438,8 @@ try
         }
         /// Initialize certificates before Keeper RAFT so that NuRaft SSL contexts
         /// can register with CertificateReloader for hot-reload support.
-#if USE_SSL
         CertificateReloader::instance().tryLoad(config());
         CertificateReloader::instance().tryLoadClient(config());
-#endif
 
         /// Initialize keeper RAFT.
         global_context->initializeKeeperDispatcher(can_initialize_keeper_async);
@@ -3405,8 +3447,10 @@ try
 
         auto config_getter = [this] () -> const Poco::Util::AbstractConfiguration &
         {
-            return global_context->getConfigRef();
+            return global_context->getConfigRefSlow();
         };
+
+        auto keeper_http_client = createKeeperHTTPClient(*this, global_context->getKeeperDispatcher());
 
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
         for (const auto & listen_host : listen_hosts)
@@ -3446,9 +3490,8 @@ try
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(Poco::Timespan(server_settings[ServerSetting::keeper_server_socket_receive_timeout_sec], 0));
                     socket.setSendTimeout(Poco::Timespan(server_settings[ServerSetting::keeper_server_socket_send_timeout_sec], 0));
                     return ProtocolServerAdapter(
@@ -3467,10 +3510,6 @@ try
                             socket,
                             makeServerParams(server_settings)),
                         /* supports_runtime_reconfiguration = */ false);
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
 
             /// HTTP control endpoints
@@ -3478,7 +3517,7 @@ try
             if (!config().getString(port_name, "").empty())
             {
                 auto handler_factory = createKeeperHTTPHandlerFactory(
-                    *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
+                    config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
@@ -3488,6 +3527,7 @@ try
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
+                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
                     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::ServerSocket socket;
@@ -3513,24 +3553,22 @@ try
             port_name = "keeper_server.http_control.secure_port";
             if (!config().getString(port_name, "").empty())
             {
-#if USE_SSL
                 auto handler_factory = createKeeperHTTPHandlerFactory(
-                    *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
-#endif
+                    config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     auto http_context = httpContext();
                     Poco::Timespan keep_alive_timeout(server_settings[ServerSetting::keep_alive_timeout].totalSeconds(), 0);
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
+                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
                     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(http_context->getReceiveTimeout());
                     socket.setSendTimeout(http_context->getSendTimeout());
                     return ProtocolServerAdapter(
@@ -3545,10 +3583,6 @@ try
                             socket,
                             http_params),
                         /* supports_runtime_reconfiguration = */ false);
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS control protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
             }
         }
@@ -3575,7 +3609,6 @@ try
             /* start_servers= */ false);
     }
 
-#if USE_SSL
     /// We may notice that try to reload certificates twice within this function.
     /// First time here before starting the `servers_to_start_before_tables`, and then
     /// one more time before starting the `servers`. The problem we're trying to avoid is:
@@ -3586,7 +3619,6 @@ try
     /// 5. Items (2) and (4) are not synchronized, so there might be a data race for example (see https://github.com/ClickHouse/ClickHouse/issues/85412).
     CertificateReloader::instance().tryLoad(config());
     CertificateReloader::instance().tryLoadClient(config());
-#endif
 
     {
         std::lock_guard lock(servers_lock);
@@ -3598,12 +3630,10 @@ try
         }
     }
 
-#if USE_SSL
     /// ACME client is necessary for CertificateReloader to work in case Let's Encrypt is configured,
     /// but can not start before Keeper server can be initialized (in case of embedded Keeper).
     /// Let's try deferring until servers are started.
     ACME::Client::instance().initialize(config());
-#endif
 
     const auto & cache_disk_name = server_settings[ServerSetting::temporary_data_in_cache].value;
     const auto & tmp_policy_name = server_settings[ServerSetting::tmp_policy].value;
@@ -3643,6 +3673,10 @@ try
             ? getCanonicalPath(String(tmp_path_setting.value), path_str) : pathToGenericString(path / "tmp/");
         global_context->setTemporaryStoragePath(temporary_path, server_settings[ServerSetting::max_temporary_data_on_disk_size]);
     }
+
+    global_context->setSerializationSpillsLimit(
+        server_settings[ServerSetting::max_temporary_data_on_disk_size_for_serialization_spills],
+        server_settings[ServerSetting::max_temporary_data_on_disk_ratio_for_serialization_spills]);
 
     /// Initialize access storages.
     auto & access_control = global_context->getAccessControl();
@@ -3739,13 +3773,14 @@ try
     /// Set path for format schema files
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
-        ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
+        ? pathFromString(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
+        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(server_settings[ServerSetting::google_protos_path].value))));
 
     /// Set path for filesystem caches
     {
@@ -3956,6 +3991,24 @@ try
         /// and so loadMarkedAsDroppedTables() will find it and try to add, and UUID will overlap.
         database_catalog.loadMarkedAsDroppedTables();
         database_catalog.createBackgroundTasks();
+        if (config().getInt("allow_experimental_transactions", 0))
+        {
+            /// Resolving a part's transactional `creation_tid` while the databases load would
+            /// otherwise build this singleton on a background table-loading thread.
+            try
+            {
+                TransactionManager::instance();
+            }
+            catch (const Coordination::Exception & e)
+            {
+                /// An unavailable Keeper must not keep the server from starting; the next use retries.
+                using enum Coordination::Error;
+                if (e.code != ZCONNECTIONLOSS && e.code != ZSESSIONEXPIRED && e.code != ZOPERATIONTIMEOUT
+                    && e.code != ZOUTOFMEMORY)
+                    throw;
+                tryLogCurrentException(log, "Cannot initialize the transaction log at startup");
+            }
+        }
         /// Then, load remaining databases (some of them maybe be loaded asynchronously)
         load_metadata_tasks = loadMetadata(global_context, default_database, server_settings[ServerSetting::async_load_databases]);
         /// If we need to convert database engines, disable async tables loading
@@ -4026,11 +4079,9 @@ try
                              "No servers started (add valid listen_host and 'tcp_port' or 'http_port' "
                              "to configuration file.)");
 
-#if USE_SSL
         ACME::Client::instance().initialize(config());
         CertificateReloader::instance().tryLoad(config());
         CertificateReloader::instance().tryLoadClient(config());
-#endif
 
         main_config_reloader->start();
         access_control.startPeriodicReloading();
@@ -4103,13 +4154,6 @@ try
         if (config().has("startup_scripts"))
             loadStartupScripts(config(), server_settings, global_context, log);
 
-        auto stop_acme_instance = []{
-#if USE_SSL
-            /// Stop ACME tasks.
-            ACME::Client::instance().shutdown();
-#endif
-        };
-
         /// Wrapping the call to OOM canary stop in a lambda lets us write
         /// the OS_LINUX guard outside the SCOPE_EXIT_SAFE macro argument list,
         /// avoiding -Wembedded-directive.
@@ -4153,7 +4197,8 @@ try
             main_config_reloader.reset();
             access_control.stopPeriodicReloading();
 
-            stop_acme_instance();
+            /// Stop ACME tasks.
+            ACME::Client::instance().shutdown();
 
             is_cancelled = true;
 
@@ -4301,6 +4346,47 @@ try
             LOG_INFO(log, "Ready for connections.");
         }
 
+#if defined(OS_LINUX)
+        /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
+        /// first queries fault it in a little at a time, one disk read per fault, and wait for every read in turn.
+        /// So ask the kernel to read all the code into the page cache in the background. It sends many reads at once.
+        /// One `MADV_WILLNEED` reads at most the readahead window of the device (`force_page_cache_ra` in
+        /// https://github.com/torvalds/linux/blob/master/mm/readahead.c), so ask in steps not larger than the default window.
+        /// The calls block while the queue of the device is full, so they run in their own thread.
+        std::atomic<bool> stop_code_readahead = false;
+        std::optional<ThreadFromGlobalPool> code_readahead;
+        SCOPE_EXIT({
+            stop_code_readahead = true;
+            if (code_readahead)
+                code_readahead->join();
+        });
+        if (quick_startup)
+        {
+            code_readahead.emplace([&stop_code_readahead, log]
+            {
+                DB::setThreadName(ThreadName::CODE_READAHEAD);
+                try
+                {
+                    auto [addr, len] = getMappedArea(reinterpret_cast<void *>(mainEntryClickHouseServer));
+                    constexpr size_t step = 128 * 1024;
+                    for (size_t offset = 0; offset < len && !stop_code_readahead; offset += step)
+                    {
+                        if (0 != madvise(static_cast<char *>(addr) + offset, std::min(step, len - offset), MADV_WILLNEED))
+                        {
+                            LOG_WARNING(log, "Cannot read the code into the page cache: {}", errnoToString());
+                            return;
+                        }
+                    }
+                    LOG_DEBUG(log, "Asked to read the code ({}) into the page cache", ReadableSize(len));
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot read the code into the page cache");
+                }
+            });
+        }
+#endif
+
         startup_watch.stop();
         ProfileEvents::increment(ProfileEvents::ServerStartupMilliseconds, startup_watch.elapsedMilliseconds());
 
@@ -4326,7 +4412,7 @@ try
         for (const auto & graphite_key : DB::getMultipleKeysFromConfig(config(), "", "graphite"))
         {
             metrics_transmitters.emplace_back(std::make_unique<MetricsTransmitter>(
-                global_context->getConfigRef(), graphite_key, *async_metrics));
+                global_context->getConfigRefSlow(), graphite_key, *async_metrics));
         }
 
         waitForTerminationRequest();
@@ -4420,6 +4506,32 @@ std::optional<String> resolveHTTPHandlersKey(const Poco::Util::AbstractConfigura
         /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
         if (!pset.insert(conf_name).second)
             return {};
+    }
+}
+
+/// The layers `buildProtocolStackFromConfig` builds for an endpoint, in order: the module and the `type` of every
+/// module of the `impl` chain that has a `type`.
+VectorWithMemoryTracking<std::pair<String, String>> resolveProtocolStackLayers(
+    const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
+{
+    VectorWithMemoryTracking<std::pair<String, String>> layers;
+    std::string conf_name = protocol;
+    std::string prefix = protocol + ".";
+    UnorderedSetWithMemoryTracking<std::string> pset {conf_name};
+    while (true)
+    {
+        if (config.has(prefix + "type"))
+            layers.emplace_back(conf_name, config.getString(prefix + "type"));
+
+        if (!config.has(prefix + "impl"))
+            return layers;
+
+        conf_name = "protocols." + config.getString(prefix + "impl");
+        prefix = conf_name + ".";
+
+        /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+        if (!pset.insert(conf_name).second)
+            return layers;
     }
 }
 
@@ -4527,9 +4639,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     const std::string & protocol,
     Poco::Net::HTTPServerParams::Ptr http_params,
     AsynchronousMetrics & async_metrics,
-    bool & is_secure,
     ServerType::Type & protocol_type,
-    std::optional<String> & default_session_user,
     bool & authenticates_users)
 {
     /// The default session user for the endpoint: the `default_session_user` key looked up
@@ -4539,7 +4649,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     /// It is resolved for the whole `impl` chain up front, because a module can be both typed
     /// (so its handler factory is created while walking the chain) and inherit the setting from
     /// a module it references, which the walk reaches only later.
-    default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
+    const std::optional<String> default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
     authenticates_users = false;
 
     auto create_factory = [&](const std::string & type, const std::string & conf_name) -> TCPServerConnectionFactory::Ptr
@@ -4548,22 +4658,14 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
             return TCPServerConnectionFactory::Ptr(new TCPHandlerFactory(*this, false, false, ProfileEvents::InterfaceNativeReceiveBytes, ProfileEvents::InterfaceNativeSendBytes, default_session_user));
 
         if (type == "tls")
-#if USE_SSL
             return TCPServerConnectionFactory::Ptr(new TLSHandlerFactory(*this, conf_name));
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
 
         if (type == "proxy1")
             return TCPServerConnectionFactory::Ptr(new ProxyV1HandlerFactory(*this, conf_name));
         if (type == "mysql")
             return TCPServerConnectionFactory::Ptr(new MySQLHandlerFactory(*this, server_settings[ServerSetting::mysql_require_secure_transport], ProfileEvents::InterfaceMySQLReceiveBytes, ProfileEvents::InterfaceMySQLSendBytes, default_session_user));
         if (type == "postgres")
-#if USE_SSL
             return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], conf_name + ".", ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
-#else
-            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
-#endif
         if (type == "http")
         {
             /// Allow custom http_handlers configuration for this protocol endpoint.
@@ -4604,6 +4706,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     /// `tls` and `proxy1` only wrap another protocol; the innermost layer of the chain is
     /// what the server actually speaks, and it determines which metrics are reported for it.
     std::string leaf_type;
+    bool is_secure = false;
     bool has_proxy = false;
 
     while (true)
@@ -4711,6 +4814,7 @@ void Server::createServers(
     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
     http_params->setTimeout(settings[Setting::http_receive_timeout]);
     http_params->setKeepAliveTimeout(global_context->getServerSettings()[ServerSetting::keep_alive_timeout]);
+    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
     http_params->setMaxKeepAliveRequests(static_cast<int>(global_context->getServerSettings()[ServerSetting::max_keep_alive_requests]));
     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
@@ -4751,13 +4855,10 @@ void Server::createServers(
 
         for (const auto & host : hosts)
         {
-            bool is_secure = false;
             auto protocol_type = ServerType::Type::END;
-            std::optional<String> default_session_user;
             bool authenticates_users = true;
             auto stack = buildProtocolStackFromConfig(
-                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, default_session_user,
-                authenticates_users);
+                config, server_settings, protocol, http_params, async_metrics, protocol_type, authenticates_users);
 
             if (stack->empty())
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Protocol '{}' stack empty", protocol);
@@ -4765,7 +4866,7 @@ void Server::createServers(
             createServer(config, host, port_name.c_str(), listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, host, port, is_secure);
+                auto address = socketBindListen(server_settings, socket, host, port);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
                 socket.setSendTimeout(settings[Setting::send_timeout]);
 
@@ -4780,7 +4881,6 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         is_introspection ? TCPServerConnectionFilter::Ptr() : connection_filter));
-                adapter.setDefaultSessionUser(default_session_user);
                 adapter.setAuthenticatesUsers(authenticates_users);
                 return adapter;
             });
@@ -4829,14 +4929,11 @@ void Server::createServers(
             port_name = "https_port";
             if (!config.getString(port_name, "").empty())
             {
-#if USE_SSL
                 auto handler_factory = createHandlerFactory(*this, config, async_metrics, "HTTPSHandler-factory");
-#endif
                 createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                     socket.setSendTimeout(settings[Setting::http_send_timeout]);
                     return ProtocolServerAdapter(
@@ -4846,10 +4943,6 @@ void Server::createServers(
                         "https://" + address.toString(),
                         std::make_unique<HTTPServer>(
                             httpContext(), handler_factory, server_pool, socket, http_params, connection_filter, ProfileEvents::InterfaceHTTPReceiveBytes, ProfileEvents::InterfaceHTTPSendBytes));
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
             }
         }
@@ -4931,9 +5024,8 @@ void Server::createServers(
             port_name = "tcp_port_secure";
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-    #if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 return ProtocolServerAdapter(
@@ -4947,10 +5039,6 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         connection_filter));
-    #else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-    #endif
             });
         }
 
@@ -4968,7 +5056,7 @@ void Server::createServers(
                 {
 #if USE_SSH && defined(OS_LINUX)
                     Poco::Net::ServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ false);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     return ProtocolServerAdapter(
                         listen_host,
                         port_name,
@@ -4993,7 +5081,7 @@ void Server::createServers(
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 bool secure_required = server_settings[ServerSetting::mysql_require_secure_transport];
@@ -5017,7 +5105,7 @@ void Server::createServers(
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 bool secure_required = server_settings[ServerSetting::postgresql_require_secure_transport];
@@ -5026,21 +5114,12 @@ void Server::createServers(
                     port_name,
                     ServerType::Type::POSTGRESQL,
                     "PostgreSQL compatibility protocol: " + address.toString(),
-#if USE_SSL
                     std::make_unique<TCPServer>(
                          new PostgreSQLHandlerFactory(*this, secure_required, Poco::Net::SSLManager::CFG_SERVER_PREFIX, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
                          server_pool,
                          socket,
                          makeServerParams(server_settings),
                          connection_filter));
-#else
-                    std::make_unique<TCPServer>(
-                         new PostgreSQLHandlerFactory(*this, secure_required, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
-                         server_pool,
-                         socket,
-                         makeServerParams(server_settings),
-                         connection_filter));
-#endif
             });
         }
 
@@ -5057,7 +5136,7 @@ void Server::createServers(
                     port_name,
                     ServerType::Type::GRPC,
                     "gRPC protocol: " + server_address.toString(),
-                    std::make_unique<GRPCServer>(*this, server_address));
+                    std::make_unique<GRPCServer>(*this, server_address, server_pool));
             });
         }
 #endif
@@ -5146,11 +5225,10 @@ void Server::createServers(
                 if (has_catalog_secure_port)
                 {
                     port_name = "iceberg_rest_catalog.secure_port";
-                    createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&]([[maybe_unused]] UInt16 port) -> ProtocolServerAdapter
+                    createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
                     {
-#if USE_SSL
                         Poco::Net::SecureServerSocket socket;
-                        auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                        auto address = socketBindListen(server_settings, socket, listen_host, port);
                         socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                         socket.setSendTimeout(settings[Setting::http_send_timeout]);
                         return ProtocolServerAdapter(
@@ -5160,9 +5238,6 @@ void Server::createServers(
                             "Iceberg REST catalog: https://" + address.toString(),
                             std::make_unique<HTTPServer>(
                                 httpContext(), handler_factory, server_pool, socket, http_params, nullptr, ProfileEvents::InterfaceHTTPReceiveBytes, ProfileEvents::InterfaceHTTPSendBytes));
-#else
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS for the Iceberg REST catalog is disabled because Poco library was built without NetSSL support.");
-#endif
                     });
                 }
             }
@@ -5186,6 +5261,7 @@ void Server::createInterserverServers(
     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
     http_params->setTimeout(settings[Setting::http_receive_timeout]);
     http_params->setKeepAliveTimeout(global_context->getServerSettings()[ServerSetting::keep_alive_timeout]);
+    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
     /// Now iterate over interserver_listen_hosts
@@ -5225,9 +5301,8 @@ void Server::createInterserverServers(
             port_name = "interserver_https_port";
             createServer(config, interserver_listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-#if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, interserver_listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, interserver_listen_host, port);
                 socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                 socket.setSendTimeout(settings[Setting::http_send_timeout]);
                 return ProtocolServerAdapter(
@@ -5244,10 +5319,6 @@ void Server::createInterserverServers(
                         nullptr,
                         ProfileEvents::InterfaceInterserverReceiveBytes,
                         ProfileEvents::InterfaceInterserverSendBytes));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
     }
@@ -5314,6 +5385,7 @@ void Server::updateServers(
             bool is_non_keeper_prometheus = false;
             bool is_prometheus = false;
             bool default_session_user_changed = false;
+            bool protocol_stack_changed = false;
             String handlers_key = "http_handlers";
             String previous_handlers_key = handlers_key;
             if (port_name.starts_with("protocols."))
@@ -5398,6 +5470,10 @@ void Server::updateServers(
                 default_session_user_changed = consumes_default_session_user
                     && getEffectiveDefaultSessionUser(previous_config, protocol)
                         != getEffectiveDefaultSessionUser(config, protocol);
+
+                /// The protocol stack is built once, when the listener is created.
+                protocol_stack_changed
+                    = resolveProtocolStackLayers(previous_config, protocol) != resolveProtocolStackLayers(config, protocol);
             }
             else
             {
@@ -5491,6 +5567,11 @@ void Server::updateServers(
             {
                 force_restart = true;
                 LOG_TRACE(log, "<default_session_user> had been changed, will reload {}", server->getDescription());
+            }
+            if (protocol_stack_changed)
+            {
+                force_restart = true;
+                LOG_TRACE(log, "The protocol stack had been changed, will reload {}", server->getDescription());
             }
 
             if (!has_host || !has_port || config.getInt(server->getPortName()) != server->portNumber() || force_restart)

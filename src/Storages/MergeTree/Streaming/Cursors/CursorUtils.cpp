@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 #include <DataTypes/DataTypeString.h>
@@ -11,6 +12,8 @@
 
 #include <Core/Streaming/CursorTree.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -21,9 +24,9 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
     if (!cursor)
         return merge_tree_cursor;
 
-    for (const auto & [partition_id, node] : *cursor)
+    for (const auto & [partition_id, _] : *cursor)
     {
-        const auto & partition_node = std::get<CursorTreeNodePtr>(node);
+        const auto & partition_node = cursor->getSubtree(partition_id);
         merge_tree_cursor[partition_id] = PartitionCursor{
             .block_number = partition_node->getValue("block_number"),
             .block_offset = partition_node->getValue("block_offset", -1),
@@ -43,6 +46,19 @@ CursorTreeNodePtr mergeTreeCursorToCursorTree(const std::map<String, PartitionCu
         subtree->setValue("block_offset", position.block_offset);
     }
     return cursor;
+}
+
+CursorTreeNodePtr buildTailCursor(const RangesInDataParts & parts)
+{
+    std::map<String, PartitionCursor> tail_cursor;
+    for (const auto & part : parts)
+    {
+        const auto & info = part.data_part->info;
+        auto & position = tail_cursor[info.getPartitionId()];
+        position = std::max(position, PartitionCursor{info.max_block + 1, -1});
+    }
+
+    return mergeTreeCursorToCursorTree(tail_cursor);
 }
 
 FilterDAGInfo buildPartitionFilter(
@@ -77,8 +93,8 @@ FilterDAGInfo buildPartitionFilter(
 
     chassert(partition_input && bn_input && bo_input);
 
-    const auto string_type = std::make_shared<DataTypeString>();
-    const auto int64_type = std::make_shared<DataTypeInt64>();
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto int64_type = make_intrusive<DataTypeInt64>();
     const auto & partition_const = dag.addColumn(string_type->createColumnConst(1, partition_id), string_type, "_partition_id_const");
     const auto & end_const = dag.addColumn(int64_type->createColumnConst(1, end_block_number), int64_type, "_end_block_number_const");
     const auto & last_bn_const = dag.addColumn(int64_type->createColumnConst(1, last_emitted_position.block_number), int64_type, "_last_bn_const");

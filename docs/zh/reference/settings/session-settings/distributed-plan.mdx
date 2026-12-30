@@ -59,6 +59,23 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 * `LZ4HC` — 使用 LZ4HC 编解码器，采用其默认级别 9。压缩速度比 `LZ4` 慢数倍。
 * `ZSTD` — 使用 ZSTD 编解码器，压缩级别由 [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/zh/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) 指定。
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "新增设置：分布式查询计划的流式数据交换会将聚合状态的小数据包合并发送。早期版本会立即发送每个数据包。"}]}]} />
+
+分布式查询计划的流式数据交换会暂存聚合状态各个桶的小数据包，并将它们合并发送，这样一次套接字写入即可发送多个数据包。当暂存的数据包累计达到此字节数，或其输入结束时，stream 会发送已暂存的数据包；使累计量达到上限的那个数据包也一并发送。单个数据包本身就达到此字节数时不会被暂存：stream 会在发送完已暂存的数据包之后单独发送它。
+
+只有包含聚合状态列的 stream 才会暂存数据包，且只暂存带有桶编号的数据块的数据包。部分聚合会在读取完所有输入后依次输出此类数据块，因此暂存的数据包没有时间限制。由于接收器收到暂存数据包的时间会推迟，按桶逐个输出结果的合并 (参见 `distributed_aggregation_memory_efficient`) 输出第一行的时间也会相应推迟。如果最终结果本身包含状态列 (使用 `-State` 组合器的聚合函数) ，也会以相同方式暂存：当结果按桶逐个到达时，暂存的数据包会等待后续的桶。
+
+可选值：
+
+* 0 - 每个数据包都会立即发送。
+* 正整数 - 单个 stream 发送暂存数据包所需累计达到的字节数。
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />

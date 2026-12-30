@@ -58,8 +58,11 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertype(const DataTypes & types);
 
-/// The least supertype of two values to compare, with each `Bool` outside a `Variant` or a custom-named type replaced by `UInt8`:
-/// a conversion into `Bool` turns every nonzero integer into `true`.
+/// Replaces a `Bool` of `common_type`, a common type of `types`, by `UInt8` where one of `types` has an `UInt8`
+/// in that place, so that a `Bool` and an integer are compared by value, as `=` does.
+DataTypePtr promoteBoolForComparison(DataTypePtr common_type, const DataTypes & types);
+
+/// The common type in which two values are compared, see `promoteBoolForComparison`.
 DataTypePtr getLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);

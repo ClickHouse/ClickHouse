@@ -21,6 +21,7 @@ doc_type: 'reference'
 * `description` ([String](/zh/reference/data-types/string)) — 更新日志条目的文本内容。
 * `pull_requests` ([Array(UInt32)](/zh/reference/data-types/array)) — 该条目引用的拉取请求编号。
 * `authors` ([Array(String)](/zh/reference/data-types/array)) — 所引用拉取请求的作者。
+* `merged_by` ([Array(String)](/zh/reference/data-types/array)) — 对于所引用拉取请求中由 AI 智能体编写的部分，记录其合并人员：即批准该拉取请求的 ClickHouse 组织成员；若无人批准，则为实际合并该拉取请求的人员。其他条目中此列为空。
 
 ## 示例 {#example}
 

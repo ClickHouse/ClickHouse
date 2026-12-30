@@ -9,14 +9,23 @@ namespace DB
 
 class Block;
 class SortDescription;
+class PositionalSortDescription;
 using IColumnPermutation = PaddedPODArray<size_t>;
 
 /// Estimates permutation and scratch memory for `sortBlock` and `sortBlockAndLimitGroupRows`.
 /// Input columns and their reordered copies are excluded and must be accounted for separately.
 size_t estimateSortingWorkspace(size_t rows);
 
+/// Each function takes a description with names, which can also be names of subcolumns, or with positions in the block.
+
 /// Sort one block by `description`. If limit != 0, then the partial sort of the first `limit` rows is produced.
-void sortBlock(Block & block, const SortDescription & description, UInt64 limit = 0, IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable);
+/// with_ties also keeps the rows equal to the last of the first limit rows
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit = 0,
+    IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable, bool with_ties = false);
+void sortBlock(
+    Block & block, const PositionalSortDescription & description, UInt64 limit = 0,
+    IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable, bool with_ties = false);
 
 /// Sorts the block by `description` and keeps the first `group_limit` rows of each sort key, which must be
 /// positive. Stable sorting retains the earliest input rows of each key. Dropped rows are removed from the
@@ -24,6 +33,8 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit 
 /// equal and only the first `group_limit` input rows are retained.
 void sortBlockAndLimitGroupRows(
     Block & block, const SortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability);
+void sortBlockAndLimitGroupRows(
+    Block & block, const PositionalSortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability);
 
 /** Same as sortBlock, but do not sort the block, but only calculate the permutation of the values,
   *  so that you can rearrange the column values yourself.
@@ -32,10 +43,12 @@ void sortBlockAndLimitGroupRows(
   * Used only in StorageMergeTree to sort the data with INSERT.
   */
 void stableGetPermutation(const Block & block, const SortDescription & description, IColumnPermutation & out_permutation);
+void stableGetPermutation(const Block & block, const PositionalSortDescription & description, IColumnPermutation & out_permutation);
 
 /** Quickly check whether the block is already sorted. If the block is not sorted - returns false as fast as possible.
   */
 bool isAlreadySorted(const Block & block, const SortDescription & description);
+bool isAlreadySorted(const Block & block, const PositionalSortDescription & description);
 
 /// Check if the permutation is identity (we can skip sorting).
 bool isIdentityPermutation(IColumn::PermutationView permutation, size_t limit);

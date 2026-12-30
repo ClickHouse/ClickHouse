@@ -112,6 +112,8 @@ SharedHeader gpuPortHeader();
 /// The positions of `names` in `header`, the input of `step`.
 std::vector<size_t> positionsIn(const Block & header, const Names & names, std::string_view step);
 
+Names namesOf(const std::vector<NameAndTypePair> & columns);
+
 }
 
 #endif

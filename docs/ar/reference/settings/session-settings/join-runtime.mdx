@@ -17,25 +17,31 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="524288" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "أصبحت عوامل تصفية JOIN وقت التشغيل ميزة من فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "إعداد جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "أصبحت مرشحات JOIN وقت التشغيل ميزة من فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "إعداد جديد"}]}]} />
 
-حجم مرشح بلوم، بالبايت، المستخدم كعامل تصفية وقت التشغيل لـ JOIN (راجع الإعداد enable&#95;join&#95;runtime&#95;filters).
+حجم مرشح بلوم، بالبايت، المستخدم كمرشح JOIN وقت التنفيذ (راجع الإعداد enable&#95;join&#95;runtime&#95;filters).
+
+بالنسبة إلى مرشح وقت التشغيل الخاص بـ JOIN الذي لا يُرسَل بين الخوادم، يُقرَّب حجمه إلى الأسفل إلى مضاعف لـ 32 بايت، على ألا يقل عن 32 بايت.
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "أصبحت عوامل تصفية JOIN وقت التشغيل ميزة ضمن فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "إعداد جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "أصبحت مرشحات JOIN وقت التشغيل ميزة ضمن فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "إعداد جديد"}]}]} />
 
-عدد دوال التجزئة في مرشح بلوم المستخدم كعامل تصفية وقت التشغيل لـ JOIN (راجع الإعداد enable&#95;join&#95;runtime&#95;filters).
+عدد دوال التجزئة في مرشح بلوم المستخدم كمرشح JOIN وقت التنفيذ (راجع الإعداد enable&#95;join&#95;runtime&#95;filters).
+
+لا ينطبق هذا الإعداد إلا على مرشح وقت التشغيل الخاص بـ JOIN الذي يُرسَل بين الخوادم (راجع `distributed_plan_join_runtime_filters`). أما أي مرشح وقت التشغيل الخاص بـ JOIN آخر، فيضبط بتًا واحدًا في كل كلمة من الكلمات الـ 8 ضمن كتلة بحجم 32 بايت.
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "أصبحت عوامل تصفية JOIN وقت التشغيل ميزة ضمن فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "إعداد جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "أصبحت مرشحات JOIN وقت التشغيل ميزة ضمن فئة الإنتاج."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "إعداد جديد"}]}]} />
 
-إذا تجاوز عدد البتات المفعّلة في مرشح بلوم وقت التشغيل هذه النسبة، فسيتم تعطيل المرشح بالكامل لتقليل العبء الإضافي.
+إذا تجاوز عدد البتات المضبوطة على 1 في مرشح بلوم وقت التشغيل هذه النسبة، فسيتم تعطيل المرشح بالكامل لتقليل العبء الإضافي.
+
+أما مرشح وقت التشغيل الخاص بـ JOIN الذي لا يُرسَل بين الخوادم فيضبط 8 بتات لكل مفتاح، ولذلك يُعطَّل بدلاً من ذلك عند معدل النتائج الإيجابية الكاذبة نفسه تقريباً: أي عندما تتجاوز نسبة البتات المضبوطة على 1 فيه هذه النسبة مرفوعةً إلى الأس `join_runtime_bloom_filter_hash_functions` / 8 (0.875 مع الإعدادات الافتراضية).
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

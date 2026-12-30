@@ -34,12 +34,15 @@ SELECT id, v FROM t_top_k WHERE id % 7 = 3 ORDER BY v DESC LIMIT 5 SETTINGS para
 -- The replicas select the read for Top-K: each installs `__topKFilter` in its own read, and the minmax index keeps
 -- them to the granules that can hold the first rows.
 SELECT v FROM t_top_k ORDER BY v LIMIT 10 FORMAT Null SETTINGS parallel_replicas_local_plan = 0, log_comment = '06065_replicas';
-SYSTEM FLUSH LOGS query_log;
+SYSTEM FLUSH LOGS query_log, text_log;
 SELECT 'filter installed on every replica';
-SELECT count() > 0, min(ProfileEvents['TopKDynamicFilterInstalled']) > 0 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish' AND NOT is_initial_query
-    AND initial_query_id = (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
-        AND current_database = currentDatabase() AND log_comment = '06065_replicas' AND type = 'QueryFinish' AND is_initial_query);
+-- A replica logs its plan after optimizing it.
+SELECT count() > 0, min(message LIKE '%__topKFilter%') FROM system.text_log
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND message LIKE 'Deserialized Query Plan:%'
+    AND query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+        AND type = 'QueryFinish' AND NOT is_initial_query
+        AND initial_query_id = (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+            AND current_database = currentDatabase() AND log_comment = '06065_replicas' AND type = 'QueryFinish' AND is_initial_query));
 SELECT 'granules skipped on the replicas';
 SELECT read_rows < 1000000 / 2 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
