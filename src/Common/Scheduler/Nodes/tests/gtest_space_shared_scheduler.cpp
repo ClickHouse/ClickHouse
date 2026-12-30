@@ -1972,13 +1972,13 @@ struct ManualAllocation : public ResourceAllocation
     }
 
     /// Requests an increase without waiting for the approval.
-    void increaseAsync(ResourceCost size)
+    void increaseAsync(ResourceCost size, bool non_evicting = false)
     {
         {
             std::unique_lock lock(mutex);
             increase_enqueued = true;
         }
-        queue.increaseAllocation(*this, size, /*non_evicting=*/false);
+        queue.increaseAllocation(*this, size, non_evicting);
     }
 
     /// Requests a decrease without waiting for the approval.
@@ -2006,6 +2006,12 @@ struct ManualAllocation : public ResourceAllocation
         return kills;
     }
 
+    size_t refuseCount()
+    {
+        std::unique_lock lock(mutex);
+        return refusals;
+    }
+
     ResourceCost size()
     {
         std::unique_lock lock(mutex);
@@ -2026,6 +2032,14 @@ private: // interaction with the scheduler thread
         std::unique_lock lock(mutex);
         allocated_size += increase.size;
         increased_ever = true;
+        increase_enqueued = false;
+        cv.notify_all();
+    }
+
+    void increaseRefused() override
+    {
+        std::unique_lock lock(mutex);
+        ++refusals;
         increase_enqueued = false;
         cv.notify_all();
     }
@@ -2066,6 +2080,7 @@ private: // interaction with the scheduler thread
     bool removed = false;
     bool increased_ever = false;
     size_t kills = 0;
+    size_t refusals = 0;
     ResourceCost allocated_size = 0;
 };
 
@@ -2329,6 +2344,46 @@ TEST(SchedulerSpaceShared, ImpossibleGrowSelfKillsWhileEvictionForAnotherRequest
         std::this_thread::yield();
     EXPECT_EQ(a.size(), 70);
     EXPECT_EQ(a.killCount(), 0u);
+}
+
+
+/// A non-evicting grow is refused, never turned into a self-kill, also when it cannot fit at all and an eviction for
+/// another request is in flight. The refusal leaves that eviction and the request it was selected for intact.
+TEST(SchedulerSpaceShared, NonEvictingImpossibleGrowIsRefusedWhileEvictionIsInFlight)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 100);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    auto victim = std::make_unique<ManualAllocation>(queue, "victim", 40, /* eviction_score = */ 100);
+    ManualAllocation a(queue, "a", 50, /* eviction_score = */ 0);
+    ManualAllocation b(queue, "b", 5, /* eviction_score = */ -10);
+
+    a.increaseAsync(20); // 95 + 20 > 100: `victim` is selected and keeps its memory for now
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (victim->killCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    ASSERT_EQ(victim->killCount(), 1u);
+
+    b.increaseAsync(200, /*non_evicting=*/true); // `b` has the lowest score, so its grow becomes the current one
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (b.refuseCount() == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(b.refuseCount(), 1u);
+    EXPECT_EQ(b.killCount(), 0u) << "A non-evicting grow must not kill its own requester";
+    EXPECT_EQ(victim->killCount(), 1u);
+    EXPECT_EQ(a.killCount(), 0u);
+
+    victim.reset();
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (a.size() != 70 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    EXPECT_EQ(a.size(), 70);
+    EXPECT_EQ(a.killCount(), 0u);
+    EXPECT_EQ(b.killCount(), 0u);
+    EXPECT_EQ(b.size(), 5);
 }
 
 
