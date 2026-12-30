@@ -64,12 +64,12 @@ bool IMergingAlgorithmWithDelayedChunk::singleSourceHasMostlyDistinctKeys() cons
         return false;
 
     const auto row_at = [&](size_t pos) { return source->permutation ? (*source->permutation)[pos] : pos; };
-    const IColumn ** sort_columns = const_cast<const IColumn **>(source->sort_columns.data());
+    const auto & sort_values = source->sort_value_columns;
     const size_t begin = source->getSize() - source->rowsLeft();
     const size_t end = begin + rows_to_check;
     size_t distinct = 0;
     for (size_t pos = begin; pos < end; ++pos)
-        distinct += !detail::RowRef::checkEquals(source->sort_columns.size(), sort_columns, row_at(pos), sort_columns, row_at(pos + 1));
+        distinct += !detail::RowRef::checkEquals(sort_values.size(), sort_values.data(), row_at(pos), sort_values.data(), row_at(pos + 1));
 
     return distinct * 2 >= rows_to_check;
 }

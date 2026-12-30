@@ -629,11 +629,9 @@ static SummingSortedAlgorithm::ColumnsDefinition defineColumns(
         }
     }
 
-    /// Not for columns that `setRow` copies one row at a time (JSON, Dynamic) or through a `Field`, which can change the
-    /// alternative of a `Variant` value.
-    const auto is_variant = [](const IDataType & type) { return WhichDataType(type).isVariant(); };
+    /// Not for columns that `setRow` copies one row at a time (JSON, Dynamic).
     for (const auto & column : header_flatten)
-        if (column.type->hasDynamicStructure() || anyInTypeTree(*column.type, is_variant))
+        if (column.type->hasDynamicStructure())
             def.can_copy_rows_of_own_groups = false;
 
     /// `finishGroup` removes a row only if every aggregated column has `remove_default_values` and all of them are zero.
@@ -1237,10 +1235,10 @@ NO_INLINE bool SummingSortedAlgorithm::takeRowsOfOwnGroups(SortCursor current, s
 {
     const IColumn::Permutation * permutation = current->permutation;
     const auto row_at = [permutation](size_t pos) { return permutation ? (*permutation)[pos] : pos; };
-    ColumnRawPtrs & sort_columns = current->sort_columns;
+    const auto & sort_values = current->sort_value_columns;
     const auto next_row_has_same_key = [&](size_t pos)
     {
-        return detail::RowRef::checkEquals(sort_columns.size(), sort_columns.data(), row_at(pos), sort_columns.data(), row_at(pos + 1));
+        return detail::RowRef::checkEquals(sort_values.size(), sort_values.data(), row_at(pos), sort_values.data(), row_at(pos + 1));
     };
 
     const size_t pos = current->getPosRef();
