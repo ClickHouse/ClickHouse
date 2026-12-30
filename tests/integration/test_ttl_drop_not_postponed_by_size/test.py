@@ -23,6 +23,8 @@ node = cluster.add_instance(
         "/ttl_drop_gate_e:size=64M",
         "/ttl_drop_gate_orphan:size=64M",
         "/ttl_drop_gate_mixed:size=64M",
+        "/ttl_drop_gate_hot:size=64M",
+        "/ttl_drop_gate_cold:size=64M",
     ],
     with_zookeeper=True,
 )
@@ -564,3 +566,66 @@ def test_mixed_drop_needs_room_only_for_parts_with_rows_left(started_cluster):
     ), "the expired rows were removed by something other than a TTL drop merge"
 
     node.query("DROP TABLE t_mixed SYNC")
+
+
+@pytest.mark.parametrize(
+    "engine",
+    [
+        "MergeTree",
+        "ReplicatedMergeTree('/clickhouse/tables/ttl_drop_gate/t_stopped', 'r1')",
+    ],
+    ids=["plain", "replicated"],
+)
+def test_merge_keeping_expired_rows_reserves_them(started_cluster, engine):
+    """While TTL merges are stopped, a merge writes expired rows back and must reserve their size.
+
+    The part is on a disk with less free space than it holds, and the next volume of the policy
+    has room. The reservation picks the disk of the result, so the merge must go to that volume.
+    """
+    node.query("DROP TABLE IF EXISTS t_stopped SYNC")
+    node.query("DROP TABLE IF EXISTS filler SYNC")
+    node.query(
+        f"""
+        CREATE TABLE t_stopped (id UInt64, s String, event_time DateTime)
+        ENGINE = {engine}
+        ORDER BY id
+        TTL event_time + INTERVAL 1 DAY
+        SETTINGS storage_policy = 'tiered', min_bytes_for_wide_part = 1
+        """
+    )
+    node.query("SYSTEM STOP TTL MERGES t_stopped")
+    # While the filler is being inserted, its reservation and its written bytes both count, so the
+    # disk can look full enough for a background move of the part to the next volume.
+    node.query("SYSTEM STOP MOVES t_stopped")
+    node.query(
+        "INSERT INTO t_stopped SELECT number, randomString(1024), now() - INTERVAL 10 DAY "
+        f"FROM numbers({ROWS_PER_INSERT})"
+    )
+    insert_filler("only_hot")
+
+    active_parts = (
+        "SELECT disk_name, rows FROM system.parts WHERE active "
+        "AND database = currentDatabase() AND table = 't_stopped'"
+    )
+    assert node.query(active_parts) == f"gate_hot\t{ROWS_PER_INSERT}\n"
+    source_bytes = part_bytes("t_stopped")
+    hot, cold = [
+        query_int(f"SELECT unreserved_space FROM system.disks WHERE name = '{disk}'")
+        for disk in ("gate_hot", "gate_cold")
+    ]
+    assert hot < source_bytes < cold // 2, (
+        f"the part of t_stopped holds {source_bytes} bytes, which must not fit into the {hot} "
+        f"bytes unreserved on gate_hot and must fit into half of the {cold} bytes on gate_cold"
+    )
+
+    # Without `alter_sync = 0` the replicated variant would wait for a merge that never succeeds.
+    node.query(
+        "OPTIMIZE TABLE t_stopped FINAL SETTINGS optimize_throw_if_noop = 1, alter_sync = 0"
+    )
+    wait_for_part_log("t_stopped", "event_type = 'MergeParts'")
+    failed = part_log_rows("t_stopped", "event_type = 'MergeParts' AND error != 0")
+    assert not failed, f"a merge of t_stopped failed:\n{failed}"
+    assert node.query(active_parts) == f"gate_cold\t{ROWS_PER_INSERT}\n"
+
+    node.query("DROP TABLE filler SYNC")
+    node.query("DROP TABLE t_stopped SYNC")

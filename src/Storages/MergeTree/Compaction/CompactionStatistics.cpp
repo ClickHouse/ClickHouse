@@ -45,7 +45,7 @@ namespace CompactionStatistics
 {
 
 UInt64 estimateNeededDiskSpaceForMerge(
-    const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted, time_t current_time)
+    const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted, time_t current_time, bool can_use_ttl_merges)
 {
     size_t bytes_size = 0;
     if (!current_time)
@@ -56,7 +56,7 @@ UInt64 estimateNeededDiskSpaceForMerge(
         /// Exclude the parts that a merge drops entirely.
         const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
         const time_t drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL());
-        if (drop_ttl && drop_ttl <= current_time)
+        if (can_use_ttl_merges && drop_ttl && drop_ttl <= current_time)
             continue;
 
         if (account_for_deleted)
