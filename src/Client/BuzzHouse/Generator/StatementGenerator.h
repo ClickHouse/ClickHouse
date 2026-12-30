@@ -827,6 +827,8 @@ private:
     void addCTEs(RandomGenerator & rg, uint32_t allowed_clauses, CTEs * qctes);
     void addWindowDefs(RandomGenerator & rg, SelectStatementCore * ssc);
     bool generateStarSelect(RandomGenerator & rg, uint32_t ncols, uint32_t allowed_clauses, Select * sel);
+    /// Sets `additional_result_filter` to a random predicate over `rel`, the result columns of the statement
+    void addResultFilter(RandomGenerator & rg, std::optional<SQLRelation> rel, SettingValues * svs);
     void generateSelect(
         RandomGenerator & rg,
         bool top,

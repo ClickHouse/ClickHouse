@@ -2294,6 +2294,16 @@ bool StatementGenerator::generateStarSelect(
     return true;
 }
 
+void StatementGenerator::addResultFilter(RandomGenerator & rg, std::optional<SQLRelation> rel, SettingValues * svs)
+{
+    Expr pred;
+    String filter;
+
+    generateTableExpressionWith(rg, rel, false, false, [&]() { generateWherePredicate(rg, &pred); });
+    SQLExprToString(filter, pred);
+    appendSetting(svs, "additional_result_filter", "'" + escapeSQLString(filter) + "'");
+}
+
 void StatementGenerator::generateSelect(
     RandomGenerator & rg,
     const bool top,
@@ -2553,6 +2563,23 @@ void StatementGenerator::generateSelect(
         if (this->allow_not_deterministic && !this->inside_projection && (top || sel->has_select_core()) && rg.nextMediumNumber() < 35)
         {
             generateSettingValues(rg, fc.allow_query_oracles ? serverSettings : formatSettings, sel->mutable_setting_values());
+        }
+        if (top && this->allow_not_deterministic && !this->inside_projection && sel->has_select_core() && rg.nextMediumNumber() < 6)
+        {
+            SQLRelation rel("");
+
+            /// The filter can only read the result columns, so give them names
+            for (auto & col : *sel->mutable_select_core()->mutable_result_columns())
+            {
+                if (col.has_eca())
+                {
+                    const String ncname = getNextAlias(rg);
+
+                    col.mutable_eca()->mutable_col_alias()->set_column(ncname);
+                    rel.cols.emplace_back(SQLRelationCol("", {ncname}));
+                }
+            }
+            addResultFilter(rg, std::move(rel), sel->mutable_setting_values());
         }
     }
     this->levels.erase(this->current_level);

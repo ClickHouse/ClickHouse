@@ -691,6 +691,8 @@ const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
        {"timeout_overflow_mode", "'throw'"},
        {"timeout_overflow_mode_leaf", "'throw'"},
        {"max_estimated_execution_time", "0"},
+       {"max_execution_time", "10"}, /// The most the CI profile allows
+       {"max_execution_time_leaf", "0"},
        {"force_optimize_skip_unused_shards", "0"},
        {"format_tsv_null_representation", "'\\\\N'"},
        {"output_format_tsv_crlf_end_of_line", "0"},

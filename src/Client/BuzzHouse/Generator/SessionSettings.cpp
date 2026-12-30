@@ -3131,17 +3131,36 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
         /// Connection / wait / poll timeouts. Fuzzed with bounded generators since
         /// extreme values would stall retry paths for hours rather than exercise new code.
 
+        /// Sometimes use a very short timeout, to cancel operations midway. Only `Seconds` settings accept fractions.
+        static const DB::Strings shortSeconds = {"0.01", "0.05", "0.1", "0.5", "1"};
+
         /// Bounded timeout in seconds — for connect/wait/lock-acquire-style settings.
         /// Capped so that retry paths multiplied by these values cannot stall fuzzing for hours.
-        const auto timeoutSecondsRange
-            = [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, 30)); };
+        const auto timeoutSecondsRange = [](RandomGenerator & rg, FuzzConfig &)
+        {
+            return rg.nextMediumNumber() < 11 ? rg.pickRandomly(shortSeconds)
+                                              : std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, 30));
+        };
         /// Bounded timeout in milliseconds — for poll intervals and ms-based connect/wait timeouts.
         /// Capped at low minutes so polls stay short and retries don't compound into hour-scale waits.
-        const auto timeoutMillisRange
-            = [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, 60000)); };
+        const auto timeoutMillisRange = [](RandomGenerator & rg, FuzzConfig &)
+        {
+            return std::to_string(
+                rg.nextMediumNumber() < 11 ? rg.randomInt<uint64_t>(1, 500) : rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, 60000));
+        };
+        /// Query execution time limits. Mostly >= 3s, so most queries don't fail with TIMEOUT_EXCEEDED.
+        const auto executionTimeRange = [](RandomGenerator & rg, FuzzConfig &)
+        {
+            return rg.nextMediumNumber() < 11 ? rg.pickRandomly(shortSeconds)
+                                              : std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 3, 3600));
+        };
 
         serverSettings.insert(
-            {{"arrow_flight_request_timeout_sec", CHSetting(timeoutSecondsRange, {}, false)},
+            {{"arrow_flight_request_timeout_sec",
+              CHSetting(
+                  [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 0, 30)); },
+                  {},
+                  false)},
              {"async_insert_busy_timeout_min_ms", CHSetting(timeoutMillisRange, {}, false)},
              {"async_insert_poll_timeout_ms", CHSetting(timeoutMillisRange, {}, false)},
              {"connect_timeout", CHSetting(timeoutSecondsRange, {}, false)},
@@ -3202,22 +3221,9 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
              {"lock_acquire_timeout", CHSetting(timeoutSecondsRange, {}, false)},
              {"log_queries_min_query_duration_ms", CHSetting(timeoutMillisRange, {}, false)},
              {"low_priority_query_wait_time_ms", CHSetting(timeoutMillisRange, {}, false)},
-             /// Query execution time limits. Bounded to >= 3s to avoid spurious TIMEOUT_EXCEEDED on normal queries.
-             {"max_estimated_execution_time",
-              CHSetting(
-                  [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 3, 3600)); },
-                  {},
-                  false)},
-             {"max_execution_time",
-              CHSetting(
-                  [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 3, 3600)); },
-                  {},
-                  false)},
-             {"max_execution_time_leaf",
-              CHSetting(
-                  [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.3, 3, 3600)); },
-                  {},
-                  false)},
+             {"max_estimated_execution_time", CHSetting(executionTimeRange, {}, false)},
+             {"max_execution_time", CHSetting(executionTimeRange, {}, false)},
+             {"max_execution_time_leaf", CHSetting(executionTimeRange, {}, false)},
              {"parallel_replicas_connect_timeout_ms", CHSetting(timeoutMillisRange, {}, false)},
              {"query_cache_min_query_duration", CHSetting(timeoutMillisRange, {}, false)},
              {"query_cache_ttl", CHSetting(timeoutSecondsRange, {}, false)},

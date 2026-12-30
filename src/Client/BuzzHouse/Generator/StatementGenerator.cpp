@@ -785,6 +785,10 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
     this->enforce_final = prev_enforce_final;
     this->allow_not_deterministic = prev_allow_not_deterministic;
     matchQueryAliases(next, sparen->release_select(), sparen->mutable_select());
+    if (!next.isDeterministic() && rg.nextMediumNumber() < 6)
+    {
+        addResultFilter(rg, createViewRelation("", next), sparen->mutable_select()->mutable_setting_values());
+    }
     if (rg.nextSmallNumber() < 3)
     {
         setSQLSecurity(rg, !next.is_materialized, true, cv->mutable_sql_security());
@@ -1411,7 +1415,7 @@ void StatementGenerator::generateNextDescTable(RandomGenerator & rg, DescribeSta
                   this->levels[this->current_level] = QueryLevel(this->current_level);
                   generateSelect(
                       rg,
-                      false,
+                      rg.nextBool(),
                       false,
                       rg.randomInt<uint32_t>(1, 5),
                       std::numeric_limits<uint32_t>::max(),
@@ -2581,6 +2585,10 @@ void StatementGenerator::generateAlter(RandomGenerator & rg, const bool in_paral
                             this->levels.clear();
                             this->allow_in_expression_alias = true;
                             matchQueryAliases(v, sparen->release_select(), sparen->mutable_select());
+                            if (!v.isDeterministic() && rg.nextMediumNumber() < 6)
+                            {
+                                addResultFilter(rg, createViewRelation("", v), sparen->mutable_select()->mutable_setting_values());
+                            }
                         }},
                        {comment_view, [&] { ati->set_comment(nextComment(rg)); }},
                        {sql_security_view,
@@ -3287,6 +3295,14 @@ void StatementGenerator::generateNextShowStatement(RandomGenerator & rg, ShowSta
     {
         generateSettingValues(rg, formatSettings, st->mutable_setting_values());
     }
+    if (rg.nextMediumNumber() < 6)
+    {
+        /// Most of them return a `name` column
+        SQLRelation rel("");
+
+        rel.cols.emplace_back(SQLRelationCol("", {"name"}));
+        addResultFilter(rg, std::move(rel), st->mutable_setting_values());
+    }
 }
 
 std::optional<String> StatementGenerator::backupOrRestoreObject(BackupRestoreObject * bro, const SQLObject obj, const SQLBase & b)
@@ -3735,6 +3751,13 @@ void StatementGenerator::generateNextKill(RandomGenerator & rg, Kill * kil)
     if (rg.nextSmallNumber() < 3)
     {
         generateSettingValues(rg, formatSettings, kil->mutable_setting_values());
+    }
+    if (rg.nextMediumNumber() < 6)
+    {
+        SQLRelation rel("");
+
+        rel.cols.emplace_back(SQLRelationCol("", {kil->command() == Kill_KillEnum_MUTATION ? "mutation_id" : "tid_hash"}));
+        addResultFilter(rg, std::move(rel), kil->mutable_setting_values());
     }
 }
 
