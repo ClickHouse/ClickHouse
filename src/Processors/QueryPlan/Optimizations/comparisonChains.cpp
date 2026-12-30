@@ -80,6 +80,17 @@ struct Link
     bool is_strict;
 };
 
+/// a < b AND b <= c AND b < 300 AND c < 500
+///
+///     a --<-- b --<=-- c      comparisons of columns are links
+///             |        |
+///           < 300    < 500    comparisons with constants are bounds
+///
+/// an upper bound passes to the left along the links, a lower bound to the right,
+/// and a column keeps only its tightest bound:
+///
+///     b < 300  =>  a < 300    new, goes to the index analysis
+///     c < 500  =>  b < 500    not tighter than b < 300, stops here
 struct ComparisonChains
 {
     /// by the name of the input and the direction of the bound
