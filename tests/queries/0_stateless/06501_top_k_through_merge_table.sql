@@ -54,3 +54,10 @@ SELECT id, k, substring(s, 1, 8) FROM m_type ORDER BY k, id LIMIT 3;
 SELECT id, k, substring(s, 1, 8) FROM merge(currentDatabase(), '^m_ab$') ORDER BY k % 1000, k, id LIMIT 3;
 -- Not pushed: the name of a computed sort key would be the name of a column.
 SELECT id, k, __top_k_key_1, substring(s, 1, 8) FROM m_name ORDER BY k % 1000, k + 1, id LIMIT 3;
+
+DROP TABLE m_ab;
+DROP TABLE m_name;
+DROP TABLE m_type;
+DROP TABLE t_a;
+DROP TABLE t_b;
+DROP TABLE t_c;
