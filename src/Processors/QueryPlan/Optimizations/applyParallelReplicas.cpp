@@ -16,7 +16,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/StorageID.h>
-#include <Interpreters/TableJoin.h>
 #include <Parsers/IAST.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -543,7 +542,8 @@ public:
             const auto * step = node->step.get();
             if (typeid_cast<const BuildRuntimeFilterStep *>(step))
                 steps_to_move = depth;
-            else if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step))
+            else if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step)
+                     && !typeid_cast<const ArrayJoinStep *>(step))
                 break;
         }
 
@@ -582,9 +582,10 @@ public:
         /// side, so the split step has to pass it too. The step becomes part of the plan fragment, where it
         /// does nothing: a deserialized step cannot publish its filter, so every replica builds its own.
         /// If the split is not lifted above the join after all, it moves back below the step, see
-        /// `moveBuildRuntimeFiltersAboveSplit`.
+        /// `moveBuildRuntimeFiltersAboveSplit`. `ArrayJoinStep` works row by row like an expression, so an aggregation
+        /// above `ARRAY JOIN` runs on the replicas too.
         if (typeid_cast<const ExpressionStep *>(parent_step) || typeid_cast<const FilterStep *>(parent_step)
-            || typeid_cast<const BuildRuntimeFilterStep *>(parent_step))
+            || typeid_cast<const BuildRuntimeFilterStep *>(parent_step) || typeid_cast<const ArrayJoinStep *>(parent_step))
         {
             /// Move the split step above the expression/filter step and update its header to match
             /// the new child, since the split step just passes data through.
@@ -743,6 +744,12 @@ public:
             auto merging_sorted_step = std::make_unique<SortingStep>(
                 new_split_node.step->getOutputHeader(), sort_description, sorting_step->getSettings(), limit, read_till_end);
             merging_sorted_step->setStepDescription("merge sorted streams from replicas");
+
+            /// Buffering reads all replicas ahead. Their requests for read tasks come with their rows, so they get the next task
+            /// without waiting for the merge. With a limit, the merge needs only a few rows.
+            if (limit == 0)
+                merging_sorted_step->enableBuffering();
+
             parent_node->step = std::move(merging_sorted_step);
             parent_node->children = {&new_split_node};
             return;
@@ -856,6 +863,7 @@ public:
         {
             auto local_plan_fragment
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
+            moveCreatingSetsAboveFragment(*local_plan_fragment);
             prepareFragment(*local_plan_fragment);
             return local_plan_fragment;
         };
@@ -868,6 +876,41 @@ public:
     }
 
 private:
+    /// A replica builds the sets in one step above the whole fragment, see `QueryPlan::makeSets`. The local plan needs them at the same
+    /// place: an optimization that does not go through the step would otherwise give the coordinated read another filter than on the replicas.
+    static void moveCreatingSetsAboveFragment(QueryPlan & fragment)
+    {
+        PreparedSets::Subqueries sets;
+        SizeLimits limits;
+        PreparedSetsCachePtr cache;
+        const auto take_sets = [&](DelayedCreatingSetsStep & delayed)
+        {
+            limits = delayed.getNetworkTransferLimits();
+            cache = delayed.getPreparedSetsCache();
+            auto step_sets = delayed.detachSets();
+            std::move(step_sets.begin(), step_sets.end(), std::back_inserter(sets));
+        };
+
+        VectorWithMemoryTracking<QueryPlan::Node *> stack{fragment.getRootNode()};
+        while (!stack.empty())
+        {
+            auto * node = stack.back();
+            stack.pop_back();
+            for (auto & child : node->children)
+            {
+                while (auto * delayed = typeid_cast<DelayedCreatingSetsStep *>(child->step.get()))
+                {
+                    take_sets(*delayed);
+                    child = child->children.front();
+                }
+                stack.push_back(child);
+            }
+        }
+
+        if (!sets.empty())
+            fragment.addStep(std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(sets), limits, cache));
+    }
+
     std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below

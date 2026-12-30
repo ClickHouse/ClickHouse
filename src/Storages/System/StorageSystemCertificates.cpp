@@ -2,8 +2,6 @@
 #include <Storages/System/StorageSystemCertificates.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include "config.h"
-
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/re2.h>
@@ -13,13 +11,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <base/scope_guard.h>
 
-#if USE_SSL
-    #include <Poco/Net/EmbeddedCertificates.h>
-    #include <Poco/Net/SSLManager.h>
-    #include <Poco/Net/SSLException.h>
-    #include <Common/Crypto/X509Certificate.h>
-    #include <Server/CertificateReloader.h>
-#endif
+#include <Poco/Net/EmbeddedCertificates.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SSLException.h>
+#include <Common/Crypto/X509Certificate.h>
+#include <Server/CertificateReloader.h>
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/constants.hpp>
@@ -55,8 +51,6 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
     };
 }
 
-#if USE_SSL
-
 static std::unordered_set<std::string> parse_dir(const std::string & dir)
 {
     std::unordered_set<std::string> ret;
@@ -70,18 +64,29 @@ static void populateTable(const X509Certificate & certificate, MutableColumns & 
 {
     size_t col = 0;
 
-    res_columns[col++]->insert(certificate.version());
-    res_columns[col++]->insert(certificate.serialNumber());
-    res_columns[col++]->insert(certificate.signatureAlgorithm());
-    res_columns[col++]->insert(certificate.issuerName());
-    res_columns[col++]->insert(certificate.validFrom());
-    res_columns[col++]->insert(certificate.expiresOn());
-    res_columns[col++]->insert(certificate.subjectName());
-    res_columns[col++]->insert(certificate.publicKeyAlgorithm());
+    res_columns[col]->insert(certificate.version());
+    ++col;
+    res_columns[col]->insert(certificate.serialNumber());
+    ++col;
+    res_columns[col]->insert(certificate.signatureAlgorithm());
+    ++col;
+    res_columns[col]->insert(certificate.issuerName());
+    ++col;
+    res_columns[col]->insert(certificate.validFrom());
+    ++col;
+    res_columns[col]->insert(certificate.expiresOn());
+    ++col;
+    res_columns[col]->insert(certificate.subjectName());
+    ++col;
+    res_columns[col]->insert(certificate.publicKeyAlgorithm());
+    ++col;
 
-    res_columns[col++]->insert(path);
-    res_columns[col++]->insert(def);
-    res_columns[col++]->insert(protocol);
+    res_columns[col]->insert(path);
+    ++col;
+    res_columns[col]->insert(def);
+    ++col;
+    res_columns[col]->insert(protocol);
+    ++col;
 }
 
 static void enumCertificates(const std::string & dir, bool def, MutableColumns & res_columns, const std::string & protocol)
@@ -119,11 +124,8 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
     }
 }
 
-#endif
-
-void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_columns, [[maybe_unused]] ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemCertificates::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
-#if USE_SSL
     auto process_ca_paths = [&](const Poco::Net::Context::CAPaths & ca_paths, const std::string & protocol_name)
     {
         if (!ca_paths.caLocation.empty())
@@ -204,7 +206,6 @@ void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_c
         if (auto ctx = Poco::Net::SSLManager::instance().getCustomServerContext(prefix))
             process_ca_paths(current_ca_paths(prefix, ctx), protocol_name);
     }
-#endif
 }
 
 }

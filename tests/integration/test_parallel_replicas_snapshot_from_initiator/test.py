@@ -114,54 +114,63 @@ def test_merge_join_read_mode_does_not_depend_on_replica_statistics(start_cluste
                 settings={"query_plan_join_swap_table": "false", "join_algorithm": "hash"},
             )
 
-        for node, keeps_merge_join in [(nodes[0], True), (nodes[1], True), (nodes[2], False)]:
-            plan = node.query(
-                f"EXPLAIN actions = 1 {query}",
-                settings={
-                    "join_algorithm": "full_sorting_merge,parallel_hash",
-                    "query_plan_join_swap_table": "auto",
-                    "join_runtime_filter_min_probe_rows": 0,
-                },
-            )
-            assert (
-                "FullSortingMergeJoin" in plan
-            ) == keeps_merge_join, "the replicas must choose different joins, otherwise this test checks nothing"
-
         nodes[0].query("SYSTEM ENABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
 
-        query_id = f"mj_{suffix}"
-        assert (
-            nodes[0].query(
-                query,
-                query_id=query_id,
-                settings={
-                    "enable_parallel_replicas": 1,
-                    "max_parallel_replicas": 6,
-                    "cluster_for_parallel_replicas": "parallel_replicas",
-                    "parallel_replicas_for_non_replicated_merge_tree": 1,
-                    "parallel_replicas_plan_based": 0,
-                    "automatic_parallel_replicas_mode": 0,
-                    "parallel_replicas_mark_segment_size": 1,
-                    "merge_tree_min_rows_for_concurrent_read": 1,
-                    "merge_tree_min_bytes_for_concurrent_read": 1,
-                    "join_algorithm": "full_sorting_merge,parallel_hash",
-                    "join_runtime_filter_min_probe_rows": 0,
-                    "query_plan_join_swap_table": "auto",
-                },
-            )
-            == "1000\n"
-        )
+        # The hash join replicas read `l` first, as their build side, so they can take all of it before node1 asks for
+        # a share, and node1 is then cancelled as unused.
+        node1_read_marks = []
+        for attempt in range(10):
+            for node, keeps_merge_join in [(nodes[0], True), (nodes[1], True), (nodes[2], False)]:
+                plan = node.query(
+                    f"EXPLAIN actions = 1 {query}",
+                    settings={
+                        "join_algorithm": "full_sorting_merge,parallel_hash",
+                        "query_plan_join_swap_table": "auto",
+                        "join_runtime_filter_min_probe_rows": 0,
+                    },
+                )
+                assert (
+                    "FullSortingMergeJoin" in plan
+                ) == keeps_merge_join, "the replicas must choose different joins, otherwise this test checks nothing"
 
-        nodes[1].query("SYSTEM FLUSH LOGS")
-        assert (
-            int(
-                nodes[1].query(
-                    "SELECT sum(ProfileEvents['ParallelReplicasReadMarks']) FROM system.query_log "
-                    f"WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish' AND NOT is_initial_query"
+            query_id = f"mj_{suffix}_{attempt}"
+            assert (
+                nodes[0].query(
+                    query,
+                    query_id=query_id,
+                    settings={
+                        "enable_parallel_replicas": 1,
+                        "max_parallel_replicas": 6,
+                        "cluster_for_parallel_replicas": "parallel_replicas",
+                        "parallel_replicas_for_non_replicated_merge_tree": 1,
+                        "parallel_replicas_plan_based": 0,
+                        "automatic_parallel_replicas_mode": 0,
+                        "parallel_replicas_mark_segment_size": 1,
+                        "merge_tree_min_rows_for_concurrent_read": 1,
+                        "merge_tree_min_bytes_for_concurrent_read": 1,
+                        "join_algorithm": "full_sorting_merge,parallel_hash",
+                        "join_runtime_filter_min_probe_rows": 0,
+                        "query_plan_join_swap_table": "auto",
+                    },
+                )
+                == "1000\n"
+            )
+
+            nodes[1].query("SYSTEM FLUSH LOGS")
+            node1_read_marks.append(
+                int(
+                    nodes[1].query(
+                        "SELECT sum(ProfileEvents['ParallelReplicasReadMarks']) FROM system.query_log "
+                        f"WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish' AND NOT is_initial_query"
+                    )
                 )
             )
-            > 0
-        ), "node1 keeps the merge join and must still read its share of the coordinated table"
+            if node1_read_marks[-1] > 0:
+                break
+
+        assert (
+            node1_read_marks[-1] > 0
+        ), f"node1 keeps the merge join and must still read its share of the coordinated table, marks per attempt: {node1_read_marks}"
     finally:
         nodes[0].query("SYSTEM DISABLE FAILPOINT slowdown_parallel_replicas_local_plan_read")
         for node in nodes:

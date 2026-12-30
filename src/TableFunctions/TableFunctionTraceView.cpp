@@ -576,7 +576,10 @@ Block renderTrace(const SpanColumns & spans, UInt64 timeline_width, const NamesA
     Block block;
     size_t i = 0;
     for (const auto & column_desc : result_structure)
-        block.insert({std::move(res[i++]), column_desc.type, column_desc.name});
+    {
+        block.insert({std::move(res[i]), column_desc.type, column_desc.name});
+        ++i;
+    }
     return block;
 }
 

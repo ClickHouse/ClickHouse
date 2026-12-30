@@ -1,0 +1,29 @@
+--- SELECT on a part of the columns, then RENAME COLUMN
+INVALID_GRANT
+INVALID_GRANT
+INVALID_GRANT
+INVALID_GRANT
+INVALID_GRANT
+INVALID_GRANT
+--- a column that the user reads may be renamed, and the other tables are not affected
+GRANT SELECT(a), ALTER RENAME COLUMN(a) ON db.t TO reader_db
+GRANT ALTER RENAME COLUMN ON db.t2 TO reader_db
+--- RENAME COLUMN, then SELECT on a part of the columns
+INVALID_GRANT
+INVALID_GRANT
+GRANT ALTER ON db.* TO writer_db
+GRANT SELECT ON db.t TO writer_db
+--- after RENAME COLUMN is revoked
+INVALID_GRANT
+GRANT ALTER ON db.* TO writer_db
+GRANT SELECT ON db.t TO writer_db
+REVOKE ALTER RENAME COLUMN, SELECT(b) ON db.t FROM writer_db
+--- a role
+INVALID_GRANT
+GRANT SELECT(a, b) ON db.t TO role_db
+--- a query that is refused for one grantee changes nothing for the others
+INVALID_GRANT
+GRANT ALTER RENAME COLUMN ON db.t TO other_db
+--- SELECT on the whole table makes RENAME COLUMN possible
+GRANT SELECT, ALTER RENAME COLUMN ON db.t TO reader_db
+GRANT ALTER RENAME COLUMN ON db.t2 TO reader_db

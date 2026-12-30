@@ -223,6 +223,7 @@ CREATE TABLE estimate_wallaby_get_setting_ttl (d Date) ENGINE = MergeTree ORDER 
 INSERT INTO estimate_wallaby_get_setting_ttl VALUES ('2020-01-01');
 OPTIMIZE TABLE estimate_wallaby_get_setting_ttl FINAL;
 SELECT count() FROM estimate_wallaby_get_setting_ttl;
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE estimate_wallaby_get_setting_values AS values(CAST(256, if(getSetting('enable_wallaby_codec'), 'UInt8', 'UInt64')));
 DETACH TABLE estimate_wallaby_get_setting_values;
 ATTACH TABLE estimate_wallaby_get_setting_values;

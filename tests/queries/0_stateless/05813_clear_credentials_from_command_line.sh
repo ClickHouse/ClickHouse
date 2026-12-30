@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# no-fasttest: `--jwt` and `--oauth-client-secret` need a build with jwt-cpp and SSL.
+# no-fasttest: `--jwt` and `--oauth-client-secret` need a build with jwt-cpp.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

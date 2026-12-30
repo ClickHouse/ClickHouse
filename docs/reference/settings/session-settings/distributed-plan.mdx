@@ -146,6 +146,18 @@ Possible values:
 Use Shuffle aggregation strategy instead of PartialAggregation + Merge in distributed query plan.
 Ignored where the Shuffle strategy cannot produce a correct result, for example for `GROUPING SETS` or when the aggregation must produce results in bucket order.
 
+## distributed_plan_forward_worker_query_log {#distributed_plan_forward_worker_query_log}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting to add the rows of system.query_log of the tasks that run on stateless workers to the system.query_log of the coordinator. New feature, so the previous value equals the default."}]}]}/>
+
+Add the rows of `system.query_log` of the tasks of a distributed query plan that run on stateless workers to the `system.query_log` of the coordinator. A worker sends the rows of a task when the task ends. Each task has a `QueryStart` row and a `QueryFinish` or `ExceptionWhileProcessing` row, with the worker's `hostname`; find them by `initial_query_id`. They are logged with the query's `log_queries` and `log_queries_min_type` settings, and only if both the coordinator and the worker have a `system.query_log`.
+
+The worker keeps its own rows too, so a query over the `system.query_log` of every server (for example with `clusterAllReplicas`) sees each task row twice: filter by `hostname` or `is_initial_query` to count them once.
+
 ## distributed_plan_join_runtime_filters {#distributed_plan_join_runtime_filters}
 
 <ExperimentalBadge/>

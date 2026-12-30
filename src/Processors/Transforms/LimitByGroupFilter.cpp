@@ -372,13 +372,12 @@ private:
 
 }
 
-ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const Names & column_names)
+ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const ColumnNumbers & columns)
 {
     ColumnNumbers positions;
-    positions.reserve(column_names.size());
-    for (const auto & name : column_names)
+    positions.reserve(columns.size());
+    for (const auto position : columns)
     {
-        const auto position = header.getPositionByName(name);
         const auto & column = header.getByPosition(position).column;
         if (!(column && isColumnConst(*column)))
             positions.push_back(position);
@@ -416,12 +415,12 @@ ChunkRowRange shrinkRunToLimitWindow(
 
 LimitByGroupFilter::LimitByGroupFilter(
     const Block & header,
-    const Names & column_names,
+    const ColumnNumbers & columns,
     UInt64 group_offset_,
     UInt64 group_limit_end_,
     const IProcessor & owner_,
     bool keep_fingerprints_)
-    : grouping_key_positions(calculateLimitByKeyColumnsPositions(header, column_names))
+    : grouping_key_positions(calculateLimitByKeyColumnsPositions(header, columns))
     , group_offset(group_offset_)
     , group_limit_end(group_limit_end_)
     , data(std::make_unique<AggregatedDataVariants>())
@@ -660,7 +659,8 @@ bool LimitByGroupFilter::consumeImpl(
         {
             /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
             /// before anything that can throw; see `num_assigned_groups`.
-            const size_t group_idx = num_assigned_groups++;
+            const size_t group_idx = num_assigned_groups;
+            ++num_assigned_groups;
             emplace_result.setMapped(mappedFromGroupIndex(group_idx));
             if (retains_fingerprints)
                 addGroupFingerprint(row, grouping_key_columns);

@@ -5,6 +5,7 @@
 #include <Columns/ColumnArray.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Common/Geometry/Measures.h>
 #include <Functions/h3GeometryToCells.h>
@@ -30,7 +31,7 @@ namespace ErrorCodes
 
 /// Takes a geometry (Ring, Polygon or MultiPolygon) and returns an array of H3 hexagons that cover this geometry.
 /// The geometry should be in spherical coordinates as it is in GeoJSON.
-class FunctionH3PolygonToCells final : public IFunction
+class FunctionH3PolygonToCells final : public FunctionGeometryDomainChecked
 {
 public:
     static constexpr auto name = "h3PolygonToCells";
@@ -44,6 +45,16 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         return "(Any, Any) -> Array(UInt64)";
+    }
+
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// Only the first argument is a geometry; the second is the cell resolution.
+        checkGeometryArgumentIsAreal(getGeometryKind(arguments[0]), getName());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

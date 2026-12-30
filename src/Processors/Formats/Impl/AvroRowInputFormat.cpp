@@ -780,13 +780,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             break;
         }
         case avro::AVRO_NULL:
-            if (target.isNullable())
+            if (canContainNull(*target_type))
             {
                 return [](IColumn & column, avro::Decoder & decoder)
                 {
-                    ColumnNullable & col = assert_cast<ColumnNullable &>(column);
                     decoder.decodeNull();
-                    col.insertDefault();
+                    column.insertDefault();
                     return true;
                 };
             }
@@ -1154,8 +1153,17 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
         total += n;
         for (size_t i = 0; i < n; ++i)
         {
-            for (size_t j = 0; j != nested_deserializers.size(); ++j)
-                ext.read_columns[nested_column_indexes[j]] = nested_deserializers[j](*nested_columns[j], decoder);
+            size_t read_index = 0;
+            for (const auto & field_action : nested_field_actions)
+            {
+                if (const auto * deserialize = std::get_if<DeserializeFn>(&field_action))
+                {
+                    ext.read_columns[nested_column_indexes[read_index]] = (*deserialize)(*nested_columns[read_index], decoder);
+                    ++read_index;
+                }
+                else
+                    std::get<SkipFn>(field_action)(decoder);
+            }
         }
     }
 
@@ -1205,12 +1213,15 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     if (header.has(current_path) && !absent_columns.contains(current_path))
     {
         auto target_column_idx = header.getPositionByName(current_path);
+        if (column_bound[target_column_idx])
+            return AvroDeserializer::Action(createSkipFn(node));
         const auto & column = header.getByPosition(target_column_idx);
         try
         {
             current_column_name = column.name;
             AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type));
             column_found[target_column_idx] = true;
+            column_bound[target_column_idx] = true;
             return action;
         }
         catch (Exception & e)
@@ -1222,23 +1233,37 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     else if (node->type() == avro::AVRO_RECORD)
     {
         VectorWithMemoryTracking<AvroDeserializer::Action> field_actions(node->leaves());
-        for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
+        /// A top-level field named like a column is read for it, not a nested path of the same name: a column shadows a subcolumn.
+        auto shadows_nested_paths = [&](int i) { return current_path.empty() && header.has(node->nameAt(i)); };
+        for (bool shadowing_fields : {true, false})
         {
-            const auto & field_node = node->leafAt(i);
-            const auto & field_name = node->nameAt(i);
-            field_actions[i] = createAction(header, field_node, concatPath(current_path, field_name));
+            for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
+            {
+                if (shadows_nested_paths(i) != shadowing_fields)
+                    continue;
+                const auto & field_node = node->leafAt(i);
+                const auto & field_name = node->nameAt(i);
+                field_actions[i] = createAction(header, field_node, concatPath(current_path, field_name));
+            }
         }
         return AvroDeserializer::Action::recordAction(field_actions);
     }
     else if (node->type() == avro::AVRO_UNION)
     {
+        /// Only one branch is read per row, so each one starts from the columns bound before the union.
+        const auto bound_before_union = column_bound;
+        auto bound_in_any_branch = column_bound;
         VectorWithMemoryTracking<AvroDeserializer::Action> branch_actions(node->leaves());
         for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
         {
+            column_bound = bound_before_union;
             const auto & branch_node = node->leafAt(i);
             const auto & branch_name = nodeName(branch_node);
             branch_actions[i] = createAction(header, branch_node, concatPath(current_path, branch_name));
+            for (size_t j = 0; j < column_bound.size(); ++j)
+                bound_in_any_branch[j] = bound_in_any_branch[j] || column_bound[j];
         }
+        column_bound = std::move(bound_in_any_branch);
         return AvroDeserializer::Action::unionAction(branch_actions);
     }
     else if (node->type() == avro::AVRO_ARRAY)
@@ -1246,7 +1271,9 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         /// If header doesn't have column with current_path name and node is Array(Record),
         /// check if we have a flattened Nested table with such name.
         Names nested_names = Nested::getAllNestedColumnsForTable(header, current_path);
-        std::erase_if(nested_names, [&](const String & name) { return absent_columns.contains(name); });
+        std::erase_if(
+            nested_names,
+            [&](const String & name) { return absent_columns.contains(name) || column_bound[header.getPositionByName(name)]; });
         auto nested_avro_node = node->leafAt(0);
         if (nested_names.empty() || nested_avro_node->type() != avro::AVRO_RECORD)
             return AvroDeserializer::Action(createSkipFn(node));
@@ -1261,23 +1288,32 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
             nested_types[Nested::splitName(name).second] = assert_cast<const DataTypeArray *>(type.get())->getNestedType();
         }
 
-        /// Create nested deserializer for each nested column.
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        /// Read or skip every field in Avro schema order to keep the decoder at the next record boundary.
+        VectorWithMemoryTracking<Action::NestedFieldAction> nested_field_actions;
+        nested_field_actions.reserve(nested_avro_node->leaves());
         VectorWithMemoryTracking<size_t> nested_indexes;
+        nested_indexes.reserve(nested_types.size());
         for (int i = 0; i != static_cast<int>(nested_avro_node->leaves()); ++i)
         {
             const auto & name = nested_avro_node->nameAt(i);
-            if (!nested_types.contains(name))
-                return AvroDeserializer::Action(createSkipFn(node));
-            size_t nested_column_index = header.getPositionByName(Nested::concatenateName(current_path, name));
-            column_found[nested_column_index] = true;
+            const auto & field = nested_avro_node->leafAt(i);
+            const auto type = nested_types.find(name);
+            if (type == nested_types.end())
+            {
+                nested_field_actions.emplace_back(createSkipFn(field));
+                continue;
+            }
+
             current_column_name = Nested::concatenateName(current_path, name);
-            auto nested_deserializer = createDeserializeFn(nested_avro_node->leafAt(i), nested_types[name]);
-            nested_deserializers.emplace_back(nested_deserializer);
+            const size_t nested_column_index = header.getPositionByName(current_column_name);
+            nested_field_actions.emplace_back(createDeserializeFn(field, type->second));
             nested_indexes.push_back(nested_column_index);
+            column_found[nested_column_index] = true;
         }
 
-        return AvroDeserializer::Action(nested_indexes, nested_deserializers);
+        for (size_t index : nested_indexes)
+            column_bound[index] = true;
+        return AvroDeserializer::Action(std::move(nested_indexes), std::move(nested_field_actions));
     }
     else
     {
@@ -1285,7 +1321,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     }
 }
 
-AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
+AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
     : null_as_default(null_as_default_), settings(settings_)
 {
     const auto & schema_root = schema.root();
@@ -1297,6 +1333,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
     column_types = header.getDataTypes();
     column_found.resize(header.columns());
+    column_bound.resize(header.columns());
     row_action = createAction(header, schema_root, column_name);
     // fail on missing fields when allow_missing_fields = false
     if (!allow_missing_fields)
@@ -1312,7 +1349,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
 AvroDeserializer::AvroDeserializer(
     const Block & header,
-    avro::ValidSchema schema,
+    const avro::ValidSchema & schema,
     bool allow_missing_fields,
     bool null_as_default_,
     const FormatSettings & settings_,
@@ -1335,13 +1372,16 @@ AvroDeserializer::AvroDeserializer(
             const auto & column = header.getByPosition(i);
             if (!absent_columns.contains(column.name) || absent_columns_without_default.contains(column.name))
                 continue;
-            if (auto value = column_mapper->getIcebergInitialDefault(column_mapper->getIcebergFieldPath(column.name), column.name, column.type))
+            /// A column of the header, or the field that has it as a subcolumn.
+            if (auto value = column_mapper->getIcebergInitialDefault(
+                    column_mapper->getIcebergFieldPath(column.name), column.name, column.type, ColumnMapper::IcebergPathKind::Column))
                 absent_column_defaults[i] = std::move(*value);
         }
     }
 
     column_types = header.getDataTypes();
     column_found.resize(header.columns());
+    column_bound.resize(header.columns());
     row_action = createAction(header, schema_root);
     // fail on missing fields when allow_missing_fields = false
     if (!allow_missing_fields)
@@ -1377,7 +1417,7 @@ void AvroDeserializer::deserializeRow(MutableColumns & columns, avro::Decoder & 
 }
 
 AvroRowInputFormat::AvroRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_), format_settings(format_settings_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_)), format_settings(format_settings_)
 {
 }
 
@@ -1541,17 +1581,20 @@ NameSet getColumnsAbsentFromIcebergFile(
         if (!isAbsentFromIcebergAvroFile(field, column_mapper, records, file_field_ids))
             continue;
         result.insert(column.name);
-        for (String parent = column_mapper.getIcebergParentPath(field); !parent.empty(); parent = column_mapper.getIcebergParentPath(parent))
+        String child = field;
+        for (String parent = column_mapper.getIcebergParentPath(child); !parent.empty(); parent = column_mapper.getIcebergParentPath(child))
         {
             auto parent_id = storage_encoding.find(parent);
             if (parent_id == storage_encoding.end() || file_field_ids.contains(parent_id->second))
                 break;
-            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent);
+            /// The struct is the one that has the field `child`, not a column that has its dot-joined name.
+            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent, column_mapper.getIcebergParentKind(child));
             if (!parent_default || parent_default->getType() != Field::Types::Tuple)
             {
                 columns_without_default.insert(column.name);
                 break;
             }
+            child = parent;
         }
     }
     return result;
@@ -1645,7 +1688,7 @@ static uint32_t readConfluentSchemaId(ReadBuffer & in)
 
 AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_))
     , schema_registry(getConfluentSchemaRegistry(format_settings_))
     , format_settings(format_settings_)
 
@@ -2104,7 +2147,7 @@ import DataTypeMapping from '/snippets/data-types-matching.mdx';
 | Setting                                     | Description                                                                                         | Default |
 |---------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`    | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`         | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`              | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `output_format_avro_codec`                  | Compression algorithm for Avro output files. Possible values: `null`, `deflate`, `snappy`, `zstd`, `bzip2`, `xz`.|         |
 | `output_format_avro_sync_interval`          | Sync marker frequency in Avro files (in bytes). | `16384` |
 | `output_format_avro_string_column_pattern`  | Regular expression to identify `String` columns for Avro string type mapping. By default, ClickHouse `String` columns are written as Avro `bytes` type.                                 |         |
@@ -2203,7 +2246,7 @@ Each message uses the Confluent wire format: a magic byte (`0x00`) followed by a
 | Setting                                              | Description                                                                                         | Default |
 |------------------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`             | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`                  | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`                       | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `format_avro_schema_registry_url`                    | The Confluent Schema Registry URL. For basic authentication, URL-encoded credentials can be included directly in the URL path. |         |
 | `format_avro_schema_registry_connection_timeout`     | Connection timeout in seconds for the Schema Registry HTTP client (used for both schema fetch and registration). Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
 | `format_avro_schema_registry_send_timeout`           | Send timeout in seconds for the Schema Registry HTTP client. Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
