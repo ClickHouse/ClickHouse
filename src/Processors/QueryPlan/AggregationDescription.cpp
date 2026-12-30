@@ -176,6 +176,36 @@ void AggregationDescription::rebindToStates(SharedHeader new_input_header)
     bind(key_names, named_aggregates);
 }
 
+PositionalSortDescription AggregationDescription::bindKeyOrder(const SortDescription & sort_description) const
+{
+    const auto key_names = getKeyNames();
+
+    PositionalSortDescription result;
+    result.min_count_to_compile_sort_description = sort_description.min_count_to_compile_sort_description;
+    result.compile_sort_description = sort_description.compile_sort_description;
+    result.reserve(sort_description.size());
+    for (const auto & column : sort_description)
+    {
+        const auto it = std::ranges::find(key_names, column.column_name);
+        if (it == key_names.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Column {} of the sort description is not a key of the aggregation", column.column_name);
+        result.emplace_back(column, static_cast<size_t>(it - key_names.begin()));
+    }
+    return result;
+}
+
+SortDescription AggregationDescription::getNamedKeyOrder(const PositionalSortDescription & key_order) const
+{
+    SortDescription result;
+    result.min_count_to_compile_sort_description = key_order.min_count_to_compile_sort_description;
+    result.compile_sort_description = key_order.compile_sort_description;
+    result.reserve(key_order.size());
+    for (const auto & column : key_order)
+        result.emplace_back(column, input_header->getByPosition(keys[column.column_number]).name);
+    return result;
+}
+
 void AggregationDescription::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names)
 {
     auto & description = aggregates[aggregate];

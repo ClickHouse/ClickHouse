@@ -91,6 +91,12 @@ struct AggregationDescription
     /// The new input has the states of the same aggregation, so the step only merges them.
     void rebindToStates(SharedHeader new_input_header);
 
+    /// Finds the columns of `sort_description` among the keys: `column_number` is an index in `keys`, which does not depend
+    /// on the header.
+    [[nodiscard]] PositionalSortDescription bindKeyOrder(const SortDescription & sort_description) const;
+    /// The opposite: the names of the keys.
+    [[nodiscard]] SortDescription getNamedKeyOrder(const PositionalSortDescription & key_order) const;
+
     void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
 
 private:
@@ -175,7 +181,7 @@ struct AggregationHints
     /// The input is sorted by the argument of the single `uniqExact`, which then counts its changes.
     struct UniqExactInOrder
     {
-        SortDescription sort_description;
+        SortColumnOrder order;
         /// The number of sorting key columns the read can be split into layers by, or 0.
         size_t layer_prefix = 0;
         /// The read is split into layers by the key, so that no value of the argument is in two streams.

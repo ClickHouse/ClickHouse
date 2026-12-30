@@ -2501,7 +2501,7 @@ void optimizeAggregationInOrder(
 
         order_info = buildInputOrderInfo(*aggregating, argument_names, *node.children.front(), optimization_settings);
         if (matches_argument(order_info))
-            aggregating->applyUniqExactInOrder(std::move(order_info.sort_description), layer_prefix);
+            aggregating->applyUniqExactInOrder(order_info.sort_description[0], layer_prefix);
         return;
     }
 
@@ -2520,7 +2520,7 @@ void optimizeAggregationInOrder(
             if (used_keys.emplace(key).second)
                 group_by_sort_description.push_back(SortColumnDescription(std::string(key)));
 
-        aggregating->applyOrder(std::move(order_info.sort_description), std::move(group_by_sort_description));
+        aggregating->applyOrder(order_info.sort_description, group_by_sort_description);
     }
 }
 

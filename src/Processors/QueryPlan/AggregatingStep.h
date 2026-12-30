@@ -65,8 +65,8 @@ public:
         size_t temporary_data_merge_threads_,
         bool storage_has_evenly_distributed_read_,
         bool group_by_use_nulls_,
-        SortDescription sort_description_for_merging_,
-        SortDescription group_by_sort_description_,
+        const SortDescription & sort_description_for_merging,
+        const SortDescription & group_by_sort_description,
         bool should_produce_results_in_order_of_bucket_number_,
         bool memory_bound_merging_of_aggregation_results_enabled_,
         bool explicit_sorting_required_for_aggregation_in_order_);
@@ -132,16 +132,18 @@ public:
     [[nodiscard]] GroupingSetsParamsList getGroupingSetsParamsList() const { return description.getGroupingSetsParams(); }
     [[nodiscard]] bool isGroupByUseNulls() const { return description.group_by_use_nulls; }
 
-    [[nodiscard]] bool inOrder() const { return !sort_description_for_merging.empty(); }
+    [[nodiscard]] bool inOrder() const { return sorted_input_columns != 0; }
     [[nodiscard]] bool isMergingSkipped() const { return hints.skip_merging; }
     [[nodiscard]] bool explicitSortingRequired() const { return explicit_sorting_required_for_aggregation_in_order; }
     [[nodiscard]] bool isGroupingSets() const { return !description.grouping_sets.empty(); }
-    void applyOrder(SortDescription sort_description_for_merging_, SortDescription group_by_sort_description_);
+    /// `sort_description_for_merging` is the order of the input. It must be a prefix of `group_by_sort_description`, which
+    /// has all keys.
+    void applyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description);
     /// Set by the plan optimization when the input is read in order of the argument of the single `uniqExact`.
-    void applyUniqExactInOrder(SortDescription sort_description, size_t layer_prefix)
+    void applyUniqExactInOrder(SortColumnOrder order, size_t layer_prefix)
     {
         hints.uniq_exact_in_order = AggregationHints::UniqExactInOrder{
-            .sort_description = std::move(sort_description), .layer_prefix = layer_prefix, .disjoint_streams = false};
+            .order = std::move(order), .layer_prefix = layer_prefix, .disjoint_streams = false};
     }
     /// Set by `optimizeAggregationInOrder` for a read by parallel replicas, whose order is decided before the projections.
     void setOrderDecidedBeforeProjections() { hints.order_decided_before_projections = true; }
@@ -183,7 +185,7 @@ public:
         hints.limit_prefix_columns = prefix_columns;
     }
     [[nodiscard]] size_t getLimitHint() const { return hints.limit; }
-    [[nodiscard]] const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
+    [[nodiscard]] SortDescription getGroupBySortDescription() const { return description.getNamedKeyOrder(key_order); }
 
     [[nodiscard]] SortDescription getSortDescription() const override;
 
@@ -207,7 +209,7 @@ public:
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override
     {
-        return sort_description_for_merging.empty() && !explicit_sorting_required_for_aggregation_in_order;
+        return !inOrder() && !explicit_sorting_required_for_aggregation_in_order;
     }
 
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
@@ -244,6 +246,14 @@ private:
     void updateOutputHeader() override;
     [[nodiscard]] SharedHeader makeOutputHeader() const;
 
+    void setKeyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description);
+    /// The order of the input: positions in the input header.
+    [[nodiscard]] PositionalSortDescription getInputSortDescription() const;
+    /// The same with names, for `EXPLAIN` and for the serialized plan.
+    [[nodiscard]] SortDescription getNamedInputSortDescription() const;
+    /// The order of the argument of the `uniqExact`, see `AggregationHints::UniqExactInOrder`.
+    [[nodiscard]] PositionalSortDescription getUniqExactSortDescription() const;
+
     void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
     /// Returns nullptr when the adaptive aggregator can engage, and otherwise a short reason for the trace log.
@@ -264,12 +274,11 @@ private:
     AggregationSettings aggregation_settings;
     AggregationHints hints;
 
-    /// Both sort descriptions are needed for aggregate-in-order optimization.
-    /// Both sort descriptions are subset of GROUP BY key columns (or monotonic functions over it).
-    /// Sort description for merging is a sort description for input and a prefix of group_by_sort_description.
-    /// group_by_sort_description contains all GROUP BY keys and is used for final merging of aggregated data.
-    SortDescription sort_description_for_merging;
-    SortDescription group_by_sort_description;
+    /// The order of all keys, for the final merge of the data aggregated in order. `column_number` is an index in
+    /// `description.keys`, that is also the position of the key in the aggregated data.
+    PositionalSortDescription key_order;
+    /// The input is sorted by this number of the first columns of `key_order`. Zero if the aggregation is not in order.
+    size_t sorted_input_columns = 0;
     bool explicit_sorting_required_for_aggregation_in_order;
     size_t aggregation_in_order_max_block_bytes;
 

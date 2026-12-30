@@ -22,6 +22,7 @@
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -101,9 +102,9 @@ namespace ErrorCodes
 static bool memoryBoundMergingWillBeUsed(
     bool should_produce_results_in_order_of_bucket_number,
     bool memory_bound_merging_of_aggregation_results_enabled,
-    const SortDescription & sort_description_for_merging)
+    bool in_order)
 {
-    return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
+    return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && in_order;
 }
 
 static bool spillKeepsSingleLevel(const Aggregator::Params & params, bool final)
@@ -256,8 +257,8 @@ AggregatingStep::AggregatingStep(
     size_t temporary_data_merge_threads_,
     bool storage_has_evenly_distributed_read_,
     bool group_by_use_nulls_,
-    SortDescription sort_description_for_merging_,
-    SortDescription group_by_sort_description_,
+    const SortDescription & sort_description_for_merging,
+    const SortDescription & group_by_sort_description,
     bool should_produce_results_in_order_of_bucket_number_,
     bool memory_bound_merging_of_aggregation_results_enabled_,
     bool explicit_sorting_required_for_aggregation_in_order_)
@@ -269,8 +270,6 @@ AggregatingStep::AggregatingStep(
     , description(input_header_, params_, grouping_sets_params_, final_, group_by_use_nulls_)
     , aggregation_settings(params_)
     , hints(params_)
-    , sort_description_for_merging(std::move(sort_description_for_merging_))
-    , group_by_sort_description(std::move(group_by_sort_description_))
     , explicit_sorting_required_for_aggregation_in_order(explicit_sorting_required_for_aggregation_in_order_)
     , aggregation_in_order_max_block_bytes(aggregation_in_order_max_block_bytes_)
     , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
@@ -281,12 +280,45 @@ AggregatingStep::AggregatingStep(
 {
     aggregation_settings.max_block_size = max_block_size_;
     output_header = makeOutputHeader();
+    setKeyOrder(sort_description_for_merging, group_by_sort_description);
 }
 
-void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, SortDescription group_by_sort_description_)
+void AggregatingStep::setKeyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description)
 {
-    sort_description_for_merging = std::move(sort_description_for_merging_);
-    group_by_sort_description = std::move(group_by_sort_description_);
+    if (sort_description_for_merging.size() > group_by_sort_description.size()
+        || !std::equal(sort_description_for_merging.begin(), sort_description_for_merging.end(), group_by_sort_description.begin()))
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The order of the input of an aggregation in order ({}) must be a prefix of the order of the keys ({})",
+            dumpSortDescription(sort_description_for_merging), dumpSortDescription(group_by_sort_description));
+
+    key_order = description.bindKeyOrder(group_by_sort_description);
+    sorted_input_columns = sort_description_for_merging.size();
+}
+
+PositionalSortDescription AggregatingStep::getInputSortDescription() const
+{
+    PositionalSortDescription result = key_order;
+    result.resize(sorted_input_columns);
+    for (auto & column : result)
+        column.column_number = description.keys[column.column_number];
+    return result;
+}
+
+SortDescription AggregatingStep::getNamedInputSortDescription() const
+{
+    return getNamedSortDescription(getInputSortDescription(), *input_headers.front());
+}
+
+PositionalSortDescription AggregatingStep::getUniqExactSortDescription() const
+{
+    PositionalSortDescription result;
+    result.emplace_back(hints.uniq_exact_in_order->order, description.aggregates[0].arguments[0]);
+    return result;
+}
+
+void AggregatingStep::applyOrder(const SortDescription & sort_description_for_merging, const SortDescription & group_by_sort_description)
+{
+    setKeyOrder(sort_description_for_merging, group_by_sort_description);
     explicit_sorting_required_for_aggregation_in_order = false;
     /// The in-order executors (`FinalizeAggregatedTransform`, `MergingAggregatedBucketTransform`)
     /// never reach `Aggregator::mergeAndConvertOneBucketToChunk` or
@@ -402,7 +434,7 @@ StepAnalyzer AggregatingStep::makeAnalyzer() const
 SortDescription AggregatingStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed())
-        return group_by_sort_description;
+        return getGroupBySortDescription();
 
     return IQueryPlanStep::getSortDescription();
 }
@@ -512,7 +544,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(
             return "an aggregate function needs the rows of each state in order";
     }
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
         return "the aggregation is in order";
 
     if (!description.grouping_sets.empty())
@@ -544,7 +576,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(
 
 bool AggregatingStep::canUseRadixUniqExact() const
 {
-    if (!description.final || !description.grouping_sets.empty() || !sort_description_for_merging.empty() || hints.skip_merging
+    if (!description.final || !description.grouping_sets.empty() || inOrder() || hints.skip_merging
         || description.only_merge || description.overflow_row || !description.keys.empty() || description.aggregates.size() != 1)
         return false;
 
@@ -567,11 +599,11 @@ void AggregatingStep::buildRadixUniqExact(
     bool spill_on_request) const
 {
     const auto & aggregator_params = transform_params->params;
-    const auto & aggregate = aggregator_params.aggregates[0];
     const auto & output_header = transform_params->getHeader();
 
     const auto & input_header = pipeline.getHeader();
-    const auto & argument = input_header.getByName(aggregate.argument_names[0]);
+    const size_t key_position = description.aggregates[0].arguments[0];
+    const auto & argument = input_header.getByPosition(key_position);
     const size_t num_streams = pipeline.getNumStreams();
     /// The keys spill with the same settings as the ordinary aggregation, for consistency. Currently the ordinary
     /// aggregation never spills this query: without `GROUP BY` it has no two-level form, which spilling needs. Keep it in
@@ -586,7 +618,6 @@ void AggregatingStep::buildRadixUniqExact(
          .tmp_data_scope = aggregator_params.tmp_data_scope,
          .spill_on_request = spill_on_request});
 
-    const size_t key_position = input_header.getPositionByName(argument.name);
     auto result_header = std::make_shared<const Block>(output_header);
 
     size_t stream = 0;
@@ -689,6 +720,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 
 void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before AggregatingStep");
+
     /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
     const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
@@ -719,7 +752,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     bool allow_to_use_two_level_group_by = pipeline.getNumStreams() > 1 || params.max_bytes_before_external_group_by != 0;
 
     /// optimize_aggregation_in_order
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
         /// two-level aggregation is not supported anyway for in order aggregation.
         allow_to_use_two_level_group_by = false;
@@ -780,9 +813,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (use_uniq_exact_in_order)
     {
-        const auto & uniq_exact_in_order = hints.uniq_exact_in_order->sort_description;
+        const auto uniq_exact_sort_desc = getUniqExactSortDescription();
+        const auto & order = uniq_exact_sort_desc[0];
         const auto & aggregator_params = transform_params->params;
-        const size_t key_position = pipeline.getHeader().getPositionByName(aggregator_params.aggregates[0].argument_names[0]);
         auto result_header = std::make_shared<const Block>(transform_params->getHeader());
         if (hints.uniq_exact_in_order->disjoint_streams)
         {
@@ -792,9 +825,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 return std::make_shared<UniqExactInOrderTransform>(
                     header,
                     result_header,
-                    key_position,
-                    uniq_exact_in_order[0].direction,
-                    uniq_exact_in_order[0].nulls_direction,
+                    order.column_number,
+                    order.direction,
+                    order.nulls_direction,
                     aggregator_params.aggregates[0].function,
                     /*empty_result_for_empty_set=*/true);
             });
@@ -810,7 +843,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             pipeline.addTransform(std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                bindSortDescription(uniq_exact_in_order, pipeline.getHeader()),
+                uniq_exact_sort_desc,
                 max_block_size,
                 /*max_block_size_bytes=*/0,
                 /*max_dynamic_subcolumns*/ std::nullopt,
@@ -819,9 +852,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addTransform(std::make_shared<UniqExactInOrderTransform>(
             pipeline.getSharedHeader(),
             result_header,
-            key_position,
-            uniq_exact_in_order[0].direction,
-            uniq_exact_in_order[0].nulls_direction,
+            order.column_number,
+            order.direction,
+            order.nulls_direction,
             aggregator_params.aggregates[0].function,
             aggregator_params.empty_result_for_aggregation_by_empty_set));
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
@@ -957,11 +990,11 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         return;
     }
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
-        const auto merging_sort_desc = bindSortDescription(sort_description_for_merging, pipeline.getHeader());
+        const auto merging_sort_desc = getInputSortDescription();
         /// The keys are the first columns of the aggregated data, so they have the same positions before and after the finalization.
-        const auto keys_sort_desc = bindSortDescription(group_by_sort_description, transform_params->getHeader());
+        const auto & keys_sort_desc = key_order;
 
         /// We don't rely here on input_stream.sort_description because it is not correctly propagated for now in all cases
         /// see https://github.com/ClickHouse/ClickHouse/pull/45892#discussion_r1094503048
@@ -1165,16 +1198,16 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
     makeAggregatorParams().explain(settings);
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
         settings.out << prefix << "Order: ";
-        dumpSortDescription(sort_description_for_merging, settings);
+        dumpSortDescription(getNamedInputSortDescription(), settings);
         settings.out << '\n';
     }
     if (hints.uniq_exact_in_order)
     {
         settings.out << prefix << "Uniq exact in order: ";
-        dumpSortDescription(hints.uniq_exact_in_order->sort_description, settings);
+        dumpSortDescription(getNamedSortDescription(getUniqExactSortDescription(), *input_headers.front()), settings);
         if (hints.uniq_exact_in_order->disjoint_streams)
             settings.out << " (in layers)";
         settings.out << '\n';
@@ -1200,11 +1233,11 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     makeAggregatorParams().explain(map);
-    if (!sort_description_for_merging.empty())
-        map.add("Order", dumpSortDescription(sort_description_for_merging));
+    if (inOrder())
+        map.add("Order", dumpSortDescription(getNamedInputSortDescription()));
     if (hints.uniq_exact_in_order)
     {
-        map.add("Uniq exact in order", dumpSortDescription(hints.uniq_exact_in_order->sort_description));
+        map.add("Uniq exact in order", dumpSortDescription(getNamedSortDescription(getUniqExactSortDescription(), *input_headers.front())));
         map.add("Uniq exact in layers", hints.uniq_exact_in_order->disjoint_streams);
     }
     const auto & top_k = hints.bucket_top_k;
@@ -1252,7 +1285,7 @@ bool AggregatingStep::canUseProjection() const
     /// For now, grouping sets are not supported.
     /// Aggregation in order should be applied after projection optimization if projection is full.
     /// Skip it here just in case.
-    return description.grouping_sets.empty() && sort_description_for_merging.empty();
+    return description.grouping_sets.empty() && !inOrder();
 }
 
 void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader & input_header)
@@ -1282,6 +1315,8 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
     }
 
     input_headers.front() = adapted_header;
+    /// The input has no argument of `uniqExact` any more, so it can not be counted in order.
+    clearUniqExactInOrder();
     description.rebindToStates(input_headers.front());
     updateOutputHeader();
     assertBlocksHaveEqualStructure(*output_header, *getOutputHeader(), "AggregatingStep");
@@ -1328,7 +1363,7 @@ SharedHeader AggregatingStep::makeOutputHeader() const
 bool AggregatingStep::memoryBoundMergingWillBeUsed() const
 {
     return DB::memoryBoundMergingWillBeUsed(
-        should_produce_results_in_order_of_bucket_number, memory_bound_merging_of_aggregation_results_enabled, sort_description_for_merging);
+        should_produce_results_in_order_of_bucket_number, memory_bound_merging_of_aggregation_results_enabled, inOrder());
 }
 
 AggregatingProjectionStep::AggregatingProjectionStep(
@@ -1578,7 +1613,7 @@ void AggregatingStep::serialize(Serialization & ctx) const
         flags |= 8;
     if (aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled())
         flags |= 16;
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
         flags |= 32;
     if (explicit_sorting_required_for_aggregation_in_order)
         flags |= 64;
@@ -1591,10 +1626,10 @@ void AggregatingStep::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
 
-    if (!sort_description_for_merging.empty())
+    if (inOrder())
     {
-        serializeSortDescription(sort_description_for_merging, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
-        serializeSortDescription(group_by_sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(getNamedInputSortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(getGroupBySortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
     }
 
     writeVarUInt(description.keys.size(), ctx.out);
@@ -1874,8 +1909,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         0, //temporary_data_merge_threads,
         false, // storage_has_evenly_distributed_read, TODO: later
         group_by_use_nulls,
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
+        sort_description_for_merging,
+        group_by_sort_description,
         ctx.settings[QueryPlanSerializationSetting::aggregation_sort_result_by_bucket_number],
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_memory_bound_merging],
         explicit_sorting_required);
@@ -1938,9 +1973,9 @@ void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFuncti
 
 void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys)
 {
-    /// The sort descriptions are not rebased and could name dropped keys; the only caller
+    /// The order of the keys is not rebased and could have dropped keys; the only caller
     /// (`AggregationPushdown`) rejects in-order aggregation in `checkPattern`.
-    chassert(sort_description_for_merging.empty() && group_by_sort_description.empty()
+    chassert(!inOrder() && key_order.empty()
         && !explicit_sorting_required_for_aggregation_in_order);
     description.rebind(new_input_header, new_keys);
     updateInputHeader(new_input_header);
