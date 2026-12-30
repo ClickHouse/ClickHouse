@@ -1594,6 +1594,55 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToEnumV
     return std::make_pair(static_cast<ColumnVariant::Discriminator>(*enum_member), std::move(casted));
 }
 
+/// A shredded `Enum8` member is stored as an `INT8` and an `Enum16` member as an `INT16` (with
+/// `output_format_parquet_enum_as_byte_array = 0`). When the `Variant` carrier has no arm of the stored type (it is
+/// found by name before this), the value was written from the enum member of this width, not from a wider integer
+/// member, which is stored as its own type. Not when an unsigned member is stored as the same type (`UInt8` as
+/// `INT16`): then the integer arms decide, as before.
+std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToEnumVariantArmOfStoredWidth(
+    const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
+{
+    const auto source_type_id = source_type->getTypeId();
+    TypeIndex enum_type_id;
+    if (source_type_id == TypeIndex::Int8)
+        enum_type_id = TypeIndex::Enum8;
+    else if (source_type_id == TypeIndex::Int16)
+        enum_type_id = TypeIndex::Enum16;
+    else
+        return std::nullopt;
+
+    if (auto member = tryGetVariantMemberOfWrittenType(variant_type, source_type->getName()))
+    {
+        const auto member_type_id = variant_type.getVariant(*member)->getTypeId();
+        if (member_type_id == TypeIndex::UInt8 || member_type_id == TypeIndex::UInt16 || member_type_id == TypeIndex::UInt32
+            || member_type_id == TypeIndex::UInt64)
+            return std::nullopt;
+    }
+
+    const Int64 value = source_column->getInt(0);
+    std::optional<size_t> enum_member;
+    const auto & members = variant_type.getVariants();
+    for (size_t i = 0; i < members.size(); ++i)
+    {
+        if (members[i]->getTypeId() != enum_type_id)
+            continue;
+        const bool has_value = enum_type_id == TypeIndex::Enum8 ? enumHasIntegerValue<DataTypeEnum8>(*members[i], value)
+                                                                : enumHasIntegerValue<DataTypeEnum16>(*members[i], value);
+        if (!has_value)
+            continue;
+        /// Ambiguous: the value cannot be attributed to one of the enum members.
+        if (enum_member)
+            return std::nullopt;
+        enum_member = i;
+    }
+
+    if (!enum_member)
+        return std::nullopt;
+
+    ColumnPtr casted = castColumnAccurate({source_column, source_type, "__parquet_variant_value"}, members[*enum_member])->convertToFullColumnIfConst();
+    return std::make_pair(static_cast<ColumnVariant::Discriminator>(*enum_member), std::move(casted));
+}
+
 /// `VARIANT` has one primitive per family of temporal and decimal types, so a value read back has the type of
 /// the primitive, not the type it was written from: a `Date` is read as `Date32`, a `DateTime` as
 /// `DateTime64(6, 'UTC')`, a `Decimal(P, S)` with the carrier width of its primitive. When the `Variant` carrier
@@ -1758,6 +1807,12 @@ void insertVariantValueIntoTypedColumn(
         }
 
         ColumnPtr source_column = materializeVariantValueColumnImpl(value, source_type, format_settings, depth);
+        if (auto enum_arm = tryCastToEnumVariantArmOfStoredWidth(*variant_type, source_type, source_column))
+        {
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(enum_arm->first, *enum_arm->second, 0);
+            return;
+        }
+
         if (auto integer_arm = tryCastToIntegerVariantArm(*variant_type, source_type, source_column))
         {
             assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(integer_arm->first, *integer_arm->second, 0);
