@@ -60,7 +60,7 @@ progress packets: OK
 {"number":1}
 {"number":2}
 --- unknown framing format
-Unknown framing format Unknown
+Unexpected value of FramingOutputFormat: 'Unknown'
 --- exception is written as a packet (streaming)
 1
 --- exception is written as a packet (wait_end_of_query)

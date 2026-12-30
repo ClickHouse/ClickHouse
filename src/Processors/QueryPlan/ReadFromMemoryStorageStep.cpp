@@ -49,6 +49,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -548,7 +549,7 @@ protected:
 
             UInt64 num_rows = columns.empty() ? 0 : columns.front()->size();
             if (!columns.empty())
-                fillVirtualColumns(columns, num_rows);
+                fillVirtualColumns();
 
             if (block_start_rows)
             {
@@ -573,7 +574,9 @@ private:
             return (*parallel_execution_index)++;
         }
 
-        return execution_index++;
+        const size_t res = execution_index;
+        ++execution_index;
+        return res;
     }
 
     /// Whether reading `src` may evaluate a default that depends on the set of rows it is evaluated over: the top-K
@@ -1051,7 +1054,10 @@ private:
                         size_t pos = 0;
                         for (auto & passed : combined_mask)
                             if (passed)
-                                passed = (*filter_description.data)[pos++];
+                            {
+                                passed = (*filter_description.data)[pos];
+                                ++pos;
+                            }
                         chassert(pos == filter_description.data->size());
                     }
                 }
@@ -1105,7 +1111,7 @@ private:
         return chunk;
     }
 
-    void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+    void fillVirtualColumns() const
     {
         if (!virtual_columns.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
@@ -1814,7 +1820,14 @@ MemorySourceDefaultsPtr ReadFromMemoryStorageStep::makeSourceDefaults(const Name
 
 Pipe ReadFromMemoryStorageStep::makePipe()
 {
-    auto [physical_column_names, virtual_column_names] = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(columns_to_read, storage_snapshot);
+    /// The split adds a physical column to count the rows when it gets none. With every column deferred to the
+    /// lazy branch the source counts the rows of a block itself, and the header has only the global row index.
+    Names physical_column_names;
+    Names virtual_column_names;
+    if (!read_global_row_index || !columns_to_read.empty())
+        std::tie(physical_column_names, virtual_column_names)
+            = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(columns_to_read, storage_snapshot);
+
     auto physical_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), physical_column_names);
     auto virtual_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader), virtual_column_names);
 
