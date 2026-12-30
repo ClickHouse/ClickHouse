@@ -21,6 +21,7 @@ namespace
 struct NodeInfo
 {
     NameSet required_columns;
+    bool may_throw = false;
 };
 
 /// Fills the list of required columns for a node in the DAG.
@@ -42,6 +43,17 @@ void fillRequiredColumns(const ActionsDAG::Node * node, std::unordered_map<const
         fillRequiredColumns(child, nodes_info);
         const auto & child_info = nodes_info[child];
         node_info.required_columns.insert(child_info.required_columns.begin(), child_info.required_columns.end());
+        node_info.may_throw = node_info.may_throw || child_info.may_throw;
+    }
+
+    /// Use the same short-circuit predicate as `conditionMayThrow` in `MergeTreeWhereOptimizer`.
+    if (!node_info.may_throw && node->type == ActionsDAG::ActionType::FUNCTION && node->function_base)
+    {
+        DataTypesWithConstInfo argument_types;
+        argument_types.reserve(node->children.size());
+        for (const auto * child : node->children)
+            argument_types.push_back({child->result_type, child->column != nullptr});
+        node_info.may_throw = node->function_base->isSuitableForShortCircuitArgumentsExecution(argument_types);
     }
 }
 
@@ -230,7 +242,8 @@ bool tryBuildPrewhereSteps(
     for (const auto & node : condition_nodes)
     {
         const auto & node_info = nodes_info[node];
-        if (!condition_groups.empty() && nodes_info[condition_groups.back().back()].required_columns == node_info.required_columns)
+        if (!condition_groups.empty() && !node_info.may_throw
+            && nodes_info[condition_groups.back().back()].required_columns == node_info.required_columns)
             condition_groups.back().push_back(node);    /// Add to the last group
         else
             condition_groups.push_back({node}); /// Start new group
@@ -337,7 +350,10 @@ bool tryBuildPrewhereSteps(
                 /// Don't remove if it's in the list of original outputs
                 .remove_filter_column =
                     step.original_node && !all_outputs.contains(step.original_node) && node_to_step[step.original_node] <= step_index,
-                .need_filter = force_short_circuit_execution,
+                /// Apply the guard before evaluating a potentially throwing condition in the next step,
+                /// even when `query_plan_merge_filters` is disabled.
+                .need_filter = force_short_circuit_execution
+                    || (step_index + 1 < condition_groups.size() && nodes_info.at(condition_groups[step_index + 1].front()).may_throw),
                 .perform_alter_conversions = true,
                 .columns_overwritten_by_chain = {},
                 .mutation_version = std::nullopt,

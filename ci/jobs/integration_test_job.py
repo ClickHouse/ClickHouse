@@ -830,6 +830,14 @@ def is_empty_best_effort_skip(
     return (is_flaky_check or is_targeted_check) and not has_results and timed_out
 
 
+def sequential_session_timeout(
+    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
+) -> int:
+    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
+    # batch with the most sequential work has the least parallel work.
+    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
+
+
 def main():
     sw = Utils.Stopwatch()
     info = Info()
@@ -1293,6 +1301,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
+    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         test_result_parallel, parallel_timed_out = run_pytest_and_collect_results(
@@ -1336,6 +1345,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, flaky_check_remaining_s
+                )
+            elif total_batches > 1 and parallel_test_modules:
+                iter_session_timeout_sequential = sequential_session_timeout(
+                    session_timeout_sequential,
+                    session_timeout_parallel,
+                    sw.duration - parallel_start_s,
                 )
             test_result_sequential, sequential_timed_out = run_pytest_and_collect_results(
                 command=f"{quote_tests(sequential_test_modules)} --report-log-exclude-logs-on-passed-tests --tb=short {repeat_option} -n 1 --dist=loadfile --session-timeout={iter_session_timeout_sequential}",

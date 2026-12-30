@@ -1709,6 +1709,14 @@ def slru_config(max_size=100, max_elements=10):
     )
 
 
+def get_cache_size_limit_metric(node):
+    return int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheSizeLimit'"
+        )
+    )
+
+
 def test_dynamic_resize_slru(cluster):
     """Test that SLRU filesystem cache properly evicts from both protected and
     probationary queues when max_size and max_elements are shrunk via config reload,
@@ -1789,6 +1797,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 10
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 10
         # Total cached bytes must not exceed the new limit
         assert get_downloaded_size() <= 10
 
@@ -1802,6 +1811,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 100
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 100
 
         # Re-read to populate the cache again
         node.query("SELECT * FROM test_slru1 FORMAT Null")
@@ -1853,6 +1863,67 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         node.query("SYSTEM RELOAD CONFIG")
         node.query("DROP TABLE IF EXISTS test_slru1 SYNC")
         node.query("DROP TABLE IF EXISTS test_slru2 SYNC")
+
+
+def test_add_disk_with_same_cache_path_after_dynamic_resize(cluster):
+    """A resize marks the implicit default of `max_elements` as explicitly set. A new disk with
+    the same cache path must be accepted if its values are the same, explicit or not."""
+    node = cluster.instances["cache_dynamic_resize_slru"]
+    config_path = "/etc/clickhouse-server/config.d/cache_dynamic_resize_slru.xml"
+    new_disk_config_path = "/etc/clickhouse-server/config.d/new_cache_disk.xml"
+    # Disks stay loaded after removal from the config, so use a new name on each run.
+    new_disk = f"cache_same_path_{uuid.uuid4().hex}"
+
+    def config(max_size, disk_name="cache_dynamic_resize_slru", max_elements=""):
+        return (
+            slru_config(max_size=max_size)
+            .replace("<max_elements>10</max_elements>", max_elements)
+            .replace("<cache_dynamic_resize_slru>", f"<{disk_name}>")
+            .replace("</cache_dynamic_resize_slru>", f"</{disk_name}>")
+        )
+
+    def get_limits(cache_name):
+        return node.query(
+            f"SELECT max_size, max_elements FROM system.filesystem_cache_settings WHERE cache_name = '{cache_name}'"
+        ).strip()
+
+    try:
+        # The first reload makes `max_elements` implicit, the second one changes only `max_size`.
+        for max_size in (100, 200):
+            node.replace_config(config_path, config(max_size))
+            node.query("SYSTEM RELOAD CONFIG")
+            assert get_limits("cache_dynamic_resize_slru") == f"{max_size}\t10000000"
+
+        # Different limits for the same path must still be rejected.
+        for different_config in (
+            config(300, new_disk),
+            config(200, new_disk, "<max_elements>20</max_elements>"),
+        ):
+            node.replace_config(new_disk_config_path, different_config)
+            assert (
+                "Found more than one cache configuration with the same path"
+                in node.query_and_get_error("SYSTEM RELOAD CONFIG")
+            )
+
+        for disk_name, max_elements in (
+            (new_disk, ""),
+            (f"{new_disk}_explicit", "<max_elements>10000000</max_elements>"),
+        ):
+            node.replace_config(
+                new_disk_config_path, config(200, disk_name, max_elements)
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+            assert (
+                node.query(
+                    f"SELECT count() FROM system.disks WHERE name = '{disk_name}'"
+                )
+                == "1\n"
+            )
+            assert get_limits(disk_name) == "200\t10000000"
+    finally:
+        node.exec_in_container(["rm", "-f", new_disk_config_path])
+        node.replace_config(config_path, slru_config())
+        node.query("SYSTEM RELOAD CONFIG")
 
 
 def test_dynamic_resize_slru_failpoint_eviction(cluster):
@@ -1950,6 +2021,8 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         assert get_max_size() == 100, (
             f"max_size should have reverted to 100 after failed resize, got {get_max_size()}"
         )
+
+        assert get_cache_size_limit_metric(node) == 100
 
         # Entries should have been restored -- count and size should be
         # the same as before the failed resize attempt
