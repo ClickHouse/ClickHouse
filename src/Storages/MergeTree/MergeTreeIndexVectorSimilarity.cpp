@@ -196,9 +196,6 @@ void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
         }
     };
 
-    /// The metric of the index definition. `load_from_stream` replaces it with the one in the file.
-    const auto expected_metric_kind = metric_kind();
-
     const char * error = nullptr;
     if (auto result = Base::load_from_stream(callback); !result)
     {
@@ -215,12 +212,8 @@ void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
     else if (!std::ranges::contains(quantizationToScalarKind | std::views::values, scalar_kind()))
     {
         /// USearch loads more scalar kinds than it can convert the reference vector to: for the others the function pointer is null.
-        /// Not compared with the definition: the default was `f32` before 24.9, so the two can differ in a valid index.
+        /// Not compared with the definition: they can differ after `DROP INDEX, ADD INDEX` until the mutation has run, which is fine.
         error = "The scalar kind is not supported";
-    }
-    else if (metric_kind() != expected_metric_kind)
-    {
-        error = "The metric does not match the index definition";
     }
 
     /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
@@ -652,6 +645,14 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
     if (parameters->reference_vector.size() != index->dimensions())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "The dimension of the reference vector in the query ({}) does not match the dimension in the index ({})",
             parameters->reference_vector.size(), index->dimensions());
+
+    /// They differ if the file is damaged, and after `DROP INDEX, ADD INDEX` until the mutation has run. Not checked when the index is
+    /// loaded: a cached index can be older than the definition.
+    if (index->metric_kind() != metric_kind)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The metric of the stored vector similarity index ({}) does not match the index definition ({}). "
+            "If no mutation is pending, please drop the index and create it again",
+            unum::usearch::metric_kind_name(index->metric_kind()), unum::usearch::metric_kind_name(metric_kind));
 
     /// The scalar kind of the loaded index, which can differ from the index definition.
     checkVectorIsSane(

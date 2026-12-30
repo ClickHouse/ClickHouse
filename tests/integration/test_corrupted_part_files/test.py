@@ -757,7 +757,7 @@ def test_vector_similarity_index_damaged(started_cluster):
         # usearch loads these: hamming over u16, which it cannot convert the reference vector to, and cosine over bf16.
         for kinds, message in [
             ((ord("b"), 16), "The scalar kind is not supported"),
-            ((ord("c"), 4), "The metric does not match the index definition"),
+            ((ord("c"), 4), "The metric of the stored vector similarity index (cos) does not match the index definition (l2sq)"),
         ]:
             error = damaged_error(head + 13, "<2B", *kinds)
             assert "INCORRECT_DATA" in error and message in error
