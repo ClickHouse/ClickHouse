@@ -218,8 +218,12 @@ MCAPChannels MCAPSchemaReader::readChannels()
     MCAPFilter filter({}, format_settings, nullptr);
     PaddedPODArray<char> records;
     MCAPMessages messages;
-    while (messages.empty() && reader.read(records))
+    /// A channel can start at any place of the file.
+    while (reader.read(records))
+    {
+        messages.clear();
         readMCAPMessagesAndChannels({records.data(), records.size()}, channels, filter, messages);
+    }
     return channels;
 }
 
@@ -596,7 +600,8 @@ With `input_format_mcap_topic` the fields have these types:
 - An extension of Protobuf has its full name in brackets, such as
   ``message.`[package.name]` ``.
 - Protobuf groups and a Protobuf type inside of itself are left out.
-- JSON messages have the type `JSON` also with the setting.
+- JSON messages have the type `JSON` also with the setting, and so does a topic
+  that has several different schemas in the file.
 - A schema with more than 10000 fields in all its nested messages, or with more
   than 100 messages inside of each other, is an error. Name the fields that you
   need in the structure of the table function to read such messages.
@@ -668,7 +673,9 @@ of every chunk. The format uses it to read less:
 
 The chunks of one file are read and decoded in `max_parsing_threads` threads.
 A file without the summary, or an input that does not support seek, is read from
-its start to its end in one thread.
+its start to its end in one thread. With the setting `input_format_mcap_topic` it
+is read twice, the first time to find all the schemas of the topic. Give the
+structure of the table function to read it once.
 
 A query reads `max_threads` files at the same time. For thousands of small files
 in an object storage a larger number is faster, for example `max_threads = 128`,

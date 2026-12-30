@@ -123,6 +123,16 @@ with open(out / "unused_channel_metadata.mcap", "wb") as f:
     writer.add_message(channel, START, b'{"value": 42}', START, 0)
     writer.finish()
 
+# Two publishers of one topic with different schemas. The second one starts after a chunk of more than 1 MiB.
+with open(out / "late_schema.mcap", "wb") as f:
+    writer = Writer(f, chunk_size=1 << 20, compression=CompressionType.ZSTD)
+    writer.start(profile="", library="clickhouse-test")
+    number = writer.register_channel("/mixed", "cdr", writer.register_schema("p/A", "ros2msg", b"int32 x\nuint8[] blob\n"))
+    writer.add_message(number, START, b"\x00\x01\x00\x00" + struct.pack("<iI", 1, 1 << 20) + bytes(1 << 20), START, 0)
+    text = writer.register_channel("/mixed", "cdr", writer.register_schema("p/B", "ros2msg", b"string x\n"))
+    writer.add_message(text, START + 1, b"\x00\x01\x00\x00" + struct.pack("<I", 4) + b"two\0", START + 1, 0)
+    writer.finish()
+
 
 def pack_record(opcode, content):
     return struct.pack("<BQ", opcode, len(content)) + content
