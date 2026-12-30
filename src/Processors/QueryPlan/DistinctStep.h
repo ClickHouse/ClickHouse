@@ -1,5 +1,7 @@
 #pragma once
+#include <Core/ColumnNumbers.h>
 #include <Core/Defines.h>
+#include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
@@ -64,7 +66,10 @@ public:
         Float64 max_ratio_of_set_bits_in_bloom_filter_ = 0);
 
     [[nodiscard]] String getName() const override { return "Distinct"; }
-    [[nodiscard]] const Names & getColumnNames() const { return columns; }
+
+    /// Positions of the `DISTINCT` columns in the input header, and their names there. Empty means all columns.
+    [[nodiscard]] const ColumnNumbers & getColumnPositions() const { return columns; }
+    [[nodiscard]] Names getColumnNames() const;
 
     [[nodiscard]] String getSerializationName() const override { return pre_distinct ? "PreDistinct" : "Distinct"; }
 
@@ -95,8 +100,9 @@ public:
 
     [[nodiscard]] const Settings & getSettings() const { return settings; }
 
-    void applyOrder(SortDescription sort_desc) { distinct_sort_desc = std::move(sort_desc); }
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return distinct_sort_desc; }
+    void applyOrder(const SortDescription & sort_desc);
+    [[nodiscard]] SortDescription getSortDescription() const override;
+    [[nodiscard]] const PositionalSortDescription & getPositionalSortDescription() const { return distinct_sort_desc; }
 
     /// Each input stream contains a disjoint set of the DISTINCT key values (e.g. because each stream
     /// corresponds to a separate partition and the partition key is a function of the DISTINCT columns).
@@ -141,9 +147,9 @@ private:
 
     Settings settings;
     UInt64 limit_hint;
-    const Names columns;
+    ColumnNumbers columns;
     bool pre_distinct;
-    SortDescription distinct_sort_desc;
+    PositionalSortDescription distinct_sort_desc;
     bool skip_stream_merging = false;
     bool parallel_distinct = false;
     bool preserve_input_order = false;

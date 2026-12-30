@@ -1,9 +1,5 @@
 #include <gtest/gtest.h>
 
-#include "config.h"
-
-#if USE_YTSAURUS
-
 #include <Processors/Sources/YTsaurusSource.h>
 
 #include <base/types.h>
@@ -41,5 +37,3 @@ TEST(YTsaurusDictionarySource, LookupChunkRowsSplitsRowsIntoRequests)
     /// The offset never exceeds the number of rows, but an out of range offset must stay a no-op anyway.
     EXPECT_EQ(lookupChunkRows(5, 100, 2), 0u);
 }
-
-#endif

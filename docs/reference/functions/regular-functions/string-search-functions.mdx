@@ -1430,7 +1430,7 @@ ilike(haystack, pattern[, escape_character])
 
 **Arguments**
 
-- `haystack` — String in which the search is performed. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `haystack` — Value to match against the pattern. Converted to `String` as in [`like`](#like). [`Any`](/reference/data-types/index)
 - `pattern` — LIKE pattern to match against. [`String`](/reference/data-types/string)
 - `escape_character` — Optional single-character string to use as the escape character instead of `\`. Default: `\`. [`String`](/reference/data-types/string)
 
@@ -1456,7 +1456,10 @@ SELECT ilike('ClickHouse', '%house%');
 
 Introduced in: v1.1.0
 
-Returns whether string `haystack` matches the `LIKE` expression `pattern`.
+Returns whether `haystack` matches the `LIKE` expression `pattern`.
+
+By default, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` cast non-string values to `String` before matching.
+Set `allow_implicit_string_conversion_in_like = 0` to accept only `String`, `FixedString`, and `Enum` values.
 
 A `LIKE` expression can contain normal characters and the following metasymbols:
 
@@ -1495,7 +1498,7 @@ like(haystack, pattern[, escape_character])
 
 **Arguments**
 
-- `haystack` — String in which the search is performed. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `haystack` — Value to match against the pattern. [`Any`](/reference/data-types/index)
 - `pattern` — `LIKE` pattern to match against. Can contain `%` (matches any number of characters), `_` (matches single character), and `\` for escaping. [`String`](/reference/data-types/string)
 - `escape_character` — Optional single-character string to use as the escape character instead of `\`. Default: `\`. [`String`](/reference/data-types/string)
 
@@ -2907,7 +2910,7 @@ notILike(haystack, pattern[, escape_character])
 
 **Arguments**
 
-- `haystack` — The input string to search in. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `haystack` — Value to match against the pattern. Converted to `String` as in [`like`](#like). [`Any`](/reference/data-types/index)
 - `pattern` — The SQL LIKE pattern to match against. `%` matches any number of characters (including zero), `_` matches exactly one character. [`String`](/reference/data-types/string)
 - `escape_character` — Optional single-character string to use as the escape character instead of `\`. Default: `\`. [`String`](/reference/data-types/string)
 
@@ -2944,7 +2947,7 @@ notLike(haystack, pattern[, escape_character])
 
 **Arguments**
 
-- `haystack` — String in which the search is performed. [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring)
+- `haystack` — Value to match against the pattern. Converted to `String` as in [`like`](#like). [`Any`](/reference/data-types/index)
 - `pattern` — LIKE pattern to match against. [`String`](/reference/data-types/string)
 - `escape_character` — Optional single-character string to use as the escape character instead of `\`. Default: `\`. [`String`](/reference/data-types/string)
 
