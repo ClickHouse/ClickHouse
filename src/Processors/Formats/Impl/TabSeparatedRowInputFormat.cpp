@@ -2,11 +2,13 @@
 #include <IO/Operators.h>
 
 #include <Columns/IColumn.h>
+#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/verbosePrintString.h>
@@ -14,6 +16,11 @@
 #include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/Impl/TabSeparatedRowInputFormat.h>
 #include <Formats/FormatSettings.h>
+
+namespace ProfileEvents
+{
+    extern const Event TextFormatRowsSkippedInBatches;
+}
 
 namespace DB
 {
@@ -73,8 +80,8 @@ TabSeparatedRowInputFormat::TabSeparatedRowInputFormat(
 
 void TabSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithNamesAndTypes::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void TabSeparatedRowInputFormat::resetReadBuffer()
@@ -490,7 +497,7 @@ TabSeparatedSchemaReader::TabSeparatedSchemaReader(
 
 std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> TabSeparatedSchemaReader::readRowAndGetFieldsAndDataTypes()
 {
-    if (buf.eof())
+    if (reader.checkForSuffix())
         return {};
 
     auto fields = reader.readRow();
@@ -521,6 +528,7 @@ void registerInputFormatTabSeparated(FormatFactory & factory)
             {
                 return std::make_shared<TabSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, std::move(params), with_names, with_types, is_raw, settings);
             }, /*supports_reset_parser=*/ true);
+            factory.markInputFormatIsText(format_name);
         };
 
         registerWithNamesAndTypes(is_raw ? "TabSeparatedRaw" : "TabSeparated", register_func);
@@ -1232,8 +1240,22 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    const auto skip_rows = [is_raw](const char * begin, const char * end, size_t rows)
+    {
+        return DelimitedTextFieldIndex::skipRowsTSV(begin, end, rows, /*escaped=*/ !is_raw);
+    };
+    RowSkipper row_skipper;
+    bool at_row_start = true;
+
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        if (at_row_start)
+        {
+            if (const size_t skipped_rows = row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skip_rows))
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
+            at_row_start = false;
+        }
+
         if (is_raw)
             pos = find_first_symbols<'\r', '\n'>(pos, in.buffer().end());
         else
@@ -1268,6 +1290,7 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
         }
 
         ++number_of_rows;
+        at_row_start = true;
         if ((number_of_rows >= min_rows)
             && ((memory.size() + static_cast<size_t>(pos - in.position()) >= min_bytes) || (number_of_rows == max_rows)))
             need_more_data = false;

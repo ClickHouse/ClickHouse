@@ -237,6 +237,7 @@ public:
         [[nodiscard]] bool hasSecondaryIndex(const String & name, StorageMetadataPtr metadata) const;
         [[nodiscard]] bool hasProjection(const String & name) const;
         [[nodiscard]] bool hasBrokenProjection(const String & name) const;
+        [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
 
@@ -329,6 +330,8 @@ private:
 
         ASTs filters;
         std::unordered_map<String, ASTPtr> column_to_updated;
+        /// `column_to_updated` holds the assignments of `UPDATE` commands, not default expressions.
+        bool has_command_assignments = false;
 
         /// Contains columns that are changed by this stage, columns changed by
         /// the previous stages and also columns needed by the next stages.

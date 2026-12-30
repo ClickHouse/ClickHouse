@@ -30,6 +30,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -228,6 +229,26 @@ static ColumnPtr getFullColumnFromCache(std::unordered_map<String, ColumnPtr> * 
     return it->second;
 }
 
+size_t MergeTreeReaderCompact::getSubstreamPosition(size_t column_idx, const ISerialization::SubstreamPath & substream_path) const
+{
+    const auto & column = columns_to_read[column_idx];
+    const size_t column_position = *column_positions[column_idx];
+    if (auto position = columns_substreams.tryGetSubstreamPosition(column_position, column, substream_path, storage_settings))
+        return *position;
+
+    /// A part has all substreams of the columns and subcolumns it declares. Only the reader can ask for another one.
+    const auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::All, column.getNameInStorage());
+    const bool is_in_part = column_in_part
+        && (!column.isSubcolumn() || hasSubcolumnInPart(column.getNameInStorage(), *column_in_part->type, column.getSubcolumnName()));
+
+    throw Exception(
+        is_in_part ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::LOGICAL_ERROR,
+        "Cannot get position for substream {}: column {} with position {} doesn't have such substream",
+        ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(*storage_settings)),
+        column.name,
+        column_position);
+}
+
 void MergeTreeReaderCompact::readData(
     size_t column_idx,
     IColumn & column,
@@ -250,7 +271,7 @@ void MergeTreeReaderCompact::readData(
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+            size_t substream_position = getSubstreamPosition(column_idx, substream_path);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -296,7 +317,7 @@ void MergeTreeReaderCompact::readData(
 
             deserialize_settings.seek_stream_to_current_mark_callback = [&](const ISerialization::SubstreamPath & substream_path)
             {
-                size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+                size_t substream_position = getSubstreamPosition(column_idx, substream_path);
                 stream.seekToMarkAndColumn(from_mark, substream_position);
             };
         }
@@ -507,7 +528,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], column, substream_path, storage_settings);
+            size_t substream_position = getSubstreamPosition(column_idx, substream_path);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -767,7 +788,10 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     size_t end_mark = from_mark;
     size_t read_rows = 0;
     while (read_rows < max_rows_to_read)
-        read_rows += index_granularity.getMarkRows(end_mark++);
+    {
+        read_rows += index_granularity.getMarkRows(end_mark);
+        ++end_mark;
+    }
 
     next_mark = end_mark;
     if (end_mark == from_mark)

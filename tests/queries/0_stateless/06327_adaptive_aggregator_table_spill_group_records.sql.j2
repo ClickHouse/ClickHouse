@@ -1,0 +1,58 @@
+-- Over the external-aggregation threshold a thread of the adaptive aggregator writes its table to disk group
+-- by group: a record holds the key of a group and the states of its aggregates, and the merge reads the
+-- records back partition by partition. The cells cover every layout of the key in a record, each with the
+-- states of aggregates, with a lone `count`, which the table keeps in its cells instead of a state, and
+-- without aggregates. `sumDistinct` restores only its set of values from a record, `max` and `groupArray`
+-- restore states with memory of their own, and a table keeps the NULL key of a single nullable key beside its
+-- cells, so its group goes to disk in a record without a key. The last cell aggregates by `any`, which needs
+-- no state of a group that the merge has already.
+--
+-- The freeze bounds are out of reach, so the tables learn until they are written, and a threshold of one byte
+-- writes the table after every block. A block has a row of 1000 of the 5000 keys, so every key comes back
+-- from the disk several times. Every cell compares its result with the one of the feature off and no
+-- threshold.
+
+SET enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 1000000, adaptive_aggregator_freeze_threshold_bytes = 0;
+SET max_threads = 4, max_block_size = 1000, collect_hash_table_stats_during_aggregation = 0;
+SET group_by_two_level_threshold = 1000000, group_by_two_level_threshold_bytes = 1000000000;
+SET max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+
+-- The profile events of the queries are checked below.
+SET enable_parallel_replicas = 0;
+SET enable_fixed_and_packed_string_keys_in_aggregation = 1;
+
+{% set string = "concat(toString(number % 5000), repeat('x', number % 40))" -%}
+{% set keys = [
+    ('UInt64', 'toUInt64(number % 5000)', 1),
+    ('Nullable(UInt64)', 'if(number % 50 = 0, NULL, toUInt64(number % 5000))', 1),
+    ('UInt32 and Nullable(UInt16)', 'toUInt32(number % 5000), if(number % 50 = 0, NULL, toUInt16(number % 10))', 1),
+    ('String', string, 1),
+    ('String, legacy table', string, 0),
+    ('UInt32 and String', 'toUInt32(number % 100), ' ~ string, 1),
+    ('Nullable(UInt16) and Nullable(String)', "if(number % 2, NULL, toUInt16(0)), multiIf(number % 5 = 0, NULL, number % 5 = 1, '', toString(intDiv(number % 5000, 2)))", 1),
+    ('two String', 'toString(number % 7), ' ~ string, 1),
+] -%}
+{% set aggregates = [
+    ('states', ', count(), sumDistinct(number % 9), max(toString(number)), arraySort(groupArray(number))'),
+    ('count', ', count()'),
+    ('no aggregates', ''),
+] -%}
+{% macro cell(name, packed, query) -%}
+SELECT '{{ name }}', ({{ query }} SETTINGS enable_adaptive_aggregator = 0, max_bytes_before_external_group_by = 0) = ({{ query }})
+SETTINGS enable_packed_string_keys_in_aggregation = {{ packed }}, log_comment = '06327 {{ name }}';
+{% endmacro -%}
+
+{% for key_name, key, packed in keys -%}
+{% for aggregates_name, functions in aggregates -%}
+{{ cell(key_name ~ ', ' ~ aggregates_name, packed, "SELECT (count(), sum(cityHash64(tuple(*)))) FROM (SELECT " ~ key ~ functions ~ " FROM numbers_mt(20000) GROUP BY " ~ key ~ ")") }}
+{% endfor -%}
+{% endfor -%}
+{{ cell('UInt64, any', 1, "SELECT (count(), sum(cityHash64(tuple(*)))) FROM (SELECT toUInt64(number % 5000) AS k, any(toString(k)) FROM numbers_mt(20000) GROUP BY k)") }}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'cells', uniqExact(log_comment),
+    'every one wrote its tables', min(ProfileEvents['AdaptiveAggregationTableSpills']) >= 10,
+    'before they froze', max(ProfileEvents['AdaptiveAggregationLocalFreezes']) = 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment LIKE '06327 %';

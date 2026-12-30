@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/PostingListSegment.h>
+#include <Storages/MergeTree/PostingsBlockFilter.h>
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslFlatHashSet.h>
 #include <Common/AbslNodeHashMap.h>
@@ -11,6 +12,17 @@ namespace DB
 {
 
 class ColumnString;
+
+/// Where the direct-read virtual column of a text search query gets its values from in a part.
+enum class TextIndexColumnSource : uint8_t
+{
+    /// Filled from the posting lists of the index.
+    Postings,
+    AlwaysTrue,
+    AlwaysFalse,
+    /// The index cannot answer the query or it is not worth it, so the predicate is evaluated on the table columns.
+    Predicate,
+};
 
 /// Drives text-index analysis during a granule's dictionary scan: folds per-query
 /// token postings and row ranges, then bypasses queries that have failed or are no
@@ -31,7 +43,10 @@ public:
     public:
         explicit ReadableRows(std::vector<RowsRange> ranges_);
         [[nodiscard]] std::optional<RowsRange> clipRowsRange(const RowsRange & rows_range) const;
+        /// Number of readable rows in `rows_range`.
+        [[nodiscard]] size_t countRowsInRange(const RowsRange & rows_range) const;
         PostingList clipPostings(const PostingList & postings);
+        [[nodiscard]] const std::vector<RowsRange> & getRanges() const { return ranges; }
         [[nodiscard]] size_t getSizeInBytes() const;
 
     private:
@@ -97,6 +112,12 @@ public:
     void addTokenInfo(std::string_view token, TokenPostingsInfoPtr token_info);
     void addPostings(std::string_view token, const PostingList & postings);
 
+    /// Returns a filter of the blocks of the posting list of `token` that can change what `addPostings` folds:
+    /// rows outside the readable rows are dropped, and an `All` query keeps only the rows of its folded postings.
+    /// Returns nothing unless it is expected to skip at least half of the blocks.
+    /// The filter refers to the readable rows, so it must not be used after `setReadableRows`.
+    [[nodiscard]] std::optional<PostingsBlockFilter> getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const;
+
     /// Pushes the row ranges still readable after the analysis of the primary key and prior skip indexes.
     void setReadableRows(std::vector<RowsRange> readable_ranges);
     /// Attaches a scan-discovered `token` to every pattern query whose regex matches it.
@@ -119,6 +140,9 @@ public:
     /// Discards `Hint`-mode queries whose estimated cardinality (read postings + `cardinality`
     /// estimates for unread multi-block tokens) exceeds `selectivity_threshold * total_rows`.
     void analyzeCardinalitiesAndBypassHints(double selectivity_threshold, size_t total_rows);
+
+    /// `Predicate` is returned only for an `Exact` query: a hint that the index does not answer is always true.
+    [[nodiscard]] TextIndexColumnSource getColumnSource(const TextSearchQuery & query, size_t num_rows_in_part, double hint_max_selectivity) const;
 
 private:
     using QueryHashes = AbslFlatHashSet<UInt128>;

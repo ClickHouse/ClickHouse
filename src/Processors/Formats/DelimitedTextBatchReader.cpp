@@ -698,7 +698,10 @@ size_t DelimitedTextBatchReader::readStrings(IColumn & column, const FileColumn 
         /// The memory is reserved for a value when there is not enough of it, as `insertData` does. It is not reserved for
         /// the window at once: a bound that does not need a pass over the fields is the size of the text from the first
         /// of the fields to the last one, which has the other fields of the rows as well, and every column would reserve it.
+        /// The array is sized to its capacity while the values are written (ASan reports writes past the size of
+        /// a `PODArray`) and shrunk to the values after the window.
         char * out = reinterpret_cast<char *>(chars.data()) + chars.size();
+        chars.resize_assume_reserved(chars.capacity());
         const char * out_capacity_end = reinterpret_cast<char *>(chars.data()) + chars.capacity();
         auto * out_offsets = offsets.data() + old_rows;
 
@@ -743,6 +746,7 @@ size_t DelimitedTextBatchReader::readStrings(IColumn & column, const FileColumn 
                     chars.resize_assume_reserved(out - reinterpret_cast<char *>(chars.data()));
                     chars.reserve(chars.size() + size);
                     out = reinterpret_cast<char *>(chars.data()) + chars.size();
+                    chars.resize_assume_reserved(chars.capacity());
                     out_capacity_end = reinterpret_cast<char *>(chars.data()) + chars.capacity();
                 }
                 memcpySmallAllowReadWriteOverflow15(out, begin, size);

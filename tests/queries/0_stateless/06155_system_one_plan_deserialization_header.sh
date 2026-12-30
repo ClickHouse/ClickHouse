@@ -4,7 +4,8 @@
 # while it is read, and so is a `ReadFromStorage` step of another storage. The server keeps serving, and well-formed
 # plans are executed.
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
-# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ.
+# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, a `Join`
+# step whose DAG does not match its inputs or has no outputs, and a plan, or the plan of a set, whose root step has no output.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -92,15 +93,19 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, children=()):
-    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
-    # ends the external tables of the query, so that the server executes the plan if it accepts it.
+def run(label, step, payload, columns, children=(), step_version=0):
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none.
     plan_children = vu(len(children)) + b"".join(
         vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
         for child_step, child_payload, child_columns in children)
     plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
-            + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
+            + sb(step) + vu(step_version) + sb("") + header(columns) + vu(0)   # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
+    send(label, plan)
+
+def send(label, plan):
+    # A query with `plan`, then the empty block that ends the external tables of the query, so that the server executes
+    # the plan if it accepts it.
     qid = os.urandom(16).hex()
     info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
@@ -148,6 +153,61 @@ for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):   # n
     for label, second in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
                           ("two columns", [("a", U8), ("b", U8)])):
         run(f"{step} {label}", step, payload, [("a", U8)], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", second)])
+
+def inp(name, type_):
+    return b"\x00" + sb(name) + type_ + vu(0) + b"\x00"   # an `INPUT` node: no children, no column
+
+def dag(nodes, inputs, outputs):
+    return (vu(len(nodes)) + b"".join(nodes) + vu(len(inputs)) + b"".join(map(vu, inputs))
+            + vu(len(outputs)) + b"".join(map(vu, outputs)))
+
+def join(nodes, inputs, outputs, sides=None):
+    # A `CROSS` join whose actions after the join are the outputs. `sides` of the inputs is for the step version 2.
+    payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
+    payload += vu(0) + vu(0) + b"\x04\x00\x00"   # no keys, no residual filter, Cross, default strictness and locality
+    payload += b"\x00" if sides is not None else b""   # no set operation
+    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x00"   # actions after the join, no optimizer flags
+
+# The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
+AB = [inp("a", U8), inp("b", U8)]
+AAB = [inp("a", U8), inp("a", U8), inp("b", U8)]
+for label, nodes, outputs, left, right, sides in (
+        ("well-formed", AB, [0, 1], [("a", U8)], [("b", U8)], None),
+        ("well-formed version 2", AB, [0, 1], [("a", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+        ("missing DAG input", [], [], [("a", U8)], [], None),
+        ("extra column", AB, [0, 1], [("a", U8)], [("b", U8), ("c", U8)], None),
+        ("extra column version 2", AB, [0, 1], [("a", U8), ("x", U8)], [("b", U8)], [b"\x00", b"\x01"]),
+        ("input not in headers", AB, [0, 1], [("a", U8)], [("c", U8)], None),
+        ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
+        ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
+        ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
+    run(f"Join {label}", "Join", join(nodes, list(range(len(nodes))), outputs, sides),
+        [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
+        0 if sides is None else 2)
+
+# The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
+SET_HASH = bytes(range(16))
+def node(step, columns, payload, *children):
+    return vu(len(children)) + b"".join(children) + sb(step) + vu(0) + sb("") + header(columns) + vu(0) + payload
+
+def body(root, sets):
+    return vu(0) + b"\x00" + root + sets   # max_threads, concurrency, the steps, the sets
+
+def subquery_set(root):
+    return vu(1) + SET_HASH + vu(3) + body(root, vu(0))   # one set, a `SubqueryPlan` record
+
+READ_A = node("ReadNothing", [("a", U8)], b"")
+READ_B = node("ReadNothing", [("b", U8)], b"")
+SET = b"\x01" + sb("__set") + b"\x21" + vu(0) + b"\x03" + b"\x00" + SET_HASH   # a `COLUMN` node, a constant `Set`
+EXPRESSION = node("Expression", [("a", U8)], dag([inp("a", U8), SET], [0], [0]), READ_A)
+def gather(child):
+    return node("GatherSend", [], sb("x") + vu(0), child)
+for label, root, sets in (
+        ("Set from a subquery", EXPRESSION, subquery_set(READ_B)),
+        ("GatherSend over a set from a subquery", gather(EXPRESSION), subquery_set(READ_B)),
+        ("Set from a subquery with GatherSend", EXPRESSION, subquery_set(gather(READ_B))),
+        ("GatherSend without sets", gather(READ_A), vu(0))):
+    send(label, vu(VERSION) + body(root, sets))
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"
