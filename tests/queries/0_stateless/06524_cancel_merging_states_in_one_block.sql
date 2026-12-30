@@ -1,5 +1,5 @@
--- A query must stop at `max_execution_time` between the merges of the aggregate function states of one block.
--- `ARRAY JOIN` of one row gives one block, whatever `max_block_size` is, and all its rows share one state.
+-- A query must stop at `max_execution_time` between two merges of aggregate function states, not only after the last one.
+-- In the first three queries `ARRAY JOIN` of one row gives one block, whatever `max_block_size` is, and all its rows share one state.
 -- `TIMEOUT_EXCEEDED` alone does not show that the query stopped in time, so its duration is checked too.
 
 DROP TABLE IF EXISTS states;
@@ -15,6 +15,13 @@ SETTINGS max_threads = 1, max_execution_time = 1, timeout_overflow_mode = 'throw
 -- `AggregatingInOrderTransform`
 SELECT 'cancelled merges', k, sumMapMerge(s) FROM states ARRAY JOIN range(65409) AS i GROUP BY k FORMAT Null
 SETTINGS max_threads = 1, max_execution_time = 1, timeout_overflow_mode = 'throw', optimize_aggregation_in_order = 1; -- { serverError TIMEOUT_EXCEEDED }
+
+-- The adaptive aggregation stages the rows and merges their states after reading. The intervals come in descending order,
+-- so each merge into the sorted intervals of `intervalLengthSum` moves all of them.
+SELECT 'cancelled merges', intDiv(number, 1000000000) AS k, intervalLengthSumMerge(arrayReduce('intervalLengthSumState', [300000 - number], [300001 - number]))
+FROM numbers(300000) GROUP BY k FORMAT Null
+SETTINGS max_threads = 1, max_execution_time = 3, timeout_overflow_mode = 'throw', enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 0,
+    adaptive_aggregator_disable_thaw = 1; -- { serverError TIMEOUT_EXCEEDED }
 
 DROP TABLE states;
 

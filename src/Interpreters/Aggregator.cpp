@@ -2956,6 +2956,7 @@ void Aggregator::addBatch(
 {
     if (inst->is_cancelled)
     {
+        chassert(!inst->has_sparse_arguments);
         for (size_t row = row_begin; row < row_end && !inst->is_cancelled->load(std::memory_order_relaxed); ++row)
         {
             if (!places[row])
@@ -3197,12 +3198,11 @@ void Aggregator::prepareAggregateInstructions(
                 has_sparse_arguments = true;
         }
 
-        buildAggregateFunctionInstruction(i, has_sparse_arguments, aggregate_columns, aggregate_functions_instructions, nested_columns_holder);
+        buildAggregateFunctionInstruction(
+            i, has_sparse_arguments, aggregate_columns, aggregate_functions_instructions, nested_columns_holder, is_cancelled);
         aggregate_functions_instructions[i].has_low_cardinality_argument = has_low_cardinality_argument;
         aggregate_functions_instructions[i].has_replicated_argument = has_replicated_argument;
         aggregate_functions_instructions[i].constant_argument_rows = constant_argument_rows;
-        if (is_cancelled && aggregate_functions_instructions[i].batch_that->addMergesLargeState())
-            aggregate_functions_instructions[i].is_cancelled = is_cancelled;
     }
 }
 
@@ -3211,7 +3211,8 @@ void Aggregator::buildAggregateFunctionInstruction(
     bool has_sparse_arguments,
     AggregateColumns & aggregate_columns,
     AggregateFunctionInstructions & aggregate_functions_instructions,
-    NestedColumnsHolder & nested_columns_holder) const
+    NestedColumnsHolder & nested_columns_holder,
+    const std::atomic<bool> * is_cancelled) const
 {
     aggregate_functions_instructions[i].has_sparse_arguments = has_sparse_arguments;
     aggregate_functions_instructions[i].can_optimize_equal_keys_ranges = aggregate_functions[i]->canOptimizeEqualKeysRanges();
@@ -3239,6 +3240,7 @@ void Aggregator::buildAggregateFunctionInstruction(
         aggregate_functions_instructions[i].batch_arguments = aggregate_columns[i].data();
 
     aggregate_functions_instructions[i].batch_that = that;
+    aggregate_functions_instructions[i].is_cancelled = is_cancelled && that->addMergesLargeState() ? is_cancelled : nullptr;
 }
 
 bool Aggregator::executeOnBlock(Columns columns,

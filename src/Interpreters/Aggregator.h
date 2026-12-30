@@ -1464,8 +1464,8 @@ private:
     /// records read back from a spill go before, so their new keys are copied into `arena` too. The rows
     /// that an argument record stands for beyond its own go to the `count` states here (see
     /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
-    /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
-    /// it skipped.
+    /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Once `is_cancelled` is set,
+    /// large ready states stop being added. Returns how many records it skipped.
     template <typename Method, bool copy_keys, typename Table, typename Filter>
     size_t drainAdaptivePartition(
         Table & table,
@@ -1474,7 +1474,8 @@ private:
         const Filter & filter,
         PaddedPODArray<AggregateDataPtr> & places,
         RowPointers & records,
-        PaddedPODArray<UInt32> & diverged_records) const;
+        PaddedPODArray<UInt32> & diverged_records,
+        const std::atomic<bool> & is_cancelled) const;
 
     /// Whether the states of a producer's table have destructors to run. Where they have none, the cells of a
     /// merge unit that goes unread need no visit, and neither does a table that went to disk.
@@ -1511,12 +1512,17 @@ private:
         PaddedPODArray<AggregateDataPtr> & places,
         const RowPointers & records,
         const PaddedPODArray<UInt32> & diverged_records,
-        bool use_compiled_functions) const;
+        bool use_compiled_functions,
+        const std::atomic<bool> & is_cancelled) const;
 
     /// Applies the argument columns rebuilt from drained records to the places of their groups, as the batch executor
     /// applies a block.
     void executeStagedArguments(
-        Arena * arena, PaddedPODArray<AggregateDataPtr> & places, const Columns & arguments, bool use_compiled_functions) const;
+        Arena * arena,
+        PaddedPODArray<AggregateDataPtr> & places,
+        const Columns & arguments,
+        bool use_compiled_functions,
+        const std::atomic<bool> & is_cancelled) const;
 
     /// Applies the rows of the slots of drained records to the slot aggregates of their groups (see
     /// `AdaptiveArgumentLayout::SharingSlot::aggregates`), before `executeStagedArguments` applies the fields of
@@ -2286,7 +2292,8 @@ private:
         bool has_sparse_arguments,
         AggregateColumns & aggregate_columns,
         AggregateFunctionInstructions & instructions,
-        NestedColumnsHolder & nested_columns_holder) const;
+        NestedColumnsHolder & nested_columns_holder,
+        const std::atomic<bool> * is_cancelled) const;
 
     void addSingleKeyToAggregateColumns(
         AggregatedDataVariants & data_variants,
