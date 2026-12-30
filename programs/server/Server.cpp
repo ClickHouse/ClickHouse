@@ -5159,9 +5159,8 @@ void Server::createServers(
             port_name = "mongo_port_secure";
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-#if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 return ProtocolServerAdapter(
@@ -5175,10 +5174,6 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         connection_filter));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for the Mongo protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
 #endif
