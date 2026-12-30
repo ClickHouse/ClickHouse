@@ -941,8 +941,7 @@ private:
             reads_a_table_more_than_once |= !tables.insert(read.storage_id).second;
 
         /// The coordinator keeps a stream per table, so if the fragment reads a table more than once, e.g. in two branches
-        /// of a `UNION ALL`, every read gets a stream of its own. All of them do, so that a stream of a table never has the
-        /// name of a table that only looks like it, e.g. `t#read_0`.
+        /// of a `UNION ALL`, every read of the fragment gets a stream of its own: the table name with a distinct number.
         for (size_t read_number = 0; read_number < reads.size(); ++read_number)
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(reads[read_number].node->step.get());
@@ -974,9 +973,8 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
     }
 
     /// A `Merge` read is still opaque at this point, so answer for the union it would be expanded into: the
-    /// reads of its underlying tables, all attributed to this node. That makes the verdict below - including
-    /// the duplicate check of an enclosing union - the same one the expanded plan would get, so the plan is
-    /// rewritten only when the rewrite is of use.
+    /// reads of its underlying tables, all attributed to this node. That makes the verdict below the same one
+    /// the expanded plan would get, so the plan is rewritten only when the rewrite is of use.
     if (consider_merges)
     {
         if (auto * merge = typeid_cast<ReadFromMerge *>(node->step.get()))
