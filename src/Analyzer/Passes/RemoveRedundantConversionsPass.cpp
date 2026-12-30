@@ -140,7 +140,7 @@ private:
     /// optimizations match the expressions of the query with the stored expressions of a table by their names, and those
     /// are not changed by this pass. A query of the LogsQL dialect has such conversions around every field, and they
     /// never match a stored expression, so there the pass is on unless the setting is changed.
-    bool isEnabled() const
+    [[nodiscard]] bool isEnabled() const
     {
         const auto & settings = getSettings();
         if (settings.isChanged("optimize_redundant_conversions"))
