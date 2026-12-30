@@ -227,7 +227,13 @@ namespace
         ClusterMembers members;
     };
 
-    /// The cluster each client accepted, by `zookeeper_name`: it outlives the client, while the configured hosts stay the same.
+    /// `<zookeeper>` and `<keeper>` are two names for the section of one connection.
+    String getConnectionName(const ZooKeeperArgs & args)
+    {
+        return args.zookeeper_name == "keeper" ? "zookeeper" : args.zookeeper_name;
+    }
+
+    /// The cluster each connection accepted, by `getConnectionName`: it outlives the client, while the configured hosts stay the same.
     std::mutex accepted_clusters_mutex;
     std::unordered_map<String, AcceptedCluster> accepted_clusters TSA_GUARDED_BY(accepted_clusters_mutex);
 
@@ -237,7 +243,7 @@ namespace
         ClusterMembers accepted;
         {
             std::lock_guard lock(accepted_clusters_mutex);
-            auto it = accepted_clusters.find(args.zookeeper_name);
+            auto it = accepted_clusters.find(getConnectionName(args));
             if (it == accepted_clusters.end() || it->second.hosts != std::set<String>(args.hosts.begin(), args.hosts.end()))
                 return;
             accepted = it->second.members;
@@ -552,7 +558,7 @@ std::unique_ptr<Coordination::IKeeper> ZooKeeper::connectToAllNodes(ShuffleHosts
     chosen.session->enableSessionExpiryNotification();
     {
         std::lock_guard lock(accepted_clusters_mutex);
-        accepted_clusters[args.zookeeper_name] = AcceptedCluster{{args.hosts.begin(), args.hosts.end()}, chosen.members};
+        accepted_clusters[getConnectionName(args)] = AcceptedCluster{{args.hosts.begin(), args.hosts.end()}, chosen.members};
     }
 
     LOG_INFO(
@@ -616,7 +622,7 @@ void ZooKeeper::init(ZooKeeperArgs args_, std::unique_ptr<Coordination::IKeeper>
             impl = std::make_unique<Coordination::ZooKeeper>(shuffled_hosts, args, zk_log, aggregated_zookeeper_log);
             /// This session checked no cluster, so the next one has no cluster to share a server with.
             std::lock_guard lock(accepted_clusters_mutex);
-            accepted_clusters.erase(args.zookeeper_name);
+            accepted_clusters.erase(getConnectionName(args));
         }
         auto node_idx = impl->getConnectedNodeIdx();
 

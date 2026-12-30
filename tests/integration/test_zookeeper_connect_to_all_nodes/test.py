@@ -41,6 +41,7 @@ def set_zookeeper_config(
     load_balancing="in_order",
     zones=None,
     reload=True,
+    section="zookeeper",
     **settings,
 ):
     """Every config but one uses `in_order` with keeper1 first, so only a metric of the policy can choose another node.
@@ -57,10 +58,10 @@ def set_zookeeper_config(
     extra = "".join(f"<{key}>{value}</{key}>" for key, value in settings.items())
     node.replace_config(
         "/etc/clickhouse-server/config.d/zookeeper.xml",
-        f"<clickhouse><zookeeper>{nodes}"
+        f"<clickhouse><{section}>{nodes}"
         f"<zookeeper_load_balancing>{load_balancing}</zookeeper_load_balancing>"
         f"{extra}"
-        "</zookeeper></clickhouse>",
+        f"</{section}></clickhouse>",
     )
     if not reload:
         return
@@ -144,15 +145,20 @@ def test_renewal_keeps_cluster():
             node, CHECK_QUERY_ONCE, "shares no server with the cluster of the previous session"
         )
 
-        # A reload that reorders the nodes and changes a setting replaces the client, which keeps to the cluster: the set of
-        # nodes did not change. The reload fails on the refusal, unless it found a connection attempt in flight and deferred it.
-        set_zookeeper_config(
-            ["node_b"] + CLUSTER_A, connect_to_all_nodes_wait_ms=1001, reload=False
-        )
-        node.query_and_get_answer_with_error("SYSTEM RELOAD CONFIG")
-        assert_error_with_retry(
-            node, CHECK_QUERY_ONCE, "shares no server with the cluster of the previous session"
-        )
+        # A reload replaces the client, which keeps to the cluster: the set of nodes did not change. The first one reorders the
+        # nodes and changes a setting, the second one only renames the section to its alias.
+        # A reload fails on the refusal, unless it found a connection attempt in flight and deferred it.
+        for section in ["zookeeper", "keeper"]:
+            set_zookeeper_config(
+                ["node_b"] + CLUSTER_A,
+                section=section,
+                connect_to_all_nodes_wait_ms=1001,
+                reload=False,
+            )
+            node.query_and_get_answer_with_error("SYSTEM RELOAD CONFIG")
+            assert_error_with_retry(
+                node, CHECK_QUERY_ONCE, "shares no server with the cluster of the previous session"
+            )
 
         pm.heal_all()
         pm.partition_instances(node, node_b)
