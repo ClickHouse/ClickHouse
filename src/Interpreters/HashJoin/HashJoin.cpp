@@ -1434,7 +1434,7 @@ bool HashJoin::reserveBlock(size_t bytes, SpillCheck spill_check) const
     LOG_TRACE(
         log,
         "{}No room in {} for a block of {} bytes and a round of {} bytes, {} used of {}, {} query bytes free",
-        instance_log_id, query_full ? "query memory" : "spill budget", bytes, next, budget.getUsed(), budget.getLimit(), room);
+        instance_log_id, query_full ? "query memory" : "spill budget", bytes, next, budget.getUsed(), budget.getCap(), room);
     return false;
 }
 
@@ -3204,7 +3204,7 @@ bool HashJoin::openRound(bool last, SpillCheck spill_check, size_t workers)
         if (!admitted)
         {
             LOG_DEBUG(log, "{}No room for {} keys, estimated {} bytes, {} used of {}",
-                instance_log_id, keys, plan.bytes(), data->budget->getUsed(), data->budget->getLimit());
+                instance_log_id, keys, plan.bytes(), data->budget->getUsed(), data->budget->getCap());
             state.round_refused.store(true, std::memory_order_relaxed);
             return false;
         }

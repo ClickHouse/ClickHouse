@@ -480,7 +480,8 @@ bool GraceHashJoin::hasMemoryOverflow() const
 
     const size_t rows = hash_join->getKeyCountEstimate();
     const size_t bytes = hash_join->getByteCountEstimate();
-    if ((!exhausted && parameters->getSizeLimits().softCheck(rows, bytes)) || planSplit().check == HashJoin::SpillCheck::CountOnly)
+    const size_t bytes_to_check = bytes - std::min(bytes, spill_budget->getRowAllowance());
+    if ((!exhausted && parameters->getSizeLimits().softCheck(rows, bytes_to_check)) || planSplit().check == HashJoin::SpillCheck::CountOnly)
         return false;
 
     LOG_TRACE(log, "Memory overflow at {} in {} rows (spill threshold {}, max_bytes_in_join {}, max_rows_in_join {})",
@@ -1075,9 +1076,45 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     empty_join_bytes = hash_join->getEmptyJoinBytes();
     bucket_destination.store(no_destination, std::memory_order_relaxed);
     split_scratch.store(0, std::memory_order_relaxed);
-    large_row_bytes.store(0, std::memory_order_relaxed);
+    spill_budget->resetRowAllowance();
     bucket_build_step_open = false;
     bucket_sealed = false;
+}
+
+/// What the largest row of `chunk` can take in a join, or 0 if no row can take more than `min_bytes`. The buffers of the join can
+/// have twice the capacity that they need. It can keep two more copies of a key: expanded from `LowCardinality`, and in its table.
+static size_t largestRowBytes(const Chunk & chunk, const VectorWithMemoryTracking<size_t> & key_positions, size_t min_bytes)
+{
+    size_t fixed_bytes = 0;
+    size_t variable_bytes = 0;
+    VectorWithMemoryTracking<std::pair<const IColumn *, size_t>> variable_columns;
+    for (size_t position = 0; position < chunk.getNumColumns(); ++position)
+    {
+        const IColumn & column = *chunk.getColumns()[position];
+        const size_t copies = std::ranges::contains(key_positions, position) ? 6 : 2;
+        if (column.valuesHaveFixedSize())
+        {
+            fixed_bytes += copies * column.sizeOfValueIfFixed();
+        }
+        else
+        {
+            variable_bytes += copies * column.allocatedBytes();
+            variable_columns.emplace_back(&column, copies);
+        }
+    }
+    if (fixed_bytes + variable_bytes <= min_bytes)
+        return 0;
+
+    size_t largest = 0;
+    for (size_t row = 0; !variable_columns.empty() && row < chunk.getNumRows(); ++row)
+    {
+        size_t bytes = 0;
+        for (const auto & [column, copies] : variable_columns)
+            bytes += copies * column->byteSizeAt(row);
+        largest = std::max(largest, bytes);
+    }
+    /// The size of an array in a row counts a dictionary value once per element.
+    return fixed_bytes + std::min(largest, variable_bytes);
 }
 
 void GraceHashJoin::noteBucketChunk(const Chunk & chunk, const std::optional<size_t> * destination)
@@ -1085,30 +1122,22 @@ void GraceHashJoin::noteBucketChunk(const Chunk & chunk, const std::optional<siz
     if (!chunk.hasRows())
         return;
 
-    const auto raise = [](std::atomic<size_t> & largest, size_t bytes)
-    {
-        size_t current = largest.load(std::memory_order_relaxed);
-        while (current < bytes && !largest.compare_exchange_weak(current, bytes, std::memory_order_relaxed))
-        {
-        }
-    };
     /// A split copies columns one chunk at a time. Allow for the destination buffers
     /// doubling while a previous allocation is still live.
-    raise(split_scratch, chunk.allocatedBytes() + chunk.bytes() * 2);
-
-    /// See `planSplit`. Only a chunk of this size can hold such a row.
-    const size_t min_large_row_bytes = spill_budget->getLimit() / 4;
-    if (chunk.allocatedBytes() >= min_large_row_bytes)
+    const size_t bytes = chunk.allocatedBytes() + chunk.bytes() * 2;
+    size_t largest = split_scratch.load(std::memory_order_relaxed);
+    while (largest < bytes && !split_scratch.compare_exchange_weak(largest, bytes, std::memory_order_relaxed))
     {
-        for (size_t row = 0; row < chunk.getNumRows(); ++row)
-        {
-            size_t bytes = 0;
-            for (const auto & column : chunk.getColumns())
-                bytes += column->byteSizeAt(row);
-            if (bytes >= min_large_row_bytes)
-                raise(large_row_bytes, bytes);
-        }
     }
+
+    /// A split moves a large row but does not make it smaller, so its bucket would split again and again. The budget gets room for
+    /// the row, and leaves the other rows about half of the threshold without the empty tables.
+    size_t threshold = spill_budget->getLimit();
+    if (const size_t max_bytes = parameters->getSizeLimits().max_bytes; max_bytes && parameters->settings.legacy_join_size_limits_trigger_spilling)
+        threshold = std::min(threshold, max_bytes);
+    const size_t half = (threshold - std::min(threshold, empty_join_bytes)) / 2;
+    if (const size_t row_bytes = largestRowBytes(chunk, right_key_positions, half); row_bytes > half)
+        spill_budget->raiseRowAllowance(row_bytes - half);
 
     UInt64 state = bucket_destination.load(std::memory_order_relaxed);
     if (state == mixed_destinations)
@@ -1128,11 +1157,6 @@ GraceHashJoin::SplitPlan GraceHashJoin::planSplit(bool before_round) const
         return {};
     const size_t count = getNumBuckets();
     if (count > max_num_buckets / 2)
-        return {};
-    /// A split moves a large row but does not make it smaller, so the bucket gets room for that row above the threshold. The
-    /// column of the row can have twice the capacity that it needs.
-    const size_t large_row = large_row_bytes.load(std::memory_order_relaxed);
-    if (large_row && spill_budget->getUsed() <= spill_budget->getLimit() + 2 * large_row)
         return {};
 
     /// Half the rows move to disk on average. Each new bucket needs a file for each side.

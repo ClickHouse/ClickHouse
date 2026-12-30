@@ -40,11 +40,22 @@ INNER JOIN
 (
     SELECT number AS k, toLowCardinality(repeat('x', if(number = 0, 1000000, number % 2))) AS v FROM numbers(60000)
 ) AS r ON l.k = r.k
-SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 300000;
+SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 300000, grace_hash_join_initial_buckets = 4;
 
-SELECT 'one large value, no dictionary', count(), sum(length(r.v)) FROM (SELECT number AS k FROM numbers(10)) AS l
+SELECT 'one large key', count(), sum(length(r.k)) FROM
+(
+    SELECT toLowCardinality(toString(number) || repeat('x', if(number = 0, 1000000, 0))) AS k FROM numbers(10)
+) AS l
 INNER JOIN
 (
-    SELECT number AS k, repeat('x', if(number = 0, 1000000, number % 2)) AS v FROM numbers(60000)
+    SELECT toLowCardinality(toString(number) || repeat('x', if(number = 0, 1000000, 0))) AS k FROM numbers(60000)
 ) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 300000;
+
+-- The same when the size limits of a join trigger the spill.
+SELECT 'one large value, size limits', count(), sum(length(r.v)) FROM (SELECT number AS k FROM numbers(10)) AS l
+INNER JOIN
+(
+    SELECT number AS k, toLowCardinality(repeat('x', if(number = 0, 1000000, number % 2))) AS v FROM numbers(60000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', legacy_join_size_limits_trigger_spilling = 1, max_bytes_in_join = 300000;
