@@ -2259,26 +2259,32 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
-void skipBOMIfExists(ReadBuffer & buf)
+/// If `str` is split between buffers, it is skipped only for `PeekableReadBuffer`: other buffers cannot return to its start.
+static bool skipStringIfExists(ReadBuffer & buf, std::string_view str)
 {
-    static constexpr std::string_view bom = "\xEF\xBB\xBF";
-
-    if (buf.eof())
-        return;
-
-    if (buf.available() >= bom.size())
+    if (buf.available() >= str.size())
     {
-        if (std::string_view(buf.position(), bom.size()) == bom)
-            buf.position() += bom.size();
-        return;
+        if (std::string_view(buf.position(), str.size()) != str)
+            return false;
+        buf.position() += str.size();
+        return true;
     }
 
     if (auto * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf))
     {
         PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
-        if (!checkString(bom.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
-            peekable_buf->rollbackToCheckpoint();
+        if (checkString(str.data(), *peekable_buf)) // NOLINT(bugprone-suspicious-stringview-data-usage)
+            return true;
+        peekable_buf->rollbackToCheckpoint();
     }
+    return false;
+}
+
+
+void skipBOMIfExists(ReadBuffer & buf)
+{
+    if (!buf.eof())
+        skipStringIfExists(buf, "\xEF\xBB\xBF");
 }
 
 
@@ -2306,34 +2312,30 @@ void skipWhitespaceAndSQLComments(ReadBuffer & buf)
     while (true)
     {
         skipWhitespaceIfAny(buf);
-        if (buf.eof())
+        /// This is called for every row, so rows without comments must not pay for the string comparisons below.
+        if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/'))
             break;
-        if (buf.buffer().end() - buf.position() < 2)
-            break;
-        if (buf.position()[0] == '-' && buf.position()[1] == '-')
+        if (skipStringIfExists(buf, "--"))
         {
-            buf.position() += 2;
             skipToNextLineOrEOF(buf);
         }
-        else if (buf.position()[0] == '/' && buf.position()[1] == '*')
+        else if (skipStringIfExists(buf, "/*"))
         {
-            buf.position() += 2;
-            while (!buf.eof())
+            bool closed = false;
+            while (!closed && !buf.eof())
             {
                 char * star = find_first_symbols<'*'>(buf.position(), buf.buffer().end());
                 buf.position() = star;
                 if (star == buf.buffer().end())
                     continue;
                 ++buf.position();
-                if (buf.eof())
-                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
-                if (*buf.position() == '/')
+                if (!buf.eof() && *buf.position() == '/')
                 {
                     ++buf.position();
-                    break;
+                    closed = true;
                 }
             }
-            if (buf.eof())
+            if (!closed)
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
         }
         else

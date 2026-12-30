@@ -119,6 +119,7 @@ bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_by
         }
     }
 
+    skipWhitespaceAndSQLComments(*buf);
     if (!buf->eof() && *buf->position() == ',')
         ++buf->position();
     return true;
@@ -270,7 +271,7 @@ void ValuesBlockInputFormat::readRow(MutableColumns & columns, size_t row_num)
         /// If read is true, value still may be missing. Bit mask for these values will be copied from ConstantExpressionTemplate later.
     }
 
-    skipWhitespaceIfAny(*buf);
+    skipWhitespaceAndSQLComments(*buf);
     if (!buf->eof() && *buf->position() == ',')
         ++buf->position();
 
@@ -1395,7 +1396,7 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
 
     assertChar(')', buf);
 
-    skipWhitespaceIfAny(buf);
+    skipWhitespaceAndSQLComments(buf);
     if (!buf.eof() && *buf.position() == ',')
         ++buf.position();
 
