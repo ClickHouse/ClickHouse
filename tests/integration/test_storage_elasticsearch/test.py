@@ -472,6 +472,42 @@ def test_paging():
         )
 
 
+def test_parallel_slices():
+    # Two indices with a different number of shards, read as one: 4 shards in one point in time.
+    create_index_with_documents(
+        "slices_one_shard", [{"id": i} for i in range(500)], number_of_shards=1
+    )
+    create_index_with_documents(
+        "slices_three_shards", [{"id": i} for i in range(500, 1500)], number_of_shards=3
+    )
+    table_function = elasticsearch_table_function(
+        "slices_*", extra_arguments="SETTINGS page_size = 7"
+    )
+
+    slices = {}
+    for streams in (1, 4):
+        query_id = f"parallel_slices_{streams}_{uuid.uuid4()}"
+        assert (
+            node.query(
+                "SELECT count(), uniqExact(_index, _id), uniqExact(document.id::Int64), sum(document.id::Int64) "
+                f"FROM {table_function}",
+                settings={"max_threads": 4, "elasticsearch_max_streams": streams},
+                query_id=query_id,
+            )
+            == "1500\t1500\t1500\t1124250\n"
+        ), streams
+
+        node.query("SYSTEM FLUSH LOGS query_log")
+        opened, slices[streams] = node.query(
+            "SELECT ProfileEvents['ElasticsearchPointInTimeOpened'], ProfileEvents['ElasticsearchSlices'] "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ).split()
+        assert opened == "1", streams
+
+    # 1500 documents in slices of at most 4 pages are 54 slices, rounded up to a multiple of 4 shards.
+    assert slices == {1: "1", 4: "56"}
+
+
 def test_settings():
     create_index_with_documents("settings", [{"id": i} for i in range(5)])
 

@@ -1,0 +1,27 @@
+-- v8
+1000	1000	499500
+open 1, close 1, total 1, probe 0, slices 26 of [26]
+-- v7_15
+1000	1000	499500
+open 1, close 1, total 1, probe 0, slices 26 of [26]
+-- v8_one_stream
+1000	1000	499500
+open 1, close 1, total 0, probe 0, slices 1 of [1]
+-- v8_one_page
+1000	1000	499500
+open 1, close 1, total 1, probe 0, slices 1 of [1]
+-- v7_14
+1000	1000	499500
+open 1, close 1, total 0, probe 0, slices 1 of [1]
+-- unknown_slices
+1000	1000	499500
+open 1, close 1, total 1, probe 1, slices 26 of [26]
+-- unknown_no_slices
+1000	1000	499500
+open 1, close 1, total 1, probe 1, slices 1 of [1]
+-- unknown_probe_fails
+open 1, close 1, total 1, probe 1, slices 0 of []
+-- v8_open_fails
+open 1, close 1, total 1, probe 0, slices 0 of []
+-- profile events: opened, slices, pages, took, request time, page time
+1	26	104	208	1	1
