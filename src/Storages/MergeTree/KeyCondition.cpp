@@ -4565,8 +4565,9 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
         return !((key_which.isNumber() && !key_unwrapped->getCustomSerialization()) || key_which.isEnum() || key_which.isDate()
             || key_which.isUUID() || key_which.isIPv4() || key_which.isIPv6());
 
-    /// `Set::execute` does not match a `DateTime64` key that the cast into such a type does not convert back unchanged.
-    if (key_which.isDateTime64() && (set_which.isIntegerOrDecimal() || set_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()))
+    /// `Set::execute` does not match a `DateTime` or `DateTime64` key that the cast into such a type does not convert back unchanged.
+    if ((key_which.isDateTime64() && set_which.isIntegerOrDecimal())
+        || (key_which.isDateTimeOrDateTime64() && set_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()))
         return false;
 
     const auto key_scale = tryGetDecimalScale(*key_unwrapped);
@@ -4578,8 +4579,6 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
         /// Only widenings keep every key; a day is not its midnight, as a time zone can skip a day (`Pacific/Apia`, 2011-12-30).
         if (key_which.isDate())
             return !set_which.isDate32();
-        if (key_which.isDateTime())
-            return !set_which.isDateTime64();
         if (key_which.isTime())
             return !set_which.isTime64();
         return !(key_which.isTime64() && set_which.isTime64()) || *set_scale < *key_scale;
