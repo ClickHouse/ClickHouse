@@ -13,6 +13,9 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
+#include <base/simd.h>
+#include <Common/ByteSetLookup.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -31,6 +34,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <IO/ReadBufferFromString.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -91,43 +96,202 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
+namespace
+{
+
+/// The characters that can start or end something in a row: a string, a name, a comment or a bracket.
+constexpr auto row_symbols = ByteSetLookup::fromPredicate([](char c) { return std::string_view("\"#$'()-/\\`\xE2").contains(c); });
+
+/// A minus counts only when another one follows, or can follow in the next buffer: most minuses belong to numbers.
+bool isRowSymbol(const char * pos, const char * end)
+{
+    return row_symbols.contains(*pos) && (*pos != '-' || end - pos == 1 || pos[1] == '-');
+}
+
+NO_INLINE char * findFarRowSymbol(char * pos, char * end)
+{
+    /// `>`, because the byte after the block is read too.
+    for (; end - pos > static_cast<ptrdiff_t>(ByteSetLookup::BLOCK_SIZE); pos += ByteSetLookup::BLOCK_SIZE)
+    {
+        UInt8x16 block;
+        UInt8x16 next;
+        UInt8x16 is_minus;
+        UInt8x16 before_minus;
+        SIMD::load(block, pos);
+        SIMD::load(next, pos + 1);
+        SIMD::equal(block, UInt8x16{} + static_cast<UInt8>('-'), is_minus);
+        SIMD::equal(next, UInt8x16{} + static_cast<UInt8>('-'), before_minus);
+
+        /// Without a branch for each minus: replace a single one with a zero byte, which is not a symbol.
+        block &= ~is_minus | before_minus;
+        if (const UInt64 mask = row_symbols.matchBlock(reinterpret_cast<const char *>(&block)))
+            return pos + std::countr_zero(mask) / ByteSetLookup::MATCH_STRIDE;
+    }
+
+    while (pos != end && !isRowSymbol(pos, end))
+        ++pos;
+    return pos;
+}
+
+char * findRowSymbol(char * pos, char * end)
+{
+    /// In short rows it is one of the next characters, and then this is faster than the vectorized search.
+    if (end - pos > 4)
+    {
+        for (size_t i = 0; i < 4; ++i, ++pos)
+        {
+            if (isRowSymbol(pos, end))
+                return pos;
+        }
+    }
+    return findFarRowSymbol(pos, end);
+}
+
+/// A doubled quote is skipped as two adjacent strings.
+template <char quote>
+void skipQuoted(ReadBuffer & buf)
+{
+    ++buf.position();
+    while (!buf.eof())
+    {
+        buf.position() = find_first_symbols<quote, '\\'>(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+            continue;
+
+        const bool is_end = *buf.position() == quote;
+        ++buf.position();
+        if (is_end)
+            return;
+        if (!buf.eof())
+            ++buf.position();
+    }
+}
+
+/// With `balance`, `closing` may be absent from the row: then brackets are counted, and the search stops at the end of the row.
+void skipToClosing(ReadBuffer & buf, const String & closing, int * balance)
+{
+    bool quoted = false;
+    while (!buf.eof() && (!balance || *balance))
+    {
+        buf.position() = find_first_symbols<'\\', '\'', ')', '(', '$', '\xE2'>(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+            continue;
+        if (skipStringIfExists(buf, closing))
+            return;
+
+        const char c = *buf.position();
+        ++buf.position();
+        if (!balance)
+            continue;
+
+        if (c == '\\')
+        {
+            /// A heredoc has no escapes, so its closing tag can follow.
+            if (!buf.eof() && *buf.position() != '$')
+                ++buf.position();
+        }
+        else if (c == '\'')
+            quoted = !quoted;
+        else if (!quoted && c == '(')
+            ++*balance;
+        else if (!quoted && c == ')')
+            --*balance;
+    }
+}
+
+/// `$word$` starts a heredoc if it is closed in the same row, otherwise it is a part of an identifier.
+/// The end of the row is what we look for, so both are followed until one of them ends.
+void skipHeredocOrIdentifier(ReadBuffer & buf, bool in_identifier, int & balance)
+{
+    if (in_identifier)
+    {
+        while (!buf.eof() && (isWordCharASCII(*buf.position()) || *buf.position() == '$'))
+            ++buf.position();
+        return;
+    }
+
+    String tag = "$";
+    ++buf.position();
+    while (!buf.eof() && isWordCharASCII(*buf.position()))
+    {
+        tag += *buf.position();
+        ++buf.position();
+    }
+    if (buf.eof() || *buf.position() != '$')
+        return;
+
+    tag += '$';
+    ++buf.position();
+    if (tag == "$$")
+    {
+        skipToClosing(buf, tag, nullptr);
+        return;
+    }
+
+    int identifier_balance = balance;
+    skipToClosing(buf, tag, &identifier_balance);
+    if (identifier_balance == 0)
+        balance = 0;
+}
+
+}
+
 /// Can be used in fileSegmentationEngine for parallel parsing of Values
 bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
 {
     skipWhitespaceIfAny(*buf);
     if (buf->eof() || *buf->position() == ';')
         return false;
-    bool quoted = false;
+
+    /// Whether the previous buffer ended inside a word: a `$` after it continues an identifier.
+    bool after_word = false;
 
     size_t chunk_begin_buf_count = buf->count();
     while (!buf->eof() && (balance || buf->count() - chunk_begin_buf_count < min_chunk_bytes))
     {
-        buf->position() = find_first_symbols<'\\', '\'', ')', '('>(buf->position(), buf->buffer().end());
-        if (buf->position() == buf->buffer().end())
+        buf->position() = findRowSymbol(buf->position(), buf->buffer().end());
+        if (!buf->hasPendingData())
+        {
+            after_word = isWordCharASCII(buf->position()[-1]);
             continue;
-        if (*buf->position() == '\\')
+        }
+
+        const char c = *buf->position();
+        if (c == '(')
+        {
+            ++buf->position();
+            ++balance;
+        }
+        else if (c == ')')
+        {
+            ++buf->position();
+            --balance;
+        }
+        else if (c == '\'')
+            skipQuoted<'\''>(*buf);
+        else if (c == '\\')
         {
             ++buf->position();
             if (!buf->eof())
                 ++buf->position();
         }
-        else if (*buf->position() == '\'')
+        else if (c == '"')
+            skipQuoted<'"'>(*buf);
+        else if (c == '`')
+            skipQuoted<'`'>(*buf);
+        else if (c == '$')
         {
-            quoted ^= true;
-            ++buf->position();
+            const bool in_identifier = buf->position() == buf->buffer().begin() ? after_word : isWordCharASCII(buf->position()[-1]);
+            skipHeredocOrIdentifier(*buf, in_identifier, balance);
         }
-        else if (*buf->position() == ')')
-        {
+        else if (skipStringIfExists(*buf, "\xE2\x80\x98"))
+            skipToClosing(*buf, "\xE2\x80\x99", nullptr);
+        else if (skipStringIfExists(*buf, "\xE2\x80\x9C"))
+            skipToClosing(*buf, "\xE2\x80\x9D", nullptr);
+        else if (!skipSQLCommentIfExists(*buf))
             ++buf->position();
-            if (!quoted)
-                --balance;
-        }
-        else if (*buf->position() == '(')
-        {
-            ++buf->position();
-            if (!quoted)
-                ++balance;
-        }
+
+        after_word = false;
     }
 
     skipCommaAfterRow(*buf);

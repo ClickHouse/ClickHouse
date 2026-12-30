@@ -2329,6 +2329,10 @@ inline bool tryParse(T & res, std::string_view s)
 }
 
 
+/// Skip `str` if it is under cursor. `str` must be null-terminated.
+/// If it is split between buffers, it is skipped only for `PeekableReadBuffer`.
+bool skipStringIfExists(ReadBuffer & buf, std::string_view str);
+
 /** Skip UTF-8 BOM if it is under cursor.
   * If BOM is split between buffers, it is skipped only for PeekableReadBuffer,
   *  because other buffers cannot return to the start of BOM if it is not there.
@@ -2339,9 +2343,13 @@ void skipBOMIfExists(ReadBuffer & buf);
 /// Skip to next character after next \n. If no \n in stream, skip to end.
 void skipToNextLineOrEOF(ReadBuffer & buf);
 
-/// Skip whitespace and SQL comments in the forms that `Lexer` knows: `--`, `//`, `# `, `#!` to the end of the line, and nested `/* */`.
-/// Used so that trailing comments after the last row in VALUES format do not cause parse errors.
+/// Skip one SQL comment if it is under cursor, in the forms that `Lexer` knows: `--`, `//`, `# `, `#!` to the end of the line, and nested `/* */`.
+/// Throws if a block comment is not closed.
 /// A comment start split between buffers is recognized only for `PeekableReadBuffer`, as for the BOM above.
+bool skipSQLCommentIfExists(ReadBuffer & buf);
+
+/// Skip whitespace and SQL comments.
+/// Used so that trailing comments after the last row in VALUES format do not cause parse errors.
 void skipWhitespaceAndSQLComments(ReadBuffer & buf);
 
 /// Skip to next character after next \r. If no \r in stream, skip to end.

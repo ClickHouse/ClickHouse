@@ -2259,7 +2259,7 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
-static bool skipStringIfExists(ReadBuffer & buf, std::string_view str)
+bool skipStringIfExists(ReadBuffer & buf, std::string_view str)
 {
     if (buf.available() >= str.size())
     {
@@ -2307,7 +2307,7 @@ void skipToNextLineOrEOF(ReadBuffer & buf)
 
 
 /// Not inlined, because `skipWhitespaceAndSQLComments` is called for every row, usually without a comment.
-static NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
+NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
 {
     if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
     {
