@@ -72,7 +72,7 @@ check 'n = E' "n = $E"
 check 'n IN (E)' "n IN ($E)"
 check 'f = E' "f = $E"
 check '(s, n) IN (Nullable((E, 3)))' "(s, n) IN (toNullable(($E, 3)))"
-# A one-element tuple key: the local set holds the Enum's value as text, and the pushed filter follows it.
+# A one-element tuple key: the local set holds the Enum's name, and the pushed filter follows it.
 check 'tuple(s) IN (tuple(E))' "tuple(s) IN (tuple($E))"
 check 'tuple(s) IN (tuple(E), tuple(E2))' "tuple(s) IN (tuple($E), tuple($E2))"
 

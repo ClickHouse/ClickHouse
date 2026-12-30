@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-llvm-coverage
 # no-fasttest: S3 is not available in fasttest
+# no-llvm-coverage: the instrumentation slows down concurrent threads, so more of the read data is in memory at a time
 
 # A non-seekable `Parquet` input (a pipe, a file compressed as a whole, an HTTP request body) is loaded into memory.
 # That copy must cost about the file size (41 MiB here): it grew by doubling to a 128 MiB buffer (192 MiB while

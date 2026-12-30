@@ -7,9 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 
-# `CREATE TABLE ... AS` copies a default with secret arguments only with `SELECT` on the source, and the check
+# `CREATE TABLE ... AS` copies a default with secret arguments only with `INHERIT TABLE SECRETS` on the source, and the check
 # comes before the copied default is evaluated, so its value cannot show in an exception. A secret `TTL` that the copy
-# drops needs no `SELECT`.
+# drops needs no `INHERIT TABLE SECRETS`.
 
 db=${CLICKHOUSE_DATABASE}
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"

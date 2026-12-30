@@ -81,7 +81,8 @@ bool MergeProjectionPartsTask::executeStep()
         auto projection_future_part = std::make_shared<FutureMergedMutatedPart>();
         MergeTreeData::DataPartsVector const_selected_parts(selected_parts.begin(), selected_parts.end());
         projection_future_part->assign(std::move(const_selected_parts), /*patch_parts_=*/ {}, &projection);
-        projection_future_part->name = fmt::format("{}_{}", projection.name, ++block_num);
+        ++block_num;
+        projection_future_part->name = fmt::format("{}_{}", projection.name, block_num);
         projection_future_part->part_info = {"all", 0, 0, 0};
 
         MergeTreeData::MergingParams projection_merging_params;

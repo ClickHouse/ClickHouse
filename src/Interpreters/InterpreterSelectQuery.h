@@ -43,11 +43,8 @@ using RowPolicyPtr = std::shared_ptr<const RowPolicy>;
   *
   * A query a user sends is never interpreted this way anymore - the analyzer
   * (`InterpreterSelectQueryAnalyzer`) has been the only query analysis a query is given since v26.9,
-  * and the code that gave it the other one was removed in v26.10. What is left are the
-  * internal callers that compile a synthetic `SELECT` over a source they construct themselves, and do
-  * not go through query analysis at all: the projection machinery (`ProjectionDescription`,
-  * `optimizeUseAggregateProjection`) and the AST-based arms of `EXPLAIN SYNTAX` / `EXPLAIN AST`. Do not
-  * add a new caller; use `InterpreterSelectQueryAnalyzer`.
+  * and the code that gave it the other one was removed in v26.10. No internal caller is left either.
+  * This class does not support table joins. Do not add a new caller; use `InterpreterSelectQueryAnalyzer`.
   */
 class InterpreterSelectQuery : public IInterpreterUnionOrSelectQuery
 {

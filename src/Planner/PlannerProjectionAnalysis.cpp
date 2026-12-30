@@ -107,6 +107,10 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
         return makeASTFunction("lambda", makeASTFunction("tuple", std::move(arguments)), makeStoredNameAST(lambda_node->getExpression(), context));
     }
 
+    /// a table on the right of `IN`
+    if (const auto * table_node = node->as<TableNode>())
+        return table_node->toASTIdentifier();
+
     /// literals and subqueries are named as written
     if (node->hasOriginalAST())
         return node->getOriginalAST();

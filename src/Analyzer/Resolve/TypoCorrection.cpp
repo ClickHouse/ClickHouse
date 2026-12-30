@@ -3,6 +3,7 @@
 #include <Analyzer/Utils.h>
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
@@ -146,6 +147,9 @@ void TypoCorrection::collectScopeValidIdentifiers(
 
         for (const auto & [table_expression, table_expression_data] : scope.table_expression_node_to_data)
         {
+            if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression.get(), scope))
+                continue;
+
             collectTableExpressionValidIdentifiers(unresolved_identifier,
                 *table_expression,
                 table_expression_data,

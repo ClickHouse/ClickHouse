@@ -7,6 +7,7 @@
 -- A Parquet file of an object storage table whose footer is in the metadata cache and whose requested columns
 -- are in the columns cache is read without opening it. Any other read opens the file as before.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1, use_parquet_metadata_cache = 1;
 SET optimize_move_to_prewhere = 0, input_format_parquet_filter_push_down = 1;
