@@ -40,19 +40,19 @@ SET parallel_replicas_plan_based = {{ plan_based }};
 {% for remember_boundary in [1, 1, 0] -%}
 SELECT count(), sum(s), sum(c) FROM (SELECT g, sum(v) AS s FROM t_autopr_parts_few GROUP BY g) AS a
 INNER JOIN (SELECT m % 100 AS g, count() AS c FROM (SELECT g, max(v) AS m FROM t_autopr_parts_many GROUP BY g) GROUP BY g) AS b USING (g)
-FORMAT Null SETTINGS automatic_parallel_replicas_remember_boundary = {{ remember_boundary }}, log_comment = '06524_parts_{{ plan_based }}_one_pays_off_{{ loop.index }}';
+FORMAT Null SETTINGS automatic_parallel_replicas_remember_boundary = {{ remember_boundary }}, log_comment = '06564_parts_{{ plan_based }}_one_pays_off_{{ loop.index }}';
 {% endfor %}
 -- Both parts pay off.
 {% for run in [1, 2] -%}
 SELECT count(), sum(s), sum(c) FROM (SELECT g, sum(v) AS s FROM t_autopr_parts_few GROUP BY g) AS a
 INNER JOIN (SELECT g, max(v) AS c FROM t_autopr_parts_few2 GROUP BY g) AS b USING (g)
-FORMAT Null SETTINGS log_comment = '06524_parts_{{ plan_based }}_both_pay_off_{{ run }}';
+FORMAT Null SETTINGS log_comment = '06564_parts_{{ plan_based }}_both_pay_off_{{ run }}';
 {% endfor %}
 -- Two identical subqueries match the same part of the single-node plan, so they cannot be priced apart.
 {% for run in [1, 2] -%}
 SELECT count(), sum(a.s), sum(b.s) FROM (SELECT g, sum(v) AS s FROM t_autopr_parts_few GROUP BY g) AS a
 INNER JOIN (SELECT g, sum(v) AS s FROM t_autopr_parts_few GROUP BY g) AS b USING (g)
-FORMAT Null SETTINGS log_comment = '06524_parts_{{ plan_based }}_identical_{{ run }}';
+FORMAT Null SETTINGS log_comment = '06564_parts_{{ plan_based }}_identical_{{ run }}';
 {% endfor %}
 {% endfor %}
 
@@ -71,7 +71,7 @@ SELECT log_comment,
 FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15)))
     AND (current_database = currentDatabase())
-    AND (log_comment LIKE '06524\_parts\_%')
+    AND (log_comment LIKE '06564\_parts\_%')
     AND (type = 'QueryFinish') AND is_initial_query
 ORDER BY event_time_microseconds;
 
