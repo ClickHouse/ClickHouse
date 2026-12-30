@@ -53,9 +53,11 @@ from ci.jobs.scripts.workflow_hooks.review_threads import (
 )
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
-from ci.praktika.gh import GH, status_badge
+from ci.praktika.gh import GH
 from ci.praktika.info import Info
 from ci.praktika.result import Result
+from ci.praktika.settings import Settings
+from ci.settings.settings import GH_STATUS_BADGE_URL
 
 REVIEW_FILE = "./ci/tmp/codex_review.md"
 GH_PREFIX = "env -u GH_CONFIG_DIR"
@@ -130,6 +132,31 @@ def _repo_from_pr_url(pr_url):
 
 def _pr_repository(info):
     return _repo_from_pr_url(info.pr_url) or info.repo_name
+
+
+def status_badge(name, alt):
+    """The `name` status badge of `GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
+    follow an HTML comment on the same line, where Markdown is not parsed.
+
+    Kept here, not in the vendored `ci/praktika/gh.py`: `status_badge` is a ClickHouse-local helper (it
+    renders `ci/assets/badges` via the ClickHouse-only `GH_STATUS_BADGE_URL`), so it lives outside the
+    framework copy that praktika syncs overwrite. `GH_STATUS_BADGE_URL` is read straight from
+    `ci/settings/settings.py` rather than through the praktika `Settings` proxy, which only exposes the
+    framework's own whitelisted settings."""
+    base = GH_STATUS_BADGE_URL
+    if not base:
+        return f"<b>{alt}</b>"
+    if "{ref}" in base:
+        # A PR that changes the badges shows its own: the main branch has them only once it is merged.
+        info = Info()
+        directory = base.split("{ref}/", 1)[1]
+        changed = any(f.startswith(f"{directory}/") for f in info.get_changed_files() or [])
+        base = base.replace("{ref}", info.sha if changed else Settings.MAIN_BRANCH)
+    return (
+        f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
+        f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
+    )
 
 
 def _severity_line(severity):
@@ -231,8 +258,10 @@ Tools:
   phrase and misses names written with punctuation. The search API allows 30 requests per minute.
 - Create an issue with:
   `{GH_PREFIX} python3 -m ci.praktika.gh create-issue --title-file <title.txt> --body-file <body.md> --related {pr_url} --repo {repo_name}`,
-  adding `--label <label>` for each label. It prints the URL of the new issue. Do NOT call `gh issue create`
-  directly: a title passed on the command line has lost its backticks to the shell before.
+  adding `--label <label>` for each label, and `--assignee groeneai` in `ClickHouse/ClickHouse`: that agent decides
+  whether the issue needs a fix, and sends it. Leave `--assignee` out for a security or access control defect.
+  It prints the URL of the new issue. Do NOT call `gh issue create` directly: a title passed on the command line
+  has lost its backticks to the shell before.
 - To reproduce a finding, download a CI binary as described in
   `.claude/skills/review/references/binaries.md` into `./ci/tmp`, and run it there.
 - Do NOT run `python3 -m ci.praktika run ...` (for example to run tests): you are inside a CI job, and
@@ -334,15 +363,77 @@ makes it submit a GitHub approval of the PR on your behalf.
 """
 
 
+# Changes under this path are to the Praktika CI framework itself, which is shared
+# across repositories, so the review gets the extra guidance in `_praktika_review_guidance`.
+_PRAKTIKA_DIR = "ci/praktika/"
+
+
+def _changed_paths(info):
+    """Repo-relative paths changed by the PR, best effort (empty when unknown)."""
+    paths = info.get_changed_files()
+    if paths is None:
+        paths = GH.get_changed_files() or []
+    return paths
+
+
+def _is_praktika_sync_pr(info):
+    """A PR whose title says it syncs the framework (e.g. the upstream->ci/praktika
+    sync) changes the public surface on purpose, so the framework-protection
+    guidance would only produce expected-interface-change noise. Skip it there.
+    Matches both tokens so "Sync praktika" and "Sync the praktika framework ..."
+    both count."""
+    title = (info.pr_title or "").lower()
+    return "sync" in title and "praktika" in title
+
+
+def _touches_praktika(info):
+    if _is_praktika_sync_pr(info):
+        return False
+    return any(path.startswith(_PRAKTIKA_DIR) for path in _changed_paths(info))
+
+
+def _praktika_review_guidance():
+    return f"""\
+Reviewing changes to the Praktika framework (`{_PRAKTIKA_DIR}`):
+This PR changes `{_PRAKTIKA_DIR}`, the general-purpose CI framework that ClickHouse and other
+repositories share. Review these files as a reusable library, not as application code, and be
+protective of the framework. Add a review finding for every change below; tag it `[Blocker]`
+when it breaks or narrows the shared surface, `[Major]` otherwise.
+- Public surface. The classes and their public fields and methods here (for example `Workflow.Config`,
+  `Job.Config`, `Result`, `Runner`, `GH`, `Info`, the validator) are the contract every consumer depends
+  on. Flag renamed, removed, retyped, or reordered fields and changed method signatures or defaults:
+  they can silently break other repositories. A new field or option that another repository would never
+  set should not be added to a shared config class just to carry one project's behavior.
+- Too narrow or too project-specific. Flag anything that bakes one project's assumptions into the
+  framework: hardcoded repository, branch, workflow, or job names, paths, URLs, commit-status or label
+  names, project-specific magic strings, or control flow that only makes sense for ClickHouse's own
+  workflows. The test is simple: would an unrelated repository using Praktika want this exact behavior?
+  If not, it does not belong in `{_PRAKTIKA_DIR}`.
+- `runner.py` and `native_jobs.py` especially. These orchestrate every job of every workflow, so any
+  project-specific branch added here runs for all consumers. Project-specific behavior must stay out of
+  the core: it belongs in the project's own `ci/` as a job or workflow `pre_hook`/`post_hook`, a
+  `workflow_filter_hook`, a custom job command or script, the `ext` dict, or CLI arguments of a native
+  job - the same extension points the framework already offers. If the diff adds an `if` on a
+  project-specific condition, a hardcoded name, or a new config flag to the core run loop, say so and
+  point to the hook, config, or script that should carry it instead.
+- Generality and compatibility. Prefer a change that any consumer would plausibly want and that keeps
+  existing behavior the default. When a change only serves this repository, recommend moving it out of
+  `{_PRAKTIKA_DIR}` into the project's `ci/` instead.
+"""
+
+
 def _pre_review_prompt(info):
     repo_name = _pr_repository(info)
-    return _join_prompt(
+    sections = [
         _pre_review_instructions(),
         _review_target(info),
         _pre_review_tools(info.pr_number, repo_name, info.pr_url),
         _pre_review_procedure(info.pr_url, repo_name),
-        _pre_review_output(info.pr_url),
-    )
+    ]
+    if _touches_praktika(info):
+        sections.append(_praktika_review_guidance())
+    sections.append(_pre_review_output(info.pr_url))
+    return _join_prompt(*sections)
 
 
 def _render_review(text, info):
