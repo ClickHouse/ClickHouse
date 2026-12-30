@@ -1,0 +1,133 @@
+---
+title: 'كيفية إنشاء سياسة صفوف ديناميكية باستخدام إعداد مخصص'
+sidebarTitle: 'سياسة صفوف ديناميكية باستخدام إعداد مخصص'
+slug: /resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings
+description: 'صفِّ جدولًا حسب كل مستأجر باستخدام سياسة صفوف واحدة: تقرأ السياسة إعدادًا مخصصًا يبدأ بـ SQL_ عبر getSetting، ويوفّر كل استعلام أو session أو مستخدم القيمة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings', 'Use Cases']
+keywords: ['row policy', 'custom settings', 'getSetting', 'multi-tenancy', 'row-level security']
+---
+
+يمكن لشرط [سياسة الصفوف](/ar/reference/statements/create/row-policy) أن يقرأ [إعدادًا مخصصًا](/ar/concepts/features/configuration/settings/settings-query-level#custom_settings) باستخدام الدالة `getSetting`. وبذلك تكفي سياسة واحدة لتصفية الجدول وفق قيمة تُمرَّر مع كل استعلام، أو تُعيَّن على مستوى الـ session، أو تُثبَّت لمستخدم معيّن، كمعرّف المستأجر مثلًا.
+
+## مثال {#example}
+
+بصفتك مسؤولاً، أنشئ جدولاً، ودوراً يملك صلاحية قراءته، ومستخدماً، ثم السياسة:
+
+```sql
+CREATE TABLE events
+(
+    tenant_id String,
+    value UInt64
+)
+ENGINE = MergeTree
+ORDER BY tenant_id;
+
+INSERT INTO events VALUES ('tenant_a', 1), ('tenant_a', 2), ('tenant_b', 10), ('tenant_c', 100);
+
+CREATE ROLE tenant_reader;
+GRANT SELECT ON events TO tenant_reader;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT tenant_reader TO app_user;
+
+CREATE ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSetting('SQL_tenant_id')
+TO tenant_reader;
+```
+
+بعد الاتصال بصفتك `app_user`، مرِّر الإعداد مع الاستعلام:
+
+```sql
+SELECT * FROM events ORDER BY value SETTINGS SQL_tenant_id = 'tenant_a';
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_a  │     1 │
+2. │ tenant_a  │     2 │
+   └───────────┴───────┘
+```
+
+أو اضبطه مرة واحدة على مستوى الـ session:
+
+```sql
+SET SQL_tenant_id = 'tenant_b';
+
+SELECT * FROM events ORDER BY value;
+```
+
+```text
+   ┌─tenant_id─┬─value─┐
+1. │ tenant_b  │    10 │
+   └───────────┴───────┘
+```
+
+عبر واجهة HTTP، مرِّر الإعداد كمعلمة URL:
+
+```bash
+curl 'https://<host>:8443/?SQL_tenant_id=tenant_a' \
+    --user 'app_user:<password>' \
+    --data-binary 'SELECT * FROM events ORDER BY value'
+```
+
+## القيم المفقودة وغير المتوقعة {#missing-and-unexpected-values}
+
+إذا لم تطابق القيمة أي مستأجر، فلن يُعيد الاستعلام أي صفوف. أما إذا لم يُضبط الإعداد إطلاقًا، فسيفشل الاستعلام:
+
+```text
+Code: 115. DB::Exception: Unknown setting 'SQL_tenant_id': In scope tenant_id = getSetting('SQL_tenant_id'). (UNKNOWN_SETTING)
+```
+
+لإرجاع نتيجة فارغة بدلاً من error، استخدم `getSettingOrDefault` في السياسة:
+
+```sql
+ALTER ROW POLICY tenant_filter ON events
+FOR SELECT
+USING tenant_id = getSettingOrDefault('SQL_tenant_id', '');
+```
+
+يحتفظ الإعداد المخصص بنوع القيمة التي تعيّنها له، لذا اجعل نوعه مطابقًا لنوع العمود الذي يُقارَن به. ففي هذا المثال، حيث العمود من النوع `String`، يُخفق `SETTINGS SQL_tenant_id = 42` ويُرجع error من النوع `NO_COMMON_TYPE`.
+
+## بادئة الإعدادات المخصصة {#the-prefix-of-custom-settings}
+
+يجب أن يبدأ اسم الإعداد المخصص بإحدى البادئات المدرجة في إعداد الخادم [`custom_settings_prefixes`](/ar/reference/settings/server-settings/settings/custom#custom_settings_prefixes). يضبط ملف `config.xml` المرفق مع ClickHouse قيمة هذا الإعداد على `SQL_`، أما في ClickHouse Cloud فالبادئة هي `SQL_` دائمًا. وعلى خادم لا تُضبط فيه هذه البادئة، يفشل الأمر `SET SQL_tenant_id = 'tenant_a'` ويظهر الخطأ `Unknown setting 'SQL_tenant_id'`.
+
+## من يُسمح له بتعيين القيمة {#who-is-allowed-to-set-the-value}
+
+<Warning>
+  يستطيع أي مستخدم قادر على تنفيذ استعلامات SQL خاصة به أن يعيّن `SQL_tenant_id` إلى أي قيمة، وأن يقرأ صفوف أي مستأجر. ولا تحمي السياسة البيانات إلا إذا تعذّر على المستخدم النهائي اختيار القيمة.
+</Warning>
+
+ويمكن ضمان ذلك بإحدى طريقتين:
+
+* اترك تعيين القيمة لتطبيق موثوق. يتصل التطبيق بصفته `app_user`، ويضيف مستأجر المستخدم النهائي المُصادَق عليه إلى كل طلب، ولا يمرّر أبدًا أي استعلامات SQL أو إعدادات واردة من المستخدم النهائي.
+* ثبّت القيمة لمستخدم قاعدة البيانات باستخدام [قيد](/ar/concepts/features/configuration/settings/constraints-on-settings) من نوع `CONST`:
+
+  ```sql
+  CREATE USER tenant_a_user IDENTIFIED WITH sha256_password BY '<password>'
+  SETTINGS SQL_tenant_id = 'tenant_a' CONST;
+
+  GRANT tenant_reader TO tenant_a_user;
+  ```
+
+  يرى هذا المستخدم صفوف `tenant_a` دون الحاجة إلى تمرير الإعداد، وتُرفض أي محاولة لتغييره:
+
+  ```sql
+  SET SQL_tenant_id = 'tenant_b';
+  ```
+
+  ```text
+  Code: 452. DB::Exception: Setting SQL_tenant_id should not be changed. (SETTING_CONSTRAINT_VIOLATION)
+  ```
+
+تنطبق السياسة على الجلسات التي يكون فيها الدور `tenant_reader` مفعّلًا. ومع تكوين الخادم الافتراضي، يرى المستخدم الذي يملك صلاحية `SELECT` على الجدول ولا تنطبق عليه أي سياسة جميعَ الصفوف. لذا امنح صلاحية `SELECT` على الجدول من خلال الدور الذي تحدده السياسة فقط، أو أضف سياسات للمستخدمين الآخرين. راجع [عبارة `TO`](/ar/reference/statements/create/row-policy#to-clause) في `CREATE ROW POLICY`.
+
+## الوثائق ذات الصلة {#related-documentation}
+
+* [الإعدادات المخصصة](/ar/concepts/features/configuration/settings/settings-query-level#custom_settings)
+* [`getSetting`](/ar/reference/functions/regular-functions/other-functions#getSetting) و[`getSettingOrDefault`](/ar/reference/functions/regular-functions/other-functions#getSettingOrDefault)
+* [`CREATE ROW POLICY`](/ar/reference/statements/create/row-policy)
+* [هل يدعم ClickHouse الأمان على مستوى الصف وعلى مستوى العمود؟](/ar/resources/support-center/knowledge-base/security/row-column-policy)

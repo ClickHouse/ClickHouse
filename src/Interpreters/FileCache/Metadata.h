@@ -11,6 +11,7 @@
 #include <Interpreters/FileCache/ShardedMap.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <functional>
 
 #include <map>
@@ -21,6 +22,7 @@ namespace DB
 {
 
 class CleanupQueue;
+struct CleanupTask;
 using CleanupQueuePtr = std::shared_ptr<CleanupQueue>;
 class DownloadQueue;
 using DownloadQueuePtr = std::shared_ptr<DownloadQueue>;
@@ -39,17 +41,17 @@ struct FileSegmentMetadata : private boost::noncopyable
 
     explicit FileSegmentMetadata(FileSegmentPtr && file_segment_);
 
-    bool releasable() const { return isSharedPtrUnique(file_segment); }
+    [[nodiscard]] bool releasable() const { return isSharedPtrUnique(file_segment); }
 
-    size_t size() const;
+    [[nodiscard]] size_t size() const;
 
-    bool isEvictingOrRemoved(const LockedKey & lock) const { return isRemoved(lock) || isEvicting(lock); }
+    [[nodiscard]] bool isEvictingOrRemoved(const LockedKey & lock) const { return isRemoved(lock) || isEvicting(lock); }
 
     /// Whether queue entry is removed/evicted.
-    bool isRemoved(const LockedKey &) const { return removed; }
+    [[nodiscard]] bool isRemoved(const LockedKey &) const { return removed; }
 
     /// Whether queue entry is in evicting state.
-    bool isEvicting(const LockedKey &) const
+    [[nodiscard]] bool isEvicting(const LockedKey &) const
     {
         auto iterator = getQueueIterator();
         if (!iterator)
@@ -83,7 +85,7 @@ struct FileSegmentMetadata : private boost::noncopyable
         entry->resetFlag(Priority::Entry::State::Evicting);
     }
 
-    Priority::IteratorPtr getQueueIterator() const { return file_segment->getQueueIterator(); }
+    [[nodiscard]] Priority::IteratorPtr getQueueIterator() const { return file_segment->getQueueIterator(); }
 
     FileSegmentPtr file_segment;
 
@@ -117,7 +119,7 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     enum class KeyState : uint8_t
     {
         ACTIVE,
-        REMOVING,
+        QUEUED_FOR_REMOVAL,
         REMOVED,
     };
 
@@ -128,8 +130,12 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
 
     LockedKeyPtr lock();
 
-    /// Will only fail if key is not in ACTIVE state, e.g. REMOVING or REMOVED.
+    /// Will only fail if key is not in ACTIVE state, e.g. QUEUED_FOR_REMOVAL or REMOVED.
     LockedKeyPtr tryLock();
+
+    /// Never waits for the key mutex: sets `key_mutex_is_taken` and returns nullptr if another thread holds it.
+    /// Also returns nullptr if the key is not in ACTIVE state.
+    LockedKeyPtr tryLockNoWait(bool & key_mutex_is_taken);
 
     [[nodiscard]] std::error_code createBaseDirectory();
 
@@ -142,6 +148,9 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// which lets startup metadata loading avoid a `stat` per file.
     std::string getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const;
 
+    /// Deletes the file and drops its `OpenedFileCache` entries. Does not throw: a failure is logged.
+    void removeFileOfFileSegment(const FileSegment & file_segment, bool can_be_broken) const;
+
     bool checkAccess(const UserID & user_id_) const;
 
     void assertAccess(const UserID & user_id_) const;
@@ -152,6 +161,9 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     template< class... Args >
     auto emplaceUnlocked(Args &&... args) { return emplace(std::forward<Args>(args)...); }
     size_t sizeUnlocked() const { return size(); }
+
+    size_t alignFileSize(size_t file_size) const;
+    bool useRealDiskSize() const;
 
     KeyState getState();
 
@@ -175,14 +187,10 @@ using KeyMetadataPtr = std::shared_ptr<KeyMetadata>;
 class CacheMetadata : private boost::noncopyable
 {
     friend struct KeyMetadata;
-    class IteratorImpl;
-    class BatchedIteratorImpl;
-    using IteratorImplPtr = std::shared_ptr<IteratorImpl>;
-    using BatchedIteratorImplPtr = std::shared_ptr<BatchedIteratorImpl>;
 
 public:
     using Key = FileCacheKey;
-    using IterateFunc = std::function<void(LockedKey &)>;
+    using LockedKeyFunc = std::function<void(LockedKey &)>;
     using OriginInfo = FileCacheOriginInfo;
     using UserID = OriginInfo::UserID;
 
@@ -190,7 +198,10 @@ public:
         const std::string & path_,
         size_t background_download_queue_size_limit_,
         size_t background_download_threads_,
-        bool write_cache_per_user_directory_);
+        bool write_cache_per_user_directory_,
+        bool use_real_disk_size_,
+        size_t background_cleanup_threads_,
+        size_t background_cleanup_elements_per_thread_);
 
     virtual ~CacheMetadata();
 
@@ -209,7 +220,9 @@ public:
         const OriginInfo & origin,
         std::optional<size_t> size = std::nullopt) const;
 
-    void iterate(IterateFunc && func, const UserID & user_id);
+    /// Holds the lock of a key during the whole call of `func` for it, but not the metadata bucket lock.
+    /// To read all file segments without blocking their users, use `getIterator`.
+    void forEachLockedKey(LockedKeyFunc && func, const UserID & user_id);
 
     class Iterator;
     using IteratorPtr = std::unique_ptr<Iterator>;
@@ -237,11 +250,19 @@ public:
 
     void removeKey(const Key & key, bool if_exists, const UserID & user_id);
 
+    /// Hands a key directory that the initial load found empty to the cleanup thread.
+    void addEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key);
+    /// Forgets the directories handed over by an initial load which failed.
+    void dropEmptyKeyDirectoriesFromStartup();
+
     /// Returns true if the client was fully purged; false if any key kept
     /// non-releasable (held) segments and survived — retry on a later sweep.
     /// If `pool` is given, metadata buckets are processed in parallel on it
     /// (the calling thread participates as well).
     bool removeAllKeys(const UserID & user_id, ThreadPool * pool = nullptr);
+
+    /// Removes file segments whose files are missing or have an unexpected size, and returns them.
+    std::vector<FileSegmentInfo> sync();
 
     void shutdown();
 
@@ -252,6 +273,12 @@ public:
 
     bool isBackgroundDownloadEnabled();
 
+    size_t alignFileSize(size_t file_size) const;
+
+    bool useRealDiskSize() const;
+
+    void fillStatVFS();
+
     void setClientAccessCallback(std::function<void(const UserID &)> callback) { on_client_access = std::move(callback); }
 
 private:
@@ -261,6 +288,10 @@ private:
     const CleanupQueuePtr cleanup_queue;
     const DownloadQueuePtr download_queue;
     const bool write_cache_per_user_directory;
+    /// Filesystem block size of `path` populated by `fillStatVFS` at startup.
+    /// Used to align file sizes when `use_real_disk_size` is enabled.
+    std::atomic<size_t> fs_block_size{0};
+    const bool use_real_disk_size;
     std::function<void(const UserID &)> on_client_access;
 
     LoggerPtr log;
@@ -271,6 +302,10 @@ private:
     struct MetadataBucket : public std::unordered_map<FileCacheKey, KeyMetadataPtr>
     {
         CacheMetadataGuard::Lock lock() const;
+
+        /// The keys which `user_id` can access, copied so that the caller handles them without the bucket lock.
+        /// A returned key may be removed in the meantime, so check its state after locking it.
+        VectorWithMemoryTracking<KeyMetadataPtr> getAccessibleKeys(const UserID & user_id) const;
 
     private:
         mutable CacheMetadataGuard guard;
@@ -299,49 +334,80 @@ private:
 
     std::atomic<size_t> download_threads_num;
     std::vector<std::shared_ptr<DownloadThread>> download_threads;
+    const size_t max_cleanup_threads;
+    const size_t cleanup_elements_per_thread;
     std::unique_ptr<ThreadFromGlobalPool> cleanup_thread;
 
     static String getFileNameForFileSegment(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size = std::nullopt);
 
+    /// Visits the file segments of one key in batches, so that the key lock can be released in between.
+    class FileSegmentsVisitor
+    {
+    public:
+        /// Calls `func` for each file segment of the next batch. `func` may remove its file segment.
+        template <typename Func>
+        void visitNextBatch(LockedKey & locked_key, Func && func);
+
+        [[nodiscard]] bool isFinished() const { return !next_offset.has_value(); }
+
+    private:
+        static constexpr size_t max_batch_size = 100;
+        /// Empty when no file segments are left.
+        std::optional<size_t> next_offset = 0;
+    };
+
     MetadataBucket & getMetadataBucket(const Key & key);
     void downloadImpl(FileSegment & file_segment, std::optional<Memory<>> & memory) const;
-    MetadataBucket::iterator removeEmptyKey(
-        MetadataBucket & bucket,
-        MetadataBucket::iterator it,
-        LockedKey &,
-        const CacheMetadataGuard::Lock &);
+
+    /// Removes the file segments which are not in use, and the key if none is left.
+    /// Returns false if some file segments are left.
+    bool tryRemoveKey(const KeyMetadataPtr & key_metadata);
+    /// Same, but an emptied key is only marked for removal: the caller must remove it.
+    bool removeReleasableFileSegments(const KeyMetadataPtr & key_metadata);
+
+    /// Deletes the key directory without the metadata bucket lock, which is taken only to erase the key.
+    void removeKeyIfQueuedForRemoval(const KeyMetadataPtr & key_metadata);
+    void removeKeyDirectory(LockedKey & locked_key);
+
+    void removeBrokenFileSegments(const KeyMetadataPtr & key_metadata, std::vector<FileSegmentInfo> & broken);
+
+    /// Does nothing when the key exists again: the directory then belongs to that key.
+    void removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key);
 
     void downloadThreadFunc(const bool & stop_flag);
 
-    /// Firstly, this cleanup does not delete cache files,
-    /// but only empty keys from cache_metadata_map and key (prefix) directories from fs.
-    /// Secondly, it deletes those only if arose as a result of
-    /// (1) eviction in FileCache::tryReserve();
-    /// (2) removal of cancelled non-downloaded file segments after FileSegment::complete().
-    /// which does not include removal of cache files because of FileCache::removeKey/removeAllKeys,
-    /// triggered by removal of source files from objects storage.
-    /// E.g. number of elements submitted to background cleanup should remain low.
+    /// Removes emptied keys from metadata and their directories from disk, with the files which metadata
+    /// does not know, and the empty key directories which the initial load found. `removeKey` and
+    /// `removeAllKeys` remove a key at once unless a file segment is held or is being evicted.
     void cleanupThreadFunc();
+    /// Runs cleanup tasks until none is left; started by `cleanupThreadFunc` when they pile up.
+    void runCleanupUntilEmpty();
+    void runCleanupTask(const CleanupTask & task);
 };
 
+/// Walks the infos of file segments. They are copied in batches, so no lock is held between or during the calls of `func`.
 class CacheMetadata::Iterator
 {
 public:
-    using Impl = std::variant<CacheMetadata::IteratorImplPtr, CacheMetadata::BatchedIteratorImplPtr>;
-    explicit Iterator(const UserID & user_id_, MetadataBuckets & metadata_buckets_);
+    Iterator(const UserID & user_id_, const MetadataBuckets & metadata_buckets_);
 
     using OnFileSegmentFunc = std::function<void(const FileSegmentInfo &)>;
-    /// Execute func for one more file segment.
-    /// Cannot be used from different threads.
-    bool next(OnFileSegmentFunc func);
-    /// Execute func for a batch of file segments.
-    /// Safe to be used from different threads.
-    bool nextBatch(OnFileSegmentFunc func);
+    /// Calls `func` for the next file segments, all of one key. Returns false when no file segments are left.
+    bool nextBatch(const OnFileSegmentFunc & func);
 
-protected:
+private:
+    void readBatchOfNextKey();
+
     const UserID user_id;
-    MetadataBuckets & metadata_buckets;
-    std::optional<Impl> impl;
+    const MetadataBuckets & metadata_buckets;
+    size_t next_bucket = 0;
+
+    /// Keys of the last read bucket, and the position to continue from.
+    VectorWithMemoryTracking<KeyMetadataPtr> keys;
+    size_t next_key = 0;
+    FileSegmentsVisitor visitor;
+
+    VectorWithMemoryTracking<FileSegmentInfo> batch;
 };
 
 /**
@@ -362,33 +428,34 @@ struct LockedKey : private boost::noncopyable
 
     explicit LockedKey(std::shared_ptr<KeyMetadata> key_metadata_);
 
+    /// Takes over an already acquired lock of the key mutex.
+    LockedKey(std::shared_ptr<KeyMetadata> key_metadata_, KeyGuard::Lock && lock_);
+
     ~LockedKey();
 
-    const Key & getKey() const { return key_metadata->key; }
+    [[nodiscard]] const Key & getKey() const { return key_metadata->key; }
 
-    auto begin() const { return key_metadata->begin(); }
-    auto rbegin() const { return key_metadata->rbegin(); }
+    [[nodiscard]] auto begin() const { return key_metadata->begin(); }
+    [[nodiscard]] auto rbegin() const { return key_metadata->rbegin(); }
 
-    auto end() const { return key_metadata->end(); }
-    auto rend() const { return key_metadata->rend(); }
+    [[nodiscard]] auto end() const { return key_metadata->end(); }
+    [[nodiscard]] auto rend() const { return key_metadata->rend(); }
 
-    bool empty() const { return key_metadata->empty(); }
+    [[nodiscard]] bool empty() const { return key_metadata->empty(); }
     auto lower_bound(size_t size) const { return key_metadata->lower_bound(size); } /// NOLINT
     template< class... Args >
     auto emplace(Args &&... args) { return key_metadata->emplace(std::forward<Args>(args)...); }
 
-    std::shared_ptr<const FileSegmentMetadata> getByOffset(size_t offset) const;
+    [[nodiscard]] std::shared_ptr<const FileSegmentMetadata> getByOffset(size_t offset) const;
     std::shared_ptr<FileSegmentMetadata> getByOffset(size_t offset);
 
-    std::shared_ptr<const FileSegmentMetadata> tryGetByOffset(size_t offset) const;
+    [[nodiscard]] std::shared_ptr<const FileSegmentMetadata> tryGetByOffset(size_t offset) const;
     std::shared_ptr<FileSegmentMetadata> tryGetByOffset(size_t offset);
 
-    KeyMetadata::KeyState getKeyState() const { return key_metadata->key_state; }
+    [[nodiscard]] KeyMetadata::KeyState getKeyState() const { return key_metadata->key_state; }
 
-    std::shared_ptr<const KeyMetadata> getKeyMetadata() const { return key_metadata; }
+    [[nodiscard]] std::shared_ptr<const KeyMetadata> getKeyMetadata() const { return key_metadata; }
     std::shared_ptr<KeyMetadata> getKeyMetadata() { return key_metadata; }
-
-    bool removeAllFileSegments();
 
     KeyMetadata::iterator removeFileSegment(
         size_t offset,
@@ -406,19 +473,27 @@ struct LockedKey : private boost::noncopyable
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
 
+    /// Removes a file segment whose file its evictor has deleted already.
+    void detachAndEraseFileSegment(const FileSegment & file_segment);
+
     bool addToDownloadQueue(size_t offset, const FileSegmentGuard::Lock &);
 
-    bool isLastOwnerOfFileSegment(size_t offset) const;
+    [[nodiscard]] bool isLastOwnerOfFileSegment(size_t offset) const;
 
-    std::optional<FileSegment::Range> hasIntersectingRange(const FileSegment::Range & range) const;
+    [[nodiscard]] std::optional<FileSegment::Range> hasIntersectingRange(const FileSegment::Range & range) const;
 
     void removeFromCleanupQueue();
 
+    /// Does not add the key to the cleanup queue: the caller removes the empty key itself.
+    void markForRemoval();
+
     void markAsRemoved();
 
-    std::vector<FileSegment::Info> sync();
+    /// Removes the file segment if its file is missing or has an unexpected size, and returns its info.
+    /// Does nothing if the file segment is in use, is being evicted or has no data.
+    std::optional<FileSegmentInfo> removeFileSegmentIfBroken(size_t offset);
 
-    std::string toString() const;
+    [[nodiscard]] std::string toString() const;
 
 private:
     KeyMetadata::iterator removeFileSegmentImpl(
@@ -426,6 +501,8 @@ private:
         const FileSegmentGuard::Lock &,
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
+
+    void detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock &) const;
 
     const std::shared_ptr<KeyMetadata> key_metadata;
     KeyGuard::Lock lock; /// `lock` must be destructed before `key_metadata`.

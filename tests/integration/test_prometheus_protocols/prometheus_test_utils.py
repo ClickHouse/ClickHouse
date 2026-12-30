@@ -15,6 +15,11 @@ PRESETS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "presets
 sys.path.insert(1, os.path.join(os.path.dirname(os.path.realpath(__file__)), "pb2"))
 import prompb.remote_pb2 as remote_pb2
 import prompb.types_pb2 as types_pb2
+import prompb.io.prometheus.write.v2.types_pb2 as write_v2_pb2
+
+
+WRITE_V1_CONTENT_TYPE = "application/x-protobuf;proto=prometheus.WriteRequest"
+WRITE_V2_CONTENT_TYPE = "application/x-protobuf;proto=io.prometheus.write.v2.Request"
 
 
 # Converts time series data
@@ -36,6 +41,44 @@ def convert_time_series_to_protobuf(time_series):
             )
         write_request.timeseries.append(dest_timeseries)
     return write_request
+
+
+class WriteV2RequestBuilder:
+    def __init__(self):
+        self.request = write_v2_pb2.Request()
+        self.request.symbols.append("")
+        self._refs = {"": 0}
+
+    def ref(self, text):
+        ref = self._refs.get(text)
+        if ref is None:
+            ref = len(self.request.symbols)
+            self._refs[text] = ref
+            self.request.symbols.append(text)
+        return ref
+
+    # `metadata` is (metric_type, help, unit). The message is always set, as a Go sender such as Prometheus sets it.
+    def add_series(self, labels, samples=None, histograms=(), metadata=None):
+        series = self.request.timeseries.add()
+        for name, value in labels.items():
+            series.labels_refs.extend([self.ref(name), self.ref(value)])
+        for timestamp, value in (samples or {}).items():
+            series.samples.add(timestamp=int(round(timestamp * 1000)), value=value)
+        series.histograms.extend(histograms)
+        series.metadata.SetInParent()
+        if metadata:
+            metric_type, help_text, unit = metadata
+            series.metadata.type = write_v2_pb2.Metadata.MetricType.Value(metric_type)
+            series.metadata.help_ref = self.ref(help_text)
+            series.metadata.unit_ref = self.ref(unit)
+        return series
+
+
+def convert_time_series_to_write_v2_protobuf(time_series):
+    builder = WriteV2RequestBuilder()
+    for labels, samples in time_series:
+        builder.add_series(labels, samples)
+    return builder.request
 
 
 # Converts metrics metadata
@@ -153,11 +196,42 @@ def get_response_to_remote_write(
     return response
 
 
+def get_response_to_remote_write_v2(
+    host, port, path, write_request_proto, content_encoding="snappy"
+):
+    return get_response_to_remote_write(
+        host,
+        port,
+        path,
+        write_request_proto,
+        content_encoding=content_encoding,
+        content_type=WRITE_V2_CONTENT_TYPE,
+        headers={"X-Prometheus-Remote-Write-Version": "2.0.0"},
+    )
+
+
 def check_remote_write_response(response):
     # The status code SHOULD be 204 HTTP No Content. (https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/#response)
     if response.status_code != requests.codes.no_content:
         print(f"Response: {response.text}")
         raise Exception(f"Got unexpected status code {response.status_code}")
+
+
+def assert_remote_write_v2_written_headers(
+    response, samples_written, histograms_written=0
+):
+    assert response.headers.get("X-Prometheus-Remote-Write-Samples-Written") == str(
+        samples_written
+    )
+    assert response.headers.get("X-Prometheus-Remote-Write-Histograms-Written") == str(
+        histograms_written
+    )
+    assert response.headers.get("X-Prometheus-Remote-Write-Exemplars-Written") == "0"
+
+
+def assert_no_remote_write_v2_written_headers(response):
+    for kind in ("Samples", "Histograms", "Exemplars"):
+        assert f"X-Prometheus-Remote-Write-{kind}-Written" not in response.headers
 
 
 # Prepares a protobuf of type remote_pb2.ReadRequest to read time series via the RemoteRead protocol.
@@ -189,7 +263,8 @@ def receive_protobuf_from_remote_read(host, port, path, read_request_proto):
 def get_response_to_remote_read(host, port, path, read_request_proto):
     url = f"http://{host}:{port}/{path.strip('/')}"
     print(f"Posting {url}")
-    response = requests.get(
+    # The remote-read protocol uses POST: Prometheus answers 405 to anything else, ClickHouse accepts both.
+    response = requests.post(
         url,
         data=snappy.compress(data=read_request_proto.SerializeToString()),
         headers={
@@ -300,8 +375,13 @@ def extract_error_from_http_api_response(response):
 
 
 # Returns whether the differences between correspondent values of two HTTP API responses are not greater than `eps`.
+# If `ordered` is False, the series of a "vector" result are compared regardless of their order.
 # Also may return False if any response has unexpected structure.
-def http_api_response_close_to(response1, response2, eps=0):
+def http_api_response_close_to(response1, response2, eps=0, ordered=True):
+    if not ordered:
+        response1 = sort_series_of_vector(response1)
+        response2 = sort_series_of_vector(response2)
+
     if response1 == response2:
         return True
 
@@ -402,6 +482,20 @@ def http_api_response_close_to(response1, response2, eps=0):
 
     # Unexpected result_type
     return False
+
+
+# The series of an instant vector have no defined order, so they are sorted by labels before comparing.
+def sort_series_of_vector(response):
+    data = json.loads(response)
+    if (
+        isinstance(data, dict)
+        and data.get("resultType") == "vector"
+        and isinstance(data.get("result"), list)
+    ):
+        data["result"] = sorted(
+            data["result"], key=lambda ts: sorted(ts.get("metric", {}).items())
+        )
+    return json.dumps(data)
 
 
 def time_value_pair_close_to(time_value_pair1, time_value_pair2, eps):

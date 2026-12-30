@@ -1,7 +1,5 @@
 #include <Server/ACME/API.h>
 
-#if USE_SSL
-
 #include <Common/Base64.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/JSONWebKey.h>
@@ -14,7 +12,7 @@
 #include <Interpreters/Context.h>
 
 #include <Poco/Net/HTTPRequest.h>
-#include <Poco/StreamCopier.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace ProfileEvents
@@ -70,14 +68,7 @@ namespace
         LOG_TEST(log, "Requesting URL: {}", url.toString());
 
         std::string result;
-        ReadSettings read_settings;
-        auto reader = std::make_unique<ReadBufferFromWebServer>(
-            url.toString(),
-            Context::getGlobalContextInstance(),
-            DBMS_DEFAULT_BUFFER_SIZE,
-            read_settings,
-            /* use_external_buffer */ true,
-            /* read_until_position */ 0);
+        auto reader = std::make_unique<ReadBufferFromWebServer>(url.toString(), Context::getGlobalContextInstance());
         readStringUntilEOF(result, *reader);
 
         LOG_TEST(log, "Response from URL {}: {}", url.toString(), result);
@@ -86,7 +77,7 @@ namespace
     }
 }
 
-API::API(Configuration _configuration): configuration(_configuration)
+API::API(Configuration _configuration): configuration(std::move(_configuration))
 {
     connection_timeout_settings = ConnectionTimeouts();
     proxy_configuration = ProxyConfiguration();
@@ -118,7 +109,7 @@ std::string API::requestNonce() const
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, connection_timeout_settings, proxy_configuration);
     session->setKeepAlive(false);
-    session->sendRequest(r);
+    sendHTTPRequest(*session, r)->finalize();
 
     auto response = Poco::Net::HTTPResponse();
     receiveResponse(*session, r, response, /* allow_redirects */ false);
@@ -175,16 +166,17 @@ std::string API::doJWSRequest(
 
     ProfileEvents::increment(ProfileEvents::ACMEAPIRequests);
 
-    auto & ostream = session->sendRequest(r);
-    ostream << request_data;
+    auto request_body = sendHTTPRequest(*session, r);
+    writeString(request_data, *request_body);
+    request_body->finalize();
 
     if (!response)
         response = std::make_shared<Poco::Net::HTTPResponse>();
 
-    auto * rstream = receiveResponse(*session, r, *response, /* allow_redirects */ false);
+    auto response_body = receiveResponse(*session, r, *response, /* allow_redirects */ false);
 
     std::string response_data;
-    Poco::StreamCopier::copyToString(*rstream, response_data);
+    readStringUntilEOF(response_data, *response_body);
 
     return response_data;
 }
@@ -249,11 +241,7 @@ std::string API::order(const Domains & domains, OrderCallback callback) const
 
         payload_json_object.set("identifiers", payload_identifiers);
 
-        std::ostringstream payload; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        payload.exceptions(std::ios::failbit);
-        Poco::JSON::Stringifier::stringify(payload_json_object, payload);
-
-        payload_from_domains = payload.str();
+        payload_from_domains = Poco::JSON::Stringifier::stringify(payload_json_object);
     }
 
     auto http_response = std::make_shared<Poco::Net::HTTPResponse>();
@@ -345,4 +333,3 @@ void API::processAuthorization(const Poco::URI & auth_url, OrderCallback callbac
 
 }
 }
-#endif

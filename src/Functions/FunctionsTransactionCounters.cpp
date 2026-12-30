@@ -1,3 +1,4 @@
+#include <mutex>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionConstantBase.h>
@@ -29,45 +30,84 @@ public:
         return res;
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override { return getTransactionIDDataType(); }
+    /// Derive the return type from getTransactionIDDataType instead of hardcoding it:
+    /// downstream forks may extend TransactionID with extra components, and a hardcoded
+    /// 3-element tuple would then reject the constant value produced by getValue
+    /// (CANNOT_INSERT_VALUE_OF_DIFFERENT_SIZE_INTO_TUPLE).
+    [[nodiscard]] String getSignatureString() const override { return "() -> " + getTransactionIDDataType()->getName(); }
 
     /// Reads the executing node's transaction state.
-    bool isServerConstant() const override { return true; }
+    [[nodiscard]] bool isServerConstant() const override { return true; }
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTransactionID>(context); }
     explicit FunctionTransactionID(ContextPtr context) : FunctionConstantBase(getValue(context->getCurrentTransaction()), context->isDistributed()) {}
 };
 
-class FunctionTransactionLatestSnapshot final : public FunctionConstantBase<FunctionTransactionLatestSnapshot, UInt64, DataTypeUInt64>
+/// Defers `TransactionManager::instance()` lookup to `executeImpl` so the function
+/// can be instantiated without a configured transaction log (e.g. by
+/// `system.functions`, which only reads `getSignatureString`).
+template <bool latest>
+class FunctionTransactionSnapshot : public IFunction, public WithContext
 {
-    static UInt64 getLatestSnapshot(ContextPtr context)
-    {
-        context->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
-        return TransactionManager::instance().getLatestSnapshot();
-    }
 public:
-    static constexpr auto name = "transactionLatestSnapshot";
-    /// Reads the executing node's transaction state.
-    bool isServerConstant() const override { return true; }
+    static constexpr auto name = latest ? "transactionLatestSnapshot" : "transactionOldestSnapshot";
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionTransactionSnapshot>(context_); }
+    explicit FunctionTransactionSnapshot(ContextPtr context_) : WithContext(context_) {}
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTransactionLatestSnapshot>(context); }
-    explicit FunctionTransactionLatestSnapshot(ContextPtr context) : FunctionConstantBase(getLatestSnapshot(context), context->isDistributed()) {}
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 0; }
+    String getSignatureString() const override { return "() -> UInt64"; }
+
+    bool isDeterministic() const override { return false; }
+    bool isSuitableForConstantFolding() const override { return !getContext()->isDistributed(); }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+
+    /// Reads the executing node's transaction state.
+    [[nodiscard]] bool isServerConstant() const override { return true; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName &) const override
+    {
+        return make_intrusive<DataTypeUInt64>();
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        getContext()->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
+        /// Capture the snapshot once per function instance (i.e. once per query) so that every block
+        /// produced by a single query observes the same value, even when the function is not
+        /// constant-folded (e.g. a distributed query) and the transaction log advances while the
+        /// query is running. The lookup is still deferred out of the constructor so the function can
+        /// be instantiated without a configured transaction log (e.g. by `system.functions`).
+        std::call_once(snapshot_initialized, [this]
+        {
+            snapshot = latest
+                ? TransactionManager::instance().getLatestSnapshot()
+                : TransactionManager::instance().getOldestSnapshot();
+        });
+        return result_type->createColumnConst(input_rows_count, snapshot);
+    }
+
+private:
+    mutable std::once_flag snapshot_initialized;
+    mutable UInt64 snapshot = 0;
 };
 
-class FunctionTransactionOldestSnapshot final : public FunctionConstantBase<FunctionTransactionOldestSnapshot, UInt64, DataTypeUInt64>
+using FunctionTransactionLatestSnapshot = FunctionTransactionSnapshot<true>;
+using FunctionTransactionOldestSnapshot = FunctionTransactionSnapshot<false>;
+
+class FunctionTransactionCurrentSnapshot final : public FunctionConstantBase<FunctionTransactionCurrentSnapshot, UInt64, DataTypeUInt64>
 {
-    static UInt64 getOldestSnapshot(ContextPtr context)
+    static UInt64 getSnapshot(const MergeTreeTransactionPtr & txn)
     {
-        context->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
-        return TransactionManager::instance().getOldestSnapshot();
+        return txn ? txn->getSnapshot() : Tx::UnknownCSN;
     }
 public:
-    static constexpr auto name = "transactionOldestSnapshot";
+    static constexpr auto name = "transactionSnapshot";
     /// Reads the executing node's transaction state.
-    bool isServerConstant() const override { return true; }
+    [[nodiscard]] bool isServerConstant() const override { return true; }
 
-    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTransactionOldestSnapshot>(context); }
-    explicit FunctionTransactionOldestSnapshot(ContextPtr context) : FunctionConstantBase(getOldestSnapshot(context), context->isDistributed()) {}
+    static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTransactionCurrentSnapshot>(context); }
+    explicit FunctionTransactionCurrentSnapshot(ContextPtr context) : FunctionConstantBase(getSnapshot(context->getCurrentTransaction()), context->isDistributed()) {}
 };
 
 }
@@ -209,6 +249,41 @@ ROLLBACK;
     FunctionDocumentation documentation_transactionOldestSnapshot = {description_transactionOldestSnapshot, syntax_transactionOldestSnapshot, arguments_transactionOldestSnapshot, {}, returned_value_transactionOldestSnapshot, examples_transactionOldestSnapshot, introduced_in_transactionOldestSnapshot, category_transactionOldestSnapshot};
 
     factory.registerFunction<FunctionTransactionOldestSnapshot>(documentation_transactionOldestSnapshot);
+
+    FunctionDocumentation::Description description_transactionSnapshot = R"(
+<ExperimentalBadge/>
+
+Returns the CSN of the current transaction's snapshot — the snapshot
+chosen at `BEGIN`. With the SMT bounded-snapshot mechanism, this is
+the highest CSN at which this replica's local data can serve a
+consistent view; it may be below `transactionLatestSnapshot()` when
+local data trails the global CSN horizon. Returns 0 if called
+outside a transaction.
+    )";
+    FunctionDocumentation::Syntax syntax_transactionSnapshot = "transactionSnapshot()";
+    FunctionDocumentation::Arguments arguments_transactionSnapshot = {};
+    FunctionDocumentation::ReturnedValue returned_value_transactionSnapshot = {
+        "Snapshot CSN (`UInt64`) of the current transaction; 0 outside a transaction.",
+        {"UInt64"}};
+    FunctionDocumentation::Examples examples_transactionSnapshot = {
+    {
+        "Usage example",
+        R"(
+BEGIN TRANSACTION;
+SELECT transactionSnapshot();
+        )",
+        R"(
+┌─transactionSnapshot()─┐
+│                    42 │
+└───────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_transactionSnapshot = {26, 6};
+    FunctionDocumentation::Category category_transactionSnapshot = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation_transactionSnapshot = {description_transactionSnapshot, syntax_transactionSnapshot, arguments_transactionSnapshot, {}, returned_value_transactionSnapshot, examples_transactionSnapshot, introduced_in_transactionSnapshot, category_transactionSnapshot};
+
+    factory.registerFunction<FunctionTransactionCurrentSnapshot>(documentation_transactionSnapshot);
 }
 
 }

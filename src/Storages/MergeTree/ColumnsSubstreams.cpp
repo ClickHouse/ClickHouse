@@ -11,6 +11,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -82,19 +83,6 @@ std::optional<size_t> ColumnsSubstreams::tryGetSubstreamPosition(size_t column_p
         return std::nullopt;
 
     return first_substream_positions[column_position] + it->second;
-}
-
-size_t ColumnsSubstreams::getSubstreamPosition(
-    size_t column_position,
-    const NameAndTypePair & name_and_type,
-    const ISerialization::SubstreamPath & substream_path,
-    const MergeTreeSettingsPtr & storage_settings) const
-{
-    if (auto position = tryGetSubstreamPosition(column_position, name_and_type, substream_path, storage_settings))
-        return *position;
-
-    auto substream = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get position for substream {}: column {} with position {} doesn't have such substream", substream, name_and_type.name, column_position);
 }
 
 std::optional<size_t> ColumnsSubstreams::tryGetSubstreamPosition(
@@ -234,8 +222,7 @@ void ColumnsSubstreams::readText(ReadBuffer & buf)
     size_t num_columns = 0;
     DB::readText(num_columns, buf);
     assertString(" columns:\n", buf);
-    columns_substreams.reserve(num_columns);
-    first_substream_positions.reserve(num_columns);
+    /// Counts are untrusted file content: containers grow as entries are parsed.
     for (size_t i = 0; i != num_columns; ++i)
     {
         size_t num_substreams = 0;
@@ -245,18 +232,26 @@ void ColumnsSubstreams::readText(ReadBuffer & buf)
         readBackQuotedStringWithSQLStyle(entry->column, buf);
         assertString(":\n", buf);
 
-        entry->substreams.resize(num_substreams);
-        entry->substream_to_local_position.reserve(num_substreams);
+        if (num_substreams == 0)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid columns substreams: column {} has no substreams", entry->column);
+
         for (size_t j = 0; j != num_substreams; ++j)
         {
             assertChar('\t', buf);
-            readString(entry->substreams[j], buf);
+            readString(entry->substreams.emplace_back(), buf);
             assertChar('\n', buf);
-            entry->substream_to_local_position[entry->substreams[j]] = j;
+        }
+
+        /// Filled after parsing to reserve the exact size: the interned copy of the entry keeps the bucket count.
+        entry->substream_to_local_position.reserve(entry->substreams.size());
+        for (size_t j = 0; j != entry->substreams.size(); ++j)
+        {
+            if (!entry->substream_to_local_position.emplace(entry->substreams[j], j).second)
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid columns substreams: column {} has duplicate substream {}", entry->column, entry->substreams[j]);
         }
 
         first_substream_positions.push_back(static_cast<UInt32>(total_substreams));
-        total_substreams += num_substreams;
+        total_substreams += entry->substreams.size();
         columns_substreams.emplace_back(std::move(entry));
     }
 }
@@ -350,15 +345,15 @@ std::vector<String> ColumnsSubstreams::getColumnNames() const
     return columns;
 }
 
-void ColumnsSubstreams::validateColumns(const std::vector<String> & columns) const
+void ColumnsSubstreams::validateColumns(const std::vector<String> & columns, int error_code) const
 {
     if (columns.size() != columns_substreams.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid columns substreams: expected {} columns, got {}", columns.size(), columns_substreams.size());
+        throw Exception(error_code, "Invalid columns substreams: expected {} columns, got {}", columns.size(), columns_substreams.size());
 
     for (size_t i = 0; i != columns_substreams.size(); ++i)
     {
         if (columns_substreams[i]->column != columns[i])
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column at position {} in columns substreams: expected {}, got {}", i, columns[i], columns_substreams[i]->column);
+            throw Exception(error_code, "Unexpected column at position {} in columns substreams: expected {}, got {}", i, columns[i], columns_substreams[i]->column);
     }
 }
 

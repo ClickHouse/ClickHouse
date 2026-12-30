@@ -4,25 +4,19 @@
 
 #include <boost/container/flat_set.hpp>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <openssl/bio.h>
-#    include <openssl/crypto.h>
-#    include <openssl/err.h>
-#    include <openssl/pem.h>
-#    include <openssl/x509.h>
-#    include <openssl/x509v3.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#include <Common/OpenSSLHelpers.h>
 
 #include <memory>
 
 namespace DB
 {
 
-
-#if USE_SSL
 class X509Certificate
 {
     using BIO_ptr = std::unique_ptr<BIO, decltype(&BIO_free)>;
@@ -47,21 +41,21 @@ public:
     static X509Certificate::List fromFile(const std::string & path);
     static X509Certificate::List fromBuffer(const std::string & buffer);
 
-    uint64_t version() const;
-    std::string serialNumber() const;
-    std::string signatureAlgorithm() const;
-    std::string issuerName() const;
-    std::string subjectName() const;
-    std::string issuerName(uint nid) const;
-    std::string subjectName(uint nid) const;
-    std::string commonName() const;
-    std::string publicKeyAlgorithm() const;
-    std::string validFrom() const;
-    std::string expiresOn() const;
+    [[nodiscard]] uint64_t version() const;
+    [[nodiscard]] std::string serialNumber() const;
+    [[nodiscard]] std::string signatureAlgorithm() const;
+    [[nodiscard]] std::string issuerName() const;
+    [[nodiscard]] std::string subjectName() const;
+    [[nodiscard]] std::string issuerName(unsigned nid) const;
+    [[nodiscard]] std::string subjectName(unsigned nid) const;
+    [[nodiscard]] std::string commonName() const;
+    [[nodiscard]] std::string publicKeyAlgorithm() const;
+    [[nodiscard]] std::string validFrom() const;
+    [[nodiscard]] std::string expiresOn() const;
 
     /// Validity period as Unix timestamps (seconds since epoch).
-    time_t notBefore() const;
-    time_t notAfter() const;
+    [[nodiscard]] time_t notBefore() const;
+    [[nodiscard]] time_t notAfter() const;
 
     class Subjects
     {
@@ -76,11 +70,15 @@ public:
     private:
         std::array<container, size_t(Type::SAN) + 1> subjects;
 
+        static void canonicalizeSANTypePrefix(String & subject);
+
     public:
-        const container & at(Type type_) const;
+        [[nodiscard]] const container & at(Type type_) const;
         bool empty();
 
         void insert(const String & subject_type_, String && subject);
+        /// A SAN subject with a recognized type prefix ("DNS:", "URI:", "EMAIL:") in any case
+        /// is stored with the prefix in canonical uppercase form.
         void insert(Type type_, String && subject);
 
         static X509Certificate::Subjects::Type parseSubjectType(const String & type_);
@@ -89,11 +87,10 @@ public:
         bool operator==(const X509Certificate::Subjects & rhs) const;
     };
 
-    Subjects extractAllSubjects() const;
+    [[nodiscard]] Subjects extractAllSubjects() const;
 
 private:
     X509 * certificate;
 };
-#endif
 
 }

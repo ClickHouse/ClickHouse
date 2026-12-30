@@ -43,12 +43,9 @@ public:
         return "exponentialMovingAverage";
     }
 
-    /// A numeric parameter may arrive as a Decimal or wide integer, whose untyped spelling reparses as String.
-    bool shouldPrintParametersWithTypes() const override { return true; }
-
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -67,14 +64,14 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        writeBinary(data(place).value, buf);
-        writeBinary(data(place).time, buf);
+        writeBinaryLittleEndian(data(place).value, buf);
+        writeBinaryLittleEndian(data(place).time, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
     {
-        readBinary(data(place).value, buf);
-        readBinary(data(place).time, buf);
+        readBinaryLittleEndian(data(place).value, buf);
+        readBinaryLittleEndian(data(place).time, buf);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -241,8 +238,8 @@ ORDER BY time ASC
                         "Both arguments for aggregate function {} must have numeric type, got {}", name, type->getName());
             return std::make_shared<AggregateFunctionExponentialMovingAverage>(argument_types, params);
         },
-        documentation
-    });
+        documentation,
+        {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }
