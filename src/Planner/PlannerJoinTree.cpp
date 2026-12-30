@@ -1243,6 +1243,10 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     if (storage->isSyntheticDataSource())
         return;
 
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (query_context->ignoresAdditionalTableFilters(*storage))
+        return;
+
     const auto & settings = query_context->getSettingsRef();
 
     auto const & additional_filters = settings[Setting::additional_table_filters].value;
