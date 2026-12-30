@@ -272,7 +272,7 @@ Computes the correlation matrix over N variables.
     )";
     FunctionDocumentation::Syntax corrMatrix_syntax = "corrMatrix(x1[, x2, ...])";
     FunctionDocumentation::Arguments corrMatrix_arguments = {
-        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int8/16/32/64", "Float*"}}
+        {"x1[, x2, ...]", "One or more parameters for which to compute the correlation matrix over.", {"(U)Int*", "Float*", "Decimal"}}
     };
     FunctionDocumentation::Parameters corrMatrix_parameters = {};
     FunctionDocumentation::ReturnedValue corrMatrix_returned_value = {"Returns the correlation matrix.", {"Array(Array(Float64))"}};
