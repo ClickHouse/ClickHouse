@@ -792,6 +792,14 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, si
                 text_relocations = true;
                 break;
 
+            case DynamicTag::Symbolic:
+                symbolic_binding = true;
+                break;
+            case DynamicTag::Flags:
+                if (entry->value & DF_SYMBOLIC)
+                    symbolic_binding = true;
+                break;
+
             default:
                 break;
         }
@@ -1116,7 +1124,8 @@ const Symbol * LoadedLibrary::findDefinedSymbol(const char * name, const Version
         size_t steps = 0;
         for (uint32_t index = buckets[name_hash % bucket_count]; index != STN_UNDEF; index = chain[index])
         {
-            if (index >= symbol_count || ++steps > symbol_count)
+            ++steps;
+            if (index >= symbol_count || steps > symbol_count)
                 throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The hash table of '{}' is malformed", file_path);
             if (consider(index))
                 return exact_match;
@@ -1165,7 +1174,7 @@ VersionRequirement LoadedLibrary::importedSymbolVersion(uint32_t symbol_index) c
 }
 
 
-ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver)
+ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver, bool is_copy)
 {
     const Symbol & symbol = symbolAt(symbol_index);
     const char * name = symbolName(symbol);
@@ -1177,6 +1186,12 @@ ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const 
     /// that references from the defining object bind to its own symbol, so a definition of the same name in an
     /// object that comes earlier in the scope must not preempt it.
     if (symbol.isDefined() && symbol.bindsLocally())
+        return own_definition;
+
+    /// An object linked with `-Bsymbolic` (DT_SYMBOLIC or DF_SYMBOLIC) binds its references to its own
+    /// definitions first, before the scope, like the system dynamic linker does. A copy relocation is the
+    /// exception: it copies the data from another object, never from the object itself.
+    if (symbolic_binding && !is_copy && symbol.isDefined())
         return own_definition;
 
     ResolvedSymbol resolved = resolver(name, importedSymbolVersion(symbol_index));
@@ -1244,7 +1259,7 @@ bool LoadedLibrary::applyOneRelocation(
     }
     else if (type == RelocationType::Copy)
     {
-        ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
+        ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver, true);
         const Symbol & symbol = symbolAt(relocation.symbolIndex());
         /// An unresolved weak reference has no data to copy.
         if (resolved.address == nullptr)

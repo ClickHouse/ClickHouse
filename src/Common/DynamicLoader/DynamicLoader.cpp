@@ -137,19 +137,12 @@ namespace
     }
 
     void appendInDependencyOrder(
-        LoadedLibrary * library, bool follow_relocation_dependencies,
-        std::unordered_set<const LoadedLibrary *> & visited, std::vector<LoadedLibrary *> & order)
+        LoadedLibrary * library, std::unordered_set<const LoadedLibrary *> & visited, std::vector<LoadedLibrary *> & order)
     {
         if (!visited.insert(library).second)
             return;
         for (LoadedLibrary * dependency : library->dependencyList())
-            appendInDependencyOrder(dependency, follow_relocation_dependencies, visited, order);
-        /// After the `DT_NEEDED` dependencies, so that they take precedence in a cycle, as in the system dynamic linker.
-        /// Every object is owned by the loader, which may modify it: the set holds const pointers only because the
-        /// object that records them never modifies them.
-        if (follow_relocation_dependencies)
-            for (const LoadedLibrary * dependency : library->relocationDependencies())
-                appendInDependencyOrder(const_cast<LoadedLibrary *>(dependency), follow_relocation_dependencies, visited, order);
+            appendInDependencyOrder(dependency, visited, order);
         order.push_back(library);
     }
 
@@ -160,7 +153,7 @@ namespace
         std::vector<LoadedLibrary *> order;
         std::unordered_set<const LoadedLibrary *> visited;
         for (LoadedLibrary * root : roots)
-            appendInDependencyOrder(root, false, visited, order);
+            appendInDependencyOrder(root, visited, order);
         return order;
     }
 
@@ -168,13 +161,90 @@ namespace
     /// `DT_NEEDED` or through the objects its relocations are bound to. Its reverse is the order of teardown: an
     /// object bound to a symbol of another one (e.g. a sibling dependency that comes later in the scope) may use it
     /// from its finalizer, so the provider of the symbol is finalized after it, like the system dynamic linker does.
+    /// A `DT_NEEDED` dependency takes precedence: a relocation binding that would close a cycle with the edges
+    /// accepted so far (e.g. a dependency bound to a symbol of its dependent) is ignored for the ordering.
     std::vector<LoadedLibrary *> inTeardownOrder(const std::vector<LoadedLibrary *> & libraries)
     {
-        std::unordered_set<const LoadedLibrary *> selected(libraries.begin(), libraries.end());
-        std::vector<LoadedLibrary *> order;
-        std::unordered_set<const LoadedLibrary *> visited;
+        /// Every object reachable from `libraries` through either kind of edge, numbered.
+        std::vector<LoadedLibrary *> nodes;
+        std::unordered_map<const LoadedLibrary *, size_t> index_of;
+        auto add_node = [&](const LoadedLibrary * library)
+        {
+            if (index_of.emplace(library, nodes.size()).second)
+                /// Every object is owned by the loader, which may modify it: the set of relocation dependencies
+                /// holds const pointers only because the object that records them never modifies them.
+                nodes.push_back(const_cast<LoadedLibrary *>(library));
+        };
         for (LoadedLibrary * library : libraries)
-            appendInDependencyOrder(library, true, visited, order);
+            add_node(library);
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            for (LoadedLibrary * dependency : nodes[i]->dependencyList())
+                add_node(dependency);
+            for (const LoadedLibrary * dependency : nodes[i]->relocationDependencies())
+                add_node(dependency);
+        }
+
+        /// The `DT_NEEDED` edges first, in their order.
+        std::vector<std::vector<size_t>> edges(nodes.size());
+        for (size_t i = 0; i < nodes.size(); ++i)
+            for (LoadedLibrary * dependency : nodes[i]->dependencyList())
+                edges[i].push_back(index_of.at(dependency));
+
+        auto reaches = [&](size_t from, size_t to)
+        {
+            std::vector<bool> seen(nodes.size());
+            std::vector<size_t> stack{from};
+            seen[from] = true;
+            while (!stack.empty())
+            {
+                size_t current = stack.back();
+                stack.pop_back();
+                if (current == to)
+                    return true;
+                for (size_t next : edges[current])
+                {
+                    if (!seen[next])
+                    {
+                        seen[next] = true;
+                        stack.push_back(next);
+                    }
+                }
+            }
+            return false;
+        };
+
+        /// Then the relocation bindings that keep the graph free of new cycles. The set of relocation dependencies
+        /// is unordered, so they are taken in the (deterministic) order of the paths.
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+            std::vector<size_t> providers;
+            for (const LoadedLibrary * dependency : nodes[i]->relocationDependencies())
+                providers.push_back(index_of.at(dependency));
+            std::sort(providers.begin(), providers.end(),
+                [&](size_t lhs, size_t rhs) { return nodes[lhs]->path() < nodes[rhs]->path(); });
+            for (size_t provider : providers)
+                if (provider != i && !reaches(provider, i))
+                    edges[i].push_back(provider);
+        }
+
+        /// A depth-first post-order over the accepted edges.
+        std::vector<bool> visited(nodes.size());
+        std::vector<LoadedLibrary *> order;
+        order.reserve(nodes.size());
+        auto visit = [&](auto & self, size_t node) -> void
+        {
+            if (visited[node])
+                return;
+            visited[node] = true;
+            for (size_t next : edges[node])
+                self(self, next);
+            order.push_back(nodes[node]);
+        };
+        for (LoadedLibrary * library : libraries)
+            visit(visit, index_of.at(library));
+
+        std::unordered_set<const LoadedLibrary *> selected(libraries.begin(), libraries.end());
         std::vector<LoadedLibrary *> result;
         result.reserve(libraries.size());
         for (LoadedLibrary * library : order)

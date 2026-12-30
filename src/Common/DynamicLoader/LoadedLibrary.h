@@ -235,6 +235,7 @@ private:
     std::vector<const RelocationWithAddend *> deferred_indirect_relocations;
 
     bool text_relocations = false;      /// DT_TEXTREL: relocations write into read-only code.
+    bool symbolic_binding = false;      /// DT_SYMBOLIC or DF_SYMBOLIC: references bind to own definitions first.
     bool initializers_ran = false;      /// Every initializer has completed.
     bool finalizers_ran = false;
     size_t open_count = 0;
@@ -281,7 +282,7 @@ private:
 
     /// Relocation helpers.
     /// Also records the defining object in `relocation_dependencies`.
-    [[nodiscard]] ResolvedSymbol resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver);
+    [[nodiscard]] ResolvedSymbol resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver, bool is_copy = false);
     /// Returns false if the relocation needs an indirect function resolver while `allow_indirect` is not set.
     bool applyOneRelocation(
         const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect,

@@ -1653,4 +1653,102 @@ TEST(DynamicLoader, SymbolProviderIsFinalizedAfterItsConsumer)
     }
 }
 
+
+/// A dependency bound to a symbol of its dependent (a relocation cycle against a `DT_NEEDED` edge) is still
+/// finalized after the dependent: the `DT_NEEDED` edge takes precedence, regardless of the order of the paths.
+TEST(DynamicLoader, DependencyBoundToItsDependentIsFinalizedLast)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_teardown_cycle");
+    const fs::path & directory = temporary_directory.path();
+
+    /// The names are chosen so that the dependency comes first in the order of the paths.
+    const std::string dependency_source = R"(
+        extern void host_record(int);
+        extern int root_anchor;
+        static int state;
+        __attribute__((constructor)) static void initialize(void) { state = 42; }
+        __attribute__((destructor)) static void finalize(void) { state = 0; host_record(-1); }
+        int dependency_state(void) { return state; }
+        int dependency_value(void) { return state + root_anchor; }
+    )";
+    const std::string dependent_source = R"(
+        extern void host_record(int);
+        extern int dependency_state(void);
+        extern int dependency_value(void);
+        int root_anchor = 7;
+        __attribute__((destructor)) static void finalize(void) { host_record(dependency_state()); }
+        int root_value(void) { return dependency_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "a_dependency", dependency_source, "-Wl,-soname,a_dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+    if (!compileSharedObject(compiler, directory, "z_dependent", dependent_source,
+            "-Wl,--no-as-needed", (directory / "a_dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against its dependencies";
+
+    const std::vector<int> expected_events{42, -1};
+
+    /// An explicit `close`.
+    {
+        recorded_events.clear();
+        DynamicLoader loader;
+        loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+        loader.addSearchPath(directory.string());
+        LoadedLibrary * library = loader.open((directory / "z_dependent.so").string());
+        EXPECT_EQ(loader.getSymbol<int (*)()>(library, "root_value")(), 49);
+        loader.close(library);
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+
+    /// The loader is destroyed while the library is still open.
+    {
+        recorded_events.clear();
+        {
+            DynamicLoader loader;
+            loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+            loader.addSearchPath(directory.string());
+            loader.open((directory / "z_dependent.so").string());
+        }
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+}
+
+/// An object linked with `-Bsymbolic` binds to its own definitions before those of the scope: here, to its own
+/// indirect function rather than to the function of the same name in the root object.
+TEST(DynamicLoader, SymbolicObjectBindsToItsOwnDefinitions)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_symbolic");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string dependency_source = R"(
+        static int implementation(void) { return 11; }
+        static void * choose(void) { return implementation; }
+        int chosen(void) __attribute__((ifunc("choose")));
+        int dependency_value(void) { return chosen(); }
+    )";
+    const std::string root_source = R"(
+        extern int dependency_value(void);
+        int chosen(void) { return 22; }
+        int root_value(void) { return dependency_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "dependency", dependency_source, "-Wl,-Bsymbolic,-soname,dependency.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object with an indirect function on this platform";
+    if (!compileSharedObject(compiler, directory, "root", root_source,
+            "-Wl,--no-as-needed", (directory / "dependency.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against its dependencies";
+
+    DynamicLoader loader;
+    loader.addSearchPath(directory.string());
+    LoadedLibrary * library = loader.open((directory / "root.so").string());
+    EXPECT_EQ(loader.getSymbol<int (*)()>(library, "root_value")(), 11);
+    loader.close(library);
+}
+
 #endif
