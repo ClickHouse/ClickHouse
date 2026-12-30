@@ -8,6 +8,7 @@
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Poco/JSON/Array.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_set>
@@ -19,6 +20,19 @@ class ActionsDAG;
 
 namespace DeltaLake
 {
+
+struct TableStatisticsNdv
+{
+    struct Column
+    {
+        Int32 field_id = 0;
+        UInt64 ndv = 0;
+    };
+
+    size_t snapshot_version = 0;
+    String statistics_file;
+    std::map<String, Column> columns;
+};
 
 /// A snapshot of a Delta Lake table at one version: its schema and its data files.
 ///
@@ -53,6 +67,8 @@ public:
     /// Logical paths of the fields to their physical paths, empty without column mapping.
     [[nodiscard]] virtual const DB::NameToNameMap & getPhysicalNamesMap() const = 0;
     [[nodiscard]] virtual const std::unordered_set<String> & getTimestampNtzPaths() const = 0;
+
+    [[nodiscard]] virtual TableStatisticsNdv getColumnsNdv() const = 0;
 };
 
 using ITableSnapshotPtr = std::shared_ptr<ITableSnapshot>;

@@ -48,19 +48,6 @@ bool isStatisticsFilePath(std::string_view path)
     return name.ends_with(".puffin") && !name.starts_with('.') && !name.contains('/') && !name.contains('\\');
 }
 
-struct TableStatisticsNdv
-{
-    struct Column
-    {
-        Int32 field_id = 0;
-        UInt64 ndv = 0;
-    };
-
-    size_t snapshot_version = 0;
-    String statistics_file;
-    std::map<String, Column> columns;
-};
-
 std::optional<TableStatisticsNdv> parseTableStatistics(const String & configuration, const LoggerPtr & log)
 {
     try
@@ -120,6 +107,8 @@ String serializeTableStatistics(const TableStatisticsNdv & statistics)
     return Poco::JSON::Stringifier::stringify(object);
 }
 
+}
+
 std::optional<TableStatisticsNdv> readTableStatistics(::SharedSnapshot * snapshot, ::SharedExternEngine * engine, const LoggerPtr & log)
 {
     const std::unique_ptr<std::string> configuration(static_cast<std::string *>(KernelUtils::unwrapResult(
@@ -129,6 +118,9 @@ std::optional<TableStatisticsNdv> readTableStatistics(::SharedSnapshot * snapsho
         return std::nullopt;
     return parseTableStatistics(*configuration, log);
 }
+
+namespace
+{
 
 bool supportsDomainMetadata(::SharedSnapshot * snapshot)
 {

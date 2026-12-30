@@ -69,6 +69,8 @@ public:
     const std::unordered_set<String> & getTimestampNtzPaths() const override;
 
     DB::ObjectStoragePtr getObjectStorage() const { return object_storage; }
+
+    TableStatisticsNdv getColumnsNdv() const override;
 private:
     class Iterator;
 

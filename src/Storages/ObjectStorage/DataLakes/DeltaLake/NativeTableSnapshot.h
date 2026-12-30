@@ -138,6 +138,8 @@ public:
     [[nodiscard]] const TableSchema & getSchema() const { return schema; }
     [[nodiscard]] const Metadata & getMetadata() const { return metadata; }
 
+    TableStatisticsNdv getColumnsNdv() const override { return {}; }
+
 private:
     class Iterator;
 
