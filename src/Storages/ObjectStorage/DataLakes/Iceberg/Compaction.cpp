@@ -898,7 +898,7 @@ static bool writeConsolidatedManifestFile(
             if (catalog)
             {
                 auto catalog_filename = path_resolver.resolveForCatalog(generated_metadata_info.path);
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
+                const auto & [namespace_name, table_name] = catalog->parseTableName(table_id.getTableName());
                 if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot.snapshot, metadata_object))
                 {
                     LOG_INFO(log, "Metadata commit conflict detected via catalog, cleaning up temporary files");

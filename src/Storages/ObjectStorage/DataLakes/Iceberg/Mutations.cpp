@@ -1885,7 +1885,7 @@ void alter(
         if (catalog)
         {
             auto catalog_filename = persistent_table_components.path_resolver.resolveForCatalog(metadata_info.path);
-            const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
+            const auto & [namespace_name, table_name] = catalog->parseTableName(storage_id.getTableName());
             if (!catalog->updateSchema(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_schema, previous_schema_id))
             {
                 if (!catalog_writes_metadata_file)

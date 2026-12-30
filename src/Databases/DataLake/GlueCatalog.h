@@ -50,6 +50,11 @@ public:
 
     [[nodiscard]] bool existsTable(const std::string & database_name, const std::string & table_name) const override;
 
+    /// Glue databases form a single flat level, while Glue table names may contain dots
+    /// (e.g. Confluent Tableflow names a table after its Kafka topic, and topic names often contain dots),
+    /// so the database name is everything before the first dot.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const override;
+
     void getTableMetadata(
         const std::string & database_name,
         const std::string & table_name,

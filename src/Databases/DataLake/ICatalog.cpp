@@ -1,4 +1,5 @@
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -478,10 +479,10 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
             std::set<std::string> namespaces;
             for (const auto & value : filter.values)
             {
-                const auto pos = value.rfind('.');
-                if (pos == std::string::npos)
+                const auto parsed = tryParseTableName(value);
+                if (!parsed)
                     return getTables();
-                namespaces.emplace(value.substr(0, pos));
+                namespaces.emplace(parsed->first);
             }
 
             CatalogTables result;
@@ -524,6 +525,19 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
         }
     }
     return {};
+}
+
+std::optional<std::pair<std::string, std::string>> ICatalog::tryParseTableName(const std::string & name) const
+{
+    return DataLake::tryParseTableName(name);
+}
+
+std::pair<std::string, std::string> ICatalog::parseTableName(const std::string & name) const
+{
+    auto result = tryParseTableName(name);
+    if (!result)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
+    return *result;
 }
 
 std::optional<std::string> ICatalog::getDefaultTableLocation(const std::string & /*namespace_name*/, const std::string & /*table_name*/) const

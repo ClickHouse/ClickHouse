@@ -250,6 +250,18 @@ public:
     /// namespaces via `getNamespaces()`.
     [[nodiscard]] virtual CatalogTables getTables(const TableNameFilter & filter) const;
 
+    /// Split a composite table name, as produced by listing (`namespace.table`), back into
+    /// (namespace, table). The split convention is defined by the catalog: the default splits at
+    /// the last dot, which suits catalogs with nested namespaces (e.g. Iceberg REST). Catalogs
+    /// with a flat single-level namespace whose table names may contain dots override it to split
+    /// at the first dot (e.g. Glue, where Confluent Tableflow names tables after Kafka topics,
+    /// so a table named `a.b` in database `db` is listed as `db.a.b`).
+    /// Returns nothing if `name` has no namespace part.
+    [[nodiscard]] virtual std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const;
+
+    /// Same as tryParseTableName, but throws if `name` has no namespace part.
+    [[nodiscard]] std::pair<std::string, std::string> parseTableName(const std::string & name) const;
+
     /// Check that a table exists in a given namespace.
     [[nodiscard]] virtual bool existsTable(
         const std::string & namespace_naem,

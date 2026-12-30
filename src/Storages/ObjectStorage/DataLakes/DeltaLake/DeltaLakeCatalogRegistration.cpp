@@ -50,7 +50,7 @@ void registerDeltaTableInCatalog(
     metadata_content->set("location", location);
     metadata_content->set("fields", fields);
 
-    const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
+    const auto & [namespace_name, table_name] = catalog->parseTableName(table_id.getTableName());
 
     /// Do not roll back commit 0 on failure: a generic catalog error is ambiguous (a racing server may have already registered our `_delta_log`), so we keep the log and surface the error rather than risk corrupting that entry.
     try

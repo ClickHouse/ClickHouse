@@ -366,6 +366,17 @@ bool GlueCatalog::existsTable(const std::string & database_name, const std::stri
     return tryGetTableMetadata(database_name, table_name, metadata);
 }
 
+std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableName(const std::string & name) const
+{
+    /// Glue databases form a single flat level, while Glue table names may contain dots,
+    /// so everything after the first dot is the table name.
+    auto pos = name.find('.');
+    if (pos == std::string::npos)
+        return std::nullopt;
+
+    return std::make_pair(name.substr(0, pos), name.substr(pos + 1));
+}
+
 bool GlueCatalog::tryGetTableMetadata(
     const std::string & database_name,
     const std::string & table_name,

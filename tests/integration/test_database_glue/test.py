@@ -2952,3 +2952,45 @@ def test_geo_types_opt_in_per_query(started_cluster):
     create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
     result = node.query(f"SHOW CREATE TABLE {table_ref}", settings={"allow_geo_types_in_iceberg": 1})
     assert "`geom` Geometry" in result, result
+
+
+def test_table_name_with_dots(started_cluster):
+    node = started_cluster.instances["node1"]
+    test_ref = f"test_dotted_table_{uuid.uuid4()}"
+    namespace = f"{test_ref}_namespace"
+    # Confluent Tableflow names a Glue table after its Kafka topic, and topic names often contain dots.
+    table_name = "a.b"
+    full_name = f"{namespace}.{table_name}"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    # The identifier is passed as a tuple so that pyiceberg does not split the dotted table name.
+    table = catalog.create_table(
+        identifier=(namespace, table_name),
+        schema=DEFAULT_SCHEMA,
+        location="s3://warehouse-glue/data",
+        partition_spec=DEFAULT_PARTITION_SPEC,
+        sort_order=DEFAULT_SORT_ORDER,
+    )
+
+    num_rows = 10
+    table.append(generate_arrow_data(num_rows))
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+
+    # The table is listed under its full dotted name,
+    assert (
+        node.query(
+            f"SELECT name FROM system.tables WHERE database = '{CATALOG_NAME}' AND name = '{full_name}' SETTINGS show_data_lake_catalogs_in_system_tables = true"
+        ).strip()
+        == full_name
+    )
+
+    # and the dotted name resolves back to database `namespace`, table `a.b`.
+    expected = DEFAULT_CREATE_TABLE.format(CATALOG_NAME, namespace, table_name)
+    assert expected == node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{full_name}`")
+
+    assert num_rows == int(
+        node.query(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
+    )

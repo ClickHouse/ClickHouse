@@ -729,7 +729,7 @@ bool commitMetadataFile(
             commit_outcome_unknown = true;
 
             const auto catalog_filename = resolver.resolveForCatalog(metadata_file_info.path);
-            const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
+            const auto & [namespace_name, table_name] = catalog->parseTableName(table_id.getTableName());
             try
             {
                 committed = catalog->updateMetadata(
@@ -2659,7 +2659,7 @@ CatalogMetadataFilePath getCatalogMetadataFilePath(const std::shared_ptr<DataLak
 {
     DataLake::TableMetadata table_metadata;
     table_metadata.withDataLakeSpecificProperties().withLocation();
-    const auto & [namespace_name, table_name] = DataLake::parseTableName(table_identifier);
+    const auto & [namespace_name, table_name] = catalog->parseTableName(table_identifier);
     catalog->getTableMetadata(namespace_name, table_name, table_metadata);
 
     auto specific_properties = table_metadata.getDataLakeSpecificProperties();
