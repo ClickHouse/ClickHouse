@@ -6,6 +6,8 @@
 DROP VIEW IF EXISTS rmv_read;
 DROP VIEW IF EXISTS rmv_append;
 DROP VIEW IF EXISTS mv_next;
+DROP VIEW IF EXISTS mv_bad;
+DROP VIEW IF EXISTS mv_no_table;
 DROP VIEW IF EXISTS mv_wrapped;
 DROP VIEW IF EXISTS mv_three;
 DROP VIEW IF EXISTS mv_two;
@@ -44,6 +46,13 @@ SELECT * FROM
     SELECT 'wrapped', 'other', x FROM other
 );
 
+CREATE MATERIALIZED VIEW mv_no_table TO dst AS
+SELECT 'no table' AS view, 'first' AS part, x FROM src
+UNION ALL
+SELECT 'no table', 'constant', 5
+UNION ALL
+SELECT 'no table', 'last', y FROM src;
+
 CREATE MATERIALIZED VIEW mv_next TO dst_next AS
 SELECT part, x FROM dst WHERE view = 'two'
 UNION ALL
@@ -67,12 +76,28 @@ SELECT part, arraySort(groupArray(x)) FROM dst_next GROUP BY ALL ORDER BY ALL;
 SELECT part, arraySort(groupArray(x)) FROM dst_refresh GROUP BY ALL ORDER BY ALL;
 SELECT name, parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'mv_three';
 
--- Only the second `SELECT` of `mv_two` reads `y`.
+-- Only later `SELECT`s of `mv_two` and `mv_no_table` read `y`.
 ALTER TABLE src DROP COLUMN y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- A `SELECT` after one without `FROM` is checked too.
+CREATE MATERIALIZED VIEW mv_bad TO dst AS
+SELECT 'bad' AS view, 'first' AS part, x FROM src
+UNION ALL
+SELECT 'bad', 'constant', 5
+UNION ALL
+SELECT 'bad', 'last', x FROM src PREWHERE x > 0; -- { serverError QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW }
+
+ALTER TABLE mv_two MODIFY QUERY
+SELECT 'bad' AS view, 'first' AS part, x FROM src
+UNION ALL
+SELECT 'bad', 'constant', 5
+UNION ALL
+SELECT 'bad', 'last', x FROM src PREWHERE x > 0; -- { serverError QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW }
 
 DROP VIEW rmv_read;
 DROP VIEW rmv_append;
 DROP VIEW mv_next;
+DROP VIEW mv_no_table;
 DROP VIEW mv_wrapped;
 DROP VIEW mv_three;
 DROP VIEW mv_two;

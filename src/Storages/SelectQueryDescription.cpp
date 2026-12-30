@@ -83,7 +83,7 @@ StorageID extractDependentTableFromSelectQuery(const ASTSelectQuery & query)
 }
 
 
-void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
+void checkAllowedQueries(const ASTSelectWithUnionQuery & select, bool stop_at_select_without_table = true)
 {
     for (const auto & children : select.list_of_selects->children)
     {
@@ -97,7 +97,11 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
 
         ASTPtr subquery = extractTableExpression(*query, 0);
         if (!subquery)
-            return;
+        {
+            if (stop_at_select_without_table)
+                return;
+            continue;
+        }
 
         if (const auto * ast_select_with_union = subquery->as<ASTSelectWithUnionQuery>())
         {
@@ -132,6 +136,13 @@ SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(c
     result.inner_query = selects.size() == 1 ? first_select.clone() : result.select_query->clone();
 
     return result;
+}
+
+void SelectQueryDescription::checkNewDefinition() const
+{
+    /// No INSERT triggers a view without a source table.
+    if (select_table_id)
+        checkAllowedQueries(select_query->as<const ASTSelectWithUnionQuery &>(), /*stop_at_select_without_table=*/ false);
 }
 
 }

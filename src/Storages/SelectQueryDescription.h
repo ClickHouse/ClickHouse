@@ -20,6 +20,9 @@ struct SelectQueryDescription
     /// validates query.
     static SelectQueryDescription getSelectQueryFromASTForMatView(const ASTPtr & select, bool refreshable, ContextPtr context);
 
+    /// Checks every SELECT of a top-level union. Only for new definitions: a stored one has to load.
+    void checkNewDefinition() const;
+
     SelectQueryDescription() = default;
     SelectQueryDescription(const SelectQueryDescription & other);
     SelectQueryDescription & operator=(const SelectQueryDescription & other);

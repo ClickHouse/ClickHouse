@@ -213,7 +213,9 @@ void checkModifiedQueryPermissions(
         AddDefaultDatabaseVisitor visitor(context, database_name);
         visitor.visit(select);
 
-        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        auto description = SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        if (!isSecondaryDDLReplay(context))
+            description.checkNewDefinition();
         InterpreterSelectQueryAnalyzer::getSampleBlock(
             select, view_database_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
     }
