@@ -137,7 +137,7 @@ private:
     /// from the underlying file stream.
     String getCacheKey(const NameAndTypePair & name_and_type_on_disk) const;
     void fillPhysicalColumns(Columns & result_columns, size_t max_rows_to_read);
-    void fillVirtualColumns(Columns & result_columns, UInt64 num_rows) const;
+    void fillVirtualColumns() const;
 
     const NamesAndTypesList physical_columns;
     const NamesAndTypesList virtual_columns;
@@ -230,7 +230,7 @@ Chunk LogSource::generate()
 
     UInt64 num_rows = result_columns.empty() ? 0 : result_columns.front()->size();
     if (!result_columns.empty())
-        fillVirtualColumns(result_columns, num_rows);
+        fillVirtualColumns();
 
     if (num_rows)
         rows_read += num_rows;
@@ -282,7 +282,7 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     }
 }
 
-void LogSource::fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+void LogSource::fillVirtualColumns() const
 {
     if (!virtual_columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());

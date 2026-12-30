@@ -282,6 +282,9 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
     if (!has_vector_similarity_index_on(search_column))
         return no_layers_updated;
 
+    if (storage_columns.has("_distance"))
+        return no_layers_updated;
+
     /// The `_distance` column is an internal virtual column populated by the vector search optimization.
     /// It must not be referenced directly in queries.
     if (read_from_mergetree_step->isVectorColumnReplaced())

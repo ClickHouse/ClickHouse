@@ -981,7 +981,7 @@ static void predicateOperandsToCommonType(
     bool cast_to_subtype = false;
     try
     {
-        common_type = JoinCommon::compareBoolKeysAsUInt8(getLeastSupertype(DataTypes{left_type, right_type}), left_type, right_type);
+        common_type = promoteBoolForComparison(getLeastSupertype(DataTypes{left_type, right_type}), {left_type, right_type});
     }
     catch (Exception & ex)
     {
@@ -990,7 +990,7 @@ static void predicateOperandsToCommonType(
             if (auto subtype = JoinCommon::tryGetCommonSubtypeForJoinKeys(left_type, right_type))
             {
                 /// A converted key must report a NULL at the top level; see `removeNullableInsideTuple`.
-                subtype = JoinCommon::removeNullableInsideTuple(JoinCommon::compareBoolKeysAsUInt8(subtype, left_type, right_type));
+                subtype = JoinCommon::removeNullableInsideTuple(promoteBoolForComparison(subtype, {left_type, right_type}));
 
                 /// The `Join` table engine holds a hash table prebuilt over the original key columns, and its reuse
                 /// path cannot remap a key rewritten to a derived expression (see `chooseJoinAlgorithm`). The fallback
@@ -2719,10 +2719,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     SharedHeader left_sample_block = blockWithActionsDAGOutput(left_dag);
     SharedHeader right_sample_block = blockWithActionsDAGOutput(right_dag);
 
-    const bool right_has_strings = std::any_of(right_sample_block->begin(), right_sample_block->end(), [](const auto & column)
-    {
-        return isString(removeNullable(removeLowCardinality(column.type)));
-    });
+    const bool right_has_strings = !QueryPlanOptimizations::getStringColumnNames(*right_sample_block).empty();
     /// The row store and the packed `String` keys need the average sizes of the right columns.
     const bool needs_right_column_avg_bytes
         = join_settings.enable_hash_join_row_store || join_settings.enable_packed_string_keys_in_hash_join;
@@ -2734,9 +2731,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
         auto right_column_stats = right_relation_column_stats;
         if (right_column_stats.empty() || needs_local_rows)
         {
+            const NameSet string_columns = QueryPlanOptimizations::getStringColumnNames(*children[1]->step->getOutputHeader());
             auto local_estimate = QueryPlanOptimizations::estimateReadRowsCount(
                 *children[1],
-                QueryPlanOptimizations::RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read});
+                QueryPlanOptimizations::RelationStatsOptions{
+                    .find_single_node_read = &optimization_settings.find_single_node_read, .required_columns = &string_columns});
             if (needs_local_rows)
                 join_algorithm_params.local_rhs_rows_estimation = local_estimate.estimated_rows;
             if (right_column_stats.empty())
@@ -3120,7 +3119,7 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
         /// Without a common type the join reports the mismatch itself.
         if (auto common_type = has_strings_to_trim ? tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}) : nullptr)
         {
-            common_type = JoinCommon::compareBoolKeysAsUInt8(common_type, lhs_type, rhs_type);
+            common_type = promoteBoolForComparison(common_type, {lhs_type, rhs_type});
             auto normalize = [&](JoinActionRef & operand, const DataTypePtr & other_type)
             {
                 operand = JoinActionRef::transform({operand}, [&](ActionsDAG & dag, auto && nodes)
@@ -3303,7 +3302,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
 
     size_t max_node_id = id_to_node.size();
 
-    ActionsDAG::NodeRawConstPtrs nodes(num_nodes);
+    ActionsDAG::NodeRawConstPtrs nodes;
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -3311,7 +3310,7 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
         if (node_id >= max_node_id)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Node id {} is out of range, must be less than {}", node_id, max_node_id);
 
-        nodes[i] = id_to_node[node_id];
+        nodes.push_back(id_to_node[node_id]);
     }
     return nodes;
 }

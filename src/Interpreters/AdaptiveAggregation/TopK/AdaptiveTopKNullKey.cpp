@@ -8,7 +8,7 @@ namespace DB
 void AdaptiveTopKNullKey::offerBeforeMerge(AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks)
 {
     ascending = ascending_;
-    if (!ranks.held)
+    if (!ranks.held || ranks_bound_only)
         return;
     if (exact_ranks)
         offered = upperBound();

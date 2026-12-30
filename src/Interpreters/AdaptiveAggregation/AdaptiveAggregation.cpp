@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <optional>
 
+#include <Columns/ColumnNullable.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -98,6 +99,76 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
         adaptive.count_bins.addExtreme(hashes[i], keys[i]);
 }
 
+namespace
+{
+
+/// `fillOrderedImages` of an argument that can be `Nullable`, with the image 0 at its NULL rows: a NULL value adds nothing
+/// to a sum, and a NULL condition is false.
+void fillImagesOfNullable(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images)
+{
+    const ColumnPtr full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const auto * nullable = typeid_cast<const ColumnNullable *>(full.get());
+    fillOrderedImages(type, nullable ? nullable->getNestedColumn() : *full, rows, size, images);
+    if (const auto * is_null = nullable ? nullable->tryGetNullMapColumn() : nullptr)
+        for (size_t i = 0; i < size; ++i)
+            if (is_null->getData()[rows ? rows[i] : i])
+                images[i] = 0;
+}
+
+}
+
+void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
+{
+    auto & bins = adaptive.count_bins;
+    if (bins.positiveSumsGivenUp())
+        return;
+    const auto & misses = adaptive.misses;
+    const size_t total = misses.size();
+    const UInt64 * hashes = misses.getHashes().data();
+    chassert(!misses.hasMultiplicities());
+    const UInt32 * rows = misses.slotRows(0);
+    const auto & positions = aggregates_positions[params.bucket_top_k_rank_index];
+    const auto kind = bucket_top_k_positive_sum;
+
+    auto & values = adaptive.value_images;
+    if (kind != Params::BucketTopKPositiveSum::CountIf)
+    {
+        values.resize(total);
+        fillImagesOfNullable(bucket_top_k_positive_sum_value_type, *columns[positions.front()], rows, total, values.data());
+    }
+    auto & conditions = adaptive.condition_images;
+    if (kind != Params::BucketTopKPositiveSum::Sum)
+    {
+        conditions.resize(total);
+        fillImagesOfNullable(bucket_top_k_positive_sum_condition_type, *columns[positions.back()], rows, total, conditions.data());
+    }
+
+    const auto add = [&](size_t i, Int64 value)
+    {
+        if (value)
+            bins.addSum(hashes[i], value < 0 ? static_cast<UInt64>(-(value + 1)) + 1 : static_cast<UInt64>(value));
+    };
+    switch (kind)
+    {
+        case Params::BucketTopKPositiveSum::None:
+            chassert(false);
+            break;
+        case Params::BucketTopKPositiveSum::Sum:
+            for (size_t i = 0; i < total; ++i)
+                add(i, values[i]);
+            break;
+        case Params::BucketTopKPositiveSum::CountIf:
+            for (size_t i = 0; i < total; ++i)
+                add(i, conditions[i] != 0);
+            break;
+        case Params::BucketTopKPositiveSum::SumIf:
+            for (size_t i = 0; i < total; ++i)
+                add(i, conditions[i] != 0 ? values[i] : 0);
+            break;
+    }
+    bins.countPositiveSumRecords(total);
+}
+
 void Aggregator::accountStagedBatch(
     const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const
 {
@@ -118,6 +189,8 @@ void Aggregator::accountStagedBatch(
     /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
     if (adaptive.count_bins.isExtremum())
         addExtremumRanksToBins(columns, adaptive);
+    else if (adaptive.count_bins.isPositiveSum())
+        addPositiveSumsToBins(columns, adaptive);
     else if (adaptive.count_bins.holdsRowCounts())
     {
         const bool has_multiplicities = misses.hasMultiplicities();
@@ -225,13 +298,20 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
     if (starts_thawed)
         LOG_TRACE(
             log, "Adaptive aggregation: the tables start thawed, because a prior run measured the staged streams as repeat-dominated");
-    return std::make_shared<AdaptiveAggregationSession>(
+    const bool positive_sum_rank = bucket_top_k_rank == BucketTopKRank::PositiveSum;
+    auto session = std::make_shared<AdaptiveAggregationSession>(
         producers,
         AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by),
         tmp_data,
         params.max_bytes_before_external_group_by,
-        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(bucket_top_k_rank == BucketTopKRank::Extremum) : nullptr,
+        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(
+            bucket_top_k_rank == BucketTopKRank::Extremum, positive_sum_rank, bucket_top_k_positive_sum_signed)
+                                    : nullptr,
         starts_thawed);
+    /// The NULL key of a `countIf` is a count, which its ranks sum to.
+    if (params.bucket_top_k && positive_sum_rank && bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::CountIf)
+        session->top_k_null_key.setRanksBoundOnly(bucket_top_k_positive_sum_signed);
+    return session;
 }
 
 bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
@@ -426,9 +506,12 @@ void Aggregator::accountAdaptiveTable(
     /// For a descending top-K, each table's K-th largest rank is a lower bound on the final K-th rank.
     /// For example, if the tenth largest `count` is 500 here, at least ten groups have 500 rows or more
     /// after the merge. The largest such bound across tables lets even the first merge units skip bins
-    /// below it, before any unit has produced output. A table with fewer than K groups contributes zero.
+    /// below it, before any unit has produced output. A table with fewer than K groups contributes zero. A partial
+    /// sum of a `sum` or a `sumIf` is no floor: the sum wraps, and a signed one can lose what it gained.
+    const bool sum_keys = bucket_top_k_rank == BucketTopKRank::PositiveSum
+        && bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::CountIf;
     std::optional<AdaptiveTopKThreshold> table_threshold;
-    if (ranks_groups)
+    if (ranks_groups && !sum_keys)
         table_threshold.emplace(params.bucket_top_k, /*ascending_=*/false, /*best_possible_rank_=*/std::nullopt);
 
     if (ranks_groups || !adaptive_parallel_merge_indices.empty())
@@ -448,7 +531,9 @@ void Aggregator::accountAdaptiveTable(
             if (bucketTopKRankNeedsFinalization())
                 scratch = createBucketTopKRankScratch();
             const UInt64 rank = bucketTopKRank(key->state, scratch.get(), table.aggregates_pool);
-            adaptive.null_key_ranks.add(rank, bucket_top_k_rank == BucketTopKRank::Extremum);
+            /// The NULL key of a `sum` or a `sumIf` adds the magnitudes of its partial sums (see
+            /// `AdaptiveTopKNullKey::setRanksBoundOnly`).
+            adaptive.null_key_ranks.add(sum_keys ? positiveSumMagnitude(rank, *scratch) : rank, bucket_top_k_rank == BucketTopKRank::Extremum);
             if (table_threshold)
                 table_threshold->offer({&rank, 1});
         }
@@ -522,6 +607,8 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
     adaptive.extremum_keys = {};
+    adaptive.value_images = {};
+    adaptive.condition_images = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work
@@ -566,8 +653,9 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
         const size_t min_cells = std::max(adaptive_merge_unit_records, params.bucket_top_k * ADAPTIVE_AGGREGATION_NUM_BUCKETS);
         const bool prune_tables = adaptiveTopKPrunesHeavyStates() && shared.table_cells >= min_cells;
 
-        /// Runtime dataflow statistics need every group converted.
-        if (collects_statistics || (!needs_bucket_merge && !prune_tables))
+        /// Runtime dataflow statistics need every group converted, and positive-sum bins that some producer gave up
+        /// bound nothing.
+        if (collects_statistics || pruning->positiveSumsGivenUp() || (!needs_bucket_merge && !prune_tables))
             pruning.reset();
         else
             pruning->orderBuckets(shared.producers, shared.top_k_null_key.upperBound());
@@ -577,6 +665,10 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
 
     /// Every bucket merge feeding a top-K shares a threshold, even without pruning by bins.
     if (!shared.merge_by_buckets || !params.bucket_top_k)
+        return;
+
+    /// Without the pruning, a positive-sum rank is selected by its result (see `convertOneBucketToChunks`).
+    if (bucket_top_k_rank == BucketTopKRank::PositiveSum && !pruning)
         return;
 
     /// Settling skips units unread, whose groups the statistics need. A throw-mode group limit allows it,

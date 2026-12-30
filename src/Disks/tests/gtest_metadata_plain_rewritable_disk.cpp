@@ -5129,7 +5129,8 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read_of = object_1;
     object_storage->after_read = [&]
     {
-        if (++reads == 1)
+        ++reads;
+        if (reads == 1)
             writeObjectAsAnotherServer(object_storage, object_1, "table/tmp_merge_1/");
     };
     EXPECT_EQ(rename("table/tmp_merge_1", "table/part_1"), std::pair(0, false));
@@ -5146,7 +5147,8 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read_of = object_2;
     object_storage->after_read = [&]
     {
-        if (++reads == 1)
+        ++reads;
+        if (reads == 1)
             writeObjectAsAnotherServer(object_storage, object_2, "table/part_2/");
     };
     EXPECT_EQ(rename("table/tmp_merge_2", "table/part_2"), std::pair(0, false));
@@ -5164,7 +5166,8 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read = [&]
     {
         writeObjectAsAnotherServer(object_storage, object_3, "table/tmp_merge_3/");
-        if (++reads == 3)
+        ++reads;
+        if (reads == 3)
             writer->is_writer = false;
     };
     EXPECT_EQ(rename("table/tmp_merge_3", "table/part_3"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));

@@ -1479,6 +1479,8 @@ public:
 
     virtual void removeTemporaryPart(const MutableDataPartPtr & part) const;
 
+    /// `pending_metadata_mutations_apply`: the pending `RENAME COLUMN` and `DROP COLUMN` of the table apply to the attached parts,
+    /// so they decide which column of a part a table column reads.
     /// `admission_epoch`, when set, fences every permanent change of the shared `detached/`
     /// namespace made here (`ignored_` / `inactive_` renames, `attaching_` renames, stripping
     /// `txn_version.txt*`) against the leadership epoch that admitted the `ATTACH` command, not
@@ -1489,6 +1491,8 @@ public:
         const PartitionCommand & command,
         ContextPtr context,
         PartsTemporaryRename & renamed_parts,
+        bool check_simple_aggregate_functions,
+        bool pending_metadata_mutations_apply,
         std::optional<UInt64> admission_epoch = {},
         DetachedNamespaceRollback * detached_rollback = nullptr);
 
@@ -2209,6 +2213,9 @@ public:
     };
 
     static PartsSnapshotInfo getPartsSnapshotInfo(const DataPartsVector & parts);
+
+    /// The metadata mutations that a reader applies on the fly to `parts`, up to the metadata version of `metadata_snapshot`.
+    MutationsSnapshotPtr getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const;
 
     /** For every command that names partitions (`... IN PARTITION p`), resolves the partition ids into
       * `MutationCommand::partition_ids`, so that the per-part command selection of a mutations snapshot

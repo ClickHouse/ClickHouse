@@ -9,3 +9,6 @@ SELECT lemmatize('en', 'took');
 SELECT lemmatize('en', 'imported');
 SELECT lemmatize('en', 'tokenized');
 SELECT lemmatize('en', 'flown');
+
+WITH '繁體中文是使用於臺灣、香港與澳門的主要書寫形式，這段文字用來測試語言辨識是否正確。' AS text
+SELECT detectLanguage(text), mapKeys(detectLanguageMixed(text));

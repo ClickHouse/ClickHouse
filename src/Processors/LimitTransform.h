@@ -33,7 +33,7 @@ private:
     bool always_read_till_end;
 
     bool with_ties;
-    const SortDescription description;
+    SortDescription description;
     bool is_shard_limit = false;
 
     Chunk previous_row_chunk;  /// for WITH TIES, contains only sort columns

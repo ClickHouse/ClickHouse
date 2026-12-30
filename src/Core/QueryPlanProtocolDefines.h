@@ -19,9 +19,9 @@ namespace DB
 ///   the `Native` revision and the version of the read-bucket marks. A change of a format is a new formats version,
 ///   allocated on master. Its entry never changes, and a version backported to a release branch goes to every newer
 ///   release branch too. Setting `distributed_execution_formats_version` to an older version turns the formats back.
-/// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
-///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
-///   between releases, but never on a release branch.
+/// - The workers of a query run one version, so a hash that they rely on (the two-level aggregation bucket, the hash of a
+///   runtime filter Bloom filter) may change between releases, but never on a release branch. The hash that splits the rows
+///   between workers does not rely on this: the plan selects it (see `ShuffleSendStep`).
 /// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
@@ -160,4 +160,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 1 of `ShuffleSend`, which carries whether the hash of the keys
+/// is mixed before it selects the bucket. With an older plan, every worker uses the hash without the mix, as release 26.12
+/// does, so workers of both releases send equal keys to the same bucket.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHUFFLE_KEY_HASH_MIX = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }

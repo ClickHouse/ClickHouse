@@ -240,14 +240,14 @@ struct AdaptiveAggregationSession
     /// prunes by the top-K (see `merge_by_buckets`).
     const bool starts_thawed;
 
-    /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf` or `max`, or an ascending one by
-    /// `min`. Producers hand over their bins or, if they have none, their tables. After all producers finish,
+    /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf`, `max`, `sum`, `countIf` or `sumIf`, or an
+    /// ascending one by `min`. Producers hand over their bins or, if they have none, their tables. After all producers finish,
     /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveMerge` creates it after the finish barrier for
-    /// every bucket merge of a top-K (see `merge_by_buckets`).
+    /// every bucket merge of a top-K (see `merge_by_buckets`) but that of a positive-sum rank without the pruning.
     std::unique_ptr<AdaptiveTopKThreshold> top_k_threshold;
 
     /// Finished producers hand over their staged records under this mutex. The memory scheduler can
@@ -576,12 +576,18 @@ struct AdaptiveAggregationProducer
     /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
     void ensureTopKBins()
     {
-        if (session->top_k_pruning && !count_bins.isAllocated())
+        if (!session->top_k_pruning || count_bins.isAllocated())
+            return;
+        if (session->top_k_pruning->isPositiveSum())
+            count_bins.allocatePositiveSums();
+        else
             count_bins.allocate(session->top_k_pruning->isExtremum());
     }
 
     AdaptiveTopKCountBins count_bins;
     PaddedPODArray<UInt64> extremum_keys;
+    PaddedPODArray<Int64> value_images;
+    PaddedPODArray<Int64> condition_images;
 };
 
 }

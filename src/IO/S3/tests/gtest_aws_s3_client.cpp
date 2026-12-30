@@ -455,9 +455,10 @@ namespace
 {
 
 /// A `DeleteObjects` endpoint that, like a store requiring a digest, answers `400` with `error_code` unless the request
-/// carries an `x-amz-checksum-sha256` header (or, with `accept_sha256 = false`, always). Plain `DeleteObject` requests
-/// succeed. It keeps no other state: what a later batch does is decided by the client. Records whether each
-/// `DeleteObjects` request carried `Content-MD5` or `SHA256`, and counts the plain deletes.
+/// carries an `x-amz-checksum-sha256` header (or, with `accept_sha256 = false`, always), or answers every `DeleteObjects`
+/// request with a `FixedResponse`. Plain `DeleteObject` requests succeed. It keeps no other state: what a later batch does
+/// is decided by the client. Records whether each `DeleteObjects` request carried `Content-MD5` or `SHA256`, and counts
+/// the plain deletes.
 class DeleteObjectsStubServer
 {
 public:
@@ -468,14 +469,27 @@ public:
         None,
     };
 
-    explicit DeleteObjectsStubServer(bool accept_sha256_, String error_code_ = "MissingContentMD5")
+    struct FixedResponse
+    {
+        Poco::Net::HTTPResponse::HTTPStatus status;
+        String body;
+    };
+
+    explicit DeleteObjectsStubServer(
+        bool accept_sha256_, String error_code_ = "MissingContentMD5", std::optional<FixedResponse> fixed_response_ = std::nullopt)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , factory(std::make_shared<Factory>(*this))
         , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
         , accept_sha256(accept_sha256_)
         , error_code(std::move(error_code_))
+        , fixed_response(std::move(fixed_response_))
     {
         server->start();
+    }
+
+    explicit DeleteObjectsStubServer(FixedResponse fixed_response_)
+        : DeleteObjectsStubServer(/*accept_sha256_=*/ false, /*error_code_=*/ "", std::move(fixed_response_))
+    {
     }
 
     ~DeleteObjectsStubServer() { server->stop(); }
@@ -520,6 +534,14 @@ private:
                 stub.digests.push_back(has_sha256 ? Digest::SHA256 : has_md5 ? Digest::MD5 : Digest::None);
             }
 
+            if (stub.fixed_response)
+            {
+                response.setStatus(stub.fixed_response->status);
+                response.setContentType("application/xml");
+                DB::sendResponse(response, stub.fixed_response->body);
+                return;
+            }
+
             if (has_sha256 && stub.accept_sha256)
             {
                 response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
@@ -559,6 +581,7 @@ private:
     std::unique_ptr<DB::TestHTTPServer> server;
     const bool accept_sha256;
     const String error_code;
+    const std::optional<FixedResponse> fixed_response;
 
     mutable std::mutex mutex;
     std::vector<Digest> digests;
@@ -742,6 +765,44 @@ TEST(IOTestAwsS3Client, DeleteObjectsDefaultChecksum)
                "x-amz-api-version;"
                "x-amz-content-sha256;"
                "x-amz-date, ...\n");
+}
+
+namespace
+{
+
+/// Deletes two keys with `if_exists` and returns the keys the helper reports as gone.
+DB::Strings deleteTwoKeysIfExist(const DeleteObjectsStubServer & stub)
+{
+    DB::S3::URI uri(stub.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false);
+    DB::S3Capabilities capabilities;
+    DB::S3::S3RequestSettings request_settings;
+    DB::Strings successful_keys;
+    DB::deleteFilesFromS3(
+        client, uri.bucket, {"key1", "key2"}, /*if_exists=*/ true, capabilities, request_settings,
+        /*batch_size=*/ 1000, /*blob_storage_log=*/ nullptr, /*local_paths_for_blob_storage_log=*/ {},
+        /*file_sizes_for_blob_storage_log=*/ {}, /*profile_event=*/ std::nullopt, &successful_keys);
+    return successful_keys;
+}
+
+}
+
+/// The bucket is gone, so are its objects. A `404` without an error body says nothing about them.
+TEST(IOTestAwsS3Client, DeleteObjectsNotFoundReportsKeysAsRemovedForNoSuchBucketOnly)
+{
+    {
+        SCOPED_TRACE("NoSuchBucket");
+        DeleteObjectsStubServer stub({
+            Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
+            R"(<?xml version="1.0" encoding="UTF-8"?>)"
+            "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>"});
+        EXPECT_EQ(deleteTwoKeysIfExist(stub), (DB::Strings{"key1", "key2"}));
+    }
+    {
+        SCOPED_TRACE("404 without a body");
+        DeleteObjectsStubServer stub({Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ""});
+        EXPECT_TRUE(deleteTwoKeysIfExist(stub).empty());
+    }
 }
 
 namespace

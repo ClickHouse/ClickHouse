@@ -24,6 +24,10 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 /// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
 VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
 
+/// Whether `dag`, e.g. a key expression, computes something in an implicit time zone other than `DateLUT::instance()`. The query
+/// can have an expression with the same name and other values then, so it must not be matched with `dag` by name.
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag);
+
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 

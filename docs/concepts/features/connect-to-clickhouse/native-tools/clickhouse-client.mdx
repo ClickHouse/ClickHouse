@@ -105,6 +105,9 @@ The format looks like this:
             <secure>1</secure>
             <user>default</user>
             <password>password</password>
+            <!-- Instead of the password, an SSH key can be used: -->
+            <!-- <ssh_key_file>/home/username/.ssh/id_ed25519</ssh_key_file> -->
+            <!-- <ssh_key_passphrase>passphrase</ssh_key_passphrase> -->
             <!-- <history_file></history_file> -->
             <!-- <history_max_entries></history_max_entries> -->
             <!-- <accept-invalid-certificate>false</accept-invalid-certificate> -->
@@ -113,6 +116,8 @@ The format looks like this:
     </connections_credentials>
 </config>
 ```
+
+The `password` and `ssh_key_file` elements are mutually exclusive. A password or an SSH key specified on the command line (`--password`, `--ssh-key-file`) takes precedence over both of them.
 
 See the [section on configuration files](#configuration_files) for more information.
 
@@ -1035,10 +1040,21 @@ See the sample configuration file in the ClickHouse repository: [`clickhouse-cli
   </Tab>
 </Tabs>
 
+Instead of `password`, the configuration file can specify an SSH key with the `ssh_key_file` and `ssh_key_passphrase` elements, the counterparts of the `--ssh-key-file` and `--ssh-key-passphrase` command-line options:
+
+```xml
+<config>
+    <user>username</user>
+    <ssh_key_file>/home/username/.ssh/id_ed25519</ssh_key_file>
+    <ssh_key_passphrase>passphrase</ssh_key_passphrase>
+</config>
+```
+
 ## Environment variable options {#environment-variable-options}
 
 The user name, password and host can be set via environment variables `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_HOST`.
 Command line arguments `--user`, `--password` or `--host`, or a [connection string](#connection_string) (if specified) take precedence over environment variables.
+`CLICKHOUSE_PASSWORD` is ignored when an SSH key is specified on the command line or in the configuration file.
 
 ## Command-line options {#command-line-options}
 

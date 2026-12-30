@@ -652,6 +652,9 @@ private:
 
     /// Under `leader_election`: a follower forgets the mutations whose files the leader has removed.
     void onRefreshedFromSharedStorage() override;
+    /// For a `leader_election` follower: loads the entries of the mutations that the leader has added since they were loaded.
+    /// Returns whether an entry was added.
+    bool loadMutationsAddedByLeader();
 
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;

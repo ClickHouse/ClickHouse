@@ -1690,6 +1690,15 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
         assert _wait_until(lambda: rows_on_fly(new_follower) == "9\t852"), (
             f"The follower keeps applying the killed mutation on the fly: {rows_on_fly(new_follower)}"
         )
+
+        # A mutation that the leader accepts while the follower is running is loaded by the follower
+        # when it refreshes the parts, without a restart, and it is applied on the fly there too.
+        new_leader.query(f"ALTER TABLE {table} UPDATE y = y + 1000 WHERE x = 4")
+        assert rows_on_fly(new_leader) == "9\t1852"
+        assert _wait_until(lambda: rows_on_fly(new_follower) == "9\t1852"), (
+            f"The follower does not apply the new mutation of the leader on the fly: {rows_on_fly(new_follower)}"
+        )
+        assert rows(new_follower) == "9\t852"
     finally:
         for node in (node1, node2):
             try:

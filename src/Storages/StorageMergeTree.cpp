@@ -6361,8 +6361,11 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     /// `attaching_` directories, so it has to run before `renamed_parts` renames them back.
     /// Armed only under `leader_election`; for every other table it records nothing.
     DetachedNamespaceRollback detached_rollback(*this, leader_election_ptr != nullptr, admission_epoch);
-    MutableDataPartsVector loaded_parts
-        = tryLoadPartsToAttach(command, local_context, renamed_parts, admission_epoch, &detached_rollback);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true,
+        /* pending_metadata_mutations_apply */ false, admission_epoch, &detached_rollback);
 
     if (loaded_parts.empty())
     {
@@ -8015,11 +8018,23 @@ void StorageMergeTree::onRefreshedFromSharedStorage()
     /// would stay in memory here, and a query with `apply_mutations_on_fly` would keep applying a killed mutation.
     /// The file of a killed mutation is removed, while the periodic refresh of the disk may keep listing it (it does
     /// not list the files of a directory again), so the objects of the files are looked at. Without the lock of the
-    /// mutations: this is a request to the object storage per mutation. The entries of mutations that the leader has
-    /// added since the table was loaded are not loaded here, as the cached listing does not have them; the takeover
-    /// loads them with a full listing (`loadMutations`).
+    /// mutations: this is a request to the object storage per mutation.
+    /// The entries of mutations that the leader has added since then are loaded too: otherwise a query with
+    /// `apply_mutations_on_fly` would not see a mutation until it is materialized. The disk lists the files of the
+    /// table directory again on every refresh (see `registerPathSharedWithOtherServers`), so a new entry is listed.
     if (!leader_election_ptr || mayMutateSharedStorage())
         return;
+
+    /// A failure is retried on the next refresh, and must not stop the rest of it (the report of the parts to keep).
+    bool changed = false;
+    try
+    {
+        changed = loadMutationsAddedByLeader();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "While loading the mutations that the leader has added");
+    }
 
     struct LoadedEntry
     {
@@ -8056,9 +8071,7 @@ void StorageMergeTree::onRefreshedFromSharedStorage()
             removed_entries.push_back(std::move(loaded_entry));
     }
 
-    if (removed_entries.empty())
-        return;
-
+    if (!removed_entries.empty())
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
         for (const auto & removed_entry : removed_entries)
@@ -8073,12 +8086,90 @@ void StorageMergeTree::onRefreshedFromSharedStorage()
             if (!it->second.is_done)
                 decrementMutationsCounters(mutation_counters, *it->second.commands);
             current_mutations_by_version.erase(it);
+            changed = true;
         }
     }
+
+    if (!changed)
+        return;
 
     /// As in `loadMutations`, after the lock of the mutations is released.
     std::lock_guard wait_lock(mutation_wait_mutex);
     mutation_wait_event.notify_all();
+}
+
+bool StorageMergeTree::loadMutationsAddedByLeader()
+{
+    /// The versions that are in memory already: their entries are not read again on every refresh.
+    std::unordered_set<UInt64> loaded_versions;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        for (const auto & [version, entry] : current_mutations_by_version)
+            loaded_versions.insert(version);
+    }
+
+    /// Read without the lock of the mutations: this is a request to the object storage per new entry.
+    std::vector<MergeTreeMutationEntry> new_entries;
+    for (const auto & disk : getDisks())
+    {
+        std::vector<String> names;
+        for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+            names.push_back(it->name());
+
+        for (const auto & name : names)
+        {
+            if (!startsWith(name, "mutation_"))
+                continue;
+
+            const UInt64 version = MergeTreeMutationEntry::tryParseFileName(name);
+            if (!version || loaded_versions.contains(version))
+                continue;
+
+            /// Skips an entry that the leader has removed meanwhile.
+            auto loaded_entry = loadMutationEntry(disk, name);
+            if (!loaded_entry)
+                continue;
+
+            /// A transactional mutation is applied only after its transaction is committed. Without the `csn:`
+            /// in the file and in the log of transactions, the leader has not resolved it yet: it is looked at
+            /// again on the next refresh, and this node does not remove the file, as `loadMutations` would.
+            if (!loaded_entry->tid.isNonTransactional() && !loaded_entry->csn && !TransactionManager::getCSN(loaded_entry->tid))
+                continue;
+
+            resolvePartitionIdsOfScopedCommands(*loaded_entry->commands, getContext(), /* only_pinned = */ true);
+            new_entries.push_back(std::move(*loaded_entry));
+        }
+    }
+
+    if (new_entries.empty())
+        return false;
+
+    bool added = false;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        /// The node may have become the leader meanwhile: then the takeover (`loadMutations`) has loaded the entries.
+        if (mayMutateSharedStorage())
+            return false;
+
+        for (auto & entry : new_entries)
+        {
+            const UInt64 version = entry.block_number;
+            LOG_INFO(log, "Loading mutation {} that the leader has added, commands size: {}", entry.file_name, entry.commands->size());
+            auto [entry_it, inserted] = current_mutations_by_version.try_emplace(version, std::move(entry));
+            if (!inserted)
+                continue;
+
+            incrementMutationsCounters(mutation_counters, *entry_it->second.commands);
+            increment.value = std::max(increment.value.load(), version);
+            added = true;
+        }
+
+        /// A mutation that the leader has finished meanwhile is in the parts already.
+        if (added)
+            markFinishedMutations();
+    }
+
+    return added;
 }
 
 void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep)

@@ -10,6 +10,15 @@ namespace DB
 AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(AdaptiveTopKCountBins && counts)
 {
     ProducerBins producer{.counts = std::move(counts)};
+    if (producer.counts.isPositiveSum())
+    {
+        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+        {
+            const UInt32 * bucket_bins = producer.counts.sums.get() + bucket * adaptive_count_bins_per_bucket;
+            producer.max_extreme_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_count_bins_per_bucket);
+        }
+        return producer;
+    }
     if (producer.counts.isExtremum())
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
@@ -30,7 +39,8 @@ AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(Ad
 void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 {
     chassert(producer_bins.size() + merge_counted_tables.size() == producers);
-    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], null_key_bound);
+    /// The bound of a positive-sum rank is a key, which the bucket's bound takes in the units of the values.
+    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], positive_sum ? magnitudeOfKey(null_key_bound) : null_key_bound);
     iota(bucket_order.data(), bucket_order.size(), UInt8{0});
     std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return rank_bound_per_bucket[lhs] > rank_bound_per_bucket[rhs]; });
 }
@@ -38,6 +48,21 @@ void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const
 {
     BucketBounds bounds{};
+    if (positive_sum)
+    {
+        for (const auto & producer : producer_bins)
+        {
+            const UInt32 * sums = producer.sums.get() + bucket * adaptive_count_bins_per_bucket;
+            for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
+            {
+                if (sums[bin] == std::numeric_limits<UInt32>::max())
+                    bounds[bin] = std::numeric_limits<UInt64>::max();
+                else if (bounds[bin] != std::numeric_limits<UInt64>::max())
+                    addSaturating(bounds[bin], sums[bin]);
+            }
+        }
+        return bounds;
+    }
     if (extremum)
     {
         for (const auto & producer : producer_bins)

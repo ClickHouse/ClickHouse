@@ -386,7 +386,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// An in-place build of the set materializes these CTEs first; a deferred build strips the steps and uses the outer gate.
     for (auto it = right_ctes.ctes.rbegin(); it != right_ctes.ctes.rend(); ++it)
         in_source->addStep(std::make_unique<DelayedMaterializingCTEsStep>(
-            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}));
+            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}, /*is_safety_net_=*/ true));
 
     auto in_conversion = buildInConversion(
         lhs_in_node->step->getOutputHeader(),

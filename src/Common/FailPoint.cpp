@@ -155,6 +155,7 @@ namespace DB
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
     ONCE(object_storage_queue_fail_tags_fetch) \
+    ONCE(object_storage_queue_fail_register_once) \
     ONCE(distributed_cache_fail_continue_request) \
     ONCE(distributed_cache_temp_drop_publication_response) \
     ONCE(distributed_cache_temp_fail_owner_handoff) \
@@ -184,6 +185,8 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
+    PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
@@ -505,6 +508,7 @@ namespace DB
     PAUSEABLE(mt_alter_pause_after_metadata_publish) \
     PAUSEABLE(insert_pause_before_reading_serialization_hints) \
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
+    REGULAR(rmt_mutations_finalizing_task_skip) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
     REGULAR(text_index_preprocessor_analysis_throw) \
