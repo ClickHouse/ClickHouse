@@ -6166,7 +6166,8 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
 }
 
 /// Column references whose bare column name can replace the qualified one. An outer `s.x.y` resolves through any result column whose
-/// name starts with `x` (`tup.x` before a subcolumn of `tup`, `n.x` and `n.y` as `n`), so these must all be columns of the same table.
+/// name starts with `x` (`tup.x` before a subcolumn of `tup`, `n.x` and `n.y` as `n`), so a bare name `x.y` needs all of these to be
+/// columns of the same table that change their names too.
 VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names)
 {
@@ -6176,7 +6177,8 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
 
     /// The table read by every result column with a name of this first part, nullptr if several or one is not a column under its name.
     UnorderedMapWithMemoryTracking<std::string_view, const IQueryTreeNode *> first_part_sources;
-    /// The current name of the result columns that have or would get this name, empty if they differ: a rename must not add a duplicate name.
+    /// The current name of the result columns that have or would get this name. Empty if they differ, as a rename must not add a duplicate
+    /// name, or if this is the first part of a name that does not change.
     UnorderedMapWithMemoryTracking<std::string_view, std::string_view> current_names;
     VectorWithMemoryTracking<const IQueryTreeNode *> sources(projection_nodes.size());
     VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
@@ -6202,6 +6204,12 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
                 it->second = nullptr;
         }
 
+        if (bare_column_names[i].empty())
+        {
+            current_names[first_part(name)] = {};
+            continue;
+        }
+
         for (std::string_view result_name : {name, std::string_view(bare_column_names[i])})
         {
             auto [it, inserted] = current_names.emplace(result_name, name);
@@ -6216,8 +6224,8 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
         return it != first_part_sources.end() && it->second == source;
     };
 
-    /// Whether an outer reference to a bare name `tup.x` already reads a field of another result column `tup`.
-    auto is_field_of_result_column = [&](std::string_view name)
+    /// Whether an outer reference to a bare name `tup.x` can already resolve through `tup`.
+    auto has_taken_prefix = [&](std::string_view name)
     {
         for (size_t pos = name.find('.'); pos != std::string_view::npos; pos = name.find('.', pos + 1))
         {
@@ -6233,7 +6241,7 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     {
         if (!bare_column_names[i].empty() && sources[i] && is_own_first_part(projection_columns[i].name, sources[i])
             && is_own_first_part(bare_column_names[i], sources[i]) && current_names.at(bare_column_names[i]) == projection_columns[i].name
-            && !is_field_of_result_column(bare_column_names[i]))
+            && !has_taken_prefix(bare_column_names[i]))
             result.push_back(i);
     }
 
