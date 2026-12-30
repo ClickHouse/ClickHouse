@@ -11,8 +11,9 @@ source "$dir/../lib.sh"
 image="$1"
 
 volume="$(docker volume create)"
+data_volume="$(docker volume create)"
 cid=
-trap '[ $? -eq 0 ] || [ -z "$cid" ] || dumpServerLogs "$cid"; [ -z "$cid" ] || docker rm -vf "$cid" > /dev/null; docker volume rm -f "$volume" > /dev/null' EXIT
+trap '[ $? -eq 0 ] || [ -z "$cid" ] || dumpServerLogs "$cid"; [ -z "$cid" ] || docker rm -vf "$cid" > /dev/null; docker volume rm -f "$volume" "$data_volume" > /dev/null' EXIT
 
 user=default
 password=
@@ -53,35 +54,50 @@ stop() {
   cid=
 }
 
-# A password, then another one on the same configuration, then the persisted users without the setup, and without any variable.
+# A password, then another one on the same configuration, then the persisted users without the setup, and without any variable,
+# also when only SQL users are left.
+persisted="-v $volume:/etc/clickhouse-server -v $data_volume:/var/lib/clickhouse"
 password=p1
-start "-v $volume:/etc/clickhouse-server -e CLICKHOUSE_PASSWORD=$password"
+start "$persisted -e CLICKHOUSE_PASSWORD=$password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1"
 [ "$(clusterProfiles)" = "['default']" ]
 secret1="$(clusterSecret)"
 [[ "$secret1" =~ ^[0-9a-f]{64}$ ]]
 stop
 
 password=p2
-start "-v $volume:/etc/clickhouse-server -e CLICKHOUSE_PASSWORD=$password"
+start "$persisted -e CLICKHOUSE_PASSWORD=$password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1"
 [ "$(clusterProfiles)" = "['default']" ]
 secret2="$(clusterSecret)"
 [[ "$secret2" =~ ^[0-9a-f]{64}$ ]]
 [ "$secret2" != "$secret1" ]
 stop
 
-start "-v $volume:/etc/clickhouse-server -e CLICKHOUSE_SKIP_USER_SETUP=1"
+start "$persisted -e CLICKHOUSE_SKIP_USER_SETUP=1"
 [ "$(clusterProfiles)" = "['default']" ]
 secret3="$(clusterSecret)"
 [[ "$secret3" =~ ^[0-9a-f]{64}$ ]]
 [ "$secret3" != "$secret2" ]
 stop
 
-start "-v $volume:/etc/clickhouse-server"
+start "$persisted"
 [ "$(clusterProfiles)" = "['default']" ]
 secret4="$(clusterSecret)"
 [[ "$secret4" =~ ^[0-9a-f]{64}$ ]]
 [ "$secret4" != "$secret3" ]
+docker exec "$cid" clickhouse-client --password "$password" --query "CREATE SETTINGS PROFILE sql_profile"
+docker exec "$cid" clickhouse-client --password "$password" --query "CREATE USER sql_user IDENTIFIED BY 'p3' SETTINGS PROFILE sql_profile"
+docker exec "$cid" clickhouse-client --password "$password" --query "GRANT SELECT, CREATE TEMPORARY TABLE, REMOTE ON *.* TO sql_user"
 stop
+
+user=sql_user
+password=p3
+start "$persisted -v $dir/sql-users.xml:/etc/clickhouse-server/config.d/sql-users.xml:ro"
+[ "$(clusterProfiles)" = "['sql_profile']" ]
+secret5="$(clusterSecret)"
+[[ "$secret5" =~ ^[0-9a-f]{64}$ ]]
+[ "$secret5" != "$secret4" ]
+stop
+user=default
 
 # The cluster connects as its own user: with a secret, the remote part would run as the user of the query instead.
 password=p

@@ -895,6 +895,12 @@ bool manageClickHouseUser(
                   << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
         return false;
     }
+
+    /// Without the variables too: the file is persisted together with the users of an earlier start.
+    std::error_code ec;
+    if (has_custom_user || has_password || fs::exists(default_cluster_xml, ec))
+        refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
+
     if (abs_users_xml.empty())
     {
         if (setup_requested)
@@ -917,7 +923,6 @@ bool manageClickHouseUser(
     const std::string users_d_dir = fs::path(abs_users_xml).replace_extension("d").string();
     const std::string default_user_xml = users_d_dir + "/default-user.xml";
 
-    std::error_code ec;
     fs::create_directories(users_d_dir, ec);
 
     /// Detect whether the default user was customised via a mounted config file.
@@ -1036,9 +1041,7 @@ bool manageClickHouseUser(
             }
         }
 
-        if (has_custom_user || has_password)
-            refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
-        else
+        if (!has_custom_user && !has_password)
             fs::remove(default_cluster_xml, ec);
 
         if (!has_password)
@@ -1053,8 +1056,6 @@ bool manageClickHouseUser(
     else if (clickhouse_default_changed)
     {
         /// A mounted config already customised the user — leave it as-is.
-        if (fs::exists(default_cluster_xml, ec))
-            refreshDefaultCluster(config_file, extra_args, default_cluster_xml);
     }
     else
     {
