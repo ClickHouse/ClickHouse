@@ -1290,10 +1290,10 @@ bool Client::buzzHouse()
                          server_up &= processBuzzHouseQuery(full_query);
                          if (run_twice && server_up && !have_error)
                          {
-                             qo.processFirstDistributedShapeResult(gen);
+                             qo.processFirstOracleQueryResult(error_code, *external_integrations);
                              fuzz_config->outf << full_query << std::endl;
                              server_up &= processBuzzHouseQuery(full_query);
-                             qo.processSecondDistributedShapeResult(gen, server_up && !have_error);
+                             qo.processSecondOracleQueryResult(error_code, *external_integrations, "Distributed shapes");
                          }
                      }},
                     {910,

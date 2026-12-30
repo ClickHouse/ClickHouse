@@ -231,7 +231,7 @@ private:
         std::vector<const SQLTable *> tables;
         /// Set once the tables of the shapes are created and filled, unset after any of their setup statements fails
         bool tables_created = false;
-        /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
+        /// The shaped query generated last writes its rows to its result file, and its two runs must return the same rows
         bool compare_runs = false;
     };
     DistributedShapesState shapes;
@@ -1172,11 +1172,11 @@ public:
     /// They create the tables from scratch until `setShapeTablesCreated` reports that all statements succeeded
     DB::Strings generateShapeSetup(RandomGenerator & rg) const;
     void setShapeTablesCreated(const bool success) { shapes.tables_created = success; }
-    /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas
-    String generateShapedQuery(RandomGenerator & rg);
+    /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas.
+    /// A query whose runs are compared writes its rows to `result_file`
+    String generateShapedQuery(RandomGenerator & rg, const std::filesystem::path & result_file);
     /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
     bool takeCompareShapeRuns() { return std::exchange(shapes.compare_runs, false); }
-    [[nodiscard]] std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);
     void setInTransaction(const bool value) { in_transaction = value; }

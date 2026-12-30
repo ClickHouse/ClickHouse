@@ -945,8 +945,10 @@ DB::Strings StatementGenerator::generateShapeSetup(RandomGenerator & rg) const
     return res;
 }
 
-String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
+String StatementGenerator::generateShapedQuery(RandomGenerator & rg, const std::filesystem::path & result_file)
 {
+    /// A request left by a query generated elsewhere, e.g. by an oracle, is not for this query
+    shapes.repeat_statement = false;
     const auto settings = parallelReplicasSettings(rg);
     const auto cluster = std::ranges::find_if(settings, [](const auto & setting) { return setting.first == "cluster_for_parallel_replicas"; });
     /// The automatic mode runs the query twice, and the first run never uses parallel replicas. The two runs return the
@@ -980,6 +982,12 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     String query = builder.query();
 
     compare &= builder.isDeterministic();
+    if (compare)
+    {
+        /// The order of the rows is fixed only if the result is compared, as in the other oracles: a shape may order by
+        /// some of its columns only
+        query = fmt::format("SELECT * FROM ({}) ORDER BY ALL", query);
+    }
     query += " SETTINGS ";
     bool first = true;
     for (const auto & [name, value] : settings)
@@ -1009,7 +1017,7 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
         {
             query += fmt::format(", {} = 'throw'", mode);
         }
-        query += fmt::format(" INTO OUTFILE {} TRUNCATE FORMAT TabSeparated;", DB::quoteString(shapeResultFile().generic_string()));
+        query += fmt::format(" INTO OUTFILE {} TRUNCATE FORMAT TabSeparated;", DB::quoteString(result_file.generic_string()));
     }
     else
     {

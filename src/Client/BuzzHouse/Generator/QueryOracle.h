@@ -71,8 +71,6 @@ private:
 
     std::unordered_set<String> found_tables;
     DB::Strings nsettings;
-    /// The rows of the first run of a shaped query, when its runs are compared
-    DB::Strings shape_first_rows;
 
     /// Generator state guards for the oracles, nested to get the `StatementGenerator` friendship
     class OracleGenerationScope;
@@ -163,8 +161,6 @@ public:
     /// and the two runs of some of them must return the same rows
     bool generateDistributedShapeQueries(RandomGenerator & rg, StatementGenerator & gen, DB::Strings & setup, String & query);
     void processDistributedShapeSetupResult(StatementGenerator & gen, bool had_setup) const;
-    void processFirstDistributedShapeResult(const StatementGenerator & gen);
-    void processSecondDistributedShapeResult(const StatementGenerator & gen, bool success);
 
     /// Dump and read table oracle
     void dumpTableContent(
