@@ -39,6 +39,7 @@ no_messages.mcap	ros2	false	0	0	\N	\N	['Log']	['/log']	[0]	0	1	1
 no_summary.mcap	ros2	false	\N	\N	\N	\N	[]	[]	[]	0	0	0
 no_summary_offsets.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 padded_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
+private_record.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 recording.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 repeated_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 unused_channel.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log','/unused']	[3,0]	3	1	1
@@ -51,6 +52,7 @@ no_messages.mcap	ros2	false	0	0	\N	\N	['Log']	['/log']	[0]	0	1	1
 no_summary.mcap	ros2	false	\N	\N	\N	\N	[]	[]	[]	0	0	0
 no_summary_offsets.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 padded_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
+private_record.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 recording.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 repeated_records.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log']	[3]	3	1	1
 unused_channel.mcap	ros2	false	3	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002	['Log']	['/log','/unused']	[3,0]	3	1	1
