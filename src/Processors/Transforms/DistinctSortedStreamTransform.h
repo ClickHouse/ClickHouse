@@ -36,7 +36,7 @@ public:
         const SizeLimits & output_size_limits_,
         UInt64 limit_hint_,
         const PositionalSortDescription & sorted_columns_descr_,
-        const Names & source_columns_);
+        const ColumnNumbers & source_columns_);
 
     String getName() const override { return "DistinctSortedStreamTransform"; }
 
