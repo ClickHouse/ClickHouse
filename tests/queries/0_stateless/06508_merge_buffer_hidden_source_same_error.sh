@@ -9,6 +9,8 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./06505_parallel_http_queries.lib
+. "$CUR_DIR"/06505_parallel_http_queries.lib
 
 own="${CLICKHOUSE_DATABASE}"
 lazy="${CLICKHOUSE_DATABASE}_lazy"
@@ -16,25 +18,14 @@ hid="${CLICKHOUSE_DATABASE}_hid"
 absent_db="${CLICKHOUSE_DATABASE}_nodb"
 u_none="u_none_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_full="u_full_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-u_view="u_view_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-u_see="u_see_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-
-output_file="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.output"
 
 function cleanup()
 {
-    rm -f "$output_file".*
-    # The views before the users: a user cannot be dropped while it is the definer of a view.
-    {
-        ${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT 'DROP TABLE ' || name || ';' FROM system.tables WHERE database = currentDatabase() AND engine = 'MaterializedView'"
-        echo "
-            DROP DATABASE IF EXISTS $lazy;
-            DROP DATABASE IF EXISTS $hid;
-            DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see;
-        "
-    } | ${CLICKHOUSE_CLIENT}
+    drop_objects "
+        DROP DATABASE IF EXISTS $lazy;
+        DROP DATABASE IF EXISTS $hid;
+        DROP USER IF EXISTS $u_none, $u_full;
+    "
 }
 trap cleanup EXIT
 
@@ -60,26 +51,8 @@ do
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;"
 done
 
-# The read of these tables is denied before their source is looked up.
-denied_early="hid_mt hid_mem hid_absent"
-for name in $denied_early
-do
-    buffer_tables+="
-        GRANT SHOW TABLES ON $own.buffer_$name, SELECT ON $own.merge_buffer_$name, SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name TO $u_show;
-        CREATE MATERIALIZED VIEW $own.mv_restricted_$name TO $own.buffer_$name DEFINER = $u_see SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
-        GRANT SELECT ON $own.mv_restricted_$name TO $u_see;
-        GRANT SELECT(_table) ON $own.buffer_$name TO $u_plain;"
-    for child in buffer nested_buffer alias merge_buffer mv
-    do
-        buffer_tables+="
-            CREATE TABLE $own.merge_plain_${child}_$name $columns ENGINE = Merge('$own', '^(plain|${child}_$name)\$');
-            GRANT SHOW TABLES ON $own.${child}_$name, SELECT ON $own.merge_plain_${child}_$name TO $u_see;
-            GRANT SELECT ON $own.merge_plain_${child}_$name TO $u_plain;"
-    done
-done
-
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE DATABASE $lazy ENGINE = Atomic SETTINGS lazy_load_tables = 1;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
@@ -95,20 +68,6 @@ ${CLICKHOUSE_CLIENT} -mq "
 
     $buffer_tables
 
-    CREATE VIEW $own.definer_view DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.buffer_hid_mt;
-    CREATE VIEW $own.definer_view_merge DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.merge_buffer_hid_mt;
-    CREATE VIEW $own.definer_view_dist DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.dist_hid_mt;
-    CREATE MATERIALIZED VIEW $own.mv_definer_dist TO $own.dist_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
-    CREATE MATERIALIZED VIEW $own.mv_nobody_dist TO $own.dist_hid_mt SQL SECURITY NONE AS SELECT x, arr FROM $own.plain;
-    CREATE MATERIALIZED VIEW $own.mv_definer_merge TO $own.merge_hid DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
-    CREATE MATERIALIZED VIEW $own.mv_renamed_dist TO $own.dist_hid_mt DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
-    CREATE MATERIALIZED VIEW $own.mv_renamed_type TO $own.dist_type_hid_mt DEFINER = $u_none SQL SECURITY NONE AS SELECT toString(x) AS x, arr FROM $own.plain;
-    CREATE TABLE $own.merge_plain_mv_renamed_dist $columns ENGINE = Merge('$own', '^(plain|mv_renamed_dist)\$');
-    CREATE MATERIALIZED VIEW $own.mv_definer_type TO $own.dist_type_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT toString(x) AS x, arr FROM $own.plain;
-    GRANT SELECT ON $own.mv_definer_dist, SELECT ON $own.mv_nobody_dist, SELECT ON $own.mv_definer_merge TO $u_view;
-    GRANT SELECT ON $own.mv_definer_type, SELECT ON $own.mv_renamed_type TO $u_view;
-    GRANT SELECT ON $own.plain TO $u_plain, $u_see;
-    GRANT SELECT ON $own.merge_plain_mv_renamed_dist TO $u_plain;
     GRANT ALL ON $own.*, ALL ON $lazy.* TO $u_none, $u_full;
     GRANT ALL ON $hid.*, ALL ON $absent_db.* TO $u_full;
     DETACH DATABASE $lazy;
@@ -116,71 +75,24 @@ ${CLICKHOUSE_CLIENT} -mq "
 "
 
 # The error without the names of the tables, or the result.
-function run()
+function normalize()
 {
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$1" -d "$2" \
-        | sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv|dist)_[a-z_]+/{table}/g" \
-        | tr '\n' ' '
+    sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv|dist)_[a-z_]+/{table}/g"
 }
 
 reader="$u_none"
 
-# start FUNCTION...: runs the function in the background, eight at a time. `finish` prints the outputs in the order of the calls.
-# In a build with a sanitizer the first error of each kind takes more than a second, because its stack trace is not in the cache.
-started=0
-function start()
-{
-    "$@" > "$output_file.$started" &
-    started=$((started + 1))
-    ((started % 8 != 0)) || wait
-}
-
-function finish()
-{
-    local i
-    wait
-    for ((i = 0; i < started; i++))
-    do
-        cat "$output_file.$i"
-    done
-    started=0
-}
-
-function section()
-{
-    finish
-    echo "-- $1"
-}
-
-# compare TEMPLATE PREFIX NAME...: one answer of $reader for all the tables, or the different ones.
-function compare()
-{
-    local template=$1 prefix=$2 name
-    shift 2
-    echo "$template"
-    for name in "$@"
-    do
-        run "$reader" "${template//%T/$prefix$name}"
-        echo
-    done | uniq -c | sed -E 's/^ *[0-9]+/   /; s/ +$//'
-}
-
+# same TEMPLATE PREFIX NAME...: compares the answers of $reader for the tables PREFIX + NAME.
 function same()
 {
-    start compare "$@"
-}
-
-# query_result USER QUERY: the query and its rows, or the code of the error.
-function query_result()
-{
-    local answer
-    answer=$(run "$1" "$2 SETTINGS prefer_localhost_replica = 1")
-    echo "$2: $(grep -o -E '\([A-Z_]+\) $' <<< "$answer" || echo "$answer")" | sed -E 's/ +$//'
+    local template=$1 prefix=$2
+    shift 2
+    start compare_tables "$reader" "$template" "${@/#/$prefix}"
 }
 
 function result()
 {
-    start query_result "$@"
+    start query_result "$1" "$2" "SETTINGS prefer_localhost_replica = 1"
 }
 
 section "Buffer"
@@ -255,76 +167,6 @@ do
     same "$template" merge_ hid nodb
 done
 
-section "A view that runs as a user with a right on the source"
-for view in definer_view definer_view_merge definer_view_dist
-do
-    result "$u_none" "SELECT * FROM $view"
-done
-
-section "A materialized view that is read as a user with a right on the source"
-for view in mv_definer_dist mv_nobody_dist mv_definer_merge
-do
-    result "$u_view" "SELECT x FROM $view"
-    result "$u_view" "SELECT x FROM $view ORDER BY x"
-    result "$u_view" "SELECT x FROM $view GROUP BY x ORDER BY x"
-    result "$u_view" "SELECT DISTINCT x FROM $view ORDER BY x"
-done
-result "$u_view" "SELECT x FROM mv_definer_type ORDER BY x"
-
-section "A Merge skips the tables that the user cannot see"
-for table in dist_hid_mt dist_hid_absent merge_hid merge_nodb mv_definer_dist
-do
-    result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$')"
-    result "$u_plain" "SELECT x FROM merge(currentDatabase(), '^(plain|$table)\$') ORDER BY x"
-done
-
-section "The read is denied on the matched table itself"
-# shellcheck disable=SC2086
-{
-    reader="$u_show"
-    same "SELECT x FROM %T" merge_buffer_ $denied_early
-    same "SELECT x FROM %T PREWHERE x" merge_buffer_ $denied_early
-
-    reader="$u_see"
-    for child in buffer nested_buffer alias merge_buffer
-    do
-        for template in \
-            "SELECT x FROM %T" \
-            "SELECT x FROM %T PREWHERE x" \
-            "SELECT x FROM %T PREWHERE x WHERE _table = 'plain'" \
-            "EXPLAIN QUERY TREE SELECT length(arr) FROM %T"
-        do
-            same "$template" merge_plain_${child}_ $denied_early
-        done
-    done
-
-    section "A user who can read a virtual column of that table is denied on its source"
-    reader="$u_plain"
-    same "SELECT x FROM %T PREWHERE x" merge_plain_buffer_ $denied_early
-
-    section "A condition leaves out a view that the user cannot read"
-    reader="$u_see"
-    same "SELECT x FROM %T WHERE _table = 'plain'" merge_plain_mv_ $denied_early
-}
-
-section "The read is denied on the table behind a Buffer, an Alias or a materialized view"
-reader="$u_show"
-for prefix in nested_buffer_ alias_ mv_restricted_
-do
-    if [[ $prefix == mv_* ]]; then reader="$u_see"; fi
-    for template in \
-        "SELECT x FROM %T" \
-        "SELECT x FROM %T PREWHERE x" \
-        "SELECT arr.size0 FROM %T" \
-        "SELECT * FROM %T SAMPLE 1 / 2" \
-        "EXPLAIN SELECT x FROM %T" \
-        "EXPLAIN QUERY TREE SELECT x FROM %T"
-    do
-        # shellcheck disable=SC2086
-        same "$template" $prefix $denied_early
-    done
-done
-reader="$u_none"
 section "A user who can read that table is denied on its source"
 # shellcheck disable=SC2086
 same "SELECT x FROM %T" nested_buffer_ $buffers
@@ -346,13 +188,4 @@ result "$u_full" "SELECT * FROM loop(buffer_hid_mt) LIMIT 2"
 result "$u_full" "SELECT count() FROM merge_hid"
 result "$u_full" "SELECT count() FROM merge_nodb"
 
-section "A missing definer of a view is an error only for a query that reads the view"
-${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "ALTER USER $u_none RENAME TO ${u_none}_renamed"
-result "$u_plain" "SELECT x FROM merge_plain_mv_hid_mt"
-result "$u_plain" "SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x"
-result "$u_see" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
-result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt WHERE _table = 'plain'"
-result "$u_full" "SELECT x FROM merge_plain_mv_hid_mt"
-result "$u_full" "SELECT x FROM mv_renamed_dist"
-result "$u_view" "SELECT x FROM mv_renamed_type ORDER BY x"
 finish

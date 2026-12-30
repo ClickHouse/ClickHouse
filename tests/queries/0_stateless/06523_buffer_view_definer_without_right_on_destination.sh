@@ -44,7 +44,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
 
     DROP TABLE mv_buffer, mv_join, mv_in, mv_count, mv_nested, mv_plain;
     DROP TABLE nested_buffer;
-    DROP TABLE buffer;
+    DROP TABLE buffer, plain, result;
     DROP DATABASE $hidden_db;
     DROP USER $definer;
 "

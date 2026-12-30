@@ -8,6 +8,8 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./06505_parallel_http_queries.lib
+. "$CUR_DIR"/06505_parallel_http_queries.lib
 
 own="${CLICKHOUSE_DATABASE}"
 hidden="${CLICKHOUSE_DATABASE}_hidden"
@@ -35,32 +37,22 @@ done
 ${CLICKHOUSE_CLIENT} -m -q "$queries DROP TABLE $hidden.dropped SYNC;"
 
 # The rows, or the error without the names of the tables.
-function run()
+function normalize()
 {
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$1" -d "$2" \
-        | sed -E "s/ \(version .*//; s/^Code.*DB::Exception: //; s/$definer/{definer}/g; s/$hidden\.\`?(existing|dropped)\`?/{target}/g; s/$own\.//g; s/: Child table: .*\)\././" \
-        | tr '\n' ' '
+    sed -E "s/ \(version .*//; s/^Code.*DB::Exception: //; s/$definer/{definer}/g; s/$hidden\.\`?(existing|dropped)\`?/{target}/g; s/$own\.//g; s/: Child table: .*\)\././"
 }
 
-# One answer for both views, or the two different ones.
-function same()
+function results()
 {
-    echo "$2"
-    for name in existing dropped
+    local user=$1 query
+    shift
+    for query in "$@"
     do
-        run "$1" "${2//%T/$name}"
-        echo
-    done | uniq | sed -E 's/^/    /; s/ +$//'
+        query_result "$user" "$query"
+    done
 }
 
-function result()
-{
-    local answer
-    answer=$(run "$1" "$2")
-    echo "$2: $(grep -o -E '\([A-Z_]+\) $' <<< "$answer" || echo "$answer")" | sed -E 's/ +$//'
-}
-
-echo "-- The definer has no right on the target"
+section "The definer has no right on the target"
 for query in \
     "SELECT x FROM view_%T" \
     "SELECT count() FROM view_%T PREWHERE x" \
@@ -82,58 +74,64 @@ for query in \
     "SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)\$') WHERE _table = 'plain'" \
     "SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)\$') PREWHERE x WHERE _table = 'plain'"
 do
-    same "$reader" "$query"
+    start compare_tables "$reader" "$query" existing dropped
 done
 
-echo "-- A dropped target is skipped when the setting asks for it"
-result "$reader" "INSERT INTO source_dropped SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1"
+section "A dropped target is skipped when the setting asks for it"
+start query_result "$reader" "INSERT INTO source_dropped SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1"
 
-echo "-- A view without a check on its target"
-result "$reader" "SELECT count() FROM view_none_existing"
-result "$reader" "SELECT count() FROM view_none_dropped"
+section "A view without a check on its target"
+start query_result "$reader" "SELECT count() FROM view_none_existing"
+start query_result "$reader" "SELECT count() FROM view_none_dropped"
 
-echo "-- The definer has a right on the target"
+section "The definer has a right on the target"
+finish
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT, INSERT ON $hidden.* TO $definer"
-result "$reader" "INSERT INTO view_existing SELECT 1"
-result "$reader" "INSERT INTO source_existing SELECT 2"
-result "$reader" "SELECT x FROM view_existing ORDER BY x"
-result "$reader" "INSERT INTO view_dropped SELECT 1"
-result "$reader" "INSERT INTO source_dropped SELECT 1"
-result "$reader" "SELECT x FROM view_dropped"
-result "$reader" "SELECT x FROM merge(currentDatabase(), '^(plain|view_existing)\$') ORDER BY x"
-result "$reader" "SELECT x FROM merge(currentDatabase(), '^(plain|view_dropped)\$') ORDER BY x"
+for name in existing dropped
+do
+    start results "$reader" \
+        "INSERT INTO view_$name SELECT 1" \
+        "INSERT INTO source_$name SELECT 2" \
+        "SELECT x FROM view_$name ORDER BY x" \
+        "SELECT x FROM merge(currentDatabase(), '^(plain|view_$name)\$') ORDER BY x"
+done
 
-${CLICKHOUSE_CLIENT} -m -q "
-    DROP TABLE alias_existing, alias_dropped, view_existing, view_dropped, refreshable_view_existing, refreshable_view_dropped, view_none_existing, view_none_dropped;
+function server_that_does_not_answer()
+{
+    # This database is not created on the server, because there it breaks every other query that reads system.tables.
+    local_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.local"
+    ${CLICKHOUSE_LOCAL} --path "$local_dir" --ignore-error -m -q "
+        CREATE USER definer NOT IDENTIFIED;
+        CREATE DATABASE hidden;
+        CREATE TABLE plain (x UInt8) ENGINE = MergeTree ORDER BY x;
+        INSERT INTO plain VALUES (1);
+        CREATE TABLE source (x UInt8) ENGINE = Memory;
+        CREATE TABLE hidden.t (x UInt8) ENGINE = Memory;
+        CREATE MATERIALIZED VIEW view TO hidden.t DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM source;
+        CREATE TABLE alias_source ENGINE = Alias('default', 'source');
+        GRANT SELECT ON default.source TO definer;
+        DROP DATABASE hidden;
+        CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
+
+        SELECT x FROM view;
+        SELECT x FROM merge('default', '^(plain|view)\$');
+        SELECT 'plain', x FROM merge('default', '^(plain|view)\$') WHERE _table = 'plain';
+        DESCRIBE TABLE view;
+        SELECT name, data_paths FROM system.tables WHERE database = 'default' AND name = 'view';
+        INSERT INTO view VALUES (1);
+        INSERT INTO source SELECT 1;
+        INSERT INTO source SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
+        INSERT INTO alias_source SELECT 1;
+        OPTIMIZE TABLE view;
+    " 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
+    rm -rf "$local_dir"
+}
+
+section "The target is in a database on a server that does not answer"
+start server_that_does_not_answer
+finish
+
+drop_objects "
     DROP DATABASE $hidden;
     DROP USER $definer, $reader;
 "
-
-echo "-- The target is in a database on a server that does not answer"
-# This database is not created on the server, because there it breaks every other query that reads system.tables.
-local_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.local"
-${CLICKHOUSE_LOCAL} --path "$local_dir" --ignore-error -m -q "
-    CREATE USER definer NOT IDENTIFIED;
-    CREATE DATABASE hidden;
-    CREATE TABLE plain (x UInt8) ENGINE = MergeTree ORDER BY x;
-    INSERT INTO plain VALUES (1);
-    CREATE TABLE source (x UInt8) ENGINE = Memory;
-    CREATE TABLE hidden.t (x UInt8) ENGINE = Memory;
-    CREATE MATERIALIZED VIEW view TO hidden.t DEFINER = definer SQL SECURITY DEFINER AS SELECT x FROM source;
-    CREATE TABLE alias_source ENGINE = Alias('default', 'source');
-    GRANT SELECT ON default.source TO definer;
-    DROP DATABASE hidden;
-    CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
-
-    SELECT x FROM view;
-    SELECT x FROM merge('default', '^(plain|view)\$');
-    SELECT 'plain', x FROM merge('default', '^(plain|view)\$') WHERE _table = 'plain';
-    DESCRIBE TABLE view;
-    SELECT name, data_paths FROM system.tables WHERE database = 'default' AND name = 'view';
-    INSERT INTO view VALUES (1);
-    INSERT INTO source SELECT 1;
-    INSERT INTO source SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
-    INSERT INTO alias_source SELECT 1;
-    OPTIMIZE TABLE view;
-" 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
-rm -rf "$local_dir"

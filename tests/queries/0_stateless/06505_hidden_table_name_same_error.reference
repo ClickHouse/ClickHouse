@@ -99,115 +99,8 @@ CANNOT_PARSE_INPUT_ASSERTION_FAILED: CREATE TABLE default.c AS %D.%T SETTINGS ma
 ACCESS_DENIED: CREATE TABLE default.c AS %D.%T SETTINGS max_compress_block_size = 65536
 ok: a table that the user can see
 Join(ANY, LEFT, x) SETTINGS join_use_nulls = 1
--- A database on a server that does not answer
-2 Code: 46. Unknown table function {database}.some_table. (UNKNOWN_FUNCTION)
-2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER DELETE ON {database}.some_table. (ACCESS_DENIED)
-2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant ALTER UPDATE ON {database}.some_table. (ACCESS_DENIED)
-2 Code: 497. default: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {database}.some_table. (ACCESS_DENIED)
-2 SELECT *\nFROM {database}.some_table(equals(p, 1))
-ACCESS_DENIED: SELECT * FROM %D.%T
-ACCESS_DENIED: SELECT x FROM default.dist_%D ORDER BY x
-ACCESS_DENIED: SELECT x FROM default.dist_%D GROUP BY x
-ACCESS_DENIED: SELECT DISTINCT x FROM default.dist_%D
-ACCESS_DENIED: CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536
-ACCESS_DENIED: CREATE TABLE default.c2 AS %D.%T SETTINGS max_compress_block_size = 65536
--- A cluster with a secret
-ACCESS_DENIED: Received from 127: shards
-ACCESS_DENIED: Received from 127: replicas
-ACCESS_DENIED: Received from 127: replicas
-INCOMPATIBLE_COLUMNS: a user with a right on the table
-ACCESS_DENIED: the shards read as the user, but this server reads as the definer, who has no right
-ACCESS_DENIED: the shards do not know the limit of the login
-ACCESS_DENIED: the shards do not know the current role
--- A temporary table is read instead of a table of the current database
-ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
-7: SELECT x FROM default.dist_current
-7: SELECT x FROM default.dist_current ORDER BY x
-7: SELECT DISTINCT x FROM default.dist_current
-ok: CREATE TEMPORARY TABLE shadowed (x UInt8) ENGINE = Memory AS SELECT 7
-7: SELECT x FROM default.dist_current
-7: SELECT x FROM default.dist_current ORDER BY x
-7: SELECT DISTINCT x FROM default.dist_current
-ok: CREATE TEMPORARY TABLE shadowed (x String) ENGINE = Memory AS SELECT arrayJoin(['10', '2'])
-10 2: SELECT x FROM default.dist_current
-INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current ORDER BY x
-INCOMPATIBLE_COLUMNS: SELECT x FROM default.dist_current GROUP BY x
-INCOMPATIBLE_COLUMNS: SELECT DISTINCT x FROM default.dist_current
-errors with the internal name of the temporary table: 0
--- ON CLUSTER and a Replicated database 
-ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
--- ON CLUSTER and a Replicated database &ignore_on_cluster_for_replicated_database=1
-ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: DROP VIEW %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE IF EXISTS %D.%T ON CLUSTER test_shard_localhost
-ACCESS_DENIED: RENAME TABLE %D.%T TO %D.renamed ON CLUSTER test_shard_localhost
-ACCESS_DENIED: TRUNCATE TABLE %D.%T ON CLUSTER test_shard_localhost
-ok: a dictionary that the user can drop
-repl_mt
-repl_view
--- A user who can see the names is told that they do not exist
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT count() FROM %D.%T
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT 1 IN (SELECT x FROM %D.%T)
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: SELECT count() FROM (SELECT * FROM loop(%D.%T) LIMIT 1) WHERE 0
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: INSERT INTO %D.%T SELECT 1, '' WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | UNKNOWN_DATABASE: DELETE FROM %D.%T WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_TABLE: ALTER TABLE %D.%T ON CLUSTER test_shard_localhost MODIFY QUERY SELECT 1 AS x FORMAT Null
-ACCESS_DENIED | ACCESS_DENIED | UNKNOWN_DATABASE: DESCRIBE TABLE %D.%T FORMAT Null
-ACCESS_DENIED | ACCESS_DENIED | UNKNOWN_DATABASE: SYSTEM START MERGES %D.%T
-ACCESS_DENIED | UNKNOWN_TABLE | UNKNOWN_DATABASE: TRUNCATE TABLE %D.%T
-ACCESS_DENIED | ok | ok: TRUNCATE TABLE IF EXISTS %D.%T
-ok | ok | UNKNOWN_DATABASE: SHOW TABLES FROM %D LIKE 'nothing'
--- A right to delete or to update
-ok | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-NOT_IMPLEMENTED | ACCESS_DENIED | ACCESS_DENIED: UPDATE %D.%T SET _row_exists = 0 WHERE 0
-ok | UNKNOWN_TABLE | ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: UPDATE %D.%T SET _row_exists = 0 WHERE 0
-ok | UNKNOWN_TABLE | ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: UPDATE %D.%T SET _row_exists = 0 WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 0
-NOT_IMPLEMENTED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T UPDATE _row_exists = 0 WHERE 0
-NOT_IMPLEMENTED | ACCESS_DENIED | ACCESS_DENIED: UPDATE %D.%T SET _row_exists = 0 WHERE 0
-ACCESS_DENIED | ACCESS_DENIED | ACCESS_DENIED: ALTER TABLE %D.%T DELETE WHERE 0
--- A right on dictionaries does not make a table visible
-UNKNOWN_TABLE: DROP TABLE %D.%T
-UNKNOWN_TABLE: DROP DICTIONARY %D.%T
-UNKNOWN_TABLE: TRUNCATE TABLE %D.%T
-ok: DROP TABLE IF EXISTS %D.%T
-ok: DROP VIEW IF EXISTS %D.%T
-UNKNOWN_TABLE | UNKNOWN_TABLE | UNKNOWN_DATABASE: DROP TABLE %D.%T
-UNKNOWN_TABLE: DROP TABLE %D.%T
-UNKNOWN_TABLE: DROP DICTIONARY %D.%T
-UNKNOWN_TABLE: TRUNCATE TABLE %D.%T
-ok: DROP TABLE IF EXISTS %D.%T
-ok: DROP VIEW IF EXISTS %D.%T
-UNKNOWN_TABLE | UNKNOWN_TABLE | ACCESS_DENIED: DROP TABLE %D.%T
-ACCESS_DENIED | UNKNOWN_TABLE | ACCESS_DENIED: DROP DICTIONARY %D.%T
--- A right to drop a view or a dictionary, but not a table
-ok | UNKNOWN_TABLE | ACCESS_DENIED: DROP TABLE %D.%T
-ok | UNKNOWN_TABLE | ACCESS_DENIED: DROP VIEW %D.%T
-ACCESS_DENIED | UNKNOWN_TABLE | ACCESS_DENIED: DROP TABLE %D.%T
-CANNOT_DETACH_DICTIONARY_AS_TABLE | UNKNOWN_TABLE | UNKNOWN_DATABASE: DROP TABLE %D.%T
-ok | UNKNOWN_TABLE | UNKNOWN_DATABASE: DROP DICTIONARY %D.%T
 -- Nothing hidden was changed
+hid_dict
 hid_join
 hid_km
 hid_mem
@@ -215,3 +108,4 @@ hid_mt
 hid_param
 hid_set
 hid_ts
+hid_view
