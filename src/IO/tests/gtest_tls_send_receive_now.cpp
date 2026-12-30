@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/tests/gtest_ephemeral_certificate.h>
@@ -627,5 +623,3 @@ TEST(TLSSendReceiveNow, ThrottlerErrorKeepsTheConnection)
     ASSERT_EQ(pair.server.receiveBytes(buffer, 3), 3);
     EXPECT_EQ(std::string(buffer, 3), "def");
 }
-
-#endif
