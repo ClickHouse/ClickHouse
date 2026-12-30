@@ -425,7 +425,7 @@ void GroupingAggregatedTransform::work()
 MergingAggregatedBucketTransform::MergingAggregatedBucketTransform(
     AggregatingTransformParamsPtr params_,
     bool output_is_sorted_by_bucket,
-    const SortDescription & required_sort_description_,
+    const PositionalSortDescription & required_sort_description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
     : ISimpleTransform({}, params_->getHeader(), false)
     , params(std::move(params_))

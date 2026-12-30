@@ -1038,7 +1038,7 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
     renameDatabases({{old_name, new_name, tables_in_database}}, /* keep_source_view_dependencies= */ false);
 }
 
-void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies)
+void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies)
 {
     chassert(!renames.empty());
 
@@ -1059,7 +1059,8 @@ void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep
     /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
     /// have added an edge to a table under the new name since the preflight check of the caller.
     /// Nothing is modified yet, so the exception leaves the catalog intact.
-    checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
+    if (check_cyclic_dependencies)
+        checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
 
     /// All the old names are released before any new name is taken, so that the databases can swap names.
     auto rename_in = [&](Databases & map)
