@@ -9,8 +9,8 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
 #include <Processors/ISink.h>
@@ -45,7 +45,6 @@ extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int NO_SUCH_COLUMN_IN_TABLE;
 extern const int SUPPORT_IS_DISABLED;
-extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace Setting
@@ -318,8 +317,7 @@ VectorWithMemoryTracking<IcebergColumnSketches::Finished> MaterializeStatisticsE
     executor.execute();
     /// A scan stopped early by `max_execution_time` with `timeout_overflow_mode = 'break'` throws nothing; its sketches
     /// must not be published.
-    if (const auto status = pipeline.getProcessListElement(); status && !status->checkTimeLimit())
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "MATERIALIZE STATISTICS: the scan ran out of time before it finished");
+    throwIfQueryCancelled(context, "MATERIALIZE STATISTICS");
 
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> result;
     for (const auto & sketches : stream_sketches)
@@ -468,6 +466,7 @@ void MaterializeStatisticsExecutor::run()
 
     for (int attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
     {
+        throwIfQueryCancelled(context, "MATERIALIZE STATISTICS");
         if (!tryCommit(state, columns.field_ids, exact_sketches, base ? base->snapshot_id : -1))
         {
             LOG_DEBUG(log, "MATERIALIZE STATISTICS: commit conflict, retrying");
