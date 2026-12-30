@@ -100,7 +100,7 @@ void ISimpleTransform::work()
         return;
     }
 
-    if (isMarker(input_data.chunk))
+    if (isMarker(input_data.chunk) && passesMarkers())
     {
         input_data.chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
         output_data = std::move(input_data);
