@@ -165,6 +165,62 @@ void collectBoundNamesOfCalledFunction(
             collectBoundNamesOfCalledFunction(*child, get_called_lambda, names, visited_functions);
 }
 
+/// Collects every name that an expression uses: its identifiers, the names of the functions that it calls, and the same names
+/// in the lambda functions bound in the query and in the SQL user defined functions that it calls, also transitively, because
+/// their expressions are resolved where they are called. Used to check that none of them is bound by a called function.
+void collectNamesUsedByExpression(
+    const IQueryTreeNode & node,
+    const ScopedFunctionLookup & get_called_lambda,
+    std::unordered_set<String> & names,
+    std::unordered_set<String> & visited_functions)
+{
+    checkStackSize();
+
+    if (node.hasAlias())
+        names.insert(node.getAlias());
+    if (const auto * column = node.as<ColumnNode>())
+        names.insert(column->getColumnName());
+    if (const auto * lambda = node.as<LambdaNode>())
+        for (const auto & name : lambda->getArguments().getNames())
+            names.insert(name);
+
+    String called_name;
+    if (const auto * function = node.as<FunctionNode>())
+    {
+        called_name = function->getFunctionName();
+        names.insert(called_name);
+    }
+    else if (const auto * identifier = node.as<IdentifierNode>())
+    {
+        names.insert(identifier->getIdentifier().getFullName());
+        for (const auto & part : identifier->getIdentifier().getParts())
+            names.insert(part);
+        if (identifier->getIdentifier().isShort())
+            called_name = identifier->getIdentifier().getFullName();
+    }
+
+    if (!called_name.empty() && visited_functions.insert(called_name).second)
+        if (auto called_lambda = get_called_lambda(called_name))
+            collectNamesUsedByExpression(*called_lambda, get_called_lambda, names, visited_functions);
+
+    for (const auto & child : node.getChildren())
+        if (child)
+            collectNamesUsedByExpression(*child, get_called_lambda, names, visited_functions);
+}
+
+/// Whether the expression has a lambda function inside, like a function composition `(x -> a[i]) | (y -> y)`.
+bool containsLambda(const IQueryTreeNode & node)
+{
+    checkStackSize();
+
+    if (node.getNodeType() == QueryTreeNodeType::LAMBDA)
+        return true;
+    for (const auto & child : node.getChildren())
+        if (child && containsLambda(*child))
+            return true;
+    return false;
+}
+
 QueryTreeNodePtr makeFunction(const String & name, QueryTreeNodes arguments)
 {
     auto function = std::make_shared<FunctionNode>(name);
@@ -460,7 +516,8 @@ struct ExpansionBudget
 
     void visitNode()
     {
-        if (++visited_nodes > max_visited_nodes)
+        ++visited_nodes;
+        if (visited_nodes > max_visited_nodes)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Query tree is too big. Maximum: {}", max_visited_nodes);
     }
@@ -1282,10 +1339,13 @@ private:
                 /// is the parameter of `invoke`. Moved to the arguments of einsum, the element would use another binding.
                 if (!callee_bound_names.empty())
                 {
+                    /// The names in the functions called by the element, like `a` in `get_a(1)[i]` with `x -> a[x] AS get_a`,
+                    /// and the names of the called functions themselves are resolved there as well.
                     std::unordered_set<String> element_names;
-                    collectIdentifierNames(*array, element_names);
+                    std::unordered_set<String> visited_functions;
+                    collectNamesUsedByExpression(*array, get_called_lambda, element_names, visited_functions);
                     for (const auto & subscript : subscripts)
-                        collectIdentifierNames(*subscript, element_names);
+                        collectNamesUsedByExpression(*subscript, get_called_lambda, element_names, visited_functions);
                     std::vector<String> shadowed_names;
                     for (const auto & name : element_names)
                         if (callee_bound_names.contains(name))
@@ -1359,7 +1419,7 @@ private:
             const IQueryTreeNode * callee = binding.lambda ? binding.lambda : called_lambda.get();
             bool has_lambda_arguments = std::any_of(
                 function->getArguments().getNodes().begin(), function->getArguments().getNodes().end(),
-                [](const QueryTreeNodePtr & argument) { return argument->getNodeType() == QueryTreeNodeType::LAMBDA; });
+                [](const QueryTreeNodePtr & argument) { return containsLambda(*argument); });
             if (callee && has_lambda_arguments)
             {
                 std::unordered_set<String> names;
@@ -1371,10 +1431,11 @@ private:
                     if (child && child != arguments_node)
                         replaceTensorElements(child, scope);
 
-                /// The other arguments are calculated where the function is called.
+                /// The other arguments are calculated where the function is called. An argument with a lambda function
+                /// inside, like a function composition `(x -> a[i]) | (y -> y)`, can be a function as well.
                 for (auto & argument : arguments_node->as<ListNode &>().getNodes())
                 {
-                    if (argument->getNodeType() != QueryTreeNodeType::LAMBDA)
+                    if (!containsLambda(*argument))
                     {
                         replaceTensorElements(argument, scope);
                         continue;
