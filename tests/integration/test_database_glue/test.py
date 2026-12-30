@@ -3005,7 +3005,13 @@ def test_table_name_with_dots(started_cluster):
     table_identifier = f"{CATALOG_NAME}.{composite_name_identifier(full_name)}"
     assert "1\n" == node.query(f"EXISTS TABLE {table_identifier}")
     assert num_rows == int(node.query(f"SELECT count() FROM {table_identifier}"))
-    assert "`a.b`" in node.query(f"SHOW CREATE TABLE {table_identifier}")
+
+    # SHOW CREATE prints the composite name as one backquoted identifier whose inner backticks
+    # are backslash-escaped, and the TSV transport doubles the backslashes.
+    shown_name = composite_name_identifier(full_name).replace("\\", "\\\\")
+    assert f"CREATE TABLE {CATALOG_NAME}.{shown_name}" in node.query(
+        f"SHOW CREATE TABLE {table_identifier}"
+    )
 
     # An unquoted dot is the separator, and only one is allowed.
     error = node.query_and_get_error(
