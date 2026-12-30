@@ -1,5 +1,4 @@
 #include "config.h"
-#include <base/arithmeticOverflow.h>
 
 #if USE_AVRO
 
@@ -17,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace DB::Iceberg
 {
@@ -39,52 +37,6 @@ std::optional<Field> identityPartitionValue(const Field & value, const DataTypeP
     if (result.isNull())
         return std::nullopt;
     return result;
-}
-
-/// Whether `max - min + 1` of the values bounds the number of distinct values.
-bool hasCountableValues(const IDataType & type)
-{
-    const WhichDataType which(type);
-    return which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDateTime() || which.isDateTime64();
-}
-
-/// `max - min + 1` over the raw values, saturating; nullopt for a kind of value that is not counted.
-std::optional<UInt64> valueRangeWidth(const Field & min_value, const Field & max_value)
-{
-    if (min_value.getType() != max_value.getType())
-        return std::nullopt;
-
-    /// The bounds are written by any writer: a minimum above the maximum says nothing about the values. Otherwise the
-    /// difference of the signed values fits in `UInt64`, computed modulo 2^64.
-    auto width = [](auto max, auto min) -> std::optional<UInt64>
-    {
-        if (max < min)
-            return std::nullopt;
-        return common::subIgnoreOverflow(static_cast<UInt64>(max), static_cast<UInt64>(min));
-    };
-
-    std::optional<UInt64> difference;
-    switch (min_value.getType())
-    {
-        case Field::Types::Int64:
-            difference = width(max_value.safeGet<Int64>(), min_value.safeGet<Int64>());
-            break;
-        case Field::Types::UInt64:
-            difference = width(max_value.safeGet<UInt64>(), min_value.safeGet<UInt64>());
-            break;
-        case Field::Types::Bool:
-            difference = width(max_value.safeGet<bool>(), min_value.safeGet<bool>());
-            break;
-        case Field::Types::Decimal64:
-            difference = width(max_value.safeGet<DecimalField<Decimal64>>().getValue().value,
-                min_value.safeGet<DecimalField<Decimal64>>().getValue().value);
-            break;
-        default:
-            return std::nullopt;
-    }
-    if (!difference)
-        return std::nullopt;
-    return *difference == std::numeric_limits<UInt64>::max() ? *difference : *difference + 1;
 }
 
 }
@@ -268,9 +220,12 @@ std::optional<UInt64> ManifestColumnStatistics::estimateDistinctValues(
     const UInt64 nulls = static_cast<UInt64>(std::llround(column.null_fraction.value_or(0) * static_cast<Float64>(rows)));
     const UInt64 non_null_rows = rows - std::min(nulls, rows);
 
-    std::optional<UInt64> range_width;
-    if (column.min_value && column.max_value && hasCountableValues(*target.nested_type))
-        range_width = valueRangeWidth(*column.min_value, *column.max_value);
+    /// Not for decimals: the span of their unscaled values is usually far above their distinct values, e.g. 501 for the
+    /// 6 values -10.00, -9.00, ..., -5.00 of a `Decimal(5, 2)`, and it would take precedence over the `ndv` of the table
+    /// statistics, which is measured.
+    std::optional<UInt64> value_span;
+    if (column.min_value && column.max_value && !isDecimal(target.nested_type))
+        value_span = StatisticsUtils::getValueSpan(*column.min_value, *column.max_value, target.nested_type);
 
     UInt64 num_distinct_values = 1;
     if (non_null_rows == 0)
@@ -279,8 +234,8 @@ std::optional<UInt64> ManifestColumnStatistics::estimateDistinctValues(
         num_distinct_values = inputs.identity_partition_values.size();
     /// As MergeTree interpolates ranges between min and max, the values are taken to fill the range, so a column with
     /// gaps looks more selective than it is. A range above the rows (sparse keys, timestamps) counts nothing.
-    else if (range_width && *range_width <= non_null_rows)
-        num_distinct_values = *range_width;
+    else if (value_span && *value_span <= non_null_rows)
+        num_distinct_values = *value_span;
     else if (target.table_distinct_values)
         num_distinct_values = *target.table_distinct_values;
     else
