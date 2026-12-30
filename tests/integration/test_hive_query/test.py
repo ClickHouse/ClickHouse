@@ -334,6 +334,25 @@ def test_hive_table_function_with_join(started_cluster):
     node.query("DROP TABLE default.hive_join")
 
 
+def test_hive_table_function_uses_query_format_settings(started_cluster):
+    # The partition value `2021-11-01` is a valid `Bool` only with the setting of the query.
+    node = started_cluster.instances["h0_0_0"]
+    demo_orc = (
+        "hive('thrift://hivetest:9083', 'test', 'demo_orc', "
+        "'id Nullable(String), score Nullable(Int32), day Bool', 'day')"
+    )
+
+    assert query_with_retry(node, f"SELECT count() FROM {HIVE_DEMO}").strip() == "4"
+
+    assert "CANNOT_PARSE_BOOL" in node.query_and_get_error(f"SELECT count() FROM {demo_orc}")
+    assert (
+        node.query(
+            f"SELECT count() FROM {demo_orc} WHERE day SETTINGS bool_true_representation = '2021-11-01'"
+        ).strip()
+        == "4"
+    )
+
+
 def test_hive_table_function_in_view_if_permitted(started_cluster):
     # The user cannot read the table, which is empty, so the rows come from Hive.
     node = started_cluster.instances["h0_0_0"]
