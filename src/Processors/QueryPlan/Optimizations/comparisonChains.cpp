@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <DataTypes/Utils.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
@@ -23,19 +24,23 @@ using Node = ActionsDAG::Node;
 /// the order of two constants in their common type, if the conversions to it keep the order
 std::optional<int> compareConstants(const Node * lhs, const Node * rhs)
 {
+    const auto & left = assert_cast<const ColumnConst &>(*lhs->column).getDataColumnPtr();
+    const auto & right = assert_cast<const ColumnConst &>(*rhs->column).getDataColumnPtr();
+    if (lhs->result_type->equals(*rhs->result_type))
+        return left->compareAt(0, 0, *right, /* nan_direction_hint */ 1);
+
     const auto type = tryGetLeastSupertype(DataTypes{lhs->result_type, rhs->result_type});
-    if (!type || !conversionPreservesOrder(*lhs->result_type, *type) || !conversionPreservesOrder(*rhs->result_type, *type))
+    /// a float is the common type only of the integers that it holds exactly
+    const auto keeps_order = [&](const DataTypePtr & from)
+    {
+        return (isInteger(from) && isFloat(type)) || conversionPreservesOrder(*from, *type);
+    };
+    if (!type || !keeps_order(lhs->result_type) || !keeps_order(rhs->result_type))
         return {};
 
-    const auto convert = [&](const Node * constant)
-    {
-        return castColumn({constant->column->cloneResized(1), constant->result_type, {}}, type)->convertToFullColumnIfConst();
-    };
-    return convert(lhs)->compareAt(0, 0, *convert(rhs), /* nan_direction_hint */ 1);
+    return castColumn({left, lhs->result_type, {}}, type)
+        ->compareAt(0, 0, *castColumn({right, rhs->result_type, {}}, type), /* nan_direction_hint */ 1);
 }
-
-/// inputs by name, the index analysis matches columns the same way
-using BoundKey = std::pair<std::string_view, bool>;
 
 struct Bound
 {
@@ -44,11 +49,16 @@ struct Bound
     bool is_upper;
     bool is_strict;
     bool is_written;
-
-    [[nodiscard]] BoundKey key() const { return {expression->result_name, !is_upper}; }
 };
 
-/// for bounds of one key, constants without a common order are not tighter
+/// the tightest bounds of one input
+struct Bounds
+{
+    std::optional<Bound> upper;
+    std::optional<Bound> lower;
+};
+
+/// for bounds of one direction, constants without a common order are not tighter
 bool isTighter(const Bound & lhs, const Bound & rhs)
 {
     const auto order = compareConstants(lhs.constant, rhs.constant);
@@ -57,14 +67,6 @@ bool isTighter(const Bound & lhs, const Bound & rhs)
     if (*order == 0)
         return lhs.is_strict && !rhs.is_strict;
     return lhs.is_upper == (*order < 0);
-}
-
-/// x <= c and x >= c are x = c
-bool areEquality(const Bound & upper, const Bound & lower)
-{
-    return upper.is_upper && !lower.is_upper && !upper.is_strict && !lower.is_strict && !lower.is_written
-        && upper.expression->result_name == lower.expression->result_name
-        && compareConstants(upper.constant, lower.constant) == 0;
 }
 
 /// a bound of one input passes to the other one
@@ -135,21 +137,31 @@ struct ComparisonChains
             written.emplace_back(expression, constant, is_upper, is_strict, /* is_written */ true);
     }
 
-    MapWithMemoryTracking<BoundKey, Bound> deriveTightest()
+    /// inputs by name, the index analysis matches columns the same way
+    MapWithMemoryTracking<std::string_view, Bounds> deriveTightest() const
     {
-        MapWithMemoryTracking<BoundKey, Bound> tightest;
+        MapWithMemoryTracking<std::string_view, Bounds> tightest;
         /// most filters have no chain
         if (links.empty())
             return tightest;
 
-        /// written bounds first, an equal derived one must not replace them
-        for (const auto & bound : written)
-            if (const auto [entry, is_first] = tightest.try_emplace(bound.key(), bound); !is_first && isTighter(bound, entry->second))
-                entry->second = bound;
+        /// the kept bound, if it is the first or the tightest one of its input and direction
+        const auto tighten = [&](const Bound & bound) -> const Bound *
+        {
+            auto & bounds = tightest[bound.expression->result_name];
+            auto & kept = bound.is_upper ? bounds.upper : bounds.lower;
+            if (kept && !isTighter(bound, *kept))
+                return nullptr;
 
+            kept = bound;
+            return &*kept;
+        };
+
+        /// written bounds first, an equal derived one must not replace them
         VectorWithMemoryTracking<const Bound *> changed;
-        for (const auto & [_, bound] : tightest)
-            changed.push_back(&bound);
+        for (const auto & bound : written)
+            if (const auto * kept = tighten(bound))
+                changed.push_back(kept);
 
         while (!changed.empty())
         {
@@ -168,12 +180,8 @@ struct ComparisonChains
                 passed.is_strict |= link.is_strict;
                 passed.is_written = false;
 
-                const auto [entry, is_first] = tightest.try_emplace(passed.key(), passed);
-                if (!is_first && !isTighter(passed, entry->second))
-                    continue;
-
-                entry->second = passed;
-                changed.push_back(&entry->second);
+                if (const auto * kept = tighten(passed))
+                    changed.push_back(kept);
             }
         }
         return tightest;
@@ -203,23 +211,21 @@ const ActionsDAG::Node * addBoundsOfComparisonChains(ActionsDAG & dag, const Act
         conjuncts.push_back(&dag.addFunction(FunctionFactory::instance().get(function, context), {bound.expression, bound.constant}, {}));
     };
 
-    const auto tightest = chains.deriveTightest();
-    for (auto it = tightest.begin(); it != tightest.end(); ++it)
+    const auto derived = [](const std::optional<Bound> & bound) { return bound && !bound->is_written ? &*bound : nullptr; };
+    for (const auto & [_, bounds] : chains.deriveTightest())
     {
-        const auto & bound = it->second;
-        if (bound.is_written)
-            continue;
-
-        /// the lower bound of an input follows its upper bound
-        if (const auto next = std::next(it); next != tightest.end() && areEquality(bound, next->second))
+        const auto * upper = derived(bounds.upper);
+        const auto * lower = derived(bounds.lower);
+        /// x <= c and x >= c are x = c
+        if (upper && lower && !upper->is_strict && !lower->is_strict && compareConstants(upper->constant, lower->constant) == 0)
         {
-            add(bound, "equals");
-            ++it;
+            add(*upper, "equals");
+            continue;
         }
-        else if (bound.is_upper)
-            add(bound, bound.is_strict ? "less" : "lessOrEquals");
-        else
-            add(bound, bound.is_strict ? "greater" : "greaterOrEquals");
+        if (upper)
+            add(*upper, upper->is_strict ? "less" : "lessOrEquals");
+        if (lower)
+            add(*lower, lower->is_strict ? "greater" : "greaterOrEquals");
     }
 
     if (conjuncts.size() == 1)

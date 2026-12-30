@@ -25,6 +25,8 @@ SELECT 'the filter has the bound', extract(explain, 'Condition: .*') FROM (EXPLA
 SELECT 'the filter has the bound', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a <= b WHERE b < 500 AND a < 500) WHERE explain LIKE '%Condition:%';
 SELECT 'the tightest bound', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a <= b AND a < b WHERE b < 5000 AND b <= 300) WHERE explain LIKE '%Condition:%';
 SELECT 'the tightest bound', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a < b AND a <= b WHERE b <= 300 AND b < 5000) WHERE explain LIKE '%Condition:%';
+SELECT 'constants of different types', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a <= b WHERE b < 5000. AND b <= 300) WHERE explain LIKE '%Condition:%';
+SELECT 'constants of different types', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a <= b WHERE b <= 300 AND b < 5000.) WHERE explain LIKE '%Condition:%';
 SELECT 'both sides', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a <= b AND a >= b WHERE b > 199 AND 400 > b) WHERE explain LIKE '%Condition:%';
 SELECT 'equality cycle', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a = b AND b = a AND a <= b AND b >= a WHERE b = 77) WHERE explain LIKE '%Condition:%';
 SELECT 'user indexHint is not evidence', extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a < b WHERE indexHint(b < 500)) WHERE explain LIKE '%Condition:%';

@@ -9,6 +9,8 @@ the filter has the bound	Condition: (a in (-Inf, 499])
 the filter has the bound	Condition: (a in (-Inf, 499])
 the tightest bound	Condition: (a in (-Inf, 299])
 the tightest bound	Condition: (a in (-Inf, 299])
+constants of different types	Condition: (a in (-Inf, 300])
+constants of different types	Condition: (a in (-Inf, 300])
 both sides	Condition: and((a in [200, +Inf)), (a in (-Inf, 399]))
 equality cycle	Condition: (a in [77, 77])
 user indexHint is not evidence	Condition: true
