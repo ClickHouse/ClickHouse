@@ -1426,7 +1426,7 @@ Returns all descendants as if the [`dictGetChildren`](#dictGetChildren) function
         FunctionDocumentation::Examples examples_dictGetDescendants =
         {
             {
-                "Get the first-level children of a dictionary",
+                "Get the second-level descendants of a key",
 R"(
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;
 INSERT INTO hierarchy_source VALUES (0, 0, 'Root'), (1, 0, 'Level 1 - Node 1'), (2, 1, 'Level 2 - Node 2'), (3, 1, 'Level 2 - Node 3'), (4, 2, 'Level 3 - Node 4'), (5, 2, 'Level 3 - Node 5'), (6, 3, 'Level 3 - Node 6');

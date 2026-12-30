@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/SpaceSharedScheduler.h>
@@ -11,11 +12,13 @@
 #include <Common/MemoryTracker.h>
 
 #include <barrier>
+#include <chrono>
 #include <cstdlib>
 #include <functional>
 #include <future>
 #include <initializer_list>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -223,7 +226,7 @@ struct SpillableAllocation : public ResourceAllocation
             }
         }
         if (inc > 0)
-            queue.increaseAllocation(*this, inc);
+            queue.increaseAllocation(*this, inc, /*non_evicting=*/false);
         else if (dec > 0)
             queue.decreaseAllocation(*this, dec);
         waitSynced();
@@ -466,6 +469,77 @@ TEST(SchedulerSpaceShared, ReservationWithMemoryTracker)
         // Reset tracker - destructor handles the decrease
         tracker.adjustWithUntrackedMemory(-4000);
         EXPECT_EQ(tracker.get(), 0);
+    }
+}
+
+
+/// The joins of a query hold the growth of their rounds on one reservation. The limit is 10000.
+TEST(SchedulerSpaceShared, GrowthReservation)
+{
+    SpaceSharedTest t;
+
+    SpaceSharedResourceHolder r(t);
+    r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ResourceLink link;
+    link.allocation_queue = queue;
+
+    MemoryTracker tracker;
+    {
+        MemoryReservation reservation(link, "released", 1000, 1);
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        tracker.adjustWithUntrackedMemory(2000);
+        reservation.releaseGrowth(&tracker, 4000);
+        /// The first round allocated half of its growth, so the query holds 2000 and 4000 of growth.
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4001));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 8000);
+        tracker.adjustWithUntrackedMemory(-2000);
+    }
+    {
+        MemoryReservation reservation(link, "reserved", 8000, 1);
+        tracker.adjustWithUntrackedMemory(2000);
+        /// The first growth fits in the 8000 reserved, and the second needs 2000 above them.
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 1));
+        reservation.releaseGrowth(&tracker, 4000);
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        reservation.releaseGrowth(&tracker, 8000);
+        tracker.adjustWithUntrackedMemory(-2000);
+    }
+    {
+        MemoryReservation reservation(link, "synced", 1000, 1);
+        MemoryReservation other(link, "other", 0, 1);
+        MemoryTracker other_tracker;
+        tracker.adjustWithUntrackedMemory(1000);
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        /// Another join of the query stores a block, which may not be a part of the growth.
+        tracker.adjustWithUntrackedMemory(3000);
+        EXPECT_FALSE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 2000));
+        /// The sync gives none of the 10000 to the other query.
+        reservation.syncWithMemoryTracker(&tracker);
+        EXPECT_FALSE(other.tryReserveGrowth(&other_tracker, 1));
+        reservation.releaseGrowth(&tracker, 6000);
+        tracker.adjustWithUntrackedMemory(-4000);
+    }
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        /// A growth waits for the memory that another query is giving back, and is refused only if that is not enough.
+        MemoryReservation reservation(link, "waiting", 0, 1);
+        MemoryReservation other(link, "releasing", 1000, 1);
+        MemoryTracker other_tracker;
+        other_tracker.adjustWithUntrackedMemory(9000);
+        other.syncWithMemoryTracker(&other_tracker);
+        other_tracker.adjustWithUntrackedMemory(-8000);
+        other.syncWithMemoryTracker(&other_tracker);
+        const ResourceCost bytes = i % 2 ? 9001 : 9000;
+        ASSERT_EQ(reservation.tryReserveGrowth(&tracker, bytes), bytes == 9000);
+        other_tracker.adjustWithUntrackedMemory(-1000);
     }
 }
 
@@ -999,8 +1073,8 @@ TEST(SchedulerSpaceShared, SpillReordersGrowthAndEviction)
             EXPECT_EQ(queue->selectAllocationToSpill(1, details), &larger);
         };
 
-        queue->increaseAllocation(a, 1000);
-        queue->increaseAllocation(b, 4000);
+        queue->increaseAllocation(a, 1000, /*non_evicting=*/false);
+        queue->increaseAllocation(b, 4000, /*non_evicting=*/false);
         queue->processActivation();
         expect_order(a, b); // Pending growth makes `b` larger despite its smaller allocation.
 
@@ -1038,9 +1112,9 @@ TEST(SchedulerSpaceShared, SpillReselectionDuringIncreaseApproval)
         r.execute([&]
         {
             c.reportReclaimable(200);
-            queue->increaseAllocation(a, 100);
-            queue->increaseAllocation(b, 100);
-            queue->increaseAllocation(c, 250);
+            queue->increaseAllocation(a, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(b, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(c, 250, /*non_evicting=*/false);
             queue->processActivation();
             ASSERT_NE(t.scheduler.increase, nullptr);
             ASSERT_EQ(&t.scheduler.increase->allocation, &a);
@@ -1704,7 +1778,7 @@ TEST(SchedulerSpaceShared, ConcurrentSpillChurn)
 /// --gtest_filter='*ReclaimablePerf*'`).
 static size_t perfIters()
 {
-    if (const char * env = std::getenv("SCHED_PERF_ITERS")) // NOLINT(concurrency-mt-unsafe): test setup, single-threaded
+    if (const char * env = clickhouseGetEnv("SCHED_PERF_ITERS"))
     {
         if (Int64 v = strtoll(env, nullptr, 10); v > 0)
             return static_cast<size_t>(v);
@@ -1904,7 +1978,7 @@ struct ManualAllocation : public ResourceAllocation
             std::unique_lock lock(mutex);
             increase_enqueued = true;
         }
-        queue.increaseAllocation(*this, size);
+        queue.increaseAllocation(*this, size, /*non_evicting=*/false);
     }
 
     /// Requests a decrease without waiting for the approval.
@@ -2024,6 +2098,106 @@ TEST(SchedulerSpaceShared, NoKillWhileDecreaseIsPending)
     ASSERT_EQ(b.killCount(), 0u);
     EXPECT_EQ(a.size(), 9000);
     EXPECT_EQ(b.size(), 0);
+}
+
+/// After a decrease, the fair node must re-select its next increase: the freed room goes to the child that now uses the least.
+TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    FairAllocation * fair = r.addFair("/fair", limit);
+    AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+    AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+    r.registerResource();
+
+    std::optional<ManualAllocation> a1(std::in_place, qa, "a1", 4000);
+    std::optional<ManualAllocation> b1(std::in_place, qb, "b1", 6000); // The limit is full
+
+    auto wait_pending = [&](AllocationQueue * queue)
+    {
+        while (true)
+        {
+            bool pending = false;
+            r.execute([&] { pending = queue->increase && queue->increase->kind == IncreaseRequest::Kind::Pending; });
+            if (pending)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    // Constructors block until admitted, so pending allocations are created in threads
+    std::optional<ManualAllocation> a2;
+    std::optional<ManualAllocation> b2;
+    std::thread a2_thread([&] { a2.emplace(qa, "a2", 3000); });
+    wait_pending(qa); // `qa` is the candidate: 4000 < 6000
+    std::thread b2_thread([&] { b2.emplace(qb, "b2", 3000); });
+    wait_pending(qb);
+
+    b1->decreaseAsync(3000); // `qb` now uses less: 3000 < 4000
+    b1->waitSynced();
+
+    // Wait until one pending allocation takes the freed room
+    ResourceCost qa_allocated = 0;
+    ResourceCost qb_allocated = 0;
+    while (true)
+    {
+        r.execute([&] { qa_allocated = qa->allocated; qb_allocated = qb->allocated; });
+        if (qa_allocated + qb_allocated == 10000)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(qb_allocated, 6000); // `b2` is admitted
+    EXPECT_EQ(qa_allocated, 4000); // `a2` still waits
+    EXPECT_EQ(a1->killCount(), 0u);
+    EXPECT_EQ(b1->killCount(), 0u);
+
+    b1.reset(); // Frees room for the other pending allocation
+    a2_thread.join();
+    b2_thread.join();
+}
+
+/// A decrease that changes the fair candidate must not evict while another decrease is still pending below the limit.
+TEST(SchedulerSpaceShared, NoKillOnFairReselectionWhileDecreaseIsPending)
+{
+    for (bool nested : {false, true})
+    {
+        SCOPED_TRACE(nested ? "nested" : "flat");
+        SpaceSharedTest t;
+        SpaceSharedResourceHolder r(t);
+        AllocationLimit * limit = r.addLimit("/", 10000);
+        FairAllocation * fair = r.addFair("/fair", limit);
+        if (nested)
+            fair = r.addFair("/fair/inner", fair);
+        AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+        AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+        r.registerResource();
+
+        ManualAllocation a(qa, "a", 6000);
+        ManualAllocation b(qb, "b", 4000);
+
+        // Park the scheduler so that all requests below arrive in one activation
+        std::promise<void> entered;
+        std::promise<void> release;
+        t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+        entered.get_future().get();
+
+        b.decreaseAsync(1000);
+        b.increaseAsync(3500);
+        a.decreaseAsync(4000);
+        a.increaseAsync(1000); // `a` is the candidate: 7000 < 7500
+
+        release.set_value();
+
+        // `b`'s decrease makes `b` the candidate (6500 < 7000) while `a`'s decrease is still pending.
+        // Both decreases free enough room for both increases (9500 <= 10000): nobody is evicted.
+        a.waitSynced();
+        b.waitSynced();
+        EXPECT_EQ(a.killCount(), 0u);
+        EXPECT_EQ(b.killCount(), 0u);
+        EXPECT_EQ(a.size(), 3000);
+        EXPECT_EQ(b.size(), 6500);
+    }
 }
 
 /// Approving a decrease can change which increase is processed next. The update that publishes the new

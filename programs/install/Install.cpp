@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include <iostream>
 #include <filesystem>
@@ -209,7 +210,7 @@ static auto executeScript(const std::string & command, bool throw_on_error = fal
     return sh->tryWait();
 }
 
-static bool filesEqual(std::string path1, std::string path2)
+static bool filesEqual(const std::string & path1, const std::string & path2)
 {
     MMapReadBufferFromFile in1(path1, 0);
     MMapReadBufferFromFile in2(path2, 0);
@@ -1284,7 +1285,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
 
         /// dpkg or apt installers can ask for non-interactive work explicitly.
 
-        const char * debian_frontend_var = getenv("DEBIAN_FRONTEND"); // NOLINT(concurrency-mt-unsafe)
+        const char * debian_frontend_var = clickhouseGetEnv("DEBIAN_FRONTEND");
         bool noninteractive = (debian_frontend_var && debian_frontend_var == std::string_view("noninteractive"))
                               || options.contains("noninteractive");
 
@@ -1359,7 +1360,6 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 }
                 std::string password_file = pathToGenericString(default_user_users_d / "default-password.xml");
                 WriteBufferFromFile out(password_file);
-#if USE_SSL
                 std::vector<uint8_t> hash;
                 hash.resize(32);
                 encodeSHA256(password, hash.data());
@@ -1378,18 +1378,6 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                 out.sync();
                 out.finalize();
                 fmt::print("{}Password for the default user is saved in file {}.{}\n", start_hilite, password_file, end_hilite);
-#else
-                out << "<clickhouse>\n"
-                    "    <users>\n"
-                    "        <default>\n"
-                    "            <password><![CDATA[" << password << "]]></password>\n"
-                    "        </default>\n"
-                    "    </users>\n"
-                    "</clickhouse>\n";
-                out.sync();
-                out.finalize();
-                fmt::print("{}Password for the default user is saved in plaintext in file {}.{}\n", start_hilite, password_file, end_hilite);
-#endif
                 has_credentials_for_default_user = true;
                 has_password_for_default_user = true;
             }

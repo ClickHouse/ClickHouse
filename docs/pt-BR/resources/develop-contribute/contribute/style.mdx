@@ -744,9 +744,9 @@ auto func(const E<G> & e) // tipo de retorno auto (C++14)
 
 Mas, mantidas as demais condições, dá-se preferência a código multiplataforma ou portável.
 
-**2.** Linguagem: C++20 (veja a lista de [recursos disponíveis do C++20](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)).
+**2.** Linguagem: C++23 (veja a lista de [características disponíveis do C++23](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)).
 
-**3.** Compilador: `clang`. No momento em que este texto foi escrito (março de 2025), o código é compilado com clang versão &gt;= 19.
+**3.** Compilador: `clang`, versão &gt;= 22 (exigida por `CLANG_MINIMUM_VERSION` em `cmake/tools.cmake`). A CI compila com o clang 23.
 
 A biblioteca padrão utilizada é a `libc++`.
 
@@ -792,9 +792,9 @@ Se o seu código na branch `master` ainda não puder ser compilado, exclua-o da 
 
 ## Bibliotecas {#libraries}
 
-**1.** A biblioteca padrão do C++20 é usada (extensões experimentais são permitidas), assim como os frameworks `boost` e `Poco`.
+**1.** A biblioteca padrão do C++23 é usada (extensões experimentais são permitidas), assim como os frameworks `boost` e `Poco`.
 
-**2.** Não é permitido usar bibliotecas de pacotes do sistema operacional. Também não é permitido usar bibliotecas pré-instaladas. Todas as bibliotecas devem ser incluídas como código-fonte no diretório `contrib` e compiladas com o ClickHouse. Consulte [Diretrizes para adicionar novas bibliotecas de terceiros](/pt-BR/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) para mais detalhes.
+**2.** Não é permitido usar bibliotecas de pacotes do SO. Também não é permitido usar bibliotecas pré-instaladas. Todas as bibliotecas devem ser incluídas como código-fonte no diretório `contrib` e compiladas com o ClickHouse. Consulte [Diretrizes para adicionar novas bibliotecas de terceiros](/pt-BR/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) para mais detalhes.
 
 **3.** A preferência é sempre por bibliotecas que já estão em uso.
 

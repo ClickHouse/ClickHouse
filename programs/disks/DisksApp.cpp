@@ -1,7 +1,7 @@
 #include <base/pathToString.h>
 #include <DisksApp.h>
 #include <Client/ClientBase.h>
-#include <Client/ReplxxLineReader.h>
+#include <Client/LineReader.h>
 #include <Common/Exception.h>
 #include <Common/getUserHomePath.h>
 #include <Common/SignalHandlers.h>
@@ -67,7 +67,7 @@ CommandPtr DisksApp::getCommandByName(const String & command) const
     }
 }
 
-std::vector<String> DisksApp::getEmptyCompletion(String command_name) const
+std::vector<String> DisksApp::getEmptyCompletion(const String & command_name) const
 {
     auto command_ptr = command_descriptions.at(command_name);
     std::vector<String> answer{};
@@ -264,9 +264,9 @@ bool DisksApp::processQueryText(const String & text)
     return true;
 }
 
-void DisksApp::runInteractiveReplxx()
+void DisksApp::runInteractiveLineReader()
 {
-    auto reader_options = ReplxxLineReader::Options
+    auto reader_options = LineReader::Options
     {
         .suggest = suggest,
         .history_file_path = history_file,
@@ -278,13 +278,8 @@ void DisksApp::runInteractiveReplxx()
         .word_break_characters = word_break_characters,
         .highlighter = {},
     };
-    /// See `ReplxxLineReader::canRenderTo`.
-    std::unique_ptr<LineReader> lr;
-    if (ReplxxLineReader::canRenderTo(STDOUT_FILENO))
-        lr = std::make_unique<ReplxxLineReader>(std::move(reader_options));
-    else
-        lr = std::make_unique<LineReader>(history_file, /* multiline */ false, query_extenders, query_delimiters);
-    lr->enableBracketedPaste();
+    LineReader lr(std::move(reader_options));
+    lr.enableBracketedPaste();
 
     while (true)
     {
@@ -292,7 +287,7 @@ void DisksApp::runInteractiveReplxx()
         String prompt = "\x1b[1;34m" + disk_with_path.getDisk()->getName() + "\x1b[0m:" + "\x1b[1;31m" + disk_with_path.getCurrentPath()
             + "\x1b[0m$ ";
 
-        auto input = lr->readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
+        auto input = lr.readLine(prompt, "\x1b[1;31m:-] \x1b[0m");
         if (input.empty())
             break;
 
@@ -409,7 +404,7 @@ void DisksApp::printCommandHelpMessage(CommandPtr command) const
     std::cout << command->options_description;
 }
 
-void DisksApp::printCommandHelpMessage(String command_name) const
+void DisksApp::printCommandHelpMessage(const String & command_name) const
 {
     printCommandHelpMessage(getCommandByName(command_name));
 }
@@ -633,7 +628,7 @@ void DisksApp::runInteractive()
     if (config().hasOption("test-mode"))
         runInteractiveTestMode();
     else
-        runInteractiveReplxx();
+        runInteractiveLineReader();
 }
 }
 

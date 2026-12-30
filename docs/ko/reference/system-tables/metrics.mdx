@@ -50,6 +50,14 @@ Aggregator 스레드 풀에 있는 스레드 수입니다.
 
 Aggregator 스레드 풀에서 큐에 있거나 실행 중인 작업 수입니다.
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+AI 호출 결과 캐시의 총 크기(바이트 단위)
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+AI 호출 결과 캐시에 저장된 총 항목 수
+
 ### AIRequestThreads {#airequestthreads}
 
 AI 요청 스레드 풀의 스레드 수입니다.
@@ -1130,10 +1138,6 @@ IO writer 스레드 풀에서 큐에 있거나 실행 중인 작업 수입니다
 
 파티션이 하나 이상 할당된 활성 Kafka 컨슈머 수입니다.
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-활성 상태인 librdkafka 스레드 수
-
 ### KafkaProducers {#kafkaproducers}
 
 생성된 활성 Kafka producer 수
@@ -2082,6 +2086,18 @@ StartupSystemTables 스레드 풀에 있는 스레드 수입니다.
 
 StartupSystemTables 스레드 풀의 큐에서 대기 중이거나 실행 중인 작업 수입니다.
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+상태 비저장 워커 디스커버리 서비스에 임대 요청을 보내는 풀의 스레드 수입니다.
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+상태 비저장 워커 디스커버리 서비스에 임대 요청을 보내는 스레드 풀에서 현재 요청을 실행 중인 스레드 수입니다.
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+상태 비저장 워커 디스커버리 서비스로 보내는 임대 요청 중 큐에서 대기 중이거나 실행 중인 요청 수입니다.
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 상태 비저장 워커 디스커버리 서비스가 추적하는, 축출되어 삭제를 대기 중인 상태 비저장 워커의 수입니다.
@@ -2105,6 +2121,18 @@ StartupSystemTables 스레드 풀의 큐에서 대기 중이거나 실행 중인
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 실행 중인 쿼리가 현재 사용 중인 상태 비저장 워커의 수입니다.
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+새로 임대된 상태 비저장 워커에 연결할 수 있는지 검사하는 풀의 스레드 수입니다.
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+새로 임대된 상태 비저장 워커에 연결할 수 있는지 검사하는 풀에서 현재 검사를 실행 중인 스레드 수입니다.
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+새로 임대된 상태 비저장 워커(stateless worker)에 대한 도달 가능성 검사 중 큐에서 대기 중이거나 실행 중인 검사 수입니다.
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2293,6 +2321,10 @@ TCP 기반 리스너의 스레드 풀에서 큐에 대기 중이거나 활성 �
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
 외부 집계 시 생성되는 임시 파일 수
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+RESTORE 시 다운로드된 패킹된 백업(backup)의 팩 객체를 담고 있는 임시 파일 수
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 

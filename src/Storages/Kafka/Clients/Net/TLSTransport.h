@@ -1,14 +1,6 @@
 #pragma once
 
-#include "config.h"
-
-/// TLSTransport.{h,cpp} always exist so the cmake source glob stays stable;
-/// without USE_SSL this header contributes nothing (Cluster rejects the
-/// SSL/SASLSSL protocols with ErrorKind::NotSupported in that case).
-
-#if USE_SSL
-
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Net/TCPTransport.h>
 
 #include <Poco/Net/Context.h>
@@ -52,5 +44,3 @@ private:
 };
 
 }
-
-#endif

@@ -1,0 +1,12 @@
+1	0.0.0.0
+2	10.0.0.1
+1	0.0.0.0
+2	10.0.0.1
+1	0.0.0.0
+2	0.0.0.0
+1	{"a":"b"}
+2	{"exception":"x","exception":{"message":"y","type":"z"}}
+1	{"a":"b"}
+2	{"exception":"x","exception":{"message":"y","type":"z"}}
+3	['exception','exception.message']
+4	['exception','exception.message']

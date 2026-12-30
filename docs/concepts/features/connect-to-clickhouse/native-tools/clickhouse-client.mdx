@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for the ClickHouse command-line client interface'
 sidebarTitle: 'ClickHouse Client'
-slug: /concepts/features/connect-to-clickhouse/native-tools/clickhouse-client
 title: 'ClickHouse Client'
 doc_type: 'reference'
 ---
@@ -106,6 +105,9 @@ The format looks like this:
             <secure>1</secure>
             <user>default</user>
             <password>password</password>
+            <!-- Instead of the password, an SSH key can be used: -->
+            <!-- <ssh_key_file>/home/username/.ssh/id_ed25519</ssh_key_file> -->
+            <!-- <ssh_key_passphrase>passphrase</ssh_key_passphrase> -->
             <!-- <history_file></history_file> -->
             <!-- <history_max_entries></history_max_entries> -->
             <!-- <accept-invalid-certificate>false</accept-invalid-certificate> -->
@@ -114,6 +116,8 @@ The format looks like this:
     </connections_credentials>
 </config>
 ```
+
+The `password` and `ssh_key_file` elements are mutually exclusive. A password or an SSH key specified on the command line (`--password`, `--ssh-key-file`) takes precedence over both of them.
 
 See the [section on configuration files](#configuration_files) for more information.
 
@@ -142,6 +146,10 @@ Connected to ClickHouse server version 25.x.x.x
 hostname :)
 ```
 
+Use `--prompt '{display_name} {database}'` to include the database in the prompt. You can also use `{database}` in `prompt` or `prompt_by_server_display_name` in the client configuration.
+It shows the database selected with `--database`, in the client configuration, or by `USE`. A nonempty `SET database` overrides that choice until you reset it or run `USE` again.
+If the server or a settings profile chooses the database for you, `{database}` expands to an empty string.
+
 In interactive mode, the default output format is `PrettyCompact`.
 You can change the format in the `FORMAT` clause of the query or by specifying the `--format` command-line option.
 To use the Vertical format, you can use `--vertical` or specify `\G` at the end of the query.
@@ -155,7 +163,7 @@ To enter a multiline query, enter a backslash `\` before the line feed.
 After you press `Enter`, you will be asked to enter the next line of the query.
 To run the query, end it with a semicolon and press `Enter`.
 
-ClickHouse Client is based on `replxx` (similar to `readline`) so it uses familiar keyboard shortcuts and keeps a history.
+ClickHouse Client has its own line editor (similar to `readline`) so it uses familiar keyboard shortcuts and keeps a history.
 The history is written to `~/.clickhouse-client-history` by default.
 
 To exit the client, press `Ctrl+D`, or enter one of the following instead of a query:
@@ -255,10 +263,35 @@ An argument of `\d` that continues the `SHOW TABLES` query instead of naming a t
 ### Keyboard shortcuts {#keyboard_shortcuts}
 
 - `Alt (Option) + Shift + e` - open editor with the current query. It is possible to specify the editor to use with the environment variable `EDITOR`. By default, `vim` is used.
+- `Alt (Option) + Shift + f` - the same, with the query formatted.
 - `Alt (Option) + #` - comment line.
 - `Ctrl + r` - fuzzy history search.
 
-The full list with all available keyboard shortcuts is available at [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262).
+The other shortcuts are the ones of `readline`:
+
+| Keys | Action |
+|------|--------|
+| `Ctrl + a`, `Home` / `Ctrl + e`, `End` | Move to the beginning / to the end of the line. |
+| `Ctrl + b`, `Left` / `Ctrl + f`, `Right` | Move by one character. |
+| `Alt + b`, `Ctrl + Left` / `Alt + f`, `Ctrl + Right` | Move by one word. `Alt + Shift + b` moves left by a part of a word between underscores, such as `time` in `event_time_microseconds`. |
+| `Up` / `Down` | Move to the previous / next line of a multi-line query, and at its first / last line, to the previous / next query of the history. |
+| `Ctrl + p`, `Alt + Up` / `Ctrl + n`, `Alt + Down` | The previous / next query of the history. |
+| `Alt + <`, `Page Up` / `Alt + >`, `Page Down` | The first / last query of the history. |
+| `Alt + p` / `Alt + n` | The previous / next query of the history that begins with the text before the cursor. |
+| `Ctrl + t` | Incremental search in the history: type a part of a query, then `Ctrl + r` finds an older match and `Ctrl + s` a newer one. |
+| `Backspace` / `Delete`, `Ctrl + d` | Delete the character before / under the cursor. `Ctrl + d` on an empty line exits. |
+| `Ctrl + w` / `Alt + Backspace` | Delete to the previous whitespace / to the beginning of the word. |
+| `Alt + d` | Delete to the end of the word. |
+| `Ctrl + u` / `Ctrl + k` | Delete to the beginning / to the end of the line. |
+| `Ctrl + y` | Insert the text that was deleted last. `Alt + y` right after it replaces the inserted text with the one deleted before. |
+| `Alt + .` | Insert the last word of the previous query. |
+| `Alt + u` / `Alt + l` / `Alt + c` | Make the word upper case / lower case / capitalized. |
+| `Tab` | Complete the word. `Alt + Shift + n` / `Alt + Shift + p` go through the candidates in place. |
+| `Alt + Enter` | Insert a line feed. |
+| `Ctrl + v` | Insert the next key as it is, for example a tab character. |
+| `Insert` | Switch between inserting and overwriting. |
+| `Ctrl + l` | Clear the screen. |
+| `Ctrl + c` | Cancel the line. |
 
 <Tip>
 To configure the correct work of the meta key (Option) on MacOS:
@@ -460,10 +493,29 @@ To answer a question, the assistant uses a set of tools:
 - **Recent queries** — it is given the last queries you ran in this session, with their results truncated to the first and last rows and any error messages, and it can read further back from the [`system.user_query_log`](/reference/system-tables/user_query_log) table. When you say "my query" or "that error", it knows what you mean.
 - **Schema exploration** — it lists databases and tables and reads `CREATE TABLE` statements instead of guessing column names. The credentials of external-engine tables are always masked in what the assistant sees: every query it runs — confirmed or not — forces [`format_display_secrets_in_show_and_select = 0`](/reference/settings/formats/format#format_display_secrets_in_show_and_select), even when the session enables it, and where that setting cannot travel with the query (a `readonly = 1` session that displays secrets, or a server that does not support the setting) the tools refuse instead of showing the definition unmasked. A query of the assistant that changes `format_display_secrets_in_show_and_select` itself — in a `SETTINGS` clause, or with a `SET` next to the statement it applies to — is refused as well, because it would undo the masking for the result the assistant is shown; run such a query yourself to see the credentials. This is the one unconfirmed step that can leave this server, and only for metadata: reading the `CREATE TABLE` statement of a database backed by an external system (`MySQL`, `PostgreSQL`, a data-lake catalog) resolves the table the way any query does, so the definition is fetched from that system. Listing does not — the tables of such a database are read from `system.tables` with [`show_remote_databases_in_system_tables = 0`](/reference/settings/session-settings/show#show_remote_databases_in_system_tables) and [`show_data_lake_catalogs_in_system_tables = 0`](/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables), so it is listed as empty and nothing is contacted, except where those settings cannot travel with the query — a `readonly = 1` session, which accepts no setting change, or a server that does not support them — in which case the visibility of the session applies. Set `enable_schema_access` to `false` to take both tools away.
 - **Documentation** — it looks entities up in the embedded documentation (the [`system.documentation`](/operations/system-tables/documentation) table), the same source as the `help` command.
-- **Read-only queries without confirmation** — it runs `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `EXISTS` statements under a sandbox: `readonly = 1`, a 30-second time limit and a 10 GiB memory limit. It may read your ordinary tables, qualified or not — the engine of every table named in the query is checked against `system.tables` first, and the query is only run unconfirmed when each one simply holds data of this server. What requires confirmation instead is anything that can reach further: tables whose engine executes a stored definition or redirects elsewhere (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) or lives in an external system (`S3`, `URL`, `MySQL`, `Kafka`, ...), databases backed by an external catalog, table functions such as `file`, `url`, `s3`, `remote` and `executable`, the AI functions that call external providers, dictionary lookups, the statements about a dictionary (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`), and the few `system` tables whose read goes to Keeper or object storage (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), as well as a structure passed to `values`, `generateRandom` or `format` that declares a column with an expression (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). These queries are displayed and executed on your connection without asking. Their result looks like the result of a query that you type, with the colors and the highlighting of the `Pretty` formats and of `Vertical`, except that every control character of the data is made visible (`ESC` as `␛`, for example), in the values and in the names of the columns, so that the data cannot send control sequences to your terminal. The output of the other formats, which have no colors, is printed with every control character made visible as well.
-- **Any query, with confirmation** — for writes, DDL, `SET`, or heavier read queries, it asks you to confirm before running. The query is shown at the prompt before you decide.
+- **Read-only queries without confirmation** — it runs `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` and `EXISTS` statements under a sandbox: `readonly = 1`, a 30-second time limit and a 10 GiB memory limit. It may read your ordinary tables, qualified or not — the engine of every table named in the query is checked against `system.tables` first, and the query is only run unconfirmed when each one simply holds data of this server. What requires confirmation instead is anything that can reach further: tables whose engine executes a stored definition or redirects elsewhere (`View`, `MaterializedView`, `Dictionary`, `Merge`, `Buffer`, `Distributed`) or lives in an external system (`S3`, `URL`, `MySQL`, `Kafka`, ...), databases backed by an external catalog, table functions such as `file`, `url`, `s3`, `remote` and `executable`, the AI functions that call external providers, dictionary lookups, the statements about a dictionary (`EXISTS DICTIONARY`, `SHOW CREATE DICTIONARY`), and the few `system` tables whose read goes to Keeper or object storage (`system.zookeeper`, `system.replicas`, `system.iceberg_history`, ...), as well as a structure passed to `values`, `generateRandom` or `format` that declares a column with an expression (`DEFAULT`, `MATERIALIZED`, `ALIAS`, `EPHEMERAL`, `TTL`). These queries are displayed and executed on your connection without asking, and their result is written to your terminal exactly as the result of the same query that you type, in every format.
+- **Any query, with confirmation** — for writes, DDL, `SET`, or heavier read queries, it asks you to confirm before running. The query is shown at the prompt before you decide. Answer `yolo` to stop being asked for the rest of the session (see [Running queries without confirmation](#ai-sql-generation-yolo)).
 
-When the session allows the client to set `log_comment`, the queries the assistant runs on its own — schema exploration, documentation lookups and its read-only queries — are tagged in the query log with `log_comment = 'clickhouse-ai-agent'`, so you can tell them apart from the queries you typed yourself. The assistant also excludes them when it reads the query log back; in sessions where that marker cannot be set, the query-log tool is unavailable. A query you confirmed is executed exactly as if you typed it, without the tag.
+When the session allows the client to set `log_comment`, the queries the assistant runs on its own — schema exploration, documentation lookups and its read-only queries — are tagged in the query log with `log_comment = 'clickhouse-ai-agent'`, so you can tell them apart from the queries you typed yourself. The assistant also excludes them when it reads the query log back; in sessions where that marker cannot be set, the query-log tool is unavailable. A query you confirmed, or one that ran without asking after you answered `yolo`, is executed exactly as if you typed it, without the tag.
+
+### Running queries without confirmation {#ai-sql-generation-yolo}
+
+The confirmation takes three answers. The answer `yolo` is available since version 27.1.
+
+- `y`, or just `Enter`, runs the query.
+- `n` declines it.
+- `yolo` runs it, and then every later query of the session without asking.
+
+After `yolo`, **writes and DDL, such as `DROP TABLE`, and queries that reach external systems run without asking**. Use it only where you accept any change that your user can make.
+
+What stays the same:
+
+- Every query is still shown in your terminal before it runs.
+- What the assistant refuses without asking is still refused: a write in a read-only session, and a change of `format_display_secrets_in_show_and_select`.
+
+The answer holds until the client exits or connects to the server again. It is never saved. `? clear`, `? login` and `? model` do not end it.
+
+`Ctrl+C` cancels the query that is running, but the assistant goes on and can run more queries. To stop the assistant, press `Ctrl+C` twice during one query, or once while the assistant is thinking: this ends `clickhouse-client` or `clickhouse-local`.
 
 ### Example {#ai-sql-generation-example}
 
@@ -484,7 +536,7 @@ Let me total the revenue per category for last month.
      AND o.created_at <  date_trunc('month', now())
    GROUP BY category ORDER BY revenue DESC
 
-Run this query? [Y/n] y
+Run this query? [Y/n/yolo] y
 
    ┌─category────┬───revenue─┐
    │ Electronics │ 184320.50 │
@@ -535,7 +587,7 @@ It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the sel
 
 - **The `ant` command-line tool of Anthropic**, when it is installed. It signs in to a Claude Console account in the browser, and the usage is billed to that account like usage with an API key. If nobody is signed in, the client offers to run `ant auth login` for you. The client keeps the command that prints a short-lived access token (`ant auth print-credentials --access-token`) and never a token: it runs the command when it needs one.
 - **A model server of your own**: [Ollama](https://ollama.com) (at the address of the `OLLAMA_HOST` environment variable, `127.0.0.1:11434` by default) or [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). A server on your machine is offered when it answers. If `OLLAMA_HOST` names another machine, Ollama there is offered without a request to it, and the client asks it only when you choose it. The client lists the models of the server for you to pick one. The assistant needs a model that supports tool calling.
-- **An API key** of Anthropic, of OpenAI or of the Gemini API of Google, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
+- **An API key** of Anthropic, of OpenAI or of the Gemini API of Google, which you type or paste. The key is not shown: a bullet is echoed for every character of it. If the `ANTHROPIC_BASE_URL` or the `OPENAI_BASE_URL` environment variable is set, the key of that provider is sent to the address of the variable (an LLM gateway, an OpenAI-compatible service) instead of the provider itself. The choice then names the address, such as `OpenAI API at https://llm-gateway.example.com: an API key`, and the address is kept together with the key.
 - **Amazon Bedrock**, with the credentials of AWS that are on your machine (see [Amazon Bedrock](#ai-sql-generation-bedrock)). The client asks for the AWS Region, lists the models and the inference profiles that Bedrock has there, and you pick one. It keeps the Region and the model, and never a credential.
 
 The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. The empty `ai.xml.lock` file beside it is a lock: several clients may run at once, and each of them holds it while it changes `ai.xml`. If you decline, the choice is used until the client exits.
@@ -623,6 +675,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+A key that you type in `? login` while the variable is set is sent to its address as well, and the address is saved with the key (see [Choosing a provider interactively](#ai-sql-generation-login)). A key that is written in the configuration file, or that was saved by `? login` without an address, does not follow the variable: it is sent where `base_url` says, and to the provider itself without it.
 
 The `google` provider has no such variable: the address of a gateway in front of the Gemini API is set with `base_url` in the configuration file. The `bedrock` provider uses the endpoint variables of AWS (see [Amazon Bedrock](#ai-sql-generation-bedrock)).
 
@@ -800,7 +854,8 @@ The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGIO
 - A key that you enter with `? login` is not shown as you type it (a bullet is echoed for every character), and is saved only if you agree, to a file that only you can read (`ai.xml` in the configuration directory of the client). `? logout` removes the file. For the sign-in of the `ant` tool, the file holds the command that prints a token and no token.
 - The commands of `api_key_command` and `auth_token_command` are run with `/bin/sh`, like the command of the `pager` setting: a client configuration file is trusted to say what the client runs.
 - The assistant runs on your connection, so it acts with exactly your permissions and cannot do anything you could not do yourself.
-- Read-only queries run under `readonly = 1` with a 30-second and a 10 GiB limit, and may not use table functions that read external files or servers (`file`, `url`, `s3`, `remote`, `executable`, ...) or the AI functions that call external providers (`aiGenerate`, ...); every other query requires your explicit confirmation, with the query shown before you decide. If the session cannot be constrained to these limits (for example, a `readonly` settings profile forbids changing them), or if the connected server does not support the settings that keep an unconfirmed query inside it (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) and would therefore ignore them, the unconfirmed query fails instead of running without the isolation.
+- After you answer `yolo`, the confirmations described below are off for the rest of the session. The data that the assistant reads can contain text that misleads the model, so use `yolo` only where you accept any change that your user can make. See [Running queries without confirmation](#ai-sql-generation-yolo).
+- Read-only queries run under `readonly = 1` with a 30-second and a 10 GiB limit, and may not use table functions that read external files or servers (`file`, `url`, `s3`, `remote`, `executable`, ...) or the AI functions that call external providers (`aiGenerate`, ...); every other query requires your explicit confirmation, with the query shown before you decide, unless you answered `yolo` earlier in the session. If the session cannot be constrained to these limits (for example, a `readonly` settings profile forbids changing them), or if the connected server does not support the settings that keep an unconfirmed query inside it (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) and would therefore ignore them, the unconfirmed query fails instead of running without the isolation.
 - An unconfirmed query must say everything it does in its own text. Query parameters (`{t:Identifier}`, `{x:UInt8}`), the settings that the server turns into a part of the query after it is checked (`select`, `filter`, `order`, `sort`, `additional_table_filters`, `additional_result_filter`, `implicit_table_at_top_level`, `database`) and the functions that resolve a table named by a string (`hasColumnInTable`, `joinGet`) require your confirmation. So does the `APPLY` column transformer (`SELECT * APPLY(f)`), which calls a function that the query does not write as a call, and a table function spelled differently from how the server registers it (`NUMBERS` for `numbers`): the server does not resolve such a name to the function, but to a parameterized view of that name. For the same reason every table function of an unconfirmed query is looked up on the connected server first: a server that does not have the function, such as an older one, would read a parameterized view of that name, so the query requires your confirmation there. While the session itself has `additional_table_filters` or `additional_result_filter` set, so does any read-only query; the other settings of this kind that the session holds are reset for the read-only queries and for the internal queries of the assistant, so they are never evaluated behind your back.
 - Reading a table without confirmation is allowed for ordinary tables, and the client verifies that claim rather than trusting the name: before running an unconfirmed query it asks `system.tables` for the engine of every table the query names — resolving unqualified names, temporary tables and the current database on the server — and only proceeds when each engine holds data of this server alone (the MergeTree and Log families, `Memory`, `Null`, `Set`, `Join`, `EmbeddedRocksDB`). The tables the server defines in `system` are admitted by name instead, minus the ones listed above. Also left out are the tables with the texts of queries and of errors (`system.processes`, the `*_log` tables), the access entities (`system.users`, `system.grants`), the definitions of databases, with the parameters of their engines (`system.databases`; the names are in `SHOW DATABASES`), the stored definitions of server-wide objects (`system.functions`, `system.named_collections`, the queries of `system.dashboards`), the macros of the server configuration (`system.macros`, `getMacro`), and the introspection of the server process, which shows the addresses of its code (`system.stack_trace`, `system.symbols`, the heap profile of jemalloc). The tables that describe the storage of the server stay readable (`system.parts`, `system.disks`, `system.storage_policies`), and so does `DESCRIBE CACHE`: they are what the assistant uses to answer questions about sizes, parts and free space. They show the directories of the server, which hold no credentials and are not treated as a secret. The views of `information_schema` are not: a user can replace one under its predefined name with `CREATE OR REPLACE VIEW`, so they are refused like any other view and have to be read through a confirmed query. The check also covers the database: one backed by an external catalog (`S3`, `Iceberg`, `MySQL`, ...) is refused outright, because such a database can resolve a name that `system.tables` never listed.
 - The same check covers what the server evaluates when a table is read without the query writing it: the default expressions of the columns and the filters of the row policies of every table the query names must pass the rules of an unconfirmed query themselves. A `SELECT` without a `FROM` names no table, but the server reads it from `system.one`, and a `SHOW` statement is read from a table of `system` (`SHOW ENGINES` from `system.table_engines`, `SHOW SETTINGS` from `system.settings`), so the row policies of those tables are checked for such queries as well. Looking up row policies takes the `SHOW ROW POLICIES` grant; without it the check fails, and the query has to go through a confirmation. The lookups are never answered from the query result cache, even when the session has it on, because a cached answer would describe a table as it was before it was replaced.
@@ -808,8 +863,8 @@ The Region is the `aws_region` setting. When it is not set, it is the `AWS_REGIO
 - The definition of a table is schema, and the assistant reads it without confirmation: the columns with their types and their default, alias and materialized expressions, the codecs, the TTL, the keys, the constraints, the data-skipping indexes and the projections. It gets them from `SHOW CREATE TABLE` in the schema tool, and the read-only queries can read the same expressions from `DESCRIBE`, `SHOW COLUMNS`, `SHOW INDEXES`, `system.columns`, `system.constraints`, `system.data_skipping_indices` and `system.projections`. The server masks what it classifies as a secret in these expressions, such as the key of an encryption function; any other literal written into the definition of a table is shown as it is, like the data of the table is shown to a read-only query. What is not read without your confirmation is the text of a stored query: the query of a view or of a materialized view, the body of a user-defined function, a named collection.
 - The masking guarantee covers the queries of the assistant. The queries **you** type yourself are part of the session context the assistant is shown (the recent queries, with truncated results, and the query log when the `read_query_log` tool is available), so in a session that displays secrets a `SHOW CREATE TABLE` you run yourself is shared with the provider as it was displayed to you.
 - A query of yours that failed to parse is a special case of that context. The server finds the secret parts of a query (the credentials of an external engine or of a user, a presigned URL) in its parsed form, which does not exist here, so the client hides every string literal of such a query instead, and withholds the text of the syntax error whenever it hid something, because the error quotes the query. Everything else is shown, so that the assistant can see what is wrong with the query. In particular, a credential written as an identifier instead of a quoted string, which a few engines such as `MySQL` accept, is not hidden when the statement does not parse.
-- The residual risk is what this check cannot see. It runs on the client and before the query, so it is not bound to the metadata the server resolves when it executes the query: a table swapped by another session between the check and the read (`EXCHANGE TABLES`, `CREATE OR REPLACE`), or a stored expression or a row policy changed in that interval, is not caught, and a name that resolves to nothing is allowed on the grounds that the server will reject it. The check also trusts what the catalog of the server tells it. A row policy placed on `system.tables`, `system.columns`, `system.databases` or `system.row_policies` themselves can hide an object from the check, and its filter is evaluated by the queries of the check, as it is by every other query that reads those tables, such as a `SHOW TABLES` you type yourself. Both cases need another party that can already change the objects of your databases or manage access on the server; the assistant cannot arrange them on its own, because DDL and access management statements go through your confirmation. A confirmation would not close them either: it shows the text of a query, not what its names resolve to when the query is executed. An `Alias` table is a third case: the server opens the target of an alias whenever a catalog table describes it, which `system.tables` and `system.columns` do, also for the lookups of the check itself. If the alias points into a database backed by an external system, the server asks that system for the definition of the table, and the settings that keep `system.tables` from enumerating a remote database do not apply to an alias that lives in a local one. No data is read this way, and nothing but a table definition comes back, as with the schema tools above. The check is a guard against what the model decides to run, not a security boundary against other users of the server. The assistant also acts with your own permissions and cannot read anything you could not read yourself, and every query it runs is echoed in your terminal.
-- With the server-side `aiGenerate` function the model returns only text, so it calls a tool by writing a block in its answer. The tags of such a block carry a random token of the conversation, which the model gets with its instructions and which no other text has. A `<tool_call>` block without the token is shown as text and never run: an example of the syntax, or a block that the model repeats from your message or from a query result. A block inside Markdown code (a code span, a fenced block, an indented line) is not a call either. The model is told to write the token only to call a tool. If it writes a block with the token for another reason, such as repeating one of its own earlier calls outside of code, that is a call. What can run this way is only what the assistant may do on its own anyway: the schema tools and the read-only queries under the limits above; everything else still asks for your confirmation.
+- The residual risk is what this check cannot see. It runs on the client and before the query, so it is not bound to the metadata the server resolves when it executes the query: a table swapped by another session between the check and the read (`EXCHANGE TABLES`, `CREATE OR REPLACE`), or a stored expression or a row policy changed in that interval, is not caught, and a name that resolves to nothing is allowed on the grounds that the server will reject it. The check also trusts what the catalog of the server tells it. A row policy placed on `system.tables`, `system.columns`, `system.databases` or `system.row_policies` themselves can hide an object from the check, and its filter is evaluated by the queries of the check, as it is by every other query that reads those tables, such as a `SHOW TABLES` you type yourself. Both cases need another party that can already change the objects of your databases or manage access on the server; the assistant cannot arrange them on its own, because DDL and access management statements go through your confirmation. After you answer `yolo`, it can. A confirmation would not close them either: it shows the text of a query, not what its names resolve to when the query is executed. An `Alias` table is a third case: the server opens the target of an alias whenever a catalog table describes it, which `system.tables` and `system.columns` do, also for the lookups of the check itself. If the alias points into a database backed by an external system, the server asks that system for the definition of the table, and the settings that keep `system.tables` from enumerating a remote database do not apply to an alias that lives in a local one. No data is read this way, and nothing but a table definition comes back, as with the schema tools above. The check is a guard against what the model decides to run, not a security boundary against other users of the server. The assistant also acts with your own permissions and cannot read anything you could not read yourself, and every query it runs is echoed in your terminal.
+- With the server-side `aiGenerate` function the model returns only text, so it calls a tool by writing a block in its answer. The tags of such a block carry a random token of the conversation, which the model gets with its instructions and which no other text has. A `<tool_call>` block without the token is shown as text and never run: an example of the syntax, or a block that the model repeats from your message or from a query result. A block inside Markdown code (a code span, a fenced block, an indented line) is not a call either. The model is told to write the token only to call a tool. If it writes a block with the token for another reason, such as repeating one of its own earlier calls outside of code, that is a call. What can run this way is only what the assistant may do on its own anyway: the schema tools and the read-only queries under the limits above; everything else still asks for your confirmation, unless you answered `yolo`: then such a block can run any query.
 - For the embedded client (the SSH and WebSocket protocols), client-side AI providers are disabled, because they would read API keys from the server process environment; only the server-side `aiGenerate` backend is used there.
 
 ## Connection string {#connection_string}
@@ -1009,10 +1064,21 @@ See the sample configuration file in the ClickHouse repository: [`clickhouse-cli
   </Tab>
 </Tabs>
 
+Instead of `password`, the configuration file can specify an SSH key with the `ssh_key_file` and `ssh_key_passphrase` elements, the counterparts of the `--ssh-key-file` and `--ssh-key-passphrase` command-line options:
+
+```xml
+<config>
+    <user>username</user>
+    <ssh_key_file>/home/username/.ssh/id_ed25519</ssh_key_file>
+    <ssh_key_passphrase>passphrase</ssh_key_passphrase>
+</config>
+```
+
 ## Environment variable options {#environment-variable-options}
 
 The user name, password and host can be set via environment variables `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and `CLICKHOUSE_HOST`.
 Command line arguments `--user`, `--password` or `--host`, or a [connection string](#connection_string) (if specified) take precedence over environment variables.
+`CLICKHOUSE_PASSWORD` is ignored when an SSH key is specified on the command line or in the configuration file.
 
 ## Command-line options {#command-line-options}
 
@@ -1095,6 +1161,7 @@ See [Settings](/reference/settings/session-settings) for a list of settings.
 | `--echo-query-separator <string>` | Print this separator before the formatted echoed query (requires `--echo-formatted`), making it easier to tell the typed query apart from its reformatted echo.                                                     | Empty (disabled) |
 | `--highlight [ --hilite ] <bool>` | Toggle syntax highlighting of the command prompt and the echoed queries.                                                                                                                                            | `true`         |
 | `--hints <bool>`                  | Show as-you-type autocompletion hints (inline "ghost" text) for the best matching suggestion when the cursor is at the end of the input. Navigate the hints with Up/Down (or Ctrl-Up/Ctrl-Down); accept the inline hint with Tab or Right; `Enter` accepts a hint only after one has been explicitly selected and otherwise runs the query; `Tab` also opens the classic completion list. Requires `--highlight` (hints need color). The suggestion hints also need the suggestion machinery, so `--disable_suggestion` turns those off; the [`/`-commands](#slash-commands) of the client are a static list and stay hinted as long as `--hints` and `--highlight` are on. `Tab` completes the `/`-commands even when the hints are off. | `true`         |
+| `--autocomplete_model <bool>`     | Predict the next token from a model of your recent queries. At the start of an interactive session the client reads the newest of your own queries of the last 30 days from [`system.user_query_log`](/reference/system-tables/user_query_log) (no grants are needed), and then learns the queries of the session as they finish. A server of version 26.7 or older does not have this table and is not asked for the history; if the table is absent or not available to the session on a newer server, the model also starts empty, without a message. A token is predicted as it was typed, whatever it is: a keyword, an identifier, a punctuation mark, or a literal with its value; the queries with secrets (such as passwords) are not learned. The text before the cursor is compared without regard to the case, and with any literal in place of a literal. A token is predicted only where the parser accepts it: the query that is being typed, with this token in it, is a query or the beginning of one. After a word break, the most probable next tokens are shown as hints: a single one in the line when the model is confident in it, and a list of up to three otherwise. A hint that is shown right after a punctuation mark begins with a space if the token was typed after whitespace there (` FROM` after `SELECT *`, but `*` after `count(`). While a word is being typed, the predictions that match it come first among the completions and hints. It is a part of the suggestion machinery, so `--disable_suggestion` turns it off. To turn off only the model, use `--autocomplete_model 0`, or set `autocomplete_model` to `false` in the configuration file of the client. | `true` |
 
 ### Execution details {#command-line-options-execution-details}
 

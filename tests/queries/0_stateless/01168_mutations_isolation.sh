@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database, no-parallel-replicas
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database
 # Looks like server does not listen https port in fasttest
 # FIXME Replicated database executes ALTERs in separate context, so transaction info is lost
-# no-parallel-replicas: over a cluster with a `secret`, a replica cannot start the implicit transaction it inherits,
-#     because an interserver connection has no session.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
+
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
 
 $CLICKHOUSE_CLIENT -q "drop table if exists mt"
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
@@ -96,7 +97,7 @@ $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously=0 -q
 tx 14 "rollback"
 
 $CLICKHOUSE_CLIENT -q "create table mt (n int) engine=MergeTree order by tuple()"
-$CLICKHOUSE_CLIENT --implicit_transaction=1 -q "insert into mt values (1)"
+$CLICKHOUSE_CLIENT --implicit_transaction=1 --wait_changes_become_visible_after_commit_mode=wait_visible -q "insert into mt values (1)"
 
 tx 15 "begin transaction"
 tx 16                                           "begin transaction"

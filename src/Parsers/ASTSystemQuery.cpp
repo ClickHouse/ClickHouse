@@ -10,7 +10,7 @@
 #include <Poco/String.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -71,6 +71,13 @@ String ASTSystemQuery::getTable() const
     return name;
 }
 
+String ASTSystemQuery::getIndex() const
+{
+    String name;
+    tryGetIdentifierNameInto(index, name);
+    return name;
+}
+
 void ASTSystemQuery::setDatabase(const String & name)
 {
     reset(database);
@@ -83,6 +90,21 @@ void ASTSystemQuery::setTable(const String & name)
     reset(table);
     if (!name.empty())
         set(table, make_intrusive<ASTIdentifier>(name));
+}
+
+ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
+{
+    /// Without `FROM DATABASE` or `FROM ZKPATH`, the command applies to all `Replicated` databases.
+    /// Adding the worker's default database would turn it into a single-database drop.
+    if (type == Type::DROP_DATABASE_REPLICA)
+        return removeOnCluster<ASTSystemQuery>(clone());
+
+    auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
+    if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
+        for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
+            if (entry.first.empty())
+                entry.first = params.default_database;
+    return query_ptr;
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -150,10 +172,14 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         {
             print_keyword(" FROM DATABASE ");
             print_identifier(getDatabase());
-
-            if (with_tables)
-                print_keyword(" WITH TABLES");
         }
+
+        /// This function also formats `SYSTEM DROP REPLICA` and `SYSTEM DROP CATALOG REPLICA`, but the parser
+        /// accepts `WITH TABLES` only for `SYSTEM DROP DATABASE REPLICA` (in each of its forms), and only
+        /// `DropReplicaCommands::dropDatabaseReplica` reads the flag. Printing it for the other two queries
+        /// would produce a text that cannot be parsed back and that promises more than the query does.
+        if (with_tables && type == Type::DROP_DATABASE_REPLICA)
+            print_keyword(" WITH TABLES");
     };
 
     auto print_on_volume = [&]
@@ -403,12 +429,18 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             }
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
             if (table)
             {
                 print_keyword(" FOR TABLE ");
                 print_database_table();
+                if (type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE && index)
+                {
+                    print_keyword(" INDEX ");
+                    index->format(ostr, settings, state, frame);
+                }
             }
             break;
         }
@@ -691,6 +723,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_ICEBERG_METADATA_CACHE:
         case Type::CLEAR_PAIMON_METADATA_CACHE:
         case Type::CLEAR_PARQUET_METADATA_CACHE:
+        case Type::CLEAR_VORTEX_METADATA_CACHE:
         case Type::CLEAR_POINT_IN_POLYGON_CACHE:
         case Type::CLEAR_AVRO_SCHEMA_CACHE:
         case Type::RESET_COVERAGE:
@@ -753,6 +786,7 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
     w.writeString("query_type", magic_enum::enum_name(type));
     w.writeChild("database", database);
     w.writeChild("table", table);
+    w.writeChild("index", index);
     if (if_exists)
         w.writeBool("if_exists", true);
     w.writeChild("query_settings", query_settings);
@@ -928,8 +962,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     table = r.readIdentifierChild("table");
     if (table)
         children.push_back(table);
+    index = r.readIdentifierChild("index");
+    if (index)
+        children.push_back(index);
     if_exists = r.getBool("if_exists");
-    /// `query_settings` is parser-produced as an `ASTSetQuery`; `InterpreterSystemQuery` reads it as
+    /// `query_settings` is parser-produced as an `ASTSetQuery`; `SYSTEM FLUSH DISTRIBUTED` reads it as
     /// `query.query_settings->as<ASTSetQuery>()->changes`, so reject any other node type here.
     query_settings = r.readChildOfType<ASTSetQuery>("query_settings");
     if (query_settings)
@@ -942,7 +979,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     replica_zk_path = r.getString("replica_zk_path");
     /// For `SYSTEM DROP REPLICA ... FROM ZKPATH` the parser derives `zk_name` and `replica_zk_path`
     /// from `full_replica_zk_path`; they are a single invariant, not three independent inputs.
-    /// `formatImpl` prints `full_replica_zk_path`, while `InterpreterSystemQuery::dropReplica` /
+    /// `formatImpl` prints `full_replica_zk_path`, while `DropReplicaCommands::dropReplica` /
     /// `dropDatabaseReplica` operate on `replica_zk_path`/`zk_name`. Restoring them independently
     /// would let `clickhouse_json` display one ZooKeeper path and execute against another, so
     /// reject payloads where the derived fields disagree with (or appear without)
@@ -961,7 +998,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
     /// The parser sets `is_drop_whole_replica` only for `SYSTEM DROP [DATABASE] REPLICA 'r'` with no
     /// `FROM DATABASE`/`FROM TABLE`/`FROM ZKPATH` target (the replica name itself and `FROM SHARD`
-    /// are still allowed). `InterpreterSystemQuery::dropReplica`/`dropDatabaseReplica` check
+    /// are still allowed). `DropReplicaCommands::dropReplica`/`dropDatabaseReplica` check
     /// `is_drop_whole_replica` before the scoped ZooKeeper-path branch, so a `clickhouse_json`
     /// payload combining it with a target would execute the whole-replica drop while `formatImpl`
     /// prints the scoped form. Reject the parser-impossible combination.
@@ -970,7 +1007,19 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'is_drop_whole_replica' cannot be combined with a database, table, or ZooKeeper-path target "
             "during AST JSON deserialization");
+    /// The parser accepts `FROM TABLE` only for `SYSTEM DROP REPLICA`; `dropDatabaseReplica` ignores `table`,
+    /// so a payload with it would print `FROM TABLE` while dropping the database replica.
+    if (type == Type::DROP_DATABASE_REPLICA && table)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`SYSTEM DROP DATABASE REPLICA` cannot have a 'table' target during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
+    /// The parser sets `with_tables` only for `SYSTEM DROP DATABASE REPLICA`, and only
+    /// `DropReplicaCommands::dropDatabaseReplica` reads it. For any other query type `formatImpl`
+    /// does not print it and nothing executes it, so a `clickhouse_json` payload carrying it there
+    /// asks for something that will not happen. Reject the parser-impossible combination.
+    if (with_tables && type != Type::DROP_DATABASE_REPLICA)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'with_tables' is only allowed for `SYSTEM DROP DATABASE REPLICA` during AST JSON deserialization");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
     disk = r.getString("disk");
@@ -1094,6 +1143,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         case Type::CANCEL:
         case Type::REFRESH:
         case Type::CLEAR_TIME_SERIES_CACHES:
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
             if (!table)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "`SYSTEM {}` requires 'table' during AST JSON deserialization", typeToString(type));
             break;

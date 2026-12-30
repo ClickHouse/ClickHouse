@@ -7,6 +7,7 @@ for aiGenerate, aiClassify, aiFilter, aiExtract, and aiTranslate.
 
 import json
 import os
+import time
 import typing
 import uuid
 
@@ -23,6 +24,7 @@ instance = cluster.add_instance(
     "node",
     stay_alive=True,
     user_configs=["configs/users.d/disable_ai_call_result_cache.xml"],
+    main_configs=["configs/custom_headers.xml"],
 )
 
 
@@ -854,6 +856,16 @@ def last_request():
     )
 
 
+@pytest.mark.parametrize("credentials", ["ai_mock", "ai_anthropic_stop_sequence"])
+def test_temperature_sent_only_when_set(started_cluster, credentials):
+    """Some models reject `temperature`, so it is sent only when set in the parameter map."""
+    instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}'))")
+    assert "temperature" not in json.loads(last_request()["body"])
+    for value in (0, 0.5):
+        instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}', 'temperature', '{value}'))")
+        assert json.loads(last_request()["body"])["temperature"] == pytest.approx(value)
+
+
 def test_generate_without_api_key(started_cluster):
     """A named collection that omits `api_key` resolves and runs end-to-end, and the
     provider sends no `Authorization` header (rather than an empty/dummy token)."""
@@ -871,6 +883,241 @@ def test_generate_with_api_key_sends_auth_header(started_cluster):
     )
     assert result.strip() == "with key"
     assert last_request()["headers"].get("authorization") == "Bearer test-key"
+
+
+@pytest.mark.parametrize(
+    "host,setting,field,other_field",
+    [
+        ("localhost", None, "max_tokens", "max_completion_tokens"),
+        ("api.openai.com", None, "max_completion_tokens", "max_tokens"),
+        ("api.openai.com", "0", "max_tokens", "max_completion_tokens"),
+        ("localhost", "1", "max_completion_tokens", "max_tokens"),
+    ],
+)
+def test_output_token_limit_field(started_cluster, host, setting, field, other_field):
+    """`use_max_completion_tokens` selects the field that carries the output limit.
+    It defaults to `max_completion_tokens` for `api.openai.com`, otherwise to `max_tokens`.
+    `api.openai.com` is mapped to the mock server."""
+    if host != "localhost":
+        instance.append_hosts(host, "127.0.0.1")
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    extra = "" if setting is None else f", use_max_completion_tokens = {setting}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
+        f"endpoint = 'http://{host}:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', api_key = 'test-key', allow_insecure_endpoint = 1{extra}"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body[field] == 4096
+        assert other_field not in body
+
+        instance.query(
+            f"SELECT aiGenerate('{name} limit', map('credentials', '{name}', 'max_tokens', '77'))"
+        )
+        assert json.loads(last_request()["body"])[field] == 77
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+def test_anthropic_ignores_use_max_completion_tokens(started_cluster):
+    """Anthropic requires `max_tokens`, so `use_max_completion_tokens` has no effect there."""
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'anthropic', "
+        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/anthropic/stop_sequence', "
+        f"model = 'test-model', api_key = 'test-key', use_max_completion_tokens = 1"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body["max_tokens"] == 4096
+        assert "max_completion_tokens" not in body
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+@pytest.fixture
+def header_collection(started_cluster):
+    names = []
+
+    def create(provider, endpoint, headers, api_key=None, model=True):
+        name = f"ai_custom_headers_{uuid.uuid4().hex}"
+        values = {"provider": provider, "endpoint": endpoint}
+        if model:
+            values["model"] = "test-model"
+        if api_key is not None:
+            values["api_key"] = api_key
+        for index, (header_name, value) in enumerate(headers):
+            prefix = f"headers.entry_{index}"
+            values[f"{prefix}.name"] = header_name
+            values[f"{prefix}.value"] = value
+
+        def quote(value):
+            return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+        assignments = ", ".join(
+            f"`{key}` = {quote(value)}" for key, value in values.items()
+        )
+        instance.query(f"CREATE NAMED COLLECTION {name} AS {assignments}")
+        names.append(name)
+        return name
+
+    yield create
+    for name in names:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+@pytest.mark.parametrize(
+    "provider,path,embedding",
+    [
+        ("openai", "/v1/chat/header_auth", False),
+        ("openai", "/v1/embeddings/header_auth", True),
+        ("anthropic", "/v1/anthropic/header_auth", False),
+    ],
+)
+def test_custom_headers_authenticate_gateway(
+    header_collection, provider, path, embedding
+):
+    collection = header_collection(
+        provider,
+        f"http://localhost:{MOCK_PORT}{path}",
+        [("x-api-key", "gateway-test-key"), ("X-Tenant", "tenant-a")],
+        model=not embedding,
+    )
+    if embedding:
+        query = f"SELECT length(aiEmbed('headers', 'test-model', map('credentials', '{collection}')))"
+    else:
+        query = f"SELECT aiGenerate('headers', map('credentials', '{collection}'))"
+    assert instance.query(query).strip() == ("4" if embedding else "headers")
+    if embedding:
+        similarity = instance.query(
+            f"SELECT aiSimilarity('headers', 'headers', 'test-model', map('credentials', '{collection}'))"
+        )
+        assert parse_nullable_float(similarity) == pytest.approx(1.0)
+    headers = last_request()["headers"]
+    assert headers["x-api-key"] == "gateway-test-key"
+    assert headers["x-tenant"] == "tenant-a"
+    if provider == "anthropic":
+        assert headers["anthropic-version"] == "2023-06-01"
+    else:
+        assert "authorization" not in headers
+
+
+@pytest.mark.parametrize(
+    "provider,path,embedding,header,prefix,suffix",
+    [
+        ("openai", "/v1/error_marker", False, "X-Tenant", "", ""),
+        ("anthropic", "/v1/raw_error_marker", False, "X-Tenant", "", ""),
+        ("openai", "/v1/raw_error_marker", True, None, "", ""),
+        ("openai", "/v1/error_marker", False, None, " ", " "),
+        ("anthropic", "/v1/raw_error_marker", False, None, "\t", "\t"),
+        ("openai", "/v1/error_marker", False, "Authorization", "Bearer ", ""),
+        ("openai", "/v1/raw_error_marker", False, "Authorization", "Bearer ", ""),
+        ("openai", "/v1/error_marker", False, "Authorization", " Bearer ", ""),
+        ("openai", "/v1/raw_error_marker", False, "Authorization", "\tBearer ", ""),
+        ("openai", "/v1/error_marker", False, "X-API-Key", " ", " "),
+        ("anthropic", "/v1/raw_error_marker", False, "X-API-Key", "\t", "\t"),
+    ],
+)
+def test_provider_error_hides_configured_values(
+    header_collection, provider, path, embedding, header, prefix, suffix
+):
+    secret = "fixture-credential-marker"
+    header_value = f"{prefix}{secret}{suffix}"
+    collection = header_collection(
+        provider,
+        f"http://localhost:{MOCK_PORT}{path}",
+        [(header, header_value)] if header else [],
+        api_key=header_value if header is None else None,
+        model=not embedding,
+    )
+    expression = "aiEmbed('x', 'test-model'," if embedding else "aiGenerate('x',"
+    qid = unique_query_id("provider_error")
+    error = instance.query_and_get_error(
+        f"SELECT {expression} map('credentials', '{collection}'))", query_id=qid
+    )
+    instance.query("SYSTEM FLUSH LOGS")
+    logged = instance.query(
+        f"SELECT exception FROM system.query_log WHERE query_id = '{qid}' "
+        "AND type = 'ExceptionWhileProcessing'"
+    )
+    for message in (error, logged):
+        assert "HTTP 400" in message
+        assert "rejected credential [HIDDEN] at gateway" in message
+        assert secret not in message
+
+
+def test_custom_headers_preserve_bearer_and_follow_alter(header_collection):
+    collection = header_collection(
+        "openai",
+        f"http://localhost:{MOCK_PORT}/v1/chat/completions",
+        [("X-Tenant", "before")],
+        api_key="test-key",
+    )
+    model = unique_model()
+    query = (
+        "SELECT aiGenerate('headers', "
+        f"map('credentials', '{collection}', 'model', '{model}', 'temperature', '0'))"
+    )
+    assert instance.query(query, settings=CACHE_ON).strip() == "headers"
+    assert last_request()["headers"]["x-tenant"] == "before"
+
+    cached_query = unique_query_id("cached_custom_headers")
+    assert instance.query(query, settings=CACHE_ON, query_id=cached_query).strip() == "headers"
+    assert int(get_profile_events(cached_query)["cache_hits"]) == 1
+    instance.query(
+        f"ALTER NAMED COLLECTION {collection} SET `headers.entry_0.value` = 'after'"
+    )
+    updated_query = unique_query_id("updated_custom_headers")
+    assert instance.query(query, settings=CACHE_ON, query_id=updated_query).strip() == "headers"
+    assert int(get_profile_events(updated_query)["cache_hits"]) == 0
+    headers = last_request()["headers"]
+    assert headers["x-tenant"] == "after"
+    assert headers["authorization"] == "Bearer test-key"
+
+
+def test_custom_authorization_without_api_key(header_collection):
+    collection = header_collection(
+        "openai",
+        f"http://localhost:{MOCK_PORT}/v1/chat/completions",
+        [("Authorization", "Basic dGVzdDpwYXNz")],
+    )
+    assert (
+        instance.query(
+            f"SELECT aiGenerate('headers', map('credentials', '{collection}'))"
+        ).strip()
+        == "headers"
+    )
+    assert last_request()["headers"]["authorization"] == "Basic dGVzdDpwYXNz"
+
+
+@pytest.mark.parametrize(
+    "headers,api_key,expected",
+    [
+        ([("X-Rejected-AI-Test", "header-secret")], None, "forbidden"),
+        ([("Invalid Header", "header-secret")], None, "invalid character"),
+        ([("X-Tenant", "header-secret\r\nX-Injected: yes")], None, "invalid character"),
+        (
+            [("X-Tenant", "header-secret"), ("x-tenant", "other")],
+            None,
+            "Duplicate AI HTTP header",
+        ),
+        ([("authorization", "header-secret")], "test-key", "Duplicate AI HTTP header"),
+        ([("content-length", "header-secret")], None, "cannot be set manually"),
+        ([("Transfer-Encoding", "header-secret")], None, "cannot be set manually"),
+    ],
+)
+def test_custom_header_validation(header_collection, headers, api_key, expected):
+    collection = header_collection(
+        "openai", f"http://localhost:{MOCK_PORT}/v1/chat/completions", headers, api_key
+    )
+    error = instance.query_and_get_error(
+        f"SELECT aiGenerate('headers', map('credentials', '{collection}'))"
+    )
+    assert expected in error
+    assert "header-secret" not in error
 
 
 def test_generate_model_override_with_default_credentials(started_cluster):
@@ -3045,11 +3292,21 @@ def test_kill_query_stops_issuing_requests(started_cluster):
     wait_condition(
         _concurrency_stats, lambda stats: stats["requests"] >= 2, max_attempts=100, delay=0.1
     )
+    # Polling the mock goes through `docker exec`, which can take seconds on a loaded host, so the
+    # query may have sent many requests before the kill. Bound the requests by the count just before
+    # the kill instead: the one in flight finishes, and few more fit into the time `KILL` takes.
+    kill_started = time.monotonic()
+    requests_before_kill = _concurrency_stats()["requests"]
     instance.query(f"KILL QUERY WHERE query_id = '{qid}' SYNC")
+    kill_seconds = time.monotonic() - kill_started
 
     assert "Query was cancelled" in request.get_error()
     requests = _concurrency_stats()["requests"]
-    assert requests < 40, f"the killed query kept sending requests: {requests} of 400 were sent"
+    allowed = requests_before_kill + 2 + int(kill_seconds / 0.5)
+    assert requests < 400 and requests <= allowed, (
+        f"the killed query kept sending requests: {requests} of 400 were sent, "
+        f"{requests_before_kill} before the kill, which took {kill_seconds:.1f}s"
+    )
 
     instance.query("SYSTEM FLUSH LOGS")
     exception_code = instance.query(
@@ -3392,14 +3649,20 @@ def test_result_cache_constant_operand(started_cluster):
 
 def test_result_cache_skips_non_zero_temperature(started_cluster):
     """A non-zero `temperature` asks the model for a new sample with every request, so such requests bypass
-    the cache. `aiGenerate` uses 0.7 by default."""
+    the cache. Without `temperature`, `aiGenerate` and `aiTranslate` bypass the cache, and the other functions use it."""
     model = unique_model()
-    for params, api_calls, cache_hits in (
-        (f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
-        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+    generate = "aiGenerate(materialize('same'), map({}))"
+    translate = "aiTranslate(materialize('same'), 'French', map({}))"
+    classify = "aiClassify(materialize('same'), ['a', 'b'], map({}))"
+    for call, params, api_calls, cache_hits in (
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0.7'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+        (translate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (classify, f"'credentials', 'ai_mock', 'model', '{model}'", 1, 2),
     ):
         qid = unique_query_id("result_cache_temperature")
-        instance.query(f"SELECT aiGenerate(materialize('same'), map({params})) FROM numbers(3)", settings=CACHE_ON, query_id=qid)
+        instance.query(f"SELECT {call.format(params)} FROM numbers(3)", settings=CACHE_ON, query_id=qid)
         events = get_profile_events(qid)
         assert int(events["api_calls"]) == api_calls
         assert int(events["cache_hits"]) == cache_hits
@@ -3458,6 +3721,10 @@ _RESULT_CACHE_KEY_CASES = {
     "max_tokens": (
         "aiGenerate('x', {chat_100_tokens})",
         "aiGenerate('x', {chat_200_tokens})",
+    ),
+    "temperature": (
+        "aiClassify('x', ['a', 'b'], {chat})",
+        "aiClassify('x', ['a', 'b'], map('credentials', 'ai_mock', 'model', '{m}'))",
     ),
     "dimensions": (
         "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",

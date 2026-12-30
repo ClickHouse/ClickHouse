@@ -220,6 +220,8 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
+    Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
     const String & file_format,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
@@ -229,7 +231,9 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
     if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
         return std::nullopt;
-    auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
+    auto files_handle
+        = getManifestFileEntriesHandle(
+            manifest_file, persistent_table_components, context, manifest, schema_id, table_format_version, table_partition_specs);
     const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
     const bool mergeable = std::none_of(
         files.begin(),
