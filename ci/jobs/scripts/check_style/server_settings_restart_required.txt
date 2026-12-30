@@ -15,3 +15,4 @@ listen_backlog	Applied when listeners and their connection queues are created at
 listen_reuse_port	A socket option set when the listening socket is created; it cannot be changed for an already-bound socket.
 mlock_executable	Only acts during startup (locking the executable into memory); there is nothing to apply after startup.
 remap_executable	Only acts during startup (remapping the executable to huge pages); there is nothing to apply after startup.
+enable_uuids_for_columns	Controls acceptance and generation of persisted `COLUMN_UUID` metadata and the schema of `system.columns`; changing it while the server runs could mix enabled and disabled metadata rules across concurrent DDL, reload and replay paths.

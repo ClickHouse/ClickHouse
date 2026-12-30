@@ -124,6 +124,7 @@ void StorageGCSConfiguration::fromDisk(const String & disk_name, ASTs & args, Co
         compression_method = *parsing_result.compression_method;
     if (parsing_result.structure.has_value())
         structure = *parsing_result.structure;
+    structure_argument_index = parsing_result.structure_argument_index;
 
     setPathForRead(key);
     setPaths({key});

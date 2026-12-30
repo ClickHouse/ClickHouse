@@ -253,6 +253,7 @@ void generateRandomUUIDs(ASTCreateQuery & query)
 void resetUUIDs(ASTCreateQuery & query)
 {
     CreateQueryUUIDs{}.copyToQuery(query);
+    query.resetColumnUUIDs();
 }
 
 }

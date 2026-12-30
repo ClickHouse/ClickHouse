@@ -112,6 +112,9 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
 
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
+    if (shouldValidateColumnUUIDClauses())
+        validateUserColumnUUIDClauses(context_to_use);
+
     StoragePtr storage;
     if (!isTableDefinition(cached_columns))
     {

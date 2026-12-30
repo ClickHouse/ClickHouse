@@ -12,6 +12,7 @@
 #include <Databases/LoadingStrictnessLevel.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 
@@ -99,6 +100,38 @@ public:
 
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
+
+    /// Validates `COLUMN_UUID` clauses in a lazily parsed structure argument of a fresh table definition,
+    /// before a proxy storage is created for `CREATE TABLE ... (outer columns) AS table_function(...)`.
+    virtual void validateUserColumnUUIDClauses(const ContextPtr & /*context*/) const {}
+
+    struct StructureForColumnUUIDReset
+    {
+        String structure;
+        /// Position of the positional structure argument in the table function argument list.
+        std::optional<size_t> argument_index;
+    };
+
+    /// Returns the structure argument resolved by `parseArguments` together with its position in
+    /// the table function arguments when it came from a positional argument. Used to reset
+    /// `COLUMN_UUID` clauses in a stored definition without scanning unrelated argument values.
+    virtual std::optional<StructureForColumnUUIDReset> getStructureForColumnUUIDReset() const { return std::nullopt; }
+
+    /// Returns the position of a positional argument that this call classified as a column schema
+    /// while parsing a fresh table definition. The table's outer column declarations are authoritative
+    /// for identities, so its `COLUMN_UUID` clauses can be removed from the stored definition at creation
+    /// time instead of being inferred again when the definition is rendered later.
+    struct FreshDefinitionNormalization
+    {
+        /// Position of a schema argument that must have its `COLUMN_UUID` clauses (and syntax that a
+        /// compatibility setting controls) removed, so a reload under other settings keeps reading it as a schema.
+        std::optional<size_t> schema_argument_index;
+        /// Position of a data argument that parses as a column declaration list and must be made
+        /// non-literal, so a reload under other settings cannot reinterpret the row as a schema.
+        std::optional<size_t> data_argument_index;
+    };
+
+    virtual FreshDefinitionNormalization getFreshDefinitionNormalization() const { return {}; }
 
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)
@@ -220,6 +253,14 @@ protected:
     /// `cached_columns` come from the metadata of a table created `AS` this function, so `executeImpl` receives
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
+
+    /// A structure argument contains user-written column declarations only for a fresh table definition.
+    /// Stored definitions loaded back (metadata loading, DDL replays, backups, internal recreations) keep
+    /// their clauses without re-validating them.
+    [[nodiscard]] bool shouldValidateColumnUUIDClauses() const
+    {
+        return creates_table && !arguments_from_stored_definition;
+    }
 
     /// Whether a stored definition is built now, when it is loaded, and nothing retries a failure.
     /// Else `StorageTableFunctionProxy` builds it on first use, or the DDL queue retries it. Must match the branches of `execute`.

@@ -770,6 +770,7 @@ void StorageObjectStorageConfiguration::initializeFromParsedArguments(const Stor
     compression_method_user_provided = parsed_arguments.compression_method_user_provided;
     ignored_compression_argument = parsed_arguments.ignored_compression_argument;
     structure = parsed_arguments.structure;
+    structure_argument_index = parsed_arguments.structure_argument_index;
     partition_strategy_type = parsed_arguments.partition_strategy_type;
     partition_strategy_was_set = parsed_arguments.partition_strategy_was_set;
     partition_columns_in_data_file = parsed_arguments.partition_columns_in_data_file;

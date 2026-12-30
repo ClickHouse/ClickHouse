@@ -147,6 +147,7 @@ struct ParseFromDiskResult
     String path_suffix;
     std::optional<String> format;
     std::optional<String> structure;
+    std::optional<size_t> structure_argument_index;
     std::optional<String> compression_method;
 };
 

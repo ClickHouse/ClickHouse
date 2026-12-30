@@ -7,6 +7,7 @@
 
 #include <Common/assert_cast.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -387,7 +388,7 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
     }
 }
 
-static ASTPtr extractExtraCredentials(ASTs & args)
+static ASTPtr extractExtraCredentials(ASTs & args, VectorWithMemoryTracking<size_t> * argument_origins = nullptr)
 {
     for (size_t i = 0; i != args.size(); ++i)
     {
@@ -396,6 +397,8 @@ static ASTPtr extractExtraCredentials(ASTs & args)
         {
             auto credentials = args[i];
             args.erase(args.begin() + i);
+            if (argument_origins)
+                argument_origins->erase(argument_origins->begin() + i);
             return credentials;
         }
     }
@@ -488,6 +491,7 @@ void AzureStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
         compression_method = *parsing_result.compression_method;
     if (parsing_result.structure.has_value())
         structure = *parsing_result.structure;
+    structure_argument_index = parsing_result.structure_argument_index;
 }
 
 void AzureStorageParsedArguments::initializeForOneLake(ASTs & args, ContextPtr context, bool use_blob_endpoint)
@@ -508,7 +512,12 @@ void AzureStorageParsedArguments::initializeForOneLake(ASTs & args, ContextPtr c
 
 void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context, bool with_structure)
 {
-    auto extra_credentials = extractExtraCredentials(engine_args);
+    VectorWithMemoryTracking<size_t> argument_origins;
+    argument_origins.reserve(engine_args.size());
+    for (size_t i = 0; i < engine_args.size(); ++i)
+        argument_origins.push_back(i);
+
+    auto extra_credentials = extractExtraCredentials(engine_args, &argument_origins);
     /// engine_args is the persisted engine definition; keep the credentials in it.
     SCOPE_EXIT({
         if (extra_credentials)
@@ -547,6 +556,13 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             AzureStorageParsedArguments::getMaxNumberOfArguments(with_structure),
             AzureStorageParsedArguments::getSignatures(with_structure));
     }
+
+    auto set_structure_from_argument = [&](size_t index, const String & value)
+    {
+        structure = value;
+        if (index < argument_origins.size())
+            structure_argument_index = argument_origins[index];
+    };
 
     for (size_t i = 0; i < count; ++i)
         engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
@@ -600,7 +616,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         else
         {
             if (with_structure)
-                structure = fourth_arg;
+                set_structure_from_argument(3, fourth_arg);
             else
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -642,7 +658,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             {
                 if (with_structure)
                 {
-                    structure = sixth_arg;
+                    set_structure_from_argument(5, sixth_arg);
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", sixth_arg);
@@ -660,7 +676,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             else
             {
                 if (with_structure)
-                    structure = sixth_arg;
+                    set_structure_from_argument(5, sixth_arg);
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown format {}", sixth_arg);
             }
@@ -691,7 +707,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             {
                 if (with_structure)
                 {
-                    structure = seventh_arg.value();
+                    set_structure_from_argument(6, seventh_arg.value());
                 }
                 else
                 {
@@ -748,7 +764,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             partition_strategy_was_set = true;
             partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[6], "partition_columns_in_data_file");
             partition_columns_in_data_file_was_set = true;
-            structure = checkAndGetLiteralArgument<String>(engine_args[7], "structure");
+            set_structure_from_argument(7, checkAndGetLiteralArgument<String>(engine_args[7], "structure"));
         }
         else
         {
@@ -772,7 +788,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
             {
                 if (with_structure)
                 {
-                    structure = eighth_arg;
+                    set_structure_from_argument(7, eighth_arg);
                 }
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown partition strategy {}", eighth_arg);
@@ -805,7 +821,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         {
             if (with_structure)
             {
-                structure = nineth_arg.value();
+                set_structure_from_argument(8, nineth_arg.value());
             }
             else
             {
@@ -841,7 +857,7 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         partition_strategy_was_set = true;
         partition_columns_in_data_file = checkAndGetLiteralArgument<bool>(engine_args[8], "partition_columns_in_data_file");
         partition_columns_in_data_file_was_set = true;
-        structure = checkAndGetLiteralArgument<String>(engine_args[9], "structure");
+        set_structure_from_argument(9, checkAndGetLiteralArgument<String>(engine_args[9], "structure"));
     }
 
     if (auto it = key_value_args.find("partition_strategy"); it != key_value_args.end())

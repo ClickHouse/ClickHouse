@@ -70,7 +70,7 @@ StoragePtr TableFunctionRedis::executeImpl(
 
 ColumnsDescription TableFunctionRedis::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
-    return parseColumnsListFromString(structure, context);
+    return parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
 }
 
 void TableFunctionRedis::parseArguments(const ASTPtr & ast_function, ContextPtr context)
@@ -109,7 +109,7 @@ void TableFunctionRedis::parseArguments(const ASTPtr & ast_function, ContextPtr 
 
     context->getRemoteHostFilter().checkHostAndPort(configuration.host, toString(configuration.port));
 
-    auto columns = parseColumnsListFromString(structure, context);
+    auto columns = parseColumnsListFromString(structure, context, shouldValidateColumnUUIDClauses());
     if (!columns.has(primary_key))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments redis table function structure should contains key.");
 }

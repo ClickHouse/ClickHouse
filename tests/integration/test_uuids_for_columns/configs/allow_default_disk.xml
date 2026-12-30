@@ -1,0 +1,3 @@
+<clickhouse>
+    <allowed_disks_for_table_engines>default</allowed_disks_for_table_engines>
+</clickhouse>

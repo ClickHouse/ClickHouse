@@ -2,6 +2,7 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
@@ -56,6 +57,19 @@ public:
         return VirtualColumnUtils::getVirtualNamesForFileLikeStorage();
     }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (configuration && configuration->structure != "auto")
+            validateColumnUUIDClausesInStructure(configuration->structure, context);
+    }
+
+    std::optional<StructureForColumnUUIDReset> getStructureForColumnUUIDReset() const override
+    {
+        if (configuration && !configuration->structure.empty() && configuration->structure != "auto")
+            return StructureForColumnUUIDReset{configuration->structure, structure_argument_index};
+        return std::nullopt;
+    }
+
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)
     {
         auto configuration_to_initialize = getConfiguration(context);
@@ -102,6 +116,9 @@ protected:
 
     void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
 
+    /// Removes an argument from the positional origin mapping when it is stripped before parsing.
+    void eraseParseArgument(ASTs & args, size_t index);
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;
@@ -111,6 +128,10 @@ protected:
     mutable bool object_storage_is_readonly = false;
     ColumnsDescription structure_hint;
     std::shared_ptr<Settings> settings;
+    /// Maps positions in the parser argument list to positions in the AST table function arguments.
+    VectorWithMemoryTracking<size_t> parse_argument_origins;
+    /// Position of the resolved structure argument in the AST table function arguments.
+    std::optional<size_t> structure_argument_index;
     LoadingStrictnessLevel loading_mode = LoadingStrictnessLevel::CREATE;
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
