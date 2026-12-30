@@ -52,6 +52,7 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Formats/FormatFactory.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -83,6 +84,7 @@
 #include <base/scope_guard.h>
 #include <base/defines.h>
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <memory>
@@ -146,6 +148,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -550,6 +553,12 @@ static Names columnsStoredBy(const ColumnsDescription & target, const Names & su
 }
 
 
+static bool hasSubquery(const IAST & ast)
+{
+    return ast.as<ASTSubquery>() || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return hasSubquery(*child); });
+}
+
+
 /// For source chunk, execute view query over it.
 template <typename Executor>
 class ExecutingInnerQueryFromViewTransform final : public ExceptionKeepingTransform
@@ -628,6 +637,7 @@ private:
     bool written_columns_recorded = false; // The columns are the same for every block, so they are recorded once.
     bool async_insert = false;
     bool deduplicate_blocks_in_view = false;
+    const bool has_subquery = hasSubquery(*select_query);
 
     struct State
     {
@@ -653,6 +663,37 @@ private:
         written_columns_recorded = true;
     }
 
+    /// The analyzer names an expression with a subquery and without an alias with `_subquery_<N>` or, for a folded `EXISTS`, with
+    /// its value. Such a name can differ between the definition and an execution, so this restores the one of the definition.
+    ColumnsWithTypeAndName restoreGeneratedNames(ColumnsWithTypeAndName columns, const Names & definition_names) const
+    {
+        auto is_generated = [](const String & name) { return name.contains("_subquery_"); };
+        if (std::ranges::none_of(definition_names, is_generated))
+            return columns;
+
+        const auto target_columns = inner_metadata->getColumns().getOrdinary();
+        bool same_columns = columns.size() == definition_names.size();
+        for (size_t i = 0; same_columns && i < columns.size(); ++i)
+        {
+            auto & name = columns[i].name;
+            if (!is_generated(definition_names[i]))
+                same_columns = name == definition_names[i];
+            /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
+            else if (target_columns.contains(definition_names[i]) || !target_columns.contains(name) || std::ranges::contains(definition_names, name))
+                name = definition_names[i];
+        }
+
+        /// The names are matched by position, so a shifted column would be stored as another one.
+        if (!same_columns)
+            throw Exception(
+                ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "The columns of a table that materialized view {} reads were changed during the INSERT. Repeat the INSERT, "
+                "or add aliases to the expressions with subqueries in the view",
+                view_id.getNameForLogs());
+
+        return columns;
+    }
+
     QueryPipeline process(Block data_block, Chunk::ChunkInfoCollection && chunk_infos)
     {
         /// We create a table with the same name as original table and the same alias columns,
@@ -667,6 +708,7 @@ private:
             source_metadata->virtuals));
 
         QueryPipelineBuilder pipeline;
+        Names definition_names;
 
         {
             /// Mark this region to avoid counting the `QueryExecutionCounters` metrics several times:
@@ -676,14 +718,32 @@ private:
             InterpreterSelectQueryAnalyzer interpreter(
                 select_query, local_context, SelectQueryOptions().ignoreAccessCheck(), local_context->getViewSource());
             pipeline = interpreter.buildQueryPipeline();
+
+            /// The analysis is the one that `CREATE` does. It executes no subqueries.
+            if (has_subquery && pipeline.getHeader().getNames() != view_metadata->getColumns().getOrdinary().getNames())
+                definition_names = InterpreterSelectQueryAnalyzer(
+                    select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource())
+                    .getSampleBlock()->getNames();
+        }
+
+        pipeline.resize(1);
+        pipeline.dropTotalsAndExtremes();
+
+        if (!definition_names.empty())
+        {
+            const auto & executed_columns = pipeline.getHeader().getColumnsWithTypeAndName();
+            pipeline.addTransform(std::make_shared<ExpressionTransform>(
+                pipeline.getSharedHeader(),
+                std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
+                    executed_columns,
+                    restoreGeneratedNames(executed_columns, definition_names),
+                    ActionsDAG::MatchColumnsMode::Position,
+                    local_context))));
         }
 
         /// Take the result columns of the SELECT before the conversion below replaces the header with the structure
         /// of the target, which adds the DEFAULT columns nobody supplied and drops the columns the target lacks.
         Names written_columns = pipeline.getHeader().getNames();
-
-        pipeline.resize(1);
-        pipeline.dropTotalsAndExtremes();
 
         bool insert_null_as_default = false;
 

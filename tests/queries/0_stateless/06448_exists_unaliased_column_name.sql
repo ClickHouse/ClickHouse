@@ -1,14 +1,21 @@
--- An unaliased EXISTS is folded into a constant when a query runs, but not when a definition is stored.
--- Its column must have the same name in both cases: a materialized view matches columns by name and
--- fills a column that it does not find with the default value.
+-- The analyzer generates the names of expressions with a subquery and without an alias, and an INSERT, which executes the
+-- subqueries, can generate other names than CREATE. A materialized view matches columns by name, so it must use the names
+-- of its definition: otherwise a column gets its default value, or the value of another column.
 
-SET execute_exists_as_scalar_subquery = 1;
-
+DROP TABLE IF EXISTS mv_dropped;
+DROP TABLE IF EXISTS dropped;
+DROP TABLE IF EXISTS src_dropped;
 DROP TABLE IF EXISTS rmv_to_src;
 DROP TABLE IF EXISTS rmv_from_src;
+DROP TABLE IF EXISTS mv_by_value;
+DROP TABLE IF EXISTS mv_nested;
+DROP TABLE IF EXISTS mv_scalar;
+DROP TABLE IF EXISTS mv_literal;
+DROP TABLE IF EXISTS mv_shifted;
 DROP TABLE IF EXISTS mv_own;
 DROP TABLE IF EXISTS mv_chained;
 DROP TABLE IF EXISTS mv_to;
+DROP TABLE IF EXISTS dst_by_value;
 DROP TABLE IF EXISTS dst;
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS t2;
@@ -16,22 +23,52 @@ DROP TABLE IF EXISTS t2;
 CREATE TABLE t2 (a Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t2 VALUES (1), (100);
 
-SELECT EXISTS (SELECT a FROM t2), EXISTS (SELECT a FROM t2 WHERE a = 5) FORMAT TSVWithNames SETTINGS execute_exists_as_scalar_subquery = 1;
-SELECT EXISTS (SELECT a FROM t2), EXISTS (SELECT a FROM t2 WHERE a = 5) FORMAT TSVWithNames SETTINGS execute_exists_as_scalar_subquery = 0;
-
 CREATE TABLE src (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
-CREATE TABLE dst (a Int32, `in(1, _subquery_1)` UInt8 DEFAULT 77) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE dst (a Int32, `in(1, _subquery_1)` UInt8 DEFAULT 77, `in(1, _subquery_3)` UInt8 DEFAULT 77) ENGINE = MergeTree ORDER BY a;
 
-CREATE MATERIALIZED VIEW mv_to TO dst AS SELECT a, EXISTS (SELECT a FROM t2) FROM src;
+CREATE MATERIALIZED VIEW mv_to TO dst AS SELECT a, EXISTS (SELECT a FROM t2), EXISTS (SELECT a FROM t2 WHERE a = 5) FROM src;
 CREATE MATERIALIZED VIEW mv_chained ENGINE = MergeTree ORDER BY a AS SELECT a, `in(1, _subquery_1)` AS e FROM dst;
 CREATE MATERIALIZED VIEW mv_own ENGINE = MergeTree ORDER BY a AS
     SELECT a, NOT EXISTS (SELECT a FROM t2 WHERE a = 5), if(EXISTS (SELECT a FROM t2), a, b) FROM src;
 
-INSERT INTO src VALUES (1, 2);
+-- The branch that is not taken shifts the numbers in the generated names, but only when `EXISTS` is folded into a constant.
+CREATE MATERIALIZED VIEW mv_shifted ENGINE = MergeTree ORDER BY a AS
+    SELECT
+        a,
+        if(EXISTS (SELECT 1), 6, (SELECT 5)) AS x,
+        if(EXISTS (SELECT 2), 7, (SELECT 4)) AS y,
+        EXISTS (SELECT 1),
+        EXISTS (SELECT 1 WHERE 0)
+    FROM src;
+
+-- The folded `EXISTS` is named by its value, like the literal.
+CREATE MATERIALIZED VIEW mv_literal ENGINE = MergeTree ORDER BY a AS
+    SELECT a, 1, EXISTS (SELECT a FROM t2), 0, EXISTS (SELECT a FROM t2 WHERE a = 5) FROM src;
+
+CREATE MATERIALIZED VIEW mv_scalar ENGINE = MergeTree ORDER BY a AS
+    SELECT a, if((SELECT count() > 0 FROM t2), (SELECT max(a) FROM t2), 0), (SELECT min(a) FROM t2) FROM src;
+
+CREATE MATERIALIZED VIEW mv_nested ENGINE = MergeTree ORDER BY a AS
+    SELECT * FROM (SELECT a, if(EXISTS (SELECT a FROM t2), 6, (SELECT 5)), EXISTS (SELECT a FROM t2) FROM src);
+
+-- The view can write only the name that the folded `EXISTS` gets.
+CREATE TABLE dst_by_value (a Int32, `1` UInt8 DEFAULT 77, `in(1, _subquery_1)` UInt8 MATERIALIZED 5) ENGINE = MergeTree ORDER BY a;
+CREATE MATERIALIZED VIEW mv_by_value TO dst_by_value AS SELECT a, EXISTS (SELECT a FROM t2) FROM src
+    SETTINGS allow_materialized_view_with_bad_select = 1;
+
+INSERT INTO src SETTINGS execute_exists_as_scalar_subquery = 1 VALUES (1, 2);
+INSERT INTO src SETTINGS execute_exists_as_scalar_subquery = 0 VALUES (2, 3);
 
 SELECT 'mv_to', * FROM dst ORDER BY a;
 SELECT 'mv_chained', * FROM mv_chained ORDER BY a;
 SELECT 'mv_own', * FROM mv_own ORDER BY a;
+SELECT 'mv_shifted', * FROM mv_shifted ORDER BY a;
+SELECT 'mv_literal', * FROM mv_literal ORDER BY a;
+SELECT 'mv_scalar', * FROM mv_scalar ORDER BY a;
+SELECT 'mv_nested', * FROM mv_nested ORDER BY a;
+SELECT 'mv_by_value', *, `in(1, _subquery_1)` FROM dst_by_value ORDER BY a;
+
+SET execute_exists_as_scalar_subquery = 1;
 
 -- A refreshable view that inserts into the source of the views above.
 CREATE MATERIALIZED VIEW rmv_to_src REFRESH AFTER 1 YEAR SETTINGS all_replicas = 1 APPEND TO src EMPTY AS
@@ -39,23 +76,41 @@ CREATE MATERIALIZED VIEW rmv_to_src REFRESH AFTER 1 YEAR SETTINGS all_replicas =
 SYSTEM REFRESH VIEW rmv_to_src;
 SYSTEM WAIT VIEW rmv_to_src;
 
-SELECT 'mv_to after refresh', * FROM dst ORDER BY a;
-SELECT 'mv_chained after refresh', * FROM mv_chained ORDER BY a;
-SELECT 'mv_own after refresh', * FROM mv_own ORDER BY a;
+SELECT 'mv_to after refresh', * FROM dst WHERE a = 3;
+SELECT 'mv_chained after refresh', * FROM mv_chained WHERE a = 3;
+SELECT 'mv_own after refresh', * FROM mv_own WHERE a = 3;
+SELECT 'mv_shifted after refresh', * FROM mv_shifted WHERE a = 3;
 
 -- A refreshable view with an unaliased EXISTS.
 CREATE MATERIALIZED VIEW rmv_from_src REFRESH AFTER 1 YEAR SETTINGS all_replicas = 1 APPEND ENGINE = MergeTree ORDER BY a EMPTY AS
-    SELECT a, EXISTS (SELECT a FROM t2) FROM src;
+    SELECT a, if(EXISTS (SELECT a FROM t2), 6, (SELECT 5)), EXISTS (SELECT a FROM t2) FROM src;
 SYSTEM REFRESH VIEW rmv_from_src;
 SYSTEM WAIT VIEW rmv_from_src;
 
 SELECT 'rmv_from_src', * FROM rmv_from_src ORDER BY a;
 
+-- A table that only the branch that is not taken reads can be dropped.
+CREATE TABLE src_dropped (a Int32) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE dropped (a Int32) ENGINE = MergeTree ORDER BY a;
+CREATE MATERIALIZED VIEW mv_dropped ENGINE = MergeTree ORDER BY a AS
+    SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
+DROP TABLE dropped;
+INSERT INTO src_dropped VALUES (1);
+SELECT 'mv_dropped', * FROM mv_dropped;
+
+DROP TABLE mv_dropped;
+DROP TABLE src_dropped;
 DROP TABLE rmv_to_src;
 DROP TABLE rmv_from_src;
+DROP TABLE mv_by_value;
+DROP TABLE mv_nested;
+DROP TABLE mv_scalar;
+DROP TABLE mv_literal;
+DROP TABLE mv_shifted;
 DROP TABLE mv_own;
 DROP TABLE mv_chained;
 DROP TABLE mv_to;
+DROP TABLE dst_by_value;
 DROP TABLE dst;
 DROP TABLE src;
 DROP TABLE t2;
