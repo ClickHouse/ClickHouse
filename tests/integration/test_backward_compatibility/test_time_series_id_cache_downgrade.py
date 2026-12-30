@@ -4,10 +4,11 @@ from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 # 26.12 knows TimeSeries versions through 13 and can attach newer definitions for inspection and removal.
+# The plain 26.12 image has no shell, which the entrypoint of the test needs.
 node = cluster.add_instance(
     "node",
     image="clickhouse/clickhouse-server",
-    tag="26.12",
+    tag="26.12-ubuntu",
     with_installed_binary=True,
     stay_alive=True,
 )
