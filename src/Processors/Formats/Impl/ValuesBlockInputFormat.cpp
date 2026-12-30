@@ -91,8 +91,8 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
-/// Can be used in fileSegmentationEngine for parallel parsing of Values
-bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
+/// Stops right after the closing bracket of the row.
+static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
 {
     skipWhitespaceIfAny(*buf);
     if (buf->eof() || *buf->position() == ';')
@@ -129,6 +129,15 @@ bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_by
                 ++balance;
         }
     }
+
+    return true;
+}
+
+/// Can be used in fileSegmentationEngine for parallel parsing of Values
+bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
+{
+    if (!skipToEndOfRow(buf, min_chunk_bytes, balance))
+        return false;
 
     skipCommaAfterRow(*buf);
     return true;
@@ -230,7 +239,8 @@ void ValuesBlockInputFormat::readUntilTheEndOfRowAndReTokenize(size_t current_co
             return;
     }
 
-    skipToNextRow(buf.get(), 0, 1);
+    /// The buffer keeps everything after the checkpoint in memory, so do not read the comments after the row here.
+    skipToEndOfRow(buf.get(), 0, 1);
     buf->makeContinuousMemoryFromCheckpointToPos();
     auto * row_end = buf->position();
     buf->rollbackToCheckpoint();

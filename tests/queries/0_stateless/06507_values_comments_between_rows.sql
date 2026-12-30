@@ -28,4 +28,10 @@ SETTINGS max_read_buffer_size = 6, storage_file_read_method = 'pread';
 SELECT count() FROM file(currentDatabase() || '_values_comments.txt', 'Values', 'x UInt64')
 SETTINGS max_read_buffer_size = 6, storage_file_read_method = 'pread', use_cache_for_count_from_files = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1;
 
+-- A long comment after an expression is not kept in memory.
+INSERT INTO FUNCTION file(currentDatabase() || '_values_comments.txt', 'RawBLOB')
+SELECT '(1 + 1) -- ' || repeat(repeat('x', 1024), 16384) || '\n, (3)' SETTINGS engine_file_truncate_on_insert = 1;
+SELECT * FROM file(currentDatabase() || '_values_comments.txt', 'Values', 'x UInt64')
+SETTINGS max_read_buffer_size = 65536, storage_file_read_method = 'pread', max_memory_usage = 20000000;
+
 DROP TABLE t;
