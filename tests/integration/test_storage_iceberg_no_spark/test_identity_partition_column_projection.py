@@ -146,6 +146,15 @@ def set_file_size_in_manifests(started_cluster, bucket, key, size):
     assert patched > 0, f"no manifest records {key}"
 
 
+def read_minio_object(started_cluster, bucket, key):
+    response = started_cluster.minio_client.get_object(bucket, key)
+    try:
+        return response.read()
+    finally:
+        response.close()
+        response.release_conn()
+
+
 def test_identity_partition_column_not_stored_in_data_files(
     started_cluster_iceberg_no_spark,
 ):
