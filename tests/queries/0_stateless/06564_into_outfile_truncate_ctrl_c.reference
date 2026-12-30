@@ -1,0 +1,9 @@
+client: client exited with 0
+client: temporary files left: 0
+client: first line: old content
+local: client exited with 0
+local: temporary files left: 0
+local: first line: old content
+partial_result: client exited with 0
+partial_result: temporary files left: 0
+partial_result: first line: 0	0

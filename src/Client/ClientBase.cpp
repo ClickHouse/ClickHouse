@@ -2409,7 +2409,9 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (!out_file_if_truncated.empty())
             {
-                if (have_error)
+                /// The result of a cancelled query is incomplete.
+                /// The first Ctrl+C with `partial_result_on_first_cancel` does not set `cancelled`: that partial result is wanted.
+                if (have_error || cancelled)
                     cleanupTempFile(parsed_query, out_file);
                 else
                     performAtomicRename(parsed_query, out_file_if_truncated);
