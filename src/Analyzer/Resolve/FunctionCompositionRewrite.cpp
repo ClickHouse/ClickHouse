@@ -201,10 +201,22 @@ struct BoundNames
 /// the column name of a bare identifier projection. A `UNION` exposes the column names of its
 /// first query only (`UnionNode::computeProjectionColumns`), so a name that a later query
 /// aliases is not visible to the query that selects from the union and must not be collected.
-void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+///
+/// The column aliases of the table expression, `FROM (SELECT 5 AS z) AS s(y)`, replace these names
+/// (`QueryNode::resolveProjectionColumns`). They are taken into account only when the subquery is the
+/// whole join tree: next to a `JOIN` or an `ARRAY JOIN` a column is not visible in every expression of
+/// the query, e.g. in the `ON` expression of an earlier join.
+void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, bool is_whole_join_tree, BoundNames & bound_names)
 {
     if (const auto * query_node = node->as<QueryNode>())
     {
+        const auto & projection_aliases_to_override = query_node->getProjectionAliasesToOverride();
+        if (is_whole_join_tree && !projection_aliases_to_override.empty())
+        {
+            bound_names.expression |= std::ranges::contains(projection_aliases_to_override, name);
+            return;
+        }
+
         for (const auto & projection_node : query_node->getProjection().getNodes())
         {
             if (projection_node->hasAlias())
@@ -217,7 +229,7 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
     {
         const auto & union_query_nodes = union_node->getQueries().getNodes();
         if (!union_query_nodes.empty())
-            collectProjectionNames(union_query_nodes.front(), name, bound_names);
+            collectProjectionNames(union_query_nodes.front(), name, is_whole_join_tree, bound_names);
     }
 }
 
@@ -226,7 +238,7 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
 /// expressions, which bind a bare identifier. The
 /// columns of a real table cannot be known here — that needs the catalog — which is the
 /// conservative case documented at `subqueryReferencesIdentifier`.
-void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names, bool is_root)
 {
     if (!node)
         return;
@@ -237,7 +249,7 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
     {
-        collectProjectionNames(node, name, bound_names);
+        collectProjectionNames(node, name, is_root /*is_whole_join_tree*/, bound_names);
         return;
     }
 
@@ -251,12 +263,12 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
             if (join_expression->hasAlias())
                 bound_names.expression |= join_expression->getAlias() == name;
 
-        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names);
+        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names, false /*is_root*/);
         return;
     }
 
     for (const auto & child : node->getChildren())
-        collectNamesBoundInJoinTree(child, name, bound_names);
+        collectNamesBoundInJoinTree(child, name, bound_names, false /*is_root*/);
 }
 
 /// Collect every name bound at the level of one query: aliases (`SELECT 1 AS x`), the names of
@@ -276,7 +288,7 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
         if (const auto * root_query_node = node->as<QueryNode>())
         {
             join_tree_node = root_query_node->getJoinTreeNode();
-            collectNamesBoundInJoinTree(join_tree_node, name, bound_names);
+            collectNamesBoundInJoinTree(join_tree_node, name, bound_names, true /*is_root*/);
         }
 
         for (const auto & child : node->getChildren())
@@ -381,10 +393,12 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             const auto & identifier = node->as<IdentifierNode &>().getIdentifier();
             if (identifier.at(0) != name)
                 return false;
-            if (bound_names.expression)
-                return false;
-            /// A table alias or a CTE name binds `x.a` but not a bare `x`.
-            return !(identifier.isCompound() && bound_names.qualifier);
+            /// A table alias or a CTE name binds `x.a` but not a bare `x`. An expression binding
+            /// does not settle `x.a`: when the local `x` has no member `a`, the analyzer goes on to
+            /// the outer scopes, e.g. with `FROM (SELECT 5 AS z) AS s(x)`, so it stays a reference.
+            if (identifier.isCompound())
+                return !bound_names.qualifier;
+            return !bound_names.expression;
         }
         case QueryTreeNodeType::LAMBDA:
         {

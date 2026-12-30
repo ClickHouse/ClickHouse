@@ -19,10 +19,10 @@ The Envoy proxies in an Istio mesh create a span for every request they handle, 
 
 ## Prerequisites {#prerequisites}
 
-- **Version:** Istio 1.22 or later. Earlier versions export OpenTelemetry traces over gRPC only.
+- **Version:** Istio 1.23 or later.
 - **Status:** Istio lists distributed tracing as a stable feature.
 - **Tested with:** Istio 1.32.2, December 2026.
-- Workloads running with Envoy sidecars.
+- Workloads with Envoy sidecars. In ambient mode, only requests that go through a [waypoint proxy](https://istio.io/latest/docs/ambient/usage/waypoint/) are traced.
 - Permission to change the mesh configuration and to create resources in the `istio-system` namespace.
 - Outbound access from your pods to the endpoint, because each sidecar sends its own spans.
 
@@ -51,7 +51,7 @@ Istio exports spans only to hosts in its service registry, so register the endpo
 apiVersion: networking.istio.io/v1
 kind: ServiceEntry
 metadata:
-  name: clickstack-otlp
+  name: clickhouse-otlp
   namespace: istio-system
 spec:
   hosts:
@@ -70,7 +70,7 @@ spec:
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
-  name: clickstack-otlp
+  name: clickhouse-otlp
   namespace: istio-system
 spec:
   host: YOUR_OTEL_HOST
@@ -82,15 +82,22 @@ spec:
           mode: SIMPLE
 ```
 
-Save the file as `clickstack-otlp.yaml` and apply it:
+Save the file as `clickhouse-otlp.yaml` and apply it:
 
 ```shell
-kubectl apply -f clickstack-otlp.yaml
+kubectl apply -f clickhouse-otlp.yaml
 ```
+
+If you limit outbound traffic with `Sidecar` resources, add `istio-system/YOUR_OTEL_HOST` to `hosts` in their `egress` list.
 
 ## Add the tracing provider {#add-provider}
 
-Add a `clickstack` provider to `meshConfig.extensionProviders`. The `service` field names the ServiceEntry host with its namespace, and `port` is the entry's plain HTTP port. The `http` block makes the provider export over OTLP HTTP; without it, the provider uses gRPC.
+Add an OpenTelemetry provider to `extensionProviders` in the mesh configuration. The `service` field names the ServiceEntry host with its namespace, and `port` is the entry's plain HTTP port. The `http` block makes the provider export over OTLP HTTP. Without it, the provider uses gRPC.
+
+<Tabs>
+<Tab title="istioctl">
+
+Merge this block into the IstioOperator file you installed with, and keep your other settings and providers:
 
 ```yaml
 apiVersion: install.istio.io/v1alpha1
@@ -99,7 +106,7 @@ spec:
   meshConfig:
     enableTracing: true
     extensionProviders:
-      - name: clickstack
+      - name: clickhouse-otel
         opentelemetry:
           service: istio-system/YOUR_OTEL_HOST
           port: 80
@@ -111,13 +118,37 @@ spec:
                 value: Bearer YOUR_API_KEY
 ```
 
-The IstioOperator file holds your full installation configuration. Merge this block into the file you installed with, keeping your other settings and providers, and run `istioctl install -f` with the merged file. If you installed Istio with Helm, add the `meshConfig` block to your `istiod` chart values and run `helm upgrade`.
+Then run `istioctl install -f` with that file. It holds your full installation configuration, so don't apply this block on its own.
 
-Istio keeps the mesh configuration, including this header, in plain text in the `istio` ConfigMap in `istio-system`, so limit who can read it. From Istio 1.26, you can replace `value` with `envName` to read the header from an environment variable on the istiod deployment, but istiod still writes the value into each proxy's configuration.
+</Tab>
+<Tab title="Helm chart">
+
+Add this block to your values for the `istiod` chart, next to your other settings and providers, and run `helm upgrade`:
+
+```yaml
+meshConfig:
+  enableTracing: true
+  extensionProviders:
+    - name: clickhouse-otel
+      opentelemetry:
+        service: istio-system/YOUR_OTEL_HOST
+        port: 80
+        http:
+          path: /v1/traces
+          timeout: 10s
+          headers:
+            - name: Authorization
+              value: Bearer YOUR_API_KEY
+```
+
+</Tab>
+</Tabs>
+
+Istio keeps the mesh configuration, including this header, in plain text in the `istio` ConfigMap in `istio-system`, so limit who can read it. From Istio 1.26, you can replace `value` with `envName` to read the header from an environment variable on the istiod deployment. The variable holds the whole value, including `Bearer`. istiod still writes it into each proxy's configuration.
 
 ## Turn on tracing {#turn-on-tracing}
 
-Enable the provider for the whole mesh with a Telemetry resource in the root namespace, `istio-system` by default:
+Turn the provider on for the whole mesh with a Telemetry resource in the root namespace, `istio-system` by default. Apply it with `kubectl apply -f`:
 
 ```yaml
 apiVersion: telemetry.istio.io/v1
@@ -128,7 +159,7 @@ metadata:
 spec:
   tracing:
     - providers:
-        - name: clickstack
+        - name: clickhouse-otel
       randomSamplingPercentage: 100
 ```
 
@@ -138,9 +169,14 @@ spec:
 
 Send requests through the mesh, then open **Search** and select your traces source. Each proxy reports spans under the workload's `app` label and namespace, for example `productpage.default`, with attributes such as `istio.canonical_service` and `istio.namespace`. Span names give the destination service and port, for example `reviews.default.svc.cluster.local:9080/*`.
 
+To name services the way OpenTelemetry SDKs do, for example `productpage` without the namespace, add `serviceAttributeEnrichment: OTEL_SEMANTIC_CONVENTIONS` to the provider's `opentelemetry` block. This option needs Istio 1.30 or later.
+
 ## Troubleshooting {#troubleshooting}
 
-- **No spans arrive.** Check the istiod logs for `Not able to configure requested tracing provider`. It means Istio can't match the provider's `service` and `port` to the ServiceEntry. Also check that the Telemetry resource is in the root namespace and names the `clickstack` provider.
+- **The istiod log shows `Not able to configure requested tracing provider`.** The host in the provider's `service` isn't registered. Check that it matches the ServiceEntry, including the namespace before the slash.
+- **A workload's `istio-proxy` log shows `OTLP HTTP exporter failed` and `is not configured`.** The proxy doesn't know the endpoint. Check that the provider's `port` is `80`, as in the ServiceEntry, and that no `Sidecar` resource leaves out the host.
+- **The `istio-proxy` log shows `non-success status code: 401`.** Check that the header value is `Bearer`, a space, and your API key.
+- **No spans arrive and the logs are clean.** Check that the Telemetry resource is in the root namespace and names the `clickhouse-otel` provider.
 - **Each service shows up as a separate trace.** Your applications must copy the `traceparent`, `tracestate`, and `x-request-id` headers from each incoming request to the requests they make, so the proxies can join the spans.
 - **Spans are missing after a network problem.** The proxies don't retry failed exports, so spans sent during an outage or a timeout are lost.
 
