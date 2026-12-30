@@ -758,9 +758,10 @@ private:
 class ActionsScopeNode
 {
 public:
-    explicit ActionsScopeNode(ActionsDAG & actions_dag_, QueryTreeNodePtr scope_node_)
+    explicit ActionsScopeNode(ActionsDAG & actions_dag_, QueryTreeNodePtr scope_node_, bool is_owner_lazily_executed_ = true)
         : actions_dag(actions_dag_)
         , scope_node(std::move(scope_node_))
+        , is_owner_lazily_executed(is_owner_lazily_executed_)
     {
         for (const auto & node : actions_dag.getNodes())
         {
@@ -783,6 +784,9 @@ public:
     {
         return scope_node;
     }
+
+    /// Whether the function that takes this lambda is lazily executed by itself, even if none of its arguments is.
+    [[nodiscard]] bool isOwnerLazilyExecuted() const { return is_owner_lazily_executed; }
 
     [[nodiscard]] bool containsNode(const std::string & node_name) const
     {
@@ -917,7 +921,16 @@ private:
     std::unordered_map<std::string_view, const ActionsDAG::Node *> node_name_to_node;
     ActionsDAG & actions_dag;
     QueryTreeNodePtr scope_node;
+    bool is_owner_lazily_executed;
 };
+
+DataTypesWithConstInfo getTypesWithConstInfo(const ColumnsWithTypeAndName & arguments)
+{
+    DataTypesWithConstInfo types;
+    for (const auto & argument : arguments)
+        types.push_back({argument.type, argument.column != nullptr});
+    return types;
+}
 
 /// Whether a lambda can calculate the function for every array element instead of once per row outside of the lambda:
 /// the result is the same, and only numbers are copied for every element, not strings or arrays of any size.
@@ -935,9 +948,7 @@ bool canBeCalculatedPerArrayElement(const FunctionNode & function_node, const Co
 /// Whether the function can throw on some rows and a short-circuit function executes it only on the rows it needs.
 bool isThrowingAndLazilyExecuted(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments, ShortCircuitFunctionEvaluation mode)
 {
-    DataTypesWithConstInfo types;
-    for (const auto & argument : arguments)
-        types.push_back({argument.type, argument.column != nullptr});
+    const auto types = getTypesWithConstInfo(arguments);
     return function.canThrow(types)
         && (mode == ShortCircuitFunctionEvaluation::FORCE_ENABLE || function.isSuitableForShortCircuitArgumentsExecution(types));
 }
@@ -1012,7 +1023,7 @@ private:
     /// The innermost scope on the actions stack whose lambda arguments the expression refers to, 0 if there is none.
     [[nodiscard]] size_t getLambdaArgumentsLevel(const QueryTreeNodePtr & node) const;
 
-    NodeNameAndNodeMinLevel visitLambda(const QueryTreeNodePtr & node);
+    NodeNameAndNodeMinLevel visitLambda(const QueryTreeNodePtr & node, bool is_owner_lazily_executed);
 
     NodeNameAndNodeMinLevel makeSetForInFunction(const QueryTreeNodePtr & node);
 
@@ -1291,7 +1302,7 @@ size_t PlannerActionsVisitorImpl::getLambdaArgumentsLevel(const QueryTreeNodePtr
     return level;
 }
 
-PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitLambda(const QueryTreeNodePtr & node)
+PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitLambda(const QueryTreeNodePtr & node, bool is_owner_lazily_executed)
 {
     auto & lambda_node = node->as<LambdaNode &>();
     auto result_type = lambda_node.getResultType();
@@ -1310,7 +1321,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         lambda_arguments_names_and_types.emplace_back(lambda_argument_names[i], lambda_argument_types[i]);
 
     ActionsDAG lambda_actions_dag;
-    actions_stack.emplace_back(lambda_actions_dag, node);
+    actions_stack.emplace_back(lambda_actions_dag, node, is_owner_lazily_executed);
     action_node_name_helper.enterLambda(lambda_node);
 
     auto [lambda_expression_node_name, levels] = visitImpl(lambda_node.getExpression());
@@ -1679,7 +1690,12 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const bool is_below_guard = lambda_level < outer_guard_level;
     const auto argument_columns = is_below_guard ? function_node.getArgumentColumns() : ColumnsWithTypeAndName{};
     /// A short-circuit function outside of the lambda already protects its arguments there, also those that cannot move.
-    const bool is_movable = is_below_guard && !is_short_circuit && canBeCalculatedPerArrayElement(function_node, argument_columns);
+    /// Nothing moves into the lambda of a function that is not lazily executed by itself (`mapExists`): it is lazy, and protected by
+    /// an outer short-circuit function, only while its lambda captures a lazily executed function.
+    const bool is_movable = is_below_guard && !is_short_circuit && canBeCalculatedPerArrayElement(function_node, argument_columns)
+        && (short_circuit_mode == ShortCircuitFunctionEvaluation::FORCE_ENABLE
+            || std::all_of(actions_stack.begin() + lambda_level + 1, actions_stack.begin() + outer_guard_level + 1,
+                [](const auto & scope) { return scope.isOwnerLazilyExecuted(); }));
     /// A function that stays outside of the lambda needs all its arguments there.
     const size_t arguments_guard_level = is_below_guard && !is_movable ? 0 : outer_guard_level;
 
@@ -1704,7 +1720,9 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
         if (argument->getNodeType() == QueryTreeNodeType::LAMBDA)
         {
-            auto [node_name, node_levels] = visitLambda(argument);
+            const bool is_lazily_executed = function_base
+                && function_base->isSuitableForShortCircuitArgumentsExecution(getTypesWithConstInfo(function_node.getArgumentColumns()));
+            auto [node_name, node_levels] = visitLambda(argument, is_lazily_executed);
             function_arguments_node_names.push_back(std::move(node_name));
             levels.add(node_levels);
             continue;

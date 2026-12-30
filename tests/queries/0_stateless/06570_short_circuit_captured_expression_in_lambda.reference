@@ -13,6 +13,12 @@ IN	[[0],[1],[0]]
 throwIf	[[0],[0],[0]]
 outer lambda	[[[]],[[100]],[[50,51]]]
 inner lambda	[[[0]],[[100]],[[50]]]
+a guard in an array lambda inside a map lambda	[0,1,0]
+a map function under an outer guard stays lazy
+[0,1,0]
+[{},{'a':100},{'a':50}]
+[0,1,0]
+[0,1,0]
 ALIAS and WHERE
 0	[0]
 1	[100]
