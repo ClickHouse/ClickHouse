@@ -498,7 +498,7 @@ struct FixedStringOperationImpl
     template <OpCase op_case>
     static void NO_INLINE process(
         const UInt8 * __restrict a, const UInt8 * __restrict b, UInt8 * __restrict result,
-        size_t size, [[maybe_unused]] size_t N)
+        size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             for (size_t i = 0; i < size; ++i)
@@ -659,12 +659,22 @@ private:
     {
         UInt64 res = 0;
         while (start_a < end_a && start_b < end_b)
-            res += Op::template apply<UInt8>(*start_a++, *start_b++);
+        {
+            res += Op::template apply<UInt8>(*start_a, *start_b);
+            ++start_a;
+            ++start_b;
+        }
 
         while (start_a < end_a)
-            res += Op::template apply<UInt8>(*start_a++, 0);
+        {
+            res += Op::template apply<UInt8>(*start_a, 0);
+            ++start_a;
+        }
         while (start_b < end_b)
-            res += Op::template apply<UInt8>(0, *start_b++);
+        {
+            res += Op::template apply<UInt8>(0, *start_b);
+            ++start_b;
+        }
         return res;
     }
 };
@@ -2783,6 +2793,33 @@ public:
     }
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
+
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            /// Not for `Decimal`: the rescaling of the arguments can throw.
+            return std::ranges::all_of(sample_columns, [](const auto & argument)
+            {
+                const WhichDataType which(removeLowCardinalityAndNullable(argument.type));
+                return which.isInteger() || which.isFloat();
+            });
+        }
+        else
+            return false;
+    }
+
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (std::string_view(Name::name) == "bitXor")
+        {
+            const WhichDataType left(removeLowCardinalityAndNullable(sample_columns[0].type));
+            const WhichDataType right(removeLowCardinalityAndNullable(sample_columns[1].type));
+            return (left.isInteger() && right.isInteger()) || (left.isFixedString() && right.isFixedString());
+        }
+        else
+            return false;
+    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
