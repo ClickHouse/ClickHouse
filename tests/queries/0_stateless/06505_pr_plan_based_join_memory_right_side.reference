@@ -1,0 +1,8 @@
+memory	500	12475000
+memory steps:	Union Join ReadFromMergeTree ReadFromMemoryStorage ReadFromParallelReplicas
+temporary	500	12475000
+log	500	12475000
+log steps:	Union Join ReadFromMergeTree ReadFromMemoryStorage ReadFromParallelReplicas
+subquery	250	6225250
+subquery with IN	100	495000
+set that cannot be shipped	50	1225000

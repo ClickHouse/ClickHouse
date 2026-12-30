@@ -41,6 +41,8 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromParallelReplicas.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/executeQueryPlanIntoTemporaryTable.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
@@ -50,6 +52,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeProjection.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageMerge.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -193,6 +196,31 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
     return false;
 }
 
+static bool subtreeHasReadFromTable(const QueryPlan::Node * node)
+{
+    if (typeid_cast<const ReadFromTableStep *>(node->step.get()))
+        return true;
+    for (const auto * child : node->children)
+        if (subtreeHasReadFromTable(child))
+            return true;
+    return false;
+}
+
+static bool subtreeHasLookup(const QueryPlan::Node * node)
+{
+    if (typeid_cast<const JoinStepLogicalLookup *>(node->step.get()))
+        return true;
+    for (const auto * child : node->children)
+        if (subtreeHasLookup(child))
+            return true;
+    return false;
+}
+
+static bool isSplitMarker(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ParallelReplicasSplitStep *>(&step) != nullptr;
+}
+
 /// A fragment is cloned and then serialized, so every step in it must be serializable. Checking that
 /// generically (instead of enumerating step types) keeps new non-serializable steps out automatically:
 /// a prepared-lookup join (JoinStepLogicalLookup) and correlated-subquery decorrelation (which buffers a
@@ -200,10 +228,7 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
 /// are consumed when the fragment is built (see ConvertToDistributedVisitor) and never get serialized.
 static bool subtreeIsShippable(const QueryPlan::Node * node)
 {
-    const auto ignore_split_marker
-        = [](const IQueryPlanStep & step) { return typeid_cast<const ParallelReplicasSplitStep *>(&step) != nullptr; };
-
-    const auto * offending = findNonSerializableStep(node, ignore_split_marker);
+    const auto * offending = findNonSerializableStep(node, isSplitMarker);
     if (!offending)
         return true;
 
@@ -435,22 +460,28 @@ static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, cons
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
 {
+    QueryPlan & query_plan;
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
     const Optimization::ExtraSettings & extra_settings;
+    /// The temporary tables made by `runIntoTemporaryTable`.
+    NameSet temporary_tables;
 
 public:
     ApplyParallelReplicasVisitor(
-        QueryPlan::Node * root_,
+        QueryPlan & query_plan_,
         QueryPlan::Nodes & nodes_,
         const QueryPlanOptimizationSettings & optimization_settings_,
         const Optimization::ExtraSettings & extra_settings_)
-        : QueryPlanVisitor<ApplyParallelReplicasVisitor>(root_)
+        : QueryPlanVisitor<ApplyParallelReplicasVisitor>(query_plan_.getRootNode())
+        , query_plan(query_plan_)
         , nodes(nodes_)
         , optimization_settings(optimization_settings_)
         , extra_settings(extra_settings_)
     {
     }
+
+    const NameSet & getTemporaryTables() const { return temporary_tables; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
@@ -484,6 +515,78 @@ public:
         node->children = {&union_node};
     }
 
+    /// Runs the subtree here and writes its result into a temporary table of the query, which is sent to the replicas with
+    /// the query. Returns a node that reads the table by its name, which a replica resolves to the table it received, or
+    /// nullptr if the subtree cannot be written into a table.
+    QueryPlan::Node * runIntoTemporaryTable(QueryPlan::Node * subtree)
+    {
+        const auto current_query_context = CurrentThread::tryGetQueryContext();
+        if (!current_query_context)
+            return nullptr;
+        const auto query_context = current_query_context->getQueryContext();
+
+        /// The read finds the columns of the table by the names of the header. The table stores the columns that are not
+        /// constant, and the constant ones are added back after the read, with their values from the header.
+        const auto header = subtree->step->getOutputHeader();
+        NameSet names;
+        ColumnsWithTypeAndName stored_columns;
+        for (const auto & column : *header)
+        {
+            if (!names.insert(column.name).second)
+                return nullptr;
+            if (!column.column || !isColumnConst(*column.column))
+                stored_columns.push_back(column);
+        }
+        if (stored_columns.empty())
+            return nullptr;
+        const auto stored_header = std::make_shared<const Block>(stored_columns);
+        const bool has_constants = stored_columns.size() != header->columns();
+
+        static std::atomic<UInt64> table_number = 0;
+        const auto table_name = fmt::format("_data_parallel_replicas_{}", table_number.fetch_add(1));
+
+        auto subtree_plan = QueryPlan::extractSubplan(subtree, nodes, query_plan);
+        if (has_constants)
+        {
+            ActionsDAG keep_stored(header->getNamesAndTypesList());
+            ActionsDAG::NodeRawConstPtrs outputs;
+            for (const auto * input : keep_stored.getInputs())
+                if (stored_header->has(input->result_name))
+                    outputs.push_back(input);
+            keep_stored.getOutputs() = std::move(outputs);
+            subtree_plan.addStep(std::make_unique<ExpressionStep>(subtree_plan.getCurrentHeader(), std::move(keep_stored)));
+        }
+
+        auto subtree_optimization_settings = optimization_settings;
+        subtree_optimization_settings.enable_parallel_replicas = false;
+        auto table = executeQueryPlanIntoTemporaryTable(
+            subtree_plan, subtree_optimization_settings, stored_header->getNamesAndTypesList(), query_context);
+        query_context->addExternalTable(table_name, std::move(table));
+        temporary_tables.insert(table_name);
+
+        auto & read_node = nodes.emplace_back();
+        read_node.step = std::make_unique<ReadFromTableStep>(stored_header, table_name, TableExpressionModifiers{});
+        if (!has_constants)
+            return &read_node;
+
+        ActionsDAG add_constants(stored_header->getNamesAndTypesList());
+        ActionsDAG::NodeRawConstPtrs outputs;
+        for (const auto & column : *header)
+        {
+            if (stored_header->has(column.name))
+                outputs.push_back(&add_constants.findInOutputs(column.name));
+            else
+                outputs.push_back(&add_constants.addColumn(
+                    typeid_cast<const ColumnConst &>(*column.column).getPtr(), column.type, column.name));
+        }
+        add_constants.getOutputs() = std::move(outputs);
+
+        auto & constants_node = nodes.emplace_back();
+        constants_node.step = std::make_unique<ExpressionStep>(stored_header, std::move(add_constants));
+        constants_node.children = {&read_node};
+        return &constants_node;
+    }
+
     /// If `node` is an eligible JOIN whose coordinated-side child is a split marker, pull the split above the
     /// join so the whole join ships as one fragment (coordinated side read directly, other side
     /// broadcast). `node` becomes the split and keeps lifting through the code below.
@@ -502,6 +605,28 @@ public:
         if (!typeid_cast<const ParallelReplicasSplitStep *>(coordinated_child->step.get()))
             return;
 
+        const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
+        auto *& broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
+
+        /// A broadcast side with a step that cannot be serialized, e.g. a read of a `Memory` table, runs here into a temporary
+        /// table, as for a `GLOBAL JOIN`. The table goes to the replicas with the query, which lets the join run on the replicas.
+        /// A lookup into a dictionary or a `Join` table stays as it is: it reads only the keys it needs, and a `cache` dictionary
+        /// cannot be read in full.
+        if (const auto * offending = findNonSerializableStep(broadcast_child); offending && !subtreeHasLookup(broadcast_child)
+            && node->step->isSerializable() && !findNonSerializableStep(coordinated_child, isSplitMarker))
+        {
+            /// Running the side consumes its nodes.
+            const auto offending_step_name = offending->step->getName();
+            if (auto * read_of_table = runIntoTemporaryTable(broadcast_child))
+            {
+                LOG_DEBUG(
+                    getLogger("ApplyParallelReplicas"),
+                    "The broadcast side of the join with step '{}' is sent to the replicas as a temporary table",
+                    offending_step_name);
+                broadcast_child = read_of_table;
+            }
+        }
+
         /// Do not lift a split into a fragment with a non-serializable step. Not lifting keeps the split
         /// below the join, so the coordinated read is still distributed - only the join stays local.
         if (!subtreeIsShippable(node))
@@ -509,8 +634,6 @@ public:
 
         /// Only the broadcast side needs this: everything under a split marker was already validated when
         /// the marker was planted, or by a nested lift.
-        const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
-        auto * broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
         if (subtreeHasUnshippableRead(broadcast_child))
             return;
 
@@ -860,6 +983,9 @@ public:
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
             moveCreatingSetsAboveFragment(*local_plan_fragment);
             prepareFragment(*local_plan_fragment);
+            /// The local replica reads a broadcast side sent as a temporary table from the table itself, see `runIntoTemporaryTable`.
+            if (subtreeHasReadFromTable(local_plan_fragment->getRootNode()))
+                local_plan_fragment->resolveStorages(context);
             return local_plan_fragment;
         };
 
@@ -1152,6 +1278,35 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 void applyParallelReplicas(
     QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings &, const Optimization::ExtraSettings &);
 
+/// A split that is not converted, e.g. because of a set that cannot be shipped, leaves its subtree to run here. A broadcast
+/// side sent as a temporary table is then read from the table here, see `runIntoTemporaryTable`.
+static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const NameSet & temporary_tables)
+{
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        return;
+
+    VectorWithMemoryTracking<QueryPlan::Node *> reads;
+    VectorWithMemoryTracking<QueryPlan::Node *> stack{query_plan.getRootNode()};
+    while (!stack.empty())
+    {
+        auto * node = stack.back();
+        stack.pop_back();
+        if (const auto * read = typeid_cast<const ReadFromTableStep *>(node->step.get()); read && temporary_tables.contains(read->getTable()))
+            reads.push_back(node);
+        for (auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    for (auto * node : reads)
+    {
+        QueryPlan read_plan;
+        read_plan.addStep(node->step->clone());
+        read_plan.resolveStorages(query_context);
+        query_plan.replaceNodeWithPlan(node, std::move(read_plan));
+    }
+}
+
 void applyParallelReplicas(
     QueryPlan & query_plan,
     QueryPlan::Nodes & nodes,
@@ -1163,9 +1318,13 @@ void applyParallelReplicas(
 
     insertParallelReplicasSplit(query_plan, nodes);
 
-    ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
+    ApplyParallelReplicasVisitor visitor(query_plan, nodes, settings, extra_settings);
+    visitor.visit();
 
     ConvertToDistributedVisitor(query_plan, nodes).visit();
+
+    if (!visitor.getTemporaryTables().empty())
+        resolveLocalReadsOfTemporaryTables(query_plan, visitor.getTemporaryTables());
 }
 
 }

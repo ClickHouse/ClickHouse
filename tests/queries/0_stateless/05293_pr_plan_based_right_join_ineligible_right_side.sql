@@ -60,18 +60,15 @@ SELECT r.key FROM (SELECT key FROM t_inel_left WHERE key < 5) AS l
 RIGHT ANTI JOIN (SELECT number AS key FROM numbers(10)) AS r ON l.key = r.key
 ORDER BY r.key;
 
--- The right side is eligible and the left side is not. Query-based materializes such a left side and
--- ships the whole join; plan-based ships neither, distributing only the right side's read, and the
--- join runs on the initiator - `JoinLogical` is what says whether it was shipped, since the fragment
--- is printed in logical form while a join the initiator kept is already a physical `Join` step.
--- A shippable left side moves these to 1, which is what the last arm shows.
+-- The right side is eligible and the left side is not. Both implementations send such a left side to the replicas as a
+-- temporary table and ship the whole join - `JoinLogical` is what says whether it was shipped, since the fragment is
+-- printed in logical form while a join the initiator kept is already a physical `Join` step.
 --
--- The unshippable left side here is a `Memory` table, not `numbers(...)` or `system.one`: those two
--- become serializable in https://github.com/ClickHouse/ClickHouse/pull/119862, which would move these
--- counts, while a `Memory` read is unshippable in either implementation and stays so. The shapes that
--- read them are still covered below, by their answers.
+-- The left side here is a `Memory` table, not `numbers(...)` or `system.one`: those two become serializable in
+-- https://github.com/ClickHouse/ClickHouse/pull/119862 and are shipped as their plans. The shapes that read them are still
+-- covered below, by their answers.
 
-SELECT '-- left is a Memory table: only the right side is distributed';
+SELECT '-- left is a Memory table: the join is shipped';
 SELECT countIf(explain ILIKE '%JoinLogical%'), countIf(explain ILIKE '%ParallelReplicas%') FROM (
     EXPLAIN SELECT * FROM (SELECT key FROM t_inel_mem) AS l
     RIGHT JOIN (SELECT key FROM t_inel_right) AS r ON l.key = r.key);

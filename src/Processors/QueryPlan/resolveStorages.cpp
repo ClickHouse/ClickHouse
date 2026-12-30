@@ -364,7 +364,10 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
         {
             for (const auto & set : delayed_creating_sets->getSets())
             {
+                /// A set built in place has no plan anymore.
                 auto * set_plan = set->getQueryPlan();
+                if (!set_plan)
+                    continue;
                 set_plan->resolveStorages(context);
                 /// The set-source plan is kept aside, so the contexts its resolved reads captured must be handed to
                 /// this plan for a fallback to reach them, as the planner does for the set sources it builds.
