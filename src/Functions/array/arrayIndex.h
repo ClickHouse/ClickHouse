@@ -1265,6 +1265,9 @@ private:
     static constexpr GroupKey no_group = std::numeric_limits<GroupKey>::max();
 
     using Positions = VectorWithMemoryTracking<size_t>;
+    /// Positions `[first, second)`.
+    using PositionRange = std::pair<size_t, size_t>;
+    using PositionRanges = VectorWithMemoryTracking<PositionRange>;
     using Alternatives = VectorWithMemoryTracking<ColumnVariant::Discriminator>;
 
     /// The one global discriminator every one of `positions` carries, NULL_DISCRIMINATOR when they
@@ -1403,11 +1406,26 @@ private:
         return found.value_or(ColumnVariant::NULL_DISCRIMINATOR);
     }
 
+    /// Where the column of the alternative `local` keeps the values of the positions `[begin, end)`: a
+    /// range, as it keeps them in the order of the rows.
+    static PositionRange alternativeRange(
+        const ColumnVariant & variant_column, ColumnVariant::Discriminator local, size_t begin, size_t end)
+    {
+        const auto & local_discriminators = variant_column.getLocalDiscriminators();
+        while (begin < end && local_discriminators[begin] != local)
+            ++begin;
+        while (begin < end && local_discriminators[end - 1] != local)
+            --end;
+
+        if (begin == end)
+            return {0, 0};
+        return {variant_column.offsetAt(begin), variant_column.offsetAt(end - 1) + 1};
+    }
+
     /// appendAlternatives for the positions `[begin, end)`, which reads the discriminators in place
     /// rather than listing the positions, as listing them would cost more than the search itself when
-    /// rows match early. The values an alternative erasing again inside holds for these positions
-    /// usually form a range of its column, which is descended into the same way; they are listed for
-    /// appendAlternatives only otherwise.
+    /// rows match early. The values an alternative erasing again inside holds for these positions are
+    /// descended into as a range too, unless some of them are hidden.
     static bool appendAlternativesOfRange(const ErasedSites & sites, size_t begin, size_t end, Alternatives & alternatives)
     {
         checkStackSize();
@@ -1438,38 +1456,22 @@ private:
             if (!nested_sites)
                 return false;
 
-            /// The values of the positions holding this alternative, unless hidden: a range when each
-            /// follows the previous one in the column of the alternative.
-            Positions nested_positions;
-            std::optional<size_t> nested_begin;
-            size_t nested_end = 0;
-            bool contiguous = true;
-            for (size_t position = begin; position < end; ++position)
+            bool nested_ok = false;
+            if (hidden_rows)
             {
-                if (local_discriminators[position] != *local || isMasked(hidden_rows, position))
-                    continue;
+                Positions nested_positions;
+                for (size_t position = begin; position < end; ++position)
+                    if (local_discriminators[position] == *local && !isMasked(hidden_rows, position))
+                        nested_positions.push_back(variant_column.offsetAt(position));
 
-                const size_t offset = variant_column.offsetAt(position);
-                if (contiguous && (!nested_begin || offset == nested_end))
-                {
-                    if (!nested_begin)
-                        nested_begin = offset;
-                    nested_end = offset + 1;
-                    continue;
-                }
-
-                if (contiguous)
-                {
-                    contiguous = false;
-                    for (size_t value = *nested_begin; value < nested_end; ++value)
-                        nested_positions.push_back(value);
-                }
-                nested_positions.push_back(offset);
+                nested_ok = appendAlternatives(*nested_sites, nested_positions, alternatives);
+            }
+            else
+            {
+                const auto [nested_begin, nested_end] = alternativeRange(variant_column, *local, begin, end);
+                nested_ok = appendAlternativesOfRange(*nested_sites, nested_begin, nested_end, alternatives);
             }
 
-            const bool nested_ok = contiguous
-                ? appendAlternativesOfRange(*nested_sites, nested_begin.value_or(0), nested_begin ? nested_end : 0, alternatives)
-                : appendAlternatives(*nested_sites, nested_positions, alternatives);
             if (!nested_ok)
                 return false;
         }
@@ -2291,13 +2293,9 @@ private:
     /// position, since evaluateElementwiseEquality peels each on its own.
     /// Below a Nullable, the rows it hides may retain other alternatives, which a subset of hidden rows
     /// alone would still try to peel into, so every alternative present must be one of these there.
-    /// `offsets` are those of the array holding `column`, or nothing when `column` has a value per row.
+    /// `group` holds the positions of these rows in `column`.
     static bool groupPeelsAlike(
-        const IColumn & column,
-        const DataTypePtr & type,
-        std::optional<ColumnArray::OffsetsView> offsets,
-        const Rows & group,
-        bool below_nullable = false)
+        const IColumn & column, const DataTypePtr & type, const PositionRanges & group, bool below_nullable = false)
     {
         checkStackSize();
 
@@ -2318,7 +2316,7 @@ private:
                 return false;
 
             for (size_t i = 0, size = tuple_column->tupleSize(); i < size; ++i)
-                if (!groupPeelsAlike(tuple_column->getColumn(i), tuple_type->getElement(i), offsets, group, below_nullable))
+                if (!groupPeelsAlike(tuple_column->getColumn(i), tuple_type->getElement(i), group, below_nullable))
                     return false;
 
             return true;
@@ -2334,14 +2332,10 @@ private:
         /// Calls `callback` with every position of the group, stopping when it returns false.
         auto for_each_position = [&](auto && callback)
         {
-            for (const auto row : group)
-            {
-                const size_t begin = offsets ? (*offsets)[static_cast<ssize_t>(row) - 1] : row;
-                const size_t end = offsets ? (*offsets)[row] : row + 1;
+            for (const auto & [begin, end] : group)
                 for (size_t position = begin; position < end; ++position)
                     if (!callback(position))
                         return;
-            }
         };
 
         /// Whether the values of the group holding the local discriminator `local` peel alike.
@@ -2360,15 +2354,12 @@ private:
 
             /// The values of the group within the column of the alternative, which the peel exposes.
             const auto & alternative_column = variant_column.getVariantByLocalDiscriminator(local);
-            Rows nested_group;
-            for_each_position([&](size_t position)
-            {
-                if (local_discriminators[position] == local)
-                    nested_group.push_back(variant_column.offsetAt(position));
-                return true;
-            });
+            PositionRanges nested_group;
+            nested_group.reserve(group.size());
+            for (const auto & [begin, end] : group)
+                nested_group.push_back(alternativeRange(variant_column, local, begin, end));
 
-            return groupPeelsAlike(alternative_column, alternative_type, std::nullopt, nested_group, below_nullable);
+            return groupPeelsAlike(alternative_column, alternative_type, nested_group, below_nullable);
         };
 
         /// The group carries one alternative here, so its first value tells which.
@@ -2571,7 +2562,7 @@ private:
         for (const auto & selector : rows_by_group)
         {
             auto group_needle = full_needle->index(*selector, 0);
-            if (!groupPeelsAlike(*group_needle, needle_type, std::nullopt, allRows(group_needle->size())))
+            if (!groupPeelsAlike(*group_needle, needle_type, {{0, group_needle->size()}}))
                 return false;
             group_needles.push_back(std::move(group_needle));
         }
@@ -2811,9 +2802,24 @@ private:
             if (group_rows.empty())
                 continue;
 
-            if (may_search_in_windows
-                && groupPeelsAlike(array.getData(), element_type, array.getOffsets(), group_rows)
-                && groupPeelsAlike(*full_needle, needle_type, std::nullopt, group_rows)
+            auto group_peels_alike = [&]
+            {
+                const auto & offsets = array.getOffsets();
+                PositionRanges element_ranges;
+                PositionRanges needle_ranges;
+                element_ranges.reserve(group_rows.size());
+                needle_ranges.reserve(group_rows.size());
+                for (const auto row : group_rows)
+                {
+                    element_ranges.emplace_back(offsets[static_cast<ssize_t>(row) - 1], offsets[row]);
+                    needle_ranges.emplace_back(row, row + 1);
+                }
+
+                return groupPeelsAlike(array.getData(), element_type, element_ranges)
+                    && groupPeelsAlike(*full_needle, needle_type, needle_ranges);
+            };
+
+            if (may_search_in_windows && group_peels_alike()
                 && searchInWindows(array, full_needle, element_type, needle_type, Rows(group_rows.begin(), group_rows.end()), result_data))
             {
                 any_group_decided = true;

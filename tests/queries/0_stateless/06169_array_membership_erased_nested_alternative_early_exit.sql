@@ -8,6 +8,7 @@ SET allow_experimental_dynamic_type = 1;
 DROP TABLE IF EXISTS t_nested_single;
 DROP TABLE IF EXISTS t_nested_mixed;
 DROP TABLE IF EXISTS t_nullable_mixed;
+DROP TABLE IF EXISTS t_nested_in_row;
 
 -- One alternative, `Tuple(Dynamic)`, holding `UInt64` values. Matches at the first, a middle and the
 -- last position, and none.
@@ -57,6 +58,19 @@ FROM
 )
 GROUP BY kind ORDER BY kind;
 
+-- `Tuple(Dynamic)` elements whose fields hold two alternatives in row 0, one in row 1, and one next to a
+-- NULL element in row 2: only the last two are compared with `equals`.
+CREATE TABLE t_nested_in_row (id UInt8, a Array(Dynamic), n Dynamic) ENGINE = Memory;
+INSERT INTO t_nested_in_row
+SELECT number,
+       [if(number = 2, NULL, tuple(1::UInt8::Dynamic)::Dynamic),
+        tuple(if(number = 1, 7::UInt8::Dynamic, 7::Int64::Dynamic))::Dynamic],
+       tuple(7::UInt16::Dynamic)::Dynamic
+FROM numbers(3);
+
+SELECT 'in row', id, has(a, n), indexOf(a, n), countEqual(a, n) FROM t_nested_in_row ORDER BY id;
+
 DROP TABLE t_nested_single;
 DROP TABLE t_nested_mixed;
 DROP TABLE t_nullable_mixed;
+DROP TABLE t_nested_in_row;
