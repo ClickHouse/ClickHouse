@@ -89,8 +89,9 @@ void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
 
 bool ITopKThresholdTracker::shouldSkipFilter(size_t rows)
 {
-    return filter_rows_to_skip.load(std::memory_order_relaxed) > 0
-        && filter_rows_to_skip.fetch_sub(static_cast<Int64>(rows), std::memory_order_relaxed) > 0;
+    const auto needed = static_cast<Int64>(rows);
+    return filter_rows_to_skip.load(std::memory_order_relaxed) >= needed
+        && filter_rows_to_skip.fetch_sub(needed, std::memory_order_relaxed) >= needed;
 }
 
 template <typename T>

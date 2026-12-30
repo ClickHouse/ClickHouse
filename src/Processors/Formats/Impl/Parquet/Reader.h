@@ -693,7 +693,7 @@ struct Reader
     /// `addSteps` failed for the plan: its row subgroups run `planned_file_steps`.
     MapWithMemoryTracking<std::pair<const AdaptivePrewhereStepOrder::Plan *, bool>, std::optional<FileSteps>> reordered_file_steps
         TSA_GUARDED_BY(reordered_file_steps_mutex);
-    /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs `planned_file_steps`.
+    /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs the planned order.
     std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
     /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
     /// slots after the columns of `extended_sample_block`, in this order.

@@ -14,7 +14,7 @@ SET query_plan_max_limit_for_top_k_optimization = 1000, optimize_trivial_group_b
 SET max_rows_to_group_by = 0, use_query_condition_cache = 0, use_columns_cache = 0, serialize_query_plan = 0, enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS t;
-CREATE TABLE t (few UInt32, alternating UInt32, most UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()
+CREATE TABLE t (few UInt32, alternating UInt32, most UInt64, rare UInt32, common UInt32, v UInt64) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 1000, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
 -- With `LIMIT 3` the threshold is 2 for `few` and `alternating`.
@@ -22,6 +22,8 @@ INSERT INTO t SELECT
     if(number % 50 = 0, 100 + number % 7, number % 3),              -- 2% of each block is beyond it
     if(intDiv(number, 1000) % 2, 100 + number % 7, number % 3),     -- every second block is beyond it, the others are within it
     intHash64(number),                                              -- almost every row is beyond it
+    number % 50 = 0,                                                -- 98% of the rows have the lowest value
+    number % 50 != 0,                                               -- 98% of the rows have the highest value
     number
 FROM numbers(200000);
 
@@ -38,15 +40,15 @@ SELECT {{ key }}, count(), sum(v) FROM {{ source }} GROUP BY {{ key }} ORDER BY 
 SETTINGS log_comment = '{{ name }} {{ key }} {{ filter }}';
 {% endfor -%}
 SELECT few, count(), sum(v) FROM {{ source }} GROUP BY few LIMIT 3;
-SELECT few, v FROM {{ source }} ORDER BY few, v LIMIT 3;
-SELECT few, v FROM {{ source }} ORDER BY few DESC, v LIMIT 3;
+SELECT rare, v FROM {{ source }} ORDER BY rare, v LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, {{ name }}, ORDER BY rare';
+SELECT common, v FROM {{ source }} ORDER BY common DESC, v LIMIT 3 SETTINGS log_comment = 'filter {{ filter }}, {{ name }}, ORDER BY common DESC';
 {% endfor -%}
 -- Without the step that compares `few`, the first or the second step of the PREWHERE reads it first. The last PREWHERE passes a column between its steps.
 SELECT 'PREWHERE, filter = {{ filter }}';
 {% for condition in ['v % 3 > 0 AND few != 0', 'few != 0 AND v % 3 > 0', 'few + 1 > 1 AND v % 3 > 0 AND few + 1 < 105'] -%}
 {% for adaptive in [0, 1] -%}
 SELECT few, count(), sum(v) FROM file(currentDatabase() || '_06505.parquet') PREWHERE {{ condition }} GROUP BY few ORDER BY few LIMIT 3
-SETTINGS parquet_adaptive_prewhere_step_order = {{ adaptive }};
+SETTINGS parquet_adaptive_prewhere_step_order = {{ adaptive }}, log_comment = 'filter {{ filter }}, adaptive {{ adaptive }}, PREWHERE {{ condition }}';
 {% endfor -%}
 {% endfor -%}
 {% endfor -%}
@@ -59,8 +61,22 @@ SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 2000 FROM syst
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '% 1'
 ORDER BY log_comment;
 
+-- 691 rows or more, and fewer than 10 if every block is compared.
+SELECT 'with PREWHERE, most rows are read without the comparison';
+SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 500 FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%'
+ORDER BY log_comment;
+
+-- The step has 200000 rows if every block is compared.
 SELECT 'and without the step that compares them';
 SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 100000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'Parquet few 1';
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND (log_comment = 'Parquet few 1' OR log_comment LIKE 'filter 1, Parquet, ORDER BY%')
+ORDER BY log_comment;
+
+-- The steps of the PREWHERE add about 335000 rows. The steps of the last PREWHERE do not change, only the comparison stops there.
+SELECT 'with PREWHERE, most rows are read without that step';
+SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 450000 FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%' AND log_comment NOT LIKE '%few + 1%'
+ORDER BY log_comment;
 
 DROP TABLE t;
