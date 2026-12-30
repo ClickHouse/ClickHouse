@@ -1,0 +1,19 @@
+[1,'ClickHouse',['Another','Array']]	Array(Variant(Array(String), String, UInt8))
+[1,'ClickHouse',['Another','Array']]	[1,NULL,NULL]	[NULL,'ClickHouse',NULL]	[[],[],['Another','Array']]
+[1,'ClickHouse']	Array(Variant(String, UInt8))
+[1,'ClickHouse']	Array(Variant(String, UInt8))
+[1,'ClickHouse',256]	Array(Variant(String, UInt16, UInt8))	[1,NULL,NULL]	[NULL,NULL,256]	[NULL,'ClickHouse',NULL]
+[-1,'ClickHouse',256]	Array(Variant(Int8, String, UInt16))	[-1,NULL,NULL]	[NULL,NULL,256]	[NULL,'ClickHouse',NULL]
+[1,'ClickHouse',[2,'ClickHouse',300]]	[1,NULL,NULL]	[NULL,'ClickHouse',NULL]	[[],[],[2,'ClickHouse',300]]
+1
+0
+[10000000000,0.5]	Array(Float64)	Array(Float64)
+10000000000.5	10000000000.5
+1
+1
+[10000000000,0.5]	Array(Float64)	10000000000.5
+[10000000000,0.5]	Array(Float64)	10000000000.5
+[[1,0.5],[10000000000,0.5]]	1
+[['',1.5,65535,[18446744073709552000,1,18446744073709552000,1e300]],'2020-01-01']	1
+[[1,0.5],[10000000000,0.5]]	1
+[[1,'ClickHouse'],[10000000000,0.5]]	1
