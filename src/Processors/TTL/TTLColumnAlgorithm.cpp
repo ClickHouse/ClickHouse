@@ -2,9 +2,15 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeArray.h>
+#include <Common/quoteString.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
+}
 
 TTLColumnAlgorithm::TTLColumnAlgorithm(
     const TTLExpressions & ttl_expressions_,
@@ -15,12 +21,14 @@ TTLColumnAlgorithm::TTLColumnAlgorithm(
     const String & column_name_,
     DefaultExpressionBuilder build_default_expression_,
     bool is_compact_part_,
-    bool shares_nested_offsets_)
+    bool shares_nested_offsets_,
+    bool must_keep_array_sizes_)
     : ITTLAlgorithm(ttl_expressions_, description_, old_ttl_info_, current_time_, force_)
     , column_name(column_name_)
     , build_default_expression(std::move(build_default_expression_))
     , is_compact_part(is_compact_part_)
     , shares_nested_offsets(shares_nested_offsets_)
+    , must_keep_array_sizes(must_keep_array_sizes_)
 {
     if (!isMinTTLExpired())
     {
@@ -45,6 +53,23 @@ ColumnPtr TTLColumnAlgorithm::executeDefaultExpression(const Block & block)
     if (!default_expression)
         default_expression = build_default_expression();
     return executeExpressionAndGetColumn(default_expression->first, block, default_expression->second);
+}
+
+void TTLColumnAlgorithm::replaceColumn(ColumnPtr & column, ColumnPtr new_column) const
+{
+    if (must_keep_array_sizes)
+    {
+        const auto old_array = column->convertToFullIfWrapped();
+        const auto new_array = new_column->convertToFullIfWrapped();
+        if (!assert_cast<const ColumnArray &>(*old_array).hasEqualOffsets(assert_cast<const ColumnArray &>(*new_array)))
+            throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                "The TTL of column {} resets it to a DEFAULT of other array sizes than the other arrays of its Nested structure have, "
+                "so the part is not written. Remove the DEFAULT with ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT, "
+                "or use an expression that takes the sizes of another array of the structure",
+                backQuote(column_name));
+    }
+
+    column = std::move(new_column);
 }
 
 void TTLColumnAlgorithm::execute(Block & block)
@@ -90,7 +115,7 @@ void TTLColumnAlgorithm::execute(Block & block)
             column_with_type.type->insertManyDefaultsInto(*result_column, block.rows());
         }
 
-        column_with_type.column = std::move(result_column);
+        replaceColumn(column_with_type.column, std::move(result_column));
         return;
     }
 
@@ -142,7 +167,7 @@ void TTLColumnAlgorithm::execute(Block & block)
     }
 
     if (result_column)
-        column_with_type.column = std::move(result_column);
+        replaceColumn(column_with_type.column, std::move(result_column));
 }
 
 void TTLColumnAlgorithm::finalize(const MutableDataPartPtr & data_part) const

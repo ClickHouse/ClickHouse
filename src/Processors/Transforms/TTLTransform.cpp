@@ -238,6 +238,14 @@ TTLTransform::TTLTransform(
     {
         return share_nested && isArray(column.type) && Nested::extractTableName(column.name) != column.name;
     };
+    auto has_other_array_in_nested = [&](const NameAndTypePair & column)
+    {
+        const auto table = Nested::extractTableName(column.name);
+        return std::ranges::any_of(storage_columns.getAllPhysical(), [&](const auto & other)
+        {
+            return other.name != column.name && shares_nested_offsets(other) && Nested::extractTableName(other.name) == table;
+        });
+    };
 
     for (const auto & expired_column : expired_columns)
     {
@@ -328,7 +336,8 @@ TTLTransform::TTLTransform(
             name,
             [build_default_expr, name] { return build_default_expr(name); },
             isCompactPart(data_part),
-            physical_column && shares_nested_offsets(*physical_column)));
+            physical_column && shares_nested_offsets(*physical_column),
+            physical_column && shares_nested_offsets(*physical_column) && has_other_array_in_nested(*physical_column)));
     };
 
     /// The TTL of a column that nothing recomputes goes first: a dependent has to read the value that
