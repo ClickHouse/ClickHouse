@@ -178,15 +178,11 @@ public:
             return;
 
         /// The unoptimized function skips the NULL rows of a Nullable(QBit) column before it casts the reference vector, while the
-        /// `_CAST` added below runs on every row. A cast from anything but an Array of numbers (e.g. Array(String) or
-        /// Array(Nullable(Float32))) can throw on the reference of a NULL row, so leave such a call unoptimized. For QBit(Int8) only
-        /// integers are safe: a cast of NaN, infinity or an out-of-range Decimal to Int8 throws.
-        if (is_nullable)
+        /// `_CAST` added below runs on every row. A cast of NaN or infinity to Int8 throws, so leave a float reference unoptimized.
+        if (is_nullable && WhichDataType(qbit->getElementType()).isInt8())
         {
             const auto * ref_array = checkAndGetDataType<DataTypeArray>(ref_vec_type.get());
-            if (!ref_array || !isNumber(ref_array->getNestedType()))
-                return;
-            if (WhichDataType(qbit->getElementType()).isInt8() && !isInteger(ref_array->getNestedType()))
+            if (!ref_array || !isInteger(ref_array->getNestedType()))
                 return;
         }
 

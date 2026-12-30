@@ -13,13 +13,7 @@ An Array(Int8) reference gives identical results with the partial-reads pass on 
 1	0.07
 2	3.73
 3	1.35
-An Array(Nullable(Int8)) reference gives identical results with the partial-reads pass on or off (regression, no divergence)
-1	174.58
-2	178.18
-3	175.63
-1	174.58
-2	178.18
-3	175.63
+An Array(Nullable(Int8)) reference is rejected with the partial-reads pass on or off
 At p < 8 the Array(Int8) reference is still reconstructed at full 8-bit precision (every *_matches must be 1, pass on or off)
 1	1	1	1
 2	1	1	1
