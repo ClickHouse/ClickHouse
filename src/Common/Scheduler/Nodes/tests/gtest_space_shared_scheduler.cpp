@@ -527,6 +527,20 @@ TEST(SchedulerSpaceShared, GrowthReservation)
         reservation.releaseGrowth(&tracker, 6000);
         tracker.adjustWithUntrackedMemory(-4000);
     }
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        /// A growth waits for the memory that another query is giving back, and is refused only if that is not enough.
+        MemoryReservation reservation(link, "waiting", 0, 1);
+        MemoryReservation other(link, "releasing", 1000, 1);
+        MemoryTracker other_tracker;
+        other_tracker.adjustWithUntrackedMemory(9000);
+        other.syncWithMemoryTracker(&other_tracker);
+        other_tracker.adjustWithUntrackedMemory(-8000);
+        other.syncWithMemoryTracker(&other_tracker);
+        const ResourceCost bytes = i % 2 ? 9001 : 9000;
+        ASSERT_EQ(reservation.tryReserveGrowth(&tracker, bytes), bytes == 9000);
+        other_tracker.adjustWithUntrackedMemory(-1000);
+    }
 }
 
 

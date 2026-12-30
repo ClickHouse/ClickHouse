@@ -383,12 +383,6 @@ void convertColumnToNullable(ColumnWithTypeAndName & column)
     }
 }
 
-void convertColumnsToNullable(Block & block, size_t starting_pos)
-{
-    for (size_t i = starting_pos; i < block.columns(); ++i)
-        convertColumnToNullable(block.getByPosition(i));
-}
-
 void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_pos)
 {
     for (size_t i = starting_pos; i < mutable_columns.size(); ++i)
@@ -536,43 +530,50 @@ void createMissedColumns(Block & block)
     }
 }
 
-/// Append totals from right to left block, correct types if needed
-void joinTotals(
-    Block left_totals,
-    Block right_totals,
+Columns joinTotals(
+    const Columns & left_totals,
+    const Columns & right_totals,
     const JoinParameters & parameters,
     const VectorWithMemoryTracking<JoinColumnSource> & sources,
-    Block & out_block)
+    const Block & result_header)
 {
-    if (sources.size() != out_block.columns())
+    if (sources.size() != result_header.columns())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The totals of a join have {} sources for the columns [{}]", sources.size(), out_block.dumpNames());
+            "The totals of a join have {} sources for the columns [{}]", sources.size(), result_header.dumpNames());
 
-    if (parameters.forceNullableLeft())
-        JoinCommon::convertColumnsToNullable(left_totals);
-
-    if (parameters.forceNullableRight())
-        JoinCommon::convertColumnsToNullable(right_totals);
-
-    for (size_t i = 0; i < out_block.columns(); ++i)
+    const auto check_totals = [&](const Columns & totals, JoinTableSide side)
     {
-        auto & col = out_block.getByPosition(i);
-        const auto & totals = sources[i].side == JoinTableSide::Left ? left_totals : right_totals;
+        const auto & header = parameters.spec->getHeader(side);
+        if (!totals.empty() && totals.size() != header.columns())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The totals of a join input have {} columns for the header [{}]", totals.size(), header.dumpNames());
+    };
+    check_totals(left_totals, JoinTableSide::Left);
+    check_totals(right_totals, JoinTableSide::Right);
 
-        /// An input without totals has an empty block.
+    Columns result;
+    result.reserve(sources.size());
+    for (size_t i = 0; i < sources.size(); ++i)
+    {
+        const auto & source = sources[i];
+        const bool is_left = source.side == JoinTableSide::Left;
+        const auto & totals = is_left ? left_totals : right_totals;
+
         if (totals.empty())
         {
-            col.column = col.type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
-        }
-        else
-        {
-            const auto & source = totals.getByPosition(sources[i].position);
-            col.column = source.column;
-            col.type = source.type;
+            const auto & type = result_header.getByPosition(i).type;
+            result.push_back(type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst());
+            continue;
         }
 
-        col.column = totalsColumnToSingleRow(col.column, col.type);
+        ColumnWithTypeAndName column = parameters.spec->getHeader(source.side).getByPosition(source.position);
+        column.column = totals[source.position];
+        if (is_left ? parameters.forceNullableLeft() : parameters.forceNullableRight())
+            convertColumnToNullable(column);
+
+        result.push_back(totalsColumnToSingleRow(column.column, column.type));
     }
+    return result;
 }
 
 ColumnPtr totalsColumnToSingleRow(const ColumnPtr & column, const DataTypePtr & type)

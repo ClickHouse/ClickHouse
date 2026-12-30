@@ -22,12 +22,12 @@ FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_uint32) AS s ORDER BY
 
 SELECT '-- the outer columns and the selector';
 SELECT histograms.timestamp, histograms.count_int FROM ts_uint32 ORDER BY histograms.timestamp;
-SELECT samples, arrayMap(h -> (h.timestamp, h.count_int), histograms) AS h FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 75, max_time = 126, return_columns = 'samples_and_histograms') ORDER BY h;
-SELECT timestamp, value FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value');
+SELECT samples, arrayMap(h -> (h.timestamp, h.count_int), histograms) AS h FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 75, max_time = 126, return_columns = 'id_samples_histograms') ORDER BY h;
+SELECT timestamp, value FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 0, max_time = 1000, return_columns = 'id_timestamp_value');
 
 SELECT '-- the rows of a bucket are merged by timestamp';
 INSERT INTO ts_uint32 (metric_name, tags, histograms) SELECT 'm', map('job', 'api'), CAST([(140, 4, 2, [(0, 4)])], 'Array(Tuple(timestamp UInt32, count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
 SELECT histograms.timestamp, histograms.count_int FROM ts_uint32 FINAL ORDER BY histograms.timestamp;
-SELECT arrayMap(h -> (h.timestamp, h.count_int), timeSeriesGroupArray(histograms)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 0, max_time = 1000, return_columns = 'histograms');
+SELECT arrayMap(h -> (h.timestamp, h.count_int), timeSeriesGroupArray(histograms)) FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_uint32, 'm', min_time = 0, max_time = 1000, return_columns = 'id_histograms');
 
 DROP TABLE ts_uint32;

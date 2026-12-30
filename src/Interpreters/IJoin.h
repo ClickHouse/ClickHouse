@@ -221,8 +221,6 @@ public:
     /// totals it passes the columns with no rows.
     virtual void setTotals(Chunk chunk);
     [[nodiscard]] virtual const std::optional<Chunk> & getTotals() const { return totals; }
-    /// The totals as a block of the right header of the join specification. An empty block without totals.
-    [[nodiscard]] Block getTotalsBlock() const;
 
     /// Number of rows/bytes stored in memory
     [[nodiscard]] virtual size_t getTotalRowCount() const = 0;
