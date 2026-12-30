@@ -13,10 +13,6 @@ doc_type: 'reference'
 Tables with the `Distributed` engine cannot be created in ClickHouse Cloud. To query remote ClickHouse servers persistently without defining a cluster in the server configuration — including from ClickHouse Cloud — use the [`RemoteSecure`](/reference/engines/table-engines/special/remote) table engine instead.
 </Warning>
 
-<Note>
-  In ClickHouse Cloud you don't shard data manually or size a cluster upfront. See [ClickHouse Cloud architecture](/products/cloud/guides/cloud-compatibility#clickhouse-cloud-architecture), or [get started free](https://clickhouse.cloud/signUp?loc=docs-selfhost-pilot-distributed).
-</Note>
-
 Tables with Distributed engine do not store any data of their own, but allow distributed query processing on multiple servers.
 Reading is automatically parallelized. During a read, the table indexes on remote servers are used if they exist.
 
