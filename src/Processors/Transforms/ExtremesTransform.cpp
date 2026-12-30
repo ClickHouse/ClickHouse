@@ -1,7 +1,6 @@
 #include <Processors/Transforms/ExtremesTransform.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
-#include <DataTypes/IDataType.h>
 #include <Common/NaNUtils.h>
 
 namespace DB
@@ -9,7 +8,6 @@ namespace DB
 
 ExtremesTransform::ExtremesTransform(SharedHeader header)
     : ISimpleTransform(header, header, true)
-    , is_comparable_column(getComparableColumnsMask(*header))
 {
     /// Port for Extremes.
     outputs.emplace_back(outputs.front().getHeader(), this);
@@ -57,16 +55,47 @@ void ExtremesTransform::work()
         ISimpleTransform::work();
 }
 
-VectorWithMemoryTracking<UInt8> getComparableColumnsMask(const Block & header)
+namespace
 {
-    VectorWithMemoryTracking<UInt8> result;
-    result.reserve(header.columns());
-    for (const auto & column : header)
-        result.push_back(column.type->isComparable());
-    return result;
+
+/// Whether `value` is or contains (in an `Array`, `Tuple`, `Map` or `Object`) an aggregate function state.
+/// Such values cannot be ordered: the comparison operators of `AggregateFunctionStateData` throw.
+/// The check is done on values rather than on types, because a state can be hidden in a `Dynamic` or
+/// `Variant` column, whose types are always comparable.
+bool containsAggregateFunctionState(const Field & value)
+{
+    switch (value.getType())
+    {
+        case Field::Types::AggregateFunctionState:
+            return true;
+        case Field::Types::Array:
+            for (const auto & elem : value.safeGet<Array>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Tuple:
+            for (const auto & elem : value.safeGet<Tuple>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Map:
+            for (const auto & elem : value.safeGet<Map>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        case Field::Types::Object:
+            for (const auto & [_, elem] : value.safeGet<Object>())
+                if (containsAggregateFunctionState(elem))
+                    return true;
+            return false;
+        default:
+            return false;
+    }
 }
 
-void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const VectorWithMemoryTracking<UInt8> & is_comparable_column)
+}
+
+void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
 {
 
     if (chunk.getNumRows() == 0)
@@ -131,13 +160,6 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, 
                 extremes_columns[i] = IColumn::mutate(extremes_columns[i]->convertToFullColumnIfConst());
             }
 
-            /// Extremes of columns of non-comparable types (e.g. aggregate function states)
-            /// cannot be merged across chunks: comparing such values throws. Keep the values
-            /// obtained from the first chunk; for aggregate function states `getExtremes`
-            /// fills in default states, so the result is consistent with the single-chunk case.
-            if (!is_comparable_column[i])
-                continue;
-
             Field min_value = (*extremes_columns[i])[0];
             Field max_value = (*extremes_columns[i])[1];
 
@@ -145,6 +167,14 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, 
             Field cur_max_value;
 
             columns[i]->getExtremes(cur_min_value, cur_max_value, 0, columns[i]->size());
+
+            /// Extremes containing aggregate function states cannot be merged across chunks: comparing
+            /// such values throws. Keep the values obtained from the first chunk; for aggregate function
+            /// states `getExtremes` fills in default states, so the result is consistent with the
+            /// single-chunk case.
+            if (containsAggregateFunctionState(min_value) || containsAggregateFunctionState(max_value)
+                || containsAggregateFunctionState(cur_min_value) || containsAggregateFunctionState(cur_max_value))
+                continue;
 
             // getExtremes implementations for Nullable and floating point are ignoring Nulls, so do the same here
             auto isNullORNaN = [] (const Field & value)
@@ -171,7 +201,7 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, 
 
 void ExtremesTransform::transform(DB::Chunk & chunk)
 {
-    accumulateExtremes(extremes_columns, chunk, is_comparable_column);
+    accumulateExtremes(extremes_columns, chunk);
 }
 
 }

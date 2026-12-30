@@ -6,13 +6,12 @@ namespace DB
 
 ExtremesOnlyTransform::ExtremesOnlyTransform(SharedHeader header)
     : IAccumulatingTransform(header, header)
-    , is_comparable_column(getComparableColumnsMask(*header))
 {
 }
 
 void ExtremesOnlyTransform::consume(Chunk chunk)
 {
-    accumulateExtremes(extremes_columns, chunk, is_comparable_column);
+    accumulateExtremes(extremes_columns, chunk);
 }
 
 Chunk ExtremesOnlyTransform::generate()

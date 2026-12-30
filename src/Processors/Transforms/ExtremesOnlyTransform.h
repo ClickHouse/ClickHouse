@@ -1,7 +1,6 @@
 #pragma once
 #include <Columns/IColumn_fwd.h>
 #include <Processors/IAccumulatingTransform.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -22,7 +21,6 @@ protected:
 
 private:
     MutableColumns extremes_columns;
-    VectorWithMemoryTracking<UInt8> is_comparable_column;
 };
 
 }

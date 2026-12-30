@@ -36,4 +36,32 @@ select argMaxState(number, number) as st from numbers(30)
 settings extremes = 1
 format Null;
 
+-- Aggregate function states nested in `Array`, `Map` and `Tuple` through `Dynamic` and `Variant`
+select 'aggregate function states nested through Dynamic and Variant';
+select [CAST(initializeAggregation('sumState', number), 'Dynamic')] as states
+from numbers(2)
+settings extremes = 1, max_block_size = 1, max_threads = 1
+format Null;
+
+select map(number, CAST(initializeAggregation('sumState', number), 'Dynamic')) as states
+from numbers(2)
+settings extremes = 1, max_block_size = 1, max_threads = 1
+format Null;
+
+select tuple(number, [CAST(initializeAggregation('sumState', number), 'Dynamic')]) as states
+from numbers(2)
+settings extremes = 1, max_block_size = 1, max_threads = 1
+format Null;
+
+select [CAST(initializeAggregation('sumState', number), 'Variant(AggregateFunction(sum, UInt64), String)')] as states
+from numbers(2)
+settings extremes = 1, max_block_size = 1, max_threads = 1, allow_suspicious_variant_types = 1
+format Null;
+
+select [CAST(initializeAggregation('sumState', number), 'Dynamic')] as states from numbers(1)
+union all
+select [CAST(initializeAggregation('sumState', number), 'Dynamic')] as states from numbers(2)
+settings extremes = 1
+format Null;
+
 select 'ok';
