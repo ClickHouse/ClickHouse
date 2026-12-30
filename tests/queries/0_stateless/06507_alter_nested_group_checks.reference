@@ -11,6 +11,8 @@ x	n.s	c
 a part that would lose all its columns
 n.z	n.b
 [0]	[2]
+n.a	gap	n.b
+[1]	0	[2]
 a DEFAULT outside the group
 ['p']
 members that depend on each other
@@ -26,10 +28,15 @@ row policies
 1	[1]
 0
 1	0
+a row policy reads all arrays `n.*` as `n`
+2	[]	3
+2	[]
 no members
 share_nested_offsets = 0
 p	n.a	n.b
 1	[1]	[2,3]
+id	n.y
+1	[]
 Alias
 p	n.a	n.b	x	n.c
 1	[]	[]	3	[]

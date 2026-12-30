@@ -73,6 +73,30 @@ ALTER TABLE t DROP COLUMN n, ADD COLUMN n.a Array(String), ADD COLUMN n.c Array(
 SELECT * FROM t FORMAT TSVWithNames;
 DROP TABLE t;
 
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
+INSERT INTO t VALUES (1, [2], [3]);
+ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(b UInt64);
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
+CREATE TABLE t (p UInt8, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
+INSERT INTO t VALUES (1, [2]);
+ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(a UInt8), RENAME COLUMN n.a TO n.c;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [p], `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
+INSERT INTO t VALUES (1, [2]);
+ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(b UInt8);
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
+CREATE TABLE t (n Nested(a UInt8), p UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
+INSERT INTO t VALUES ([2], 1);
+ALTER TABLE t ADD COLUMN n.b Array(UInt8), DROP COLUMN n, RENAME COLUMN IF EXISTS n.b TO n.a;
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
+
 SELECT '{{ part_type }}: DROP IF EXISTS';
 CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
 INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]);

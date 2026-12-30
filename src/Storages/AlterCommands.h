@@ -227,6 +227,9 @@ struct AlterCommand
         const ColumnsDescription * columns_before_alter = nullptr,
         const MergeTreeSettings * settings_defaults = nullptr) const;
 
+    /// Applies the command only to the names, types and default kinds of `columns`. Checks nothing.
+    void applyToColumns(ColumnsDescription & columns, ContextPtr context, bool share_nested_offsets) const;
+
     /// Determines whether this command requires a mutation and identifies every setting
     /// that enables a matching lazy metadata conversion.
     [[nodiscard]] MutationStageDecision getMutationStageDecision(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;

@@ -839,6 +839,37 @@ static std::vector<ColumnDescription> columnsAddedByAlter(
 }
 
 
+void AlterCommand::applyToColumns(ColumnsDescription & columns, ContextPtr context, bool share_nested_offsets) const
+{
+    if (ignore)
+        return;
+
+    if (type == ADD_COLUMN)
+    {
+        if (!data_type)
+            return;
+        ColumnDescription added(column_name, data_type);
+        added.default_desc.kind = default_kind;
+        for (auto & column : columnsAddedByAlter(columns, added, context, if_not_exists, share_nested_offsets))
+            columns.addIfNotExists(std::move(column));
+    }
+    else if (!columns.has(column_name))
+        return;
+    else if (type == MODIFY_COLUMN)
+        columns.modify(column_name, [&](ColumnDescription & column)
+        {
+            if (data_type)
+                column.type = data_type;
+            if (default_expression)
+                column.default_desc.kind = default_kind;
+        });
+    else if (type == RENAME_COLUMN && !columns.has(rename_to))
+        columns.rename(column_name, rename_to);
+    else if (type == DROP_COLUMN && !clear && !partition)
+        columns.remove(column_name);
+}
+
+
 std::optional<AlterCommand> AlterCommand::extractSettingsResets()
 {
     if (type != MODIFY_SETTING || settings_resets.empty())
@@ -2343,26 +2374,6 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     auto columns = metadata->columns;
 
-    const auto apply_to_columns = [&](const AlterCommand & command)
-    {
-        if (command.type == AlterCommand::ADD_COLUMN)
-        {
-            if (!command.data_type)
-                return;
-            ColumnDescription added(command.column_name, command.data_type);
-            for (auto & column : columnsAddedByAlter(columns, added, context, command.if_not_exists, /*share_nested_offsets=*/true))
-                columns.addIfNotExists(std::move(column));
-        }
-        else if (!columns.has(command.column_name))
-            return;
-        else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
-            columns.modify(command.column_name, [&](ColumnDescription & column) { column.type = command.data_type; });
-        else if (command.type == AlterCommand::RENAME_COLUMN && !columns.has(command.rename_to))
-            columns.rename(command.column_name, command.rename_to);
-        else if (command.type == AlterCommand::DROP_COLUMN && !command.clear && !command.partition)
-            columns.remove(command.column_name);
-    };
-
     AlterCommands expanded;
     for (auto & command : *this)
     {
@@ -2377,7 +2388,7 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
 
         if (members.empty())
         {
-            apply_to_columns(command);
+            command.applyToColumns(columns, context, /*share_nested_offsets=*/true);
             expanded.push_back(std::move(command));
             continue;
         }
@@ -2390,7 +2401,7 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
             member_command.nested_group = group;
             /// `prepare` would ignore a member that a previous command of this ALTER adds.
             member_command.if_exists = false;
-            apply_to_columns(member_command);
+            member_command.applyToColumns(columns, context, /*share_nested_offsets=*/true);
         }
     }
     swap(expanded);

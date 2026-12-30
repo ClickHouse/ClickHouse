@@ -15,6 +15,12 @@ INSERT INTO t VALUES ([1], 1, [3]), ([1], 2, [2]);
 ALTER TABLE t CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT * FROM t ORDER BY arraySum(`n.b`);
 DROP TABLE t;
+CREATE TABLE t (`n.a` Array(UInt8), gap UInt8, `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY length(`n.b`);
+ALTER TABLE t MODIFY COLUMN `n.b` Array(UInt8) AFTER `n.a`, DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (`n.a` UInt8, gap UInt8, `n.sign` Int8) ENGINE = CollapsingMergeTree(`n.sign`) ORDER BY tuple();
+ALTER TABLE t MODIFY COLUMN `n.sign` Int8 AFTER `n.a`, DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+DROP TABLE t;
 
 SELECT 'views';
 CREATE TABLE t (`n.b` Array(UInt8), x UInt8, `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY x;
@@ -73,6 +79,13 @@ ALTER TABLE t RENAME COLUMN `n.a` TO `n.z`, DROP COLUMN n, ADD COLUMN x UInt8; -
 ALTER TABLE t RENAME COLUMN `n.a` TO `n.z`, CLEAR COLUMN `n.z`;
 SELECT * FROM t FORMAT TSVWithNames;
 DROP TABLE t;
+CREATE TABLE t (n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY tuple() SETTINGS enable_block_number_column = 0, enable_block_offset_column = 0;
+INSERT INTO t VALUES ([1], [2]);
+ALTER TABLE t ADD COLUMN gap UInt8 AFTER `n.a`;
+ALTER TABLE t MODIFY COLUMN `n.b` Array(UInt8) AFTER `n.a`, DROP COLUMN n; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t DROP COLUMN n, RENAME COLUMN `n.b` TO `n.a`, DROP COLUMN `n.a`; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+SELECT * FROM t FORMAT TSVWithNames;
+DROP TABLE t;
 
 SELECT 'a DEFAULT outside the group';
 CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), l UInt64 DEFAULT length(`n.a`)) ENGINE = MergeTree ORDER BY p;
@@ -114,6 +127,8 @@ ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t ADD COLUMN `n.c` Array(UInt8), DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t RENAME COLUMN `n.x` TO `n.z`, DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t DROP COLUMN n, ADD COLUMN `n.x` Array(UInt8), DROP COLUMN `n.x`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n, ADD COLUMN IF NOT EXISTS `n.x` Array(UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN `n.x` String, DROP COLUMN `n.y`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t DROP COLUMN n.x;
 SELECT * FROM t;
 ALTER TABLE t DROP COLUMN n, ADD COLUMN `n.c` Array(UInt8) DEFAULT [1];
@@ -132,10 +147,42 @@ DROP TABLE t;
 CREATE TABLE t (id UInt8, p Tuple(q UInt8)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, (1));
 CREATE ROW POLICY policy_06507 ON t USING p.q = 0 TO ALL;
+ALTER TABLE t DROP COLUMN p, ADD COLUMN p Tuple(r UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t ADD COLUMN `p.q` UInt8, DROP COLUMN p;
 SELECT * FROM t;
 DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
+CREATE TABLE t (id UInt8, n UInt8, `n.x` Array(UInt8)) ENGINE = MergeTree ORDER BY id;
+CREATE ROW POLICY policy_06507 ON t USING n = 0 TO ALL;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+
+SELECT 'a row policy reads all arrays `n.*` as `n`';
+SET prefer_column_name_to_alias = 1;
+CREATE TABLE t (id UInt8, `n.a.x` Array(UInt8), `n.a.y` Array(UInt8), `n.s` UInt8, `n.e` Array(UInt8) EPHEMERAL) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [1], [2], 3), (2, [], [], 3);
+CREATE ROW POLICY policy_06507 ON t USING ([] AS n) = n TO ALL;
+ALTER TABLE t DROP COLUMN n.a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a.x, DROP COLUMN n.a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a.x, DROP COLUMN n.a.y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a, ADD COLUMN n.b UInt8; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a, ADD COLUMN n.b Array(UInt8) EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t MODIFY COLUMN n.a.x Array(UInt8) EPHEMERAL, DROP COLUMN n.a.y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a.x;
+SELECT * FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+SET flatten_nested = 0;
+CREATE TABLE t (id UInt8, `n.x` Nested(y UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [(1)]), (2, []);
+CREATE ROW POLICY policy_06507 ON t USING ([] AS n) = n TO ALL;
+ALTER TABLE t DROP COLUMN n.x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+SET flatten_nested = 1, prefer_column_name_to_alias = 0;
 
 SELECT 'no members';
 CREATE TABLE t (p UInt8, `n.s` UInt8) ENGINE = MergeTree ORDER BY p;
@@ -155,6 +202,13 @@ ALTER TABLE t CLEAR COLUMN IF EXISTS n;
 ALTER TABLE a DROP COLUMN IF EXISTS n;
 SELECT * FROM t FORMAT TSVWithNames;
 DROP TABLE a;
+DROP TABLE t;
+CREATE TABLE t (id UInt8, `n.x` Array(UInt8)) ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+CREATE ROW POLICY policy_06507 ON t USING empty(n) TO ALL;
+ALTER TABLE t ADD COLUMN IF NOT EXISTS n Nested(y UInt8), DROP COLUMN n.x;
+INSERT INTO t VALUES (1, []), (2, [3]);
+SELECT * FROM t FORMAT TSVWithNames;
+DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
 
 SELECT 'Alias';
