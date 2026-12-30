@@ -142,8 +142,10 @@ void recordDatePrecision(
 }
 
 /** Records the precision of the `$date` values at any depth of `value` - an element of an array of
-  * the field `name` that is not a wrapper itself, such as an inner array - see `recordDatePrecision`.
-  * The column of the field is an array of arrays then, whose dates `checkValuesFitColumns` checks too.
+  * the field `name` that is not a wrapper itself, such as an inner array or a document - see
+  * `recordDatePrecision`. Its members are visited as `convertMongoExtendedJSONWrappersDeep` converts
+  * them, and the column of the field is an array of arrays, maps or tuples then, whose dates
+  * `checkValuesFitColumns` checks at any depth.
   */
 void recordNestedDatePrecisions(
     const rapidjson::Value & value,
@@ -160,6 +162,11 @@ void recordNestedDatePrecisions(
     {
         for (const auto & element : value.GetArray())
             recordNestedDatePrecisions(element, name, allocator, date_precisions);
+    }
+    else if (value.IsObject())
+    {
+        for (const auto & member : value.GetObject())
+            recordNestedDatePrecisions(member.value, name, allocator, date_precisions);
     }
 }
 

@@ -926,8 +926,9 @@ def test_insert_datetime(started_cluster):
 def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
     """The `JSONEachRow` reader truncates a date to the precision of its column, so a date with
     milliseconds is rejected for a `DateTime` column - also as an element of an array, of a
-    nested array, or of a tuple - rather than stored changed. So is a date outside the range of a `DateTime`
-    column, which the reader would otherwise saturate to the epoch."""
+    nested array, of a tuple, or as a value of a document in an array - rather than stored changed.
+    So is a date outside the range of a `DateTime` column, which the reader would otherwise saturate
+    to the epoch."""
     import datetime
 
     node = cluster.instances["node"]
@@ -935,7 +936,8 @@ def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
     node.query("DROP TABLE IF EXISTS db.date_precision", password="123")
     node.query(
         "CREATE TABLE db.date_precision (id Int64, x DateTime('UTC'), y Array(DateTime('UTC')), "
-        "z Array(Array(DateTime64(2, 'UTC'))), t Tuple(DateTime('UTC'))) ENGINE = MergeTree ORDER BY tuple()",
+        "z Array(Array(DateTime64(2, 'UTC'))), t Tuple(DateTime('UTC')), m Array(Map(String, DateTime('UTC')))) "
+        "ENGINE = MergeTree ORDER BY tuple()",
         password="123",
     )
     collection = make_client()["db"]["date_precision"]
@@ -949,20 +951,29 @@ def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
     with pytest.raises(pymongo.errors.PyMongoError):
         collection.insert_one({"id": 8, "t": [datetime.datetime(1970, 1, 1, 0, 0, 1, 501000)]})
     with pytest.raises(pymongo.errors.PyMongoError):
+        collection.insert_many(
+            [
+                {"id": 10, "m": [{"k": datetime.datetime(1970, 1, 1, 0, 0, 1)}]},
+                {"id": 11, "m": [{"k": datetime.datetime(1970, 1, 1, 0, 0, 1, 501000)}]},
+            ]
+        )
+    with pytest.raises(pymongo.errors.PyMongoError):
         collection.insert_one({"id": 6, "x": datetime.datetime(1960, 1, 1)})
     with pytest.raises(pymongo.errors.PyMongoError):
         collection.insert_one({"id": 7, "y": [datetime.datetime(2200, 1, 1)]})
     collection.insert_one({"id": 3, "x": datetime.datetime(1970, 1, 1, 0, 0, 2), "y": [datetime.datetime(1970, 1, 1, 0, 0, 3)]})
     collection.insert_one({"id": 5, "z": [[datetime.datetime(1970, 1, 1, 0, 0, 1, 500000)]]})
     collection.insert_one({"id": 9, "t": [datetime.datetime(1970, 1, 1, 0, 0, 1)]})
+    collection.insert_one({"id": 12, "m": [{"k": datetime.datetime(1970, 1, 1, 0, 0, 2)}]})
     assert (
         node.query(
             "SELECT id, toUnixTimestamp(x), arrayMap(v -> toUnixTimestamp(v), y), "
-            "arrayMap(a -> arrayMap(v -> toUnixTimestamp64Milli(v), a), z), toUnixTimestamp(t.1) "
+            "arrayMap(a -> arrayMap(v -> toUnixTimestamp64Milli(v), a), z), toUnixTimestamp(t.1), "
+            "arrayMap(e -> toUnixTimestamp(e['k']), m) "
             "FROM db.date_precision ORDER BY id",
             password="123",
         )
-        == "3\t2\t[3]\t[]\t0\n5\t0\t[]\t[[1500]]\t0\n9\t0\t[]\t[]\t1\n"
+        == "3\t2\t[3]\t[]\t0\t[]\n5\t0\t[]\t[[1500]]\t0\t[]\n9\t0\t[]\t[]\t1\t[]\n12\t0\t[]\t[]\t0\t[2]\n"
     )
 
 
