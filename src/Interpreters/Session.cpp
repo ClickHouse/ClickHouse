@@ -24,6 +24,7 @@
 #include <Interpreters/Cluster.h>
 
 
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -55,19 +56,32 @@ class NamedSessionsStorage;
 
 /// Named sessions are local to users and to the `GRANTS` limit of the authentication method,
 /// because the retained state, e.g. temporary tables, is not checked against that limit.
+/// They are also local to the roles excluded by the authentication (see `AuthResult::excluded_roles`):
+/// a reused context keeps the roles and the exclusions it was created with, so an authentication
+/// which did not contact LDAP must not reuse a context created by a password login, and vice versa.
 struct NamedSessionKey
 {
     UUID user_id;
     String session_id;
     std::optional<String> authentication_grants;
+    /// Sorted.
+    std::vector<UUID> excluded_roles;
 
     bool operator==(const NamedSessionKey &) const = default;
 };
 
 static NamedSessionKey makeNamedSessionKey(
-    const UUID & user_id, const String & session_id, const std::shared_ptr<const AccessRightsElements> & authentication_grants)
+    const UUID & user_id,
+    const String & session_id,
+    const std::shared_ptr<const AccessRightsElements> & authentication_grants,
+    std::vector<UUID> excluded_roles)
 {
-    return {user_id, session_id, authentication_grants ? std::optional<String>(authentication_grants->toStringPrecise()) : std::nullopt};
+    std::sort(excluded_roles.begin(), excluded_roles.end());
+    return {
+        user_id,
+        session_id,
+        authentication_grants ? std::optional<String>(authentication_grants->toStringPrecise()) : std::nullopt,
+        std::move(excluded_roles)};
 }
 
 /// Named sessions. The user could specify session identifier to reuse settings and temporary tables in subsequent requests.
@@ -212,6 +226,9 @@ private:
                 hash.update(key.authentication_grants->size());
                 hash.update(*key.authentication_grants);
             }
+            hash.update(key.excluded_roles.size());
+            for (const auto & role_id : key.excluded_roles)
+                hash.update(role_id);
             return hash.get64();
         }
     };
@@ -672,7 +689,7 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
 
     /// Make a new session context OR
     /// if the same key was used before then just get a previously created session context.
-    const auto key = makeNamedSessionKey(*user_id, session_name_, getAuthenticationGrants());
+    const auto key = makeNamedSessionKey(*user_id, session_name_, getAuthenticationGrants(), excluded_roles);
     std::shared_ptr<NamedSessionData> new_named_session;
     bool new_named_session_created = false;
     std::tie(new_named_session, new_named_session_created)
@@ -948,7 +965,7 @@ void Session::closeSession(const String & session_id)
         return;
 
     NamedSessionsStorage::instance().releaseAndCloseSession(
-        makeNamedSessionKey(*user_id, session_id, getAuthenticationGrants()), named_session);
+        makeNamedSessionKey(*user_id, session_id, getAuthenticationGrants(), excluded_roles), named_session);
 }
 
 }

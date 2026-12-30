@@ -321,6 +321,31 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
             instance1.query("SELECT getSetting('max_result_rows')", user="johndoe", password="qwertz").strip() == "1"
         )
 
+        # A named session created by a password login keeps the mapped role.
+        assert (
+            instance1.http_query(
+                f"SELECT sum(id) FROM {local}",
+                user="johndoe",
+                password="qwertz",
+                params={"session_id": "trusted_auth_password_session"},
+            ).strip()
+            == "6"
+        )
+
+        # A named session created by the authentication which did not contact LDAP is not reused by a password login:
+        # the latter must get the mapped role.
+        response = instance1.http_request("handler_with_ldap_user?session_id=trusted_auth_handler_session")
+        assert response.status_code != 200, response.text
+        assert (
+            instance1.http_query(
+                f"SELECT sum(id) FROM {local}",
+                user="johndoe",
+                password="qwertz",
+                params={"session_id": "trusted_auth_handler_session"},
+            ).strip()
+            == "6"
+        )
+
         # The mapped role is revoked in LDAP, but this node remembers it from the last password login.
         delete_ldap_group(ldap_cluster, group_cn="clickhouse-trusted_auth_role")
         group_exists = False
@@ -338,6 +363,14 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
         response = instance1.http_request("handler_with_ldap_user_settings")
         assert response.status_code == 200, response.text
         assert response.text.strip() == "0", response.text
+        # The named session created by the password login is not reused by the authentication which did not contact LDAP,
+        # also after the pending access change notifications are delivered.
+        for _ in range(2):
+            response = instance1.http_request("handler_with_ldap_user?session_id=trusted_auth_password_session")
+            assert response.status_code != 200, response.text
+            assert "ACCESS_DENIED" in response.text, response.text
+            instance1.query("DROP ROLE IF EXISTS trusted_auth_notification_flush_role", **admin)
+            instance1.query("CREATE ROLE trusted_auth_notification_flush_role", **admin)
         assert granted_roles() == ["trusted_auth_role"]
 
         # The password login revokes the mapped role.
@@ -352,6 +385,7 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
         for instance in [instance1, instance2]:
             instance.query(f"DROP TABLE IF EXISTS {local} SYNC", **admin)
             instance.query("DROP ROLE IF EXISTS trusted_auth_role", **admin)
+        instance1.query("DROP ROLE IF EXISTS trusted_auth_notification_flush_role", **admin)
 
 
 def test_remote_query_user_does_not_exist_locally(ldap_cluster):
