@@ -5,10 +5,12 @@
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
+#include <Storages/MergeTree/ValuesUnderNull.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 
 namespace DB
@@ -30,7 +32,11 @@ class ConditionTemplate
     const Cond * lookupSubstituted(const std::string & cache_key) const;
     const Cond & setSubstituted(const std::string & cache_key, Cond && cond) const;
 
-    const Cond & generateForPartition(const MergeTreePartition & partition, const String & partition_id, bool is_projection_part) const;
+    const Cond & generateForPartition(
+        const MergeTreePartition & partition,
+        const String & partition_id,
+        const MergeTreePartMinMaxIndexPtr & minmax_idx,
+        bool is_projection_part) const;
 
 public:
     using Factory = std::function<Cond(const ActionsDAG *, const ActionsDAG::Node *)>;
@@ -63,6 +69,8 @@ private:
     const StorageMetadataPtr metadata_snapshot;
     const ContextPtr context;
     const bool skip_folding;
+    /// Set if both the partition key and the filter read values under NULL.
+    std::optional<PartitionKeyOfNullRows> null_rows;
 
     mutable std::mutex mutex;
     mutable std::optional<Cond> unsubstituted;

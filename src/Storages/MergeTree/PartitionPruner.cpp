@@ -1,8 +1,25 @@
 #include <Storages/MergeTree/PartitionPruner.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
+
+namespace
+{
+
+std::optional<PartitionKeyOfNullRows> getNullRows(const KeyDescription & partition_key, const ActionsDAGWithInversionPushDown & filter_dag)
+{
+    if (!filter_dag.dag || !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(*filter_dag.dag))
+        return {};
+
+    PartitionKeyOfNullRows null_rows(partition_key);
+    if (!null_rows.exists())
+        return {};
+    return null_rows;
+}
+
+}
 
 PartitionPruner::PartitionPruner(
     const StorageMetadataPtr & metadata,
@@ -20,7 +37,8 @@ PartitionPruner::PartitionPruner(
           true /* single_point */,
           skip_analysis,
           require_ready_sets)
-    , useless((strict && partition_condition.isRelaxed()) || partition_condition.alwaysUnknownOrTrue())
+    , null_rows(getNullRows(partition_key, filter_dag))
+    , useless((strict && (partition_condition.isRelaxed() || null_rows)) || partition_condition.alwaysUnknownOrTrue())
 {
 }
 
@@ -29,41 +47,53 @@ bool PartitionPruner::canBePruned(const IMergeTreeDataPart & part) const
     if (part.isEmpty())
         return true;
 
-    return canPartitionBePruned(part);
+    const auto verdict = checkPartition(part);
+    return !verdict.can_match && !(verdict.null_rows_can_match && null_rows->partMayHaveNulls(part.getMinMaxIndex()));
 }
 
 bool PartitionPruner::canPartitionBePruned(const IMergeTreeDataPart & part) const
 {
+    /// The part says nothing about NULLs in the other parts of the partition, which can be on another replica.
+    const auto verdict = checkPartition(part);
+    return !verdict.can_match && !verdict.null_rows_can_match;
+}
+
+PartitionPruner::Verdict PartitionPruner::checkPartition(const IMergeTreeDataPart & part) const
+{
     const auto & partition_id = part.info.getPartitionId();
-    bool is_valid = false;
-
     if (auto it = partition_filter_map.find(partition_id); it != partition_filter_map.end())
+        return it->second;
+
+    const auto & partition_value = part.partition.value;
+    Verdict verdict{.can_match = mayBeTrue(partition_value)};
+    if (null_rows)
     {
-        is_valid = it->second;
+        const auto null_rows_value = null_rows->calculate(partition_value);
+        verdict.null_rows_can_match = !null_rows_value || mayBeTrue(*null_rows_value);
     }
-    else
+    partition_filter_map.emplace(partition_id, verdict);
+
+    if (!verdict.can_match && !verdict.null_rows_can_match)
     {
-        const auto & partition_value = part.partition.value;
-        std::vector<FieldRef> index_value(partition_value.begin(), partition_value.end());
-        for (auto & field : index_value)
-        {
-            // NULL_LAST
-            if (field.isNull())
-                field = POSITIVE_INFINITY;
-        }
-
-        is_valid = partition_condition.mayBeTrueInRange(
-            partition_value.size(), index_value.data(), index_value.data(), partition_key.data_types);
-        partition_filter_map.emplace(partition_id, is_valid);
-
-        if (!is_valid)
-        {
-            LOG_TRACE(getLogger("PartitionPruner"), "Partition {} gets pruned",
-                part.partition.serializeToString(partition_key.sample_block));
-        }
+        LOG_TRACE(getLogger("PartitionPruner"), "Partition {} gets pruned",
+            part.partition.serializeToString(partition_key.sample_block));
     }
 
-    return !is_valid;
+    return verdict;
+}
+
+bool PartitionPruner::mayBeTrue(const Row & partition_value) const
+{
+    std::vector<FieldRef> index_value(partition_value.begin(), partition_value.end());
+    for (auto & field : index_value)
+    {
+        // NULL_LAST
+        if (field.isNull())
+            field = POSITIVE_INFINITY;
+    }
+
+    return partition_condition.mayBeTrueInRange(
+        partition_value.size(), index_value.data(), index_value.data(), partition_key.data_types);
 }
 
 }

@@ -19,6 +19,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <base/defines.h>
@@ -177,6 +178,12 @@ ConditionTemplate<Cond>::ConditionTemplate(
     , context(std::move(context_))
     , skip_folding(skip_folding_)
 {
+    if (!skip_folding && dag && dag->dag && metadata_snapshot->hasPartitionKey()
+        && QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(*dag->dag))
+    {
+        null_rows.emplace(MergeTreePartition::adjustPartitionKey(metadata_snapshot, context));
+    }
+
     generateUnsubstituted();
 }
 
@@ -195,21 +202,30 @@ const Cond & ConditionTemplate<Cond>::generateUnsubstituted() const
 template <typename Cond>
 const Cond & ConditionTemplate<Cond>::generateForPart(const MergeTreeDataPartPtr & part) const
 {
-    return generateForPartition(part->partition, part->info.getPartitionId(), part->isProjectionPart());
+    return generateForPartition(part->partition, part->info.getPartitionId(), part->getMinMaxIndex(), part->isProjectionPart());
 }
 
 template <typename Cond>
 const Cond & ConditionTemplate<Cond>::generateForPart(const IMergeTreeDataPartInfoForReader & part_info) const
 {
-    return generateForPartition(part_info.getPartition(), part_info.getPartInfo().getPartitionId(), part_info.isProjectionPart());
+    return generateForPartition(
+        part_info.getPartition(), part_info.getPartInfo().getPartitionId(), part_info.getMinMaxIndex(), part_info.isProjectionPart());
 }
 
 template <typename Cond>
 const Cond & ConditionTemplate<Cond>::generateForPartition(
-    const MergeTreePartition & partition, const String & partition_id, bool is_projection_part) const
+    const MergeTreePartition & partition,
+    const String & partition_id,
+    const MergeTreePartMinMaxIndexPtr & minmax_idx,
+    bool is_projection_part) const
 {
     if (skip_folding || !dag || !dag->predicate || is_projection_part)
         return generateUnsubstituted();
+
+    if (null_rows)
+        for (size_t i = 0; i < partition.value.size(); ++i)
+            if (null_rows->elementMayDiffer(i, partition.value, minmax_idx))
+                return generateUnsubstituted();
 
     if (const auto * cond = lookupSubstituted(partition_id))
         return *cond;
