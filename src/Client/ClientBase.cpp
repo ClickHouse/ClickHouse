@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -4015,6 +4016,9 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database"))
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4030,6 +4034,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4979,7 +4984,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
