@@ -3426,7 +3426,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationSpillsBeforeSeal)
         size_t spills = 0;
         SpillableAdapter<SpillableState> spillable{*this};
 
-        ProcessorMemoryStats getMemoryStats() const { return {.spillable_memory_bytes = static_cast<Int64>(tracker.get())}; }
+        ProcessorMemoryStats getMemoryStats() const { return {.spillable_memory_bytes = tracker.get()}; }
         size_t spill(size_t bytes)
         {
             ++spills;
