@@ -7,7 +7,7 @@
 #include <mutex>
 #include <unordered_set>
 #include <vector>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/defines.h>
 #include <boost/noncopyable.hpp>
 #include <Poco/Notification.h>

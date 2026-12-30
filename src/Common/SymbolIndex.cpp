@@ -6,6 +6,7 @@
 #if defined(__ELF__)
 #include <Common/CompactSymbols.h>
 #endif
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -330,12 +331,14 @@ void collectSymbolsFromProgramHeaders(
                     sym_cnt -= hash[1];
                     hashval = buckets + hash[0] + sym_cnt;
 
-                    do
+                    while (true)
                     {
                         __msan_unpoison(hashval, sizeof(*hashval));
                         ++sym_cnt;
+                        if (*hashval & 1)
+                            break;
+                        ++hashval;
                     }
-                    while (!(*hashval++ & 1));
                 }
 
                 break;
@@ -492,7 +495,7 @@ void collectSymbolsFromELFSymbolTable(
         if (!symbol_table_entry->name
             || !symbol_table_entry->value
             || !symbolValueIsAddress(symbol_table_entry->info, symbol_table_entry->shndx)
-            || strings + symbol_table_entry->name >= elf.end())
+            || symbol_table_entry->name >= static_cast<size_t>(elf.end() - strings))
             continue;
 
         /// Find the name in strings table.
@@ -713,22 +716,38 @@ bool collectSymbolsFromELF(
     std::filesystem::path debug_info_path = std::filesystem::path("/usr/lib/debug") / canonical_path.relative_path();
     debug_info_path += ".debug";
 
+    SymbolIndex::Object object;
+
     /// NOTE: This is a workaround for current package system.
     ///
     /// Since nfpm cannot copy file only if it exists,
     /// and so in cmake empty .debug file is created instead,
     /// but if we will try to load empty Elf file, then the CANNOT_PARSE_ELF
     /// exception will be thrown from the Elf::Elf.
-    auto exists_not_empty = [](const std::filesystem::path & path)
+    ///
+    /// The debug info file is optional, so one that cannot be examined or read is the same as a missing one.
+    auto open_debug_info = [&](const std::filesystem::path & path)
     {
-        return std::filesystem::exists(path) && !std::filesystem::is_empty(path);
+        std::error_code error;
+        const auto size = std::filesystem::file_size(path, error);
+        if (error || size == 0)
+            return false;
+
+        try
+        {
+            object.elf = std::make_unique<Elf>(path);
+        }
+        catch (const ErrnoException &)
+        {
+            return false;
+        }
+
+        object_name = path;
+        return true;
     };
 
-    if (exists_not_empty(local_debug_info_path))
-        object_name = local_debug_info_path;
-    else if (exists_not_empty(debug_info_path))
-        object_name = debug_info_path;
-    else if (build_id.size() >= 2)
+    bool has_debug_info = open_debug_info(local_debug_info_path) || open_debug_info(debug_info_path);
+    if (!has_debug_info && build_id.size() >= 2)
     {
         // Check if there is a .debug file in .build-id folder. For example:
         // /usr/lib/debug/.build-id/e4/0526a12e9a8f3819a18694f6b798f10c624d5c.debug
@@ -744,18 +763,16 @@ bool collectSymbolsFromELF(
 
         std::filesystem::path build_id_debug_info_path(
             fmt::format("/usr/lib/debug/.build-id/{}/{}.debug", build_id_hex.substr(0, 2), build_id_hex.substr(2)));
-        if (exists_not_empty(build_id_debug_info_path))
-            object_name = build_id_debug_info_path;
-        else
-            object_name = canonical_path;
+        has_debug_info = open_debug_info(build_id_debug_info_path);
     }
-    else
+
+    if (!has_debug_info)
+    {
         object_name = canonical_path;
+        object.elf = std::make_unique<Elf>(object_name);
+    }
 
     /// But we have to compare Build ID to check that debug info corresponds to the same executable.
-
-    SymbolIndex::Object object;
-    object.elf = std::make_unique<Elf>(object_name);
 
     String file_build_id = object.elf->getBuildID();
 

@@ -1,0 +1,28 @@
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <slow_down_disk>
+                <type>s3</type>
+                <!-- `broken_s3` is not running yet when the server starts. -->
+                <skip_access_check>1</skip_access_check>
+                <endpoint>http://resolver:8083/root/slow_down_disk/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <!-- Small rounds, so that a few injected errors walk the load down to the floor: 4 threads x 4 blobs,
+                     then 2 x 4, 1 x 4, 1 x 2, 1 x 1. The S3 client keeps its default retries: the blob killer must
+                     not use them. -->
+                <data_background_cleanup>
+                    <enabled>1</enabled>
+                    <metadata_request_size>16</metadata_request_size>
+                    <max_metadata_request_size>16</max_metadata_request_size>
+                    <threads_count>4</threads_count>
+                    <max_threads_count>4</max_threads_count>
+                    <blobs_in_task>4</blobs_in_task>
+                    <max_blobs_in_task>4</max_blobs_in_task>
+                    <min_blobs_in_task>1</min_blobs_in_task>
+                    <interval_sec>1</interval_sec>
+                </data_background_cleanup>
+            </slow_down_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>

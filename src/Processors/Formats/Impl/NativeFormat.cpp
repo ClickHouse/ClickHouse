@@ -98,6 +98,7 @@ public:
     NativeOutputFormat(WriteBuffer & buf, SharedHeader header, const FormatSettings & settings, UInt64 client_protocol_version = 0)
         : IOutputFormat(header, buf)
         , writer(buf, client_protocol_version, header, settings)
+        , write_header_for_empty_result(settings.native.write_header_for_empty_result)
     {
     }
 
@@ -117,11 +118,32 @@ protected:
                 block.setRowsWithoutColumns(num_rows);
 
             writer.write(block);
+            has_written_block = true;
         }
     }
 
+    /// A result without rows never reaches `consume`, so the output would be empty and the reader would not learn
+    /// the names and types of the columns. Write the header as a block without rows instead, as the native protocol
+    /// does before any data. This is the end of the main data, so it comes before the totals and the extremes.
+    void writeSuffix() override
+    {
+        if (has_written_block || !write_header_for_empty_result)
+            return;
+
+        const auto & header = getPort(PortKind::Main).getHeader();
+        if (header.columns() == 0)
+            return;
+
+        writer.write(header);
+        has_written_block = true;
+    }
+
+    void resetFormatterImpl() override { has_written_block = false; }
+
 private:
     NativeWriter writer;
+    const bool write_header_for_empty_result;
+    bool has_written_block = false;
 };
 
 class NativeSchemaReader final : public ISchemaReader
@@ -704,7 +726,7 @@ SELECT * FROM format(
 |---------|-------------|---------|
 | [`input_format_defaults_for_omitted_fields`](/reference/settings/formats/input-format#input_format_defaults_for_omitted_fields) | Use the `DEFAULT` expression of the target column for the values that take the default and for the columns missing from a block. If disabled, they take the default value of the column type. | `1` |
 | [`input_format_native_allow_types_conversion`](/reference/settings/formats/input-format#input_format_native_allow_types_conversion) | Convert a column to the type of the target column if the types differ. The rows that take the default are not converted. | `1` |
-| [`input_format_null_as_default`](/reference/settings/formats/input-format#input_format_null_as_default) | `NULL`s of a `Nullable` column inserted into a column that is not `Nullable` take the default like the values marked in the defaults mask: they are not converted. | `1` |
+| [`input_format_null_as_default`](/reference/settings/formats/input-format#input_format_null_as_default) | `NULL`s of a `Nullable` column inserted into a column that cannot hold `NULL` take the default like the values marked in the defaults mask: they are not converted. A `Dynamic` or `Variant` column keeps such `NULL`s, while the rows marked in the defaults mask still take the default. | `1` |
 | [`input_format_skip_unknown_fields`](/reference/settings/formats/input-format#input_format_skip_unknown_fields) | Skip the columns that are not in the target table instead of throwing an exception. | `1` |
 )DOCS_MD"});
 }
@@ -730,12 +752,17 @@ void registerNativeSchemaReader(FormatFactory & factory)
 {
     for (bool with_defaults_masks : {false, true})
     {
+        const String name = with_defaults_masks ? "NativeWithDefaults" : "Native";
         factory.registerSchemaReader(
-            with_defaults_masks ? "NativeWithDefaults" : "Native",
+            name,
             [with_defaults_masks](ReadBuffer & buf, const FormatSettings & settings)
             {
                 return std::make_shared<NativeSchemaReader>(buf, settings, with_defaults_masks);
             });
+        factory.registerAdditionalInfoForSchemaCacheGetter(name, [](const FormatSettings & settings)
+        {
+            return fmt::format("decode_types_in_binary_format={}", settings.native.decode_types_in_binary_format);
+        });
     }
 }
 

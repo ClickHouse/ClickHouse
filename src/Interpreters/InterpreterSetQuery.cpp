@@ -106,7 +106,7 @@ BlockIO InterpreterSetQuery::execute()
         fillHTTPResponseHeaders(scratch_context->getSettingsRef()[Setting::http_response_headers].value, result_details);
     }
     session_context->applySettingsChanges(changes);
-    session_context->addQueryParameters(NameToNameMap{ast.query_parameters.begin(), ast.query_parameters.end()});
+    session_context->addQueryParameters(ast.getQueryParametersMap());
     session_context->resetSettingsToDefaultValue(ast.default_settings);
     session_context->reportObsoleteSettingsReset(ast.default_settings);
     return {};
@@ -270,8 +270,6 @@ std::optional<EngineSettingsSupport> getEngineSettingsSupport(const ASTCreateQue
     return EngineSettingsSupport{features.supports_settings, features.has_builtin_setting_fn};
 }
 }
-
-
 ASTPtr InterpreterSetQuery::getCreateInsertSettings(const ASTPtr & ast)
 {
     if (const auto * explain = ast ? ast->as<ASTExplainQuery>() : nullptr)
@@ -286,6 +284,16 @@ ASTPtr InterpreterSetQuery::getCreateInsertSettings(const ASTPtr & ast)
     InsertQuerySettingsPushDownVisitor::Data visitor_data{settings};
     InsertQuerySettingsPushDownVisitor(visitor_data).visit(select);
     return settings;
+}
+
+bool InterpreterSetQuery::queryAddsQueryParameters(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (const auto * explain_query = ast->as<ASTExplainQuery>())
+        return queryAddsQueryParameters(explain_query->getExplainedQuery());
+    const auto * insert_query = ast->as<ASTInsertQuery>();
+    return insert_query && insert_query->settings_ast && !insert_query->settings_ast->as<const ASTSetQuery &>().query_parameters.empty();
 }
 
 void InterpreterSetQuery::applySettingsFromQuery(
@@ -398,7 +406,13 @@ void InterpreterSetQuery::applySettingsFromQuery(
     {
         context_->setInsertFormat(insert_query->format);
         if (insert_query->settings_ast)
+        {
+            /// INSERT parameters also bind placeholders in settings used to parse inline VALUES.
+            const auto & settings = insert_query->settings_ast->as<const ASTSetQuery &>();
+            if (!settings.query_parameters.empty())
+                context_->addQueryParameters(settings.getQueryParametersMap());
             InterpreterSetQuery(insert_query->settings_ast, context_).executeForCurrentContext(/* ignore_setting_constraints= */ false);
+        }
         /// Let `input_format` / `format` override the FORMAT used for `input()` schema inference too
         /// (mirrors `getSourceFromASTInsertQuery`, which resolves the reader format the same way).
         /// This runs after the INSERT's own `SETTINGS` clause is applied, so a
@@ -430,6 +444,7 @@ void InterpreterSetQuery::applySettingsFromQuery(
             CoreSettingsFromQuery core = (backup_query->kind == ASTBackupQuery::Kind::BACKUP)
                 ? BackupSettings::extractCoreSettingsFromQuery(*backup_query)
                 : RestoreSettings::extractCoreSettingsFromQuery(*backup_query);
+            replaceQueryParametersInSettingsChanges(core.changes, context_->getQueryParameters());
 
             /// Both carriers are checked before either is applied, so a violation leaves the statement without
             /// effect.

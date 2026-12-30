@@ -41,6 +41,9 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
 
         {"interface", getReportedClientInterfaceEnum(), "The interface which was used to send the query, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
         {"tls_sni", make_intrusive<DataTypeString>(), "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. It shows which host name the client used to address the server. For a distributed query, it is the value of the initial query. Empty if the connection was not secure or the client sent no SNI."},
+        {"tls_version", make_intrusive<DataTypeString>(), "The TLS protocol version negotiated on the connection that this server received the query through, for example `TLSv1.3`. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Unlike `tls_sni`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_cipher", make_intrusive<DataTypeString>(), "The TLS cipher suite negotiated on the connection that this server received the query through, in the notation of OpenSSL, for example `TLS_AES_128_GCM_SHA256` for TLS 1.3 or `ECDHE-RSA-AES128-GCM-SHA256` for TLS 1.2. Empty if the connection was not secure or did not come through the native TCP or HTTP interface. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
+        {"tls_group", make_intrusive<DataTypeString>(), "The group used for the key exchange of the TLS handshake on the connection that this server received the query through, in the notation of OpenSSL, for example `X25519MLKEM768` or `secp384r1`. Empty if the connection was not secure, did not come through the native TCP or HTTP interface, or used a key exchange without a group, such as the RSA key exchange of TLS 1.2. Like `tls_version`, it is not forwarded with a distributed query: for a secondary query it describes the connection from the initiator."},
 
         {"os_user", make_intrusive<DataTypeString>(), "Operating system username who runs clickhouse-client."},
         {"client_hostname", make_intrusive<DataTypeString>(), "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
@@ -66,6 +69,7 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"read_rows", make_intrusive<DataTypeUInt64>(), "The number of rows read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"read_bytes", make_intrusive<DataTypeUInt64>(), "The number of uncompressed bytes read from the table. For distributed processing, on the requestor server, this is the total for all remote servers."},
         {"total_rows_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total number of rows that should be read. For distributed processing, on the requestor server, this is the total for all remote servers. It can be updated during request processing, when new sources to process become known."},
+        {"total_bytes_approx", make_intrusive<DataTypeUInt64>(), "The approximation of the total size in bytes of the data that should be read, as it is stored (the size of the data files of a table in object storage). It is 0 unless a source of the query reports it: reads of Delta Lake tables do (see the setting `delta_lake_report_scan_totals_upfront`), and so do remote servers for distributed processing. Use it for the progress of a query when `total_rows_approx` is not known. It counts whole files while `read_bytes` counts only the data of the columns that are read, so compare it with `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, the size of the files that the query has finished reading."},
         {"written_rows", make_intrusive<DataTypeUInt64>(), "The amount of rows written to the storage."},
         {"written_bytes", make_intrusive<DataTypeUInt64>(), "The amount of bytes written to the storage."},
         {"memory_usage", make_intrusive<DataTypeInt64>(), "Amount of RAM the query uses. It might not include some types of dedicated memory"},
@@ -104,66 +108,117 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
     {
         size_t i = 0;
 
-        res_columns[i++]->insert(process.client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+        res_columns[i]->insert(process.client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.current_user);
-        res_columns[i++]->insert(process.client_info.current_query_id);
-        res_columns[i++]->insertData(IPv6ToBinary(process.client_info.current_address->host()).data(), 16);
-        res_columns[i++]->insert(process.client_info.current_address->port());
+        res_columns[i]->insert(process.client_info.current_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.current_query_id);
+        ++i;
+        res_columns[i]->insertData(IPv6ToBinary(process.client_info.current_address->host()).data(), 16);
+        ++i;
+        res_columns[i]->insert(process.client_info.current_address->port());
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.initial_user);
-        res_columns[i++]->insert(process.client_info.initial_query_id);
-        res_columns[i++]->insertData(IPv6ToBinary(process.client_info.initial_address->host()).data(), 16);
-        res_columns[i++]->insert(process.client_info.initial_address->port());
+        res_columns[i]->insert(process.client_info.initial_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.initial_query_id);
+        ++i;
+        res_columns[i]->insertData(IPv6ToBinary(process.client_info.initial_address->host()).data(), 16);
+        ++i;
+        res_columns[i]->insert(process.client_info.initial_address->port());
+        ++i;
 
-        res_columns[i++]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
-        res_columns[i++]->insert(process.client_info.tls_sni);
+        res_columns[i]->insert(reportedClientInterfaceEnumValue(process.client_info.interface));
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_sni);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_version);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_cipher);
+        ++i;
+        res_columns[i]->insert(process.client_info.tls_group);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.os_user);
-        res_columns[i++]->insert(process.client_info.getClientHostName());
-        res_columns[i++]->insert(process.client_info.client_name);
-        res_columns[i++]->insert(process.client_info.client_agent);
-        res_columns[i++]->insert(process.client_info.client_tcp_protocol_version);
-        res_columns[i++]->insert(process.client_info.client_version_major);
-        res_columns[i++]->insert(process.client_info.client_version_minor);
-        res_columns[i++]->insert(process.client_info.client_version_patch);
+        res_columns[i]->insert(process.client_info.os_user);
+        ++i;
+        res_columns[i]->insert(process.client_info.getClientHostName());
+        ++i;
+        res_columns[i]->insert(process.client_info.client_name);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_agent);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_tcp_protocol_version);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_major);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_minor);
+        ++i;
+        res_columns[i]->insert(process.client_info.client_version_patch);
+        ++i;
 
-        res_columns[i++]->insert(reportedClientHTTPMethodEnumValue(process.client_info.http_method));
-        res_columns[i++]->insert(process.client_info.http_host);
-        res_columns[i++]->insert(process.client_info.http_user_agent);
-        res_columns[i++]->insert(process.client_info.http_referer);
-        res_columns[i++]->insert(process.client_info.forwarded_for);
+        res_columns[i]->insert(reportedClientHTTPMethodEnumValue(process.client_info.http_method));
+        ++i;
+        res_columns[i]->insert(process.client_info.http_host);
+        ++i;
+        res_columns[i]->insert(process.client_info.http_user_agent);
+        ++i;
+        res_columns[i]->insert(process.client_info.http_referer);
+        ++i;
+        res_columns[i]->insert(process.client_info.forwarded_for);
+        ++i;
 
-        res_columns[i++]->insert(process.client_info.quota_key);
-        res_columns[i++]->insert(process.client_info.distributed_depth);
+        res_columns[i]->insert(process.client_info.quota_key);
+        ++i;
+        res_columns[i]->insert(process.client_info.distributed_depth);
+        ++i;
 
-        res_columns[i++]->insert(static_cast<double>(process.elapsed_microseconds) / 1'000'000.0);
-        res_columns[i++]->insert(process.is_cancelled);
-        res_columns[i++]->insert(process.is_all_data_sent);
-        res_columns[i++]->insert(process.read_rows);
-        res_columns[i++]->insert(process.read_bytes);
-        res_columns[i++]->insert(process.total_rows);
-        res_columns[i++]->insert(process.written_rows);
-        res_columns[i++]->insert(process.written_bytes);
-        res_columns[i++]->insert(process.memory_usage);
-        res_columns[i++]->insert(process.peak_memory_usage);
-        res_columns[i++]->insert(process.spillable_memory_bytes);
-        res_columns[i++]->insert(process.query);
-        res_columns[i++]->insert(process.normalized_query_hash);
-        res_columns[i++]->insert(magic_enum::enum_name(process.query_kind));
+        res_columns[i]->insert(static_cast<double>(process.elapsed_microseconds) / 1'000'000.0);
+        ++i;
+        res_columns[i]->insert(process.is_cancelled);
+        ++i;
+        res_columns[i]->insert(process.is_all_data_sent);
+        ++i;
+        res_columns[i]->insert(process.read_rows);
+        ++i;
+        res_columns[i]->insert(process.read_bytes);
+        ++i;
+        res_columns[i]->insert(process.total_rows);
+        ++i;
+        res_columns[i]->insert(process.total_bytes);
+        ++i;
+        res_columns[i]->insert(process.written_rows);
+        ++i;
+        res_columns[i]->insert(process.written_bytes);
+        ++i;
+        res_columns[i]->insert(process.memory_usage);
+        ++i;
+        res_columns[i]->insert(process.peak_memory_usage);
+        ++i;
+        res_columns[i]->insert(process.spillable_memory_bytes);
+        ++i;
+        res_columns[i]->insert(process.query);
+        ++i;
+        res_columns[i]->insert(process.normalized_query_hash);
+        ++i;
+        res_columns[i]->insert(magic_enum::enum_name(process.query_kind));
+        ++i;
 
         {
             Array threads_array;
             threads_array.reserve(process.thread_ids.size());
             for (const UInt64 thread_id : process.thread_ids)
                 threads_array.emplace_back(thread_id);
-            res_columns[i++]->insert(threads_array);
+            res_columns[i]->insert(threads_array);
+            ++i;
         }
 
-        res_columns[i++]->insert(process.peak_threads_usage);
+        res_columns[i]->insert(process.peak_threads_usage);
+        ++i;
 
         {
-            IColumn * column = res_columns[i++].get();
+            IColumn * column = res_columns[i].get();
+            ++i;
 
             if (process.profile_counters)
                 ProfileEvents::dumpToMapColumn(*process.profile_counters, column, true);
@@ -174,7 +229,8 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
         }
 
         {
-            IColumn * column = res_columns[i++].get();
+            IColumn * column = res_columns[i].get();
+            ++i;
 
             if (process.query_settings)
                 process.query_settings->dumpToMapColumn(column, true, show_secrets);
@@ -184,8 +240,10 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
             }
         }
 
-        res_columns[i++]->insert(process.current_database);
-        res_columns[i++]->insert(process.is_internal);
+        res_columns[i]->insert(process.current_database);
+        ++i;
+        res_columns[i]->insert(process.is_internal);
+        ++i;
     }
 }
 

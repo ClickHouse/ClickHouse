@@ -12,7 +12,7 @@ Limit (preliminary LIMIT)
          Parts: 1 | Granules: 123
          Output: id, ts
          Prewhere filter
-         Prewhere filter column:  grp = \'even\'
+         Prewhere filter column: grp = \'even\'
          Virtual row conversions
          Indexes:
            PrimaryKey

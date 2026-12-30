@@ -110,9 +110,20 @@ private:
             /// overlap iterations and only bloats the code. Removing this pragma made `exp10`
             /// 19-23% slower in the CI performance tests on m7i (Sapphire Rapids) with clang 22,
             /// while a Zen 5 machine showed no difference with the same binaries.
+            /// The 64-byte alignment keeps the loop in one uop cache window: with the default 32-byte one, the loop of
+            /// `exp10` could span two windows depending on the layout, which made it 45% slower on Sapphire Rapids.
+            if constexpr (Impl::vectorize_loop)
+            {
 #pragma clang loop unroll(disable)
-            for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
-                Impl::execute(&src_data[i], &dst_data[i]);
+                [[clang::code_align(64)]] for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
+                    Impl::execute(&src_data[i], &dst_data[i]);
+            }
+            else
+            {
+#pragma clang loop vectorize_width(1) interleave_count(2) unroll(disable)
+                [[clang::code_align(64)]] for (size_t i = 0; i < rows_size; i += Impl::rows_per_iteration)
+                    Impl::execute(&src_data[i], &dst_data[i]);
+            }
 
             if (rows_remaining != 0)
             {
@@ -275,6 +286,7 @@ struct UnaryFunctionVectorized
     static constexpr auto rows_per_iteration = 1;
     static constexpr bool always_returns_float64 = true;
     static constexpr bool convert_arguments_first = !inline_function;
+    static constexpr bool vectorize_loop = inline_function;
 
     template <typename T>
     static void execute(const T * src, Float64 * dst)

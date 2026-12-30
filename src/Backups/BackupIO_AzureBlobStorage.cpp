@@ -76,6 +76,13 @@ namespace
         return result;
     }
 
+    /// A disk that authenticates with a SAS has it in the query of the URL of every blob. The native copy sends
+    /// that URL to the destination, so it must not be used for such a source.
+    bool blobURLHasQuery(const AzureBlobStorage::ContainerClient & client, const String & blob)
+    {
+        return !Azure::Core::Url(client.GetBlockBlobClient(blob).GetUrl()).GetQueryParameters().empty();
+    }
+
 #if CLICKHOUSE_CLOUD
     /// The recorded endpoint of a snapshot's source disk as a service URL: scheme, host, port and path, without
     /// query parameters and trailing slashes. A source disk that authenticates with a SAS records it in the
@@ -316,9 +323,20 @@ bool BackupWriterAzureBlobStorage::copyFileFromDiskNatively(
 
             if ((start_pos == 0) && (length == source_size))
             {
+                auto src_client = src_disk->getObjectStorage()->getAzureBlobStorageClient();
+                if (blobURLHasQuery(*src_client, src_blob_path[0]))
+                {
+                    LOG_TRACE(
+                        log,
+                        "Copying file {} from disk {} through buffers: the URL of its blob has a query, "
+                        "which the native copy would send to the destination",
+                        src_path, src_disk->getName());
+                    return false;
+                }
+
                 LOG_TRACE(log, "Copying file {} from disk {} to AzureBlobStorage", src_path, src_disk->getName());
                 return copyAzureBlobStorageFile(
-                    src_disk->getObjectStorage()->getAzureBlobStorageClient(),
+                    src_client,
                     client,
                     /* src_container */ src_blob_path[1],
                     /* src_path */ src_blob_path[0],
@@ -371,6 +389,16 @@ bool BackupWriterAzureBlobStorage::copyFileFromBlobPath(
     const auto source = azure_object_storage->getClientAndNamespace();
     if (source.objects_namespace != src_blob_namespace)
         return false;
+
+    if (blobURLHasQuery(*source.client, src_blob_key))
+    {
+        LOG_TRACE(
+            log,
+            "Cannot copy blob {} from disk {} with the Azure-to-Azure copy: the URL of the blob has a query, "
+            "which the native copy would send to the destination",
+            src_blob_key, src_disk->getName());
+        return false;
+    }
 
     /// The Azure-to-Azure copy transfers the whole source blob and cannot copy a byte range, so it is
     /// usable only when the request covers the entire source. `start_pos != 0` is not a sound test,
