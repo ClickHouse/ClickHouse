@@ -21,7 +21,7 @@ public:
     BlockNestedLoopJoinStep(
         const SharedHeader & left_header_,
         const SharedHeader & right_header_,
-        ExpressionActionsPtr predicate_,
+        BoundJoinPredicate predicate_,
         JoinKind kind_,
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
@@ -49,6 +49,7 @@ public:
     /// its right one the build side.
     [[nodiscard]] JoinKind getKind() const { return kind; }
     [[nodiscard]] JoinStrictness getStrictness() const { return strictness; }
+    [[nodiscard]] const ActionsDAG & getCondition() const { return predicate.actions->getActionsDAG(); }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
@@ -60,7 +61,7 @@ public:
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
 
-    [[nodiscard]] StepAnalysisReport getAnalysisReport(StepProcessors step_processors) const override;
+    [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
 private:
     void updateOutputHeader() override;
@@ -72,8 +73,8 @@ private:
     void addUnmatchedBuildRowsStage(
         QueryPipelineBuilder & pipeline, const BlockNestedLoopJoinDataPtr & data, size_t max_streams) const;
 
-    /// The whole ON condition, with its inputs resolved against the input headers.
-    BlockNestedLoopPredicate predicate;
+    /// The whole ON condition. Its inputs read the columns of the input headers.
+    BoundJoinPredicate predicate;
 
     JoinKind kind;
     JoinStrictness strictness;

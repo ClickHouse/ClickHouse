@@ -111,7 +111,7 @@ bool SecretArgumentsRegistry::maskDictionarySourceValue(const String & key, Stri
     /// A pair does not know the source it belongs to, so the keys of every source apply.
     for (const auto & [_, spec] : DictionarySourceFactory::instance().getSecretArgumentsSpecs())
     {
-        if (std::ranges::contains(spec.secret_keys, key))
+        if (std::ranges::contains(spec.secret_keys, key) || (spec.is_secret_source_key && spec.is_secret_source_key(key)))
         {
             value = HIDDEN_SECRET_LITERAL;
             return true;

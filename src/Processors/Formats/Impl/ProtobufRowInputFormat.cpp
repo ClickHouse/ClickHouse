@@ -20,7 +20,7 @@ ProtobufRowInputFormat::ProtobufRowInputFormat(
     bool flatten_google_wrappers_,
     bool oneof_presence_,
     const String & google_protos_path)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(std::move(header_), in_, params_)
     , descriptor(ProtobufSchemas::instance().getMessageTypeForFormatSchema(
           schema_info_.getSchemaInfo(), ProtobufSchemas::WithEnvelope::No, google_protos_path))
     , with_length_delimiter(with_length_delimiter_)
@@ -86,7 +86,8 @@ catch (...)
     /// here directly via endMessage(true), which skips any unread bytes in the
     /// current message. This keeps the logic self-contained in readRow and leaves
     /// syncAfterError as a no-op.
-    if (reader)
+    /// A failed read cancels the buffer (ReadBuffer::next), and a canceled buffer cannot be read to the end of the message.
+    if (reader && !getReadBuffer().isCanceled())
     {
         try
         {
@@ -269,7 +270,8 @@ Name of the column that indicates presence must be the same as the name of oneof
 Nested messages are supported (see  [basic-examples](#basic-examples)). Empty messages are supported as well.
 Allowed types are Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Enum, Enum8 or Enum16.
 Enum (as well as Enum8 or Enum16) must contain 0 to indicate absence and the tag of every oneof case that has a matching column in the target table, string representations does not matter.
-For oneof message members without matching table columns, missing Enum tags are allowed as well. If such a branch is present in the input, ClickHouse treats the oneof presence as omitted and writes 0 to the presence column.
+An integer type must be able to hold the tag of every oneof case that has a matching column in the target table.
+For oneof message members without matching table columns, missing Enum tags (or tags that do not fit the integer type) are allowed as well. If such a branch is present in the input, ClickHouse treats the oneof presence as omitted and writes 0 to the presence column.
 
 The setting [`input_format_protobuf_oneof_presence`](/reference/settings/formats/input-format#input_format_protobuf_oneof_presence) is disabled by default
 
@@ -513,7 +515,7 @@ TRUNCATE TABLE test.protobuf_messages;
 ```
 
 Insert the data into ClickHouse Cloud, specifying the schema as a query to run.
-Send this insert over the [HTTP interface](/concepts/features/interfaces/http#insert-protobuf), where the server parses the data and runs the schema query: `clickhouse client` parses input data on the client side, where the schema query fails.
+Send this insert over the [HTTP interface](/concepts/features/connect-to-clickhouse/protocols/http#insert-protobuf), where the server parses the data and runs the schema query: `clickhouse client` parses input data on the client side, where the schema query fails.
 curl's `--url-query` option (curl 7.87 and later) URL-encodes each parameter, so the query and the schema query can be written as they are:
 
 ```bash

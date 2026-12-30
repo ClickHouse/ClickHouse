@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1"
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_insert_merge_manifests=0"
 TABLE="t_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${USER_FILES_PATH:?}/${TABLE}"
 trap 'rm -rf "${TABLE_PATH}"' EXIT

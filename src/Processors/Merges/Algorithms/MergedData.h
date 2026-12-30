@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 
@@ -24,6 +27,18 @@ public:
     void flush() { need_flush = true; }
 
     void insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t block_size);
+
+    /// The same as `insertRows` for the columns of the current chunk of a source, but the rows can be inserted
+    /// later, with the next ones, by `flushRows`: then each column inserts them with one call. The columns of the source
+    /// must not change until then: call `flushRows` before the chunk of a source is replaced.
+    void insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
+
+    /// Inserts the rows of `insertRowsDeferred` into the columns. Inline: `insertRow` and `insertRows` call it for every row.
+    void flushRows()
+    {
+        if (num_deferred_ranges)
+            flushDeferredRows();
+    }
 
     void insertRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
@@ -56,6 +71,10 @@ public:
     void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
     [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
+    /// Whether some column of the chunk, or of the chunk of some input, is a `ColumnReplicated`.
+    [[nodiscard]] static bool hasReplicatedColumns(const Chunk & chunk);
+    [[nodiscard]] static bool hasReplicatedColumns(const IMergingAlgorithm::Inputs & inputs);
+
     virtual ~MergedData() = default;
 
 protected:
@@ -76,6 +95,31 @@ protected:
 
     /// See `setMayHaveReplicatedColumns`. Conservative default keeps the wrapping check.
     bool may_have_replicated_columns = true;
+
+private:
+    static constexpr size_t max_deferred_ranges = 256;
+
+    /// A range of `insertRowsDeferred` that is not inserted yet.
+    struct DeferredRange
+    {
+        const ColumnRawPtrs * columns = nullptr;
+        size_t start = 0;
+        size_t length = 0;
+    };
+    std::array<DeferredRange, max_deferred_ranges> deferred_ranges;
+    size_t num_deferred_ranges = 0;
+    /// The ranges of `deferred_ranges` in one column, for `flushRows`.
+    std::array<IColumn::SourceRange, max_deferred_ranges> column_ranges;
+
+    /// A column with more bytes per row than this inserts the rows of `insertRowsDeferred` at once, see `initialize`.
+    static constexpr size_t max_deferred_bytes_per_row = 192;
+
+    VectorWithMemoryTracking<size_t> immediate_columns;
+    VectorWithMemoryTracking<size_t> deferred_columns;
+
+    void insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
+    void flushDeferredRows();
+    void deferRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 };
 
 }

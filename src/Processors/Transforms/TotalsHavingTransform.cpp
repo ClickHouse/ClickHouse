@@ -13,6 +13,8 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 
+#include <optional>
+
 namespace DB
 {
 namespace FailPoints
@@ -158,6 +160,51 @@ IProcessor::Status TotalsHavingTransform::prepare()
     return Status::Finished;
 }
 
+IProcessor::Status TotalsHavingTransform::prepareOnOutputFinished()
+{
+    /// The totals cover every input row, so keep reading the input after the main output was closed early.
+    if (getTotalsPort().isFinished() || isCancelled())
+        return ISimpleTransform::prepareOnOutputFinished();
+
+    /// A consumer that discards the totals never requests the port: read on only once it is needed.
+    if (!getTotalsPort().isNeeded())
+    {
+        input.setNotNeeded();
+        return Status::PortFull;
+    }
+
+    draining = true;
+
+    /// The main output is finished: what `transform` produced is not needed, only its effect on the totals.
+    if (has_output)
+    {
+        if (output_data.exception)
+            return Status::Ready; /// `work` rethrows it
+        output_data = {};
+        has_output = false;
+    }
+
+    if (no_more_data_needed)
+    {
+        input.close();
+        return Status::Finished;
+    }
+
+    if (has_input)
+        return Status::Ready;
+
+    if (input.isFinished())
+        return Status::Finished;
+
+    input.setNeeded();
+    if (!input.hasData())
+        return Status::NeedData;
+
+    input_data = input.pullData(true);
+    has_input = true;
+    return Status::Ready;
+}
+
 void TotalsHavingTransform::work()
 {
     if (finished_transform)
@@ -167,7 +214,13 @@ void TotalsHavingTransform::work()
         prepareTotals();
     }
     else
+    {
+        if (draining && has_output && output_data.exception)
+            std::rethrow_exception(output_data.exception);
         ISimpleTransform::work();
+        if (draining && has_output && output_data.exception)
+            std::rethrow_exception(output_data.exception);
+    }
 }
 
 void TotalsHavingTransform::onCancel() noexcept
@@ -211,13 +264,13 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
     auto finalized = chunk.clone();
     if (final)
-        finalizeChunk(finalized, aggregates_mask);
+        finalizeChunk(finalized, aggregates_mask, finalized_header);
 
     total_keys += finalized.getNumRows();
 
     if (filter_column_name.empty())
     {
-        addToTotals(chunk, nullptr);
+        addToTotals(chunk, std::nullopt);
         if (isCancelled())
         {
             FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -265,7 +318,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
         if (const_filter_description.always_true)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -281,7 +334,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         {
             if (totals_mode == TotalsMode::BEFORE_HAVING)
             {
-                addToTotals(chunk, nullptr);
+                addToTotals(chunk, std::nullopt);
                 if (isCancelled())
                 {
                     FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -300,7 +353,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         /// Add values to `totals` (if it was not already done).
         if (totals_mode == TotalsMode::BEFORE_HAVING)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -339,7 +392,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
     passed_keys += chunk.getNumRows();
 }
 
-void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filter * filter)
+void TotalsHavingTransform::addToTotals(const Chunk & chunk, std::optional<IColumn::FilterView> filter)
 {
     auto num_columns = chunk.getNumColumns();
     for (size_t col = 0; col < num_columns; ++col)
@@ -353,7 +406,7 @@ void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filt
 
             /// Accumulate all aggregate states from a column of a source chunk into
             /// the corresponding totals column.
-            const ColumnAggregateFunction::Container & vec = column->getData();
+            ColumnAggregateFunction::ContainerView vec = column->getData();
             size_t size = vec.size();
 
             if (filter && filter->size() != size)
@@ -414,11 +467,11 @@ void TotalsHavingTransform::prepareTotals()
             || totals_mode == TotalsMode::AFTER_HAVING_INCLUSIVE
             || (totals_mode == TotalsMode::AFTER_HAVING_AUTO
                 && static_cast<double>(passed_keys) / static_cast<double>(total_keys) >= auto_include_threshold))
-            addToTotals(overflow_aggregates, nullptr);
+            addToTotals(overflow_aggregates, std::nullopt);
     }
 
     totals = Chunk(std::move(current_totals), 1);
-    finalizeChunk(totals, aggregates_mask);
+    finalizeChunk(totals, aggregates_mask, finalized_header);
 
     if (isCancelled())
     {

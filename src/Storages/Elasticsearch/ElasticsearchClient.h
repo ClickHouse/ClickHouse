@@ -13,14 +13,32 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/URI.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <Common/IntervalKind.h>
 #include <Common/logger_useful.h>
+
+#include <span>
+#include <string_view>
 
 namespace DB
 {
+
+struct ElasticsearchSourceFilter
+{
+    enum class Kind
+    {
+        None,
+        All,
+        Includes,
+    };
+
+    Kind kind = Kind::All;
+    Strings includes;
+};
+
 class ElasticsearchClient
 {
 public:
-    ElasticsearchClient(ElasticsearchConfiguration, ContextPtr, const ElasticsearchSettings &);
+    ElasticsearchClient(ElasticsearchSourceFilter, ElasticsearchConfiguration, ContextPtr, const ElasticsearchSettings &);
 
     ~ElasticsearchClient();
 
@@ -36,6 +54,8 @@ private:
 
     void deletePointInTime();
 
+    std::span<const std::string_view> chooseSortKeys() const;
+
     [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
         const String & method,
         const Poco::URI & uri,
@@ -43,10 +63,13 @@ private:
         const ReadSettings & request_read_settings,
         const ConnectionTimeouts & request_timeouts) const;
 
+    ElasticsearchSourceFilter source_filter;
+    Poco::JSON::Object prepared_source;
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
-    Poco::JSON::Array::Ptr last_document_order_no;
+    Poco::JSON::Array::Ptr last_sort_values;
+    std::span<const std::string_view> sort_keys;
     ElasticsearchConfiguration config;
     Poco::Net::HTTPBasicCredentials credentials;
     HTTPHeaderEntries auth_headers;

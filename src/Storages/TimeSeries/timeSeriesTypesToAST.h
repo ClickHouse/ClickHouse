@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/Decimal.h>
 
@@ -7,7 +8,6 @@
 namespace DB
 {
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 /// Converts a timestamp to SQL.
 /// The function assumes that `timestamp` uses the same decimal scale as `timestamp_data_type`.
@@ -23,6 +23,9 @@ ASTPtr timeSeriesScalarToAST(Float64 value);
 /// Converts the group of a time series without tags to SQL: `CAST(0, 'UInt64')`.
 /// Group 0 is reserved for an empty set of tags (see ContextTimeSeriesTagsCollector).
 ASTPtr timeSeriesNoTagsGroupToAST();
+
+/// Makes the identifier `(<scope>, id)` for which `timeSeriesSelector` with `stored_tags_scope` stores the tags.
+ASTPtr timeSeriesScopedIDToAST(UInt64 scope);
 
 /// Makes an AST casting an expression representing a timestamp to a specified `timestamp_data_type`.
 ASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type);

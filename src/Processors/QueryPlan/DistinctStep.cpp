@@ -1,7 +1,8 @@
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -14,8 +15,6 @@
 #include <QueryPipeline/scatterByPartition.h>
 #include <IO/Operators.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/JSONBuilder.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -46,10 +45,10 @@ namespace Setting
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsUInt64 max_bytes_before_external_distinct;
     extern const SettingsDouble max_bytes_ratio_before_external_distinct;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
 }
 
 namespace QueryPlanSerializationSetting
@@ -61,6 +60,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_distinct;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_distinct;
+    extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsString temporary_files_codec;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 temporary_files_buffer_size;
@@ -87,6 +87,7 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
     max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
 
+    max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings_[Setting::temporary_files_buffer_size];
@@ -104,6 +105,7 @@ DistinctStep::Settings::Settings(const QueryPlanSerializationSettings & settings
     max_bytes_before_external_distinct = settings_[QueryPlanSerializationSetting::max_bytes_before_external_distinct];
     max_bytes_ratio_before_external_distinct = settings_[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct];
 
+    max_external_merge_fan_in = settings_[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings_[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings_[QueryPlanSerializationSetting::temporary_files_buffer_size]);
@@ -117,11 +119,12 @@ void DistinctStep::Settings::updatePlanSettings(QueryPlanSerializationSettings &
     plan_settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
     plan_settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes] = prefer_external_sort_block_bytes;
 
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT)
-    {
-        plan_settings[QueryPlanSerializationSetting::max_bytes_before_external_distinct] = max_bytes_before_external_distinct;
-        plan_settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct] = max_bytes_ratio_before_external_distinct;
-    }
+    plan_settings[QueryPlanSerializationSetting::max_bytes_before_external_distinct] = max_bytes_before_external_distinct;
+    plan_settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct] = max_bytes_ratio_before_external_distinct;
+
+    /// Unlimited merging uses the reader's default without introducing a new setting name.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
+        plan_settings[QueryPlanSerializationSetting::max_external_merge_fan_in] = max_external_merge_fan_in;
 
     plan_settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = min_free_disk_space;
     plan_settings[QueryPlanSerializationSetting::temporary_files_codec] = temporary_files_codec;
@@ -156,9 +159,24 @@ DistinctStep::DistinctStep(
             getTraits(pre_distinct_))
     , settings(std::move(settings_))
     , limit_hint(limit_hint_)
-    , columns(columns_)
+    , columns(bindColumnNames(columns_, *input_header_))
     , pre_distinct(pre_distinct_)
 {
+}
+
+Names DistinctStep::getColumnNames() const
+{
+    return getNamesByPositions(columns, *input_headers.front());
+}
+
+void DistinctStep::applyOrder(const SortDescription & sort_desc)
+{
+    distinct_sort_desc = bindSortDescription(sort_desc, *input_headers.front());
+}
+
+SortDescription DistinctStep::getSortDescription() const
+{
+    return getNamedSortDescription(distinct_sort_desc, *input_headers.front());
 }
 
 void DistinctStep::updateLimitHint(UInt64 hint)
@@ -196,16 +214,28 @@ bool DistinctStep::tryScatterStreams(QueryPipelineBuilder & pipeline) const
 
 void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
+    if (skip_deduplication)
+    {
+        if (settings.set_size_limits.max_rows)
+            pipeline.addTransform(std::make_shared<DistinctLimitsCheckingTransform>(
+                pipeline.getSharedHeader(), settings.set_size_limits, pipeline.getNumStreams(), /*input_is_distinct_=*/ true));
+        return;
+    }
+
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before DistinctStep");
+
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_distinct,
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");
-    const auto & query_status = build_settings.process_list_element;
-    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk
-        && (query_status->getMemoryReservation()
-            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
-    /// Constant keys produce at most one row and need no external storage.
-    const bool external = !pre_distinct && (external_threshold || scheduler_spilling)
+    /// Constant keys produce at most one row and need no external storage. A step from a release that
+    /// predates the input-order flag may need its input order, which that release keeps by in-memory
+    /// execution. Such a step stays in memory, since a spill could lose the order. A spilled `DISTINCT`
+    /// returns its remaining rows only at the end of its input, so it stays in memory over an input that may
+    /// never end (see `QueryPipelineBuilder::isUnbounded`), where an outer `LIMIT` or a streaming consumer
+    /// needs the rows as they come.
+    const bool external = !pre_distinct && !pipeline.isUnbounded()
+        && (external_threshold || build_settings.isSchedulerSpillingEnabled())
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
 
     if (!pre_distinct && !skip_stream_merging)
@@ -227,6 +257,10 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// The planner selects sorted final deduplication only for globally ordered, single-stream input.
     chassert(!global_limits || distinct_sort_desc.empty());
     const SizeLimits local_limits = global_limits ? SizeLimits{} : settings.set_size_limits;
+    /// After a spill, the row limit is held against estimated distinct keys; a 'throw' limit >= the `LIMIT` is never exceeded.
+    const auto & limits = settings.set_size_limits;
+    const bool estimate_rows = external && limits.max_rows
+        && (limits.overflow_mode == OverflowMode::BREAK ? !global_limits : (!limit_hint || limit_hint > limits.max_rows));
 
     /// When the stream is sorted by a prefix of the distinct columns, deduplicate by ranges of equal prefix
     /// values, hashing only the remaining columns within a range (and with no remaining columns, keeping
@@ -261,6 +295,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
             settings.temporary_files_buffer_size,
             settings.temporary_files_codec);
 
+        const auto estimated_keys = estimate_rows ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
@@ -269,16 +304,21 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
 
                 return std::make_shared<ExternalDistinctTransform>(
                     header,
-                    local_limits,
-                    limit_hint,
-                    columns,
+                    GroupLimitParams{
+                        .key_columns = columns,
+                        .limit_hint = limit_hint,
+                        .size_limits = local_limits,
+                        .num_streams = pipeline.getNumStreams()},
                     external_threshold,
                     tmp_data_on_disk,
                     settings.min_free_disk_space,
+                    settings.max_external_merge_fan_in,
                     settings.max_block_size,
                     settings.prefer_external_sort_block_bytes,
                     preserve_input_order,
-                    shared_set_bytes);
+                    shared_set_bytes,
+                    settings.set_size_limits,
+                    estimated_keys);
             });
     }
     else
@@ -322,7 +362,7 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
     else
     {
         bool first = true;
-        for (const auto & column : columns)
+        for (const auto & column : getColumnNames())
         {
             if (!first)
                 format_settings.out << ", ";
@@ -339,12 +379,14 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Skip stream merging: 1\n";
     if (preserve_input_order)
         format_settings.out << prefix << "Preserve input order: 1\n";
+    if (skip_deduplication)
+        format_settings.out << prefix << "Skip deduplication: 1\n";
 }
 
 void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : columns)
+    for (const auto & column : getColumnNames())
         columns_array->add(column);
 
     map.add("Columns", std::move(columns_array));
@@ -352,10 +394,15 @@ void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Skip stream merging", true);
     if (preserve_input_order)
         map.add("Preserve input order", true);
+    if (skip_deduplication)
+        map.add("Skip deduplication", true);
 }
 
 void DistinctStep::updateOutputHeader()
 {
+    /// The output header is still the previous input header here.
+    columns = rebindColumnPositions(columns, *output_header, *input_headers.front());
+    distinct_sort_desc = rebindSortDescription(distinct_sort_desc, *output_header, *input_headers.front());
     output_header = input_headers.front();
 }
 
@@ -367,15 +414,21 @@ void DistinctStep::serializeSettings(QueryPlanSerializationSettings & plan_setti
 void DistinctStep::serialize(Serialization & ctx) const
 {
     writeVarUInt(columns.size(), ctx.out);
-    for (const auto & column : columns)
+    for (const auto & column : getColumnNames())
         ctx.writeColumnName(column);
 
-    if (ctx.step_version >= 1 && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
+    {
         writeBinary(preserve_input_order, ctx.out);
-
-    /// A shipped plan fragment may not contain the LIMIT the hint comes from, so it cannot be derived there again.
-    if (ctx.step_version >= 2 && !ctx.for_cache_key)
+        /// A shipped plan fragment may not contain the LIMIT the hint comes from, so it cannot be derived there again.
         writeVarUInt(limit_hint, ctx.out);
+    }
+
+    if (ctx.step_version >= 3 && !ctx.for_cache_key)
+    {
+        writeBinary(skip_deduplication, ctx.out);
+        writeBinary(deduplicates_except_join, ctx.out);
+    }
 }
 
 QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_distinct_)
@@ -385,22 +438,32 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
 
     size_t columns_size = 0;
     readVarUInt(columns_size, ctx.in);
-    Names column_names(columns_size);
+    Names column_names;
     for (size_t i = 0; i < columns_size; ++i)
-        readStringBinary(column_names[i], ctx.in);
+        readStringBinary(column_names.emplace_back(), ctx.in);
 
     bool preserve_input_order = false;
-    if (ctx.step_version >= 1)
-        readBinary(preserve_input_order, ctx.in);
+    readBinary(preserve_input_order, ctx.in);
 
     UInt64 limit_hint = 0;
-    if (ctx.step_version >= 2)
-        readVarUInt(limit_hint, ctx.in);
+    readVarUInt(limit_hint, ctx.in);
+
+    bool skip_deduplication = false;
+    bool deduplicates_except_join = false;
+    if (ctx.step_version >= 3)
+    {
+        readBinary(skip_deduplication, ctx.in);
+        readBinary(deduplicates_except_join, ctx.in);
+    }
 
     auto step = std::make_unique<DistinctStep>(
         ctx.input_headers.front(), Settings(ctx.settings), limit_hint, column_names, pre_distinct_);
     if (preserve_input_order)
         step->preserveInputOrder();
+    if (skip_deduplication)
+        step->skipDeduplication();
+    if (deduplicates_except_join)
+        step->markDeduplicatesExceptJoin();
     return step;
 }
 
@@ -423,10 +486,10 @@ void registerDistinctStep(QueryPlanStepRegistry & registry)
 {
     /// Preliminary distinct probably can be a query plan optimization.
     /// It's easier to serialize it using different names, so that pre-distinct can be potentially removed later.
+    /// Every supported plan version writes version 2 or above.
     const QueryPlanStepRegistry::StepVersions versions{
-        {0, 0},
-        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT}};
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT},
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
     registry.registerStep("Distinct", DistinctStep::deserializeNormal, versions);
     registry.registerStep("PreDistinct", DistinctStep::deserializePre, versions);
 }

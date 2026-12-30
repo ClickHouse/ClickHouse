@@ -63,6 +63,10 @@ struct RemoteFSReadSettings
     /// is reported as a corrupt part on reads that validate or load parts, so only readers
     /// whose caller tolerates a cancellation exception may set it.
     bool interruptible_reads = false;
+
+    /// Read a file until the end of its object, not until the size known from the metadata. For files that can be
+    /// replaced under the same object key: the object can be newer than that size.
+    bool ignore_object_size = false;
 };
 
 /// Settings controlling reads from the local filesystem.
@@ -94,6 +98,10 @@ struct HTTPReadSettings
     size_t retry_max_backoff_ms = 1600;
     bool skip_not_found_url_for_globs = true;
     bool make_head_request = true;
+    /// The limits of the response header: `http_max_fields`, `http_max_field_name_size`, `http_max_field_value_size`.
+    size_t max_fields = 1000;
+    size_t max_field_name_size = 4 * 1024;
+    size_t max_field_value_size = 128 * 1024;
 };
 
 /// Settings controlling the in-memory page cache behavior.

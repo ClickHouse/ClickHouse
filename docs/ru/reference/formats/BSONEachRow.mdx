@@ -15,16 +15,12 @@ doc_type: 'reference'
 | ---- | ----- | --------- |
 | ✔    | ✔     |           |
 
-<div id="description">
-  ## Описание
-</div>
+## Описание {#description}
 
 Формат `BSONEachRow` разбирает данные как последовательность документов Binary JSON (BSON) без каких-либо разделителей между ними.
 Каждая строка представляется в виде отдельного документа, а каждый столбец — в виде отдельного поля BSON-документа, где ключом служит имя столбца.
 
-<div id="data-types-matching">
-  ## Соответствие типов данных
-</div>
+## Соответствие типов данных {#data-types-matching}
 
 При выводе используется следующее соответствие между типами ClickHouse и типами BSON:
 
@@ -42,18 +38,20 @@ doc_type: 'reference'
 | [DateTime64](/ru/reference/data-types/datetime64)                                          | `\x09` datetime                                                                                                                       |
 | [Decimal32](/ru/reference/data-types/decimal)                                              | `\x10` int32                                                                                                                          |
 | [Decimal64](/ru/reference/data-types/decimal)                                              | `\x12` int64                                                                                                                          |
-| [Decimal128](/ru/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 16                                                                                       |
-| [Decimal256](/ru/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 32                                                                                       |
-| [Int128/UInt128](/ru/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` binary subtype, size = 16                                                                                       |
-| [Int256/UInt256](/ru/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` binary subtype, size = 32                                                                                       |
-| [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring) | `\x05` binary, `\x00` binary subtype или `\x02` string, если включен параметр output&#95;format&#95;bson&#95;string&#95;as&#95;string |
+| [Decimal128](/ru/reference/data-types/decimal)                                             | `\x05` binary, `\x00` двоичный подтип, size = 16                                                                                       |
+| [Decimal256](/ru/reference/data-types/decimal)                                             | `\x05` binary, `\x00` двоичный подтип, size = 32                                                                                       |
+| [Decimal512](/ru/reference/data-types/decimal)                                             | `\x05` binary, `\x00` двоичный подтип, size = 64                                                                                       |
+| [Int128/UInt128](/ru/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` двоичный подтип, size = 16                                                                                       |
+| [Int256/UInt256](/ru/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` двоичный подтип, size = 32                                                                                       |
+| [Int512/UInt512](/ru/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` двоичный подтип, size = 64                                                                                       |
+| [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring) | `\x05` binary, `\x00` двоичный подтип или `\x02` string, если включен параметр output&#95;format&#95;bson&#95;string&#95;as&#95;string |
 | [UUID](/ru/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` uuid subtype, size = 16                                                                                         |
 | [Array](/ru/reference/data-types/array)                                                    | `\x04` array                                                                                                                          |
 | [Tuple](/ru/reference/data-types/tuple)                                                    | `\x04` array                                                                                                                          |
-| [Named Tuple](/ru/reference/data-types/tuple)                                              | `\x03` document                                                                                                                       |
-| [Map](/ru/reference/data-types/map)                                                        | `\x03` document                                                                                                                       |
+| [Named Tuple](/ru/reference/data-types/tuple)                                              | `\x03` документ                                                                                                                       |
+| [Map](/ru/reference/data-types/map)                                                        | `\x03` документ                                                                                                                       |
 | [IPv4](/ru/reference/data-types/ipv4)                                                      | `\x10` int32                                                                                                                          |
-| [IPv6](/ru/reference/data-types/ipv6)                                                      | `\x05` binary, `\x00` binary subtype                                                                                                  |
+| [IPv6](/ru/reference/data-types/ipv6)                                                      | `\x05` binary, `\x00` двоичный подтип                                                                                                  |
 
 При вводе используется следующее соответствие между типами BSON и типами ClickHouse:
 
@@ -61,10 +59,10 @@ doc_type: 'reference'
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `\x01` double                            | [Float32/Float64](/ru/reference/data-types/float)                                                                                                                          |
 | `\x02` string                            | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)                                                                                 |
-| `\x03` document                          | [Map](/ru/reference/data-types/map)/[Named Tuple](/ru/reference/data-types/tuple)                                                                                             |
+| `\x03` документ                          | [Map](/ru/reference/data-types/map)/[Named Tuple](/ru/reference/data-types/tuple)                                                                                             |
 | `\x04` array                             | [Array](/ru/reference/data-types/array)/[Tuple](/ru/reference/data-types/tuple)                                                                                               |
-| `\x05` binary, `\x00` binary subtype     | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)/[IPv6](/ru/reference/data-types/ipv6)                                              |
-| `\x05` binary, `\x02` old binary subtype | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)                                                                                 |
+| `\x05` binary, `\x00` двоичный подтип     | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)/[IPv6](/ru/reference/data-types/ipv6)                                              |
+| `\x05` binary, `\x02` старый двоичный подтип | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)                                                                                 |
 | `\x05` binary, `\x03` old uuid subtype   | [UUID](/ru/reference/data-types/uuid)                                                                                                                                      |
 | `\x05` binary, `\x04` uuid subtype       | [UUID](/ru/reference/data-types/uuid)                                                                                                                                      |
 | `\x07` ObjectId                          | [String](/ru/reference/data-types/string)/[FixedString](/ru/reference/data-types/fixedstring)                                                                                 |
@@ -79,20 +77,16 @@ doc_type: 'reference'
 Другие типы BSON не поддерживаются. Кроме того, формат выполняет преобразование между различными целочисленными типами.
 Например, значение BSON `int32` можно вставить в ClickHouse как [`UInt8`](/ru/reference/data-types/int-uint).
 
-Большие целые числа и десятичные значения, такие как `Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256`, можно разобрать из значения BSON Binary с бинарным подтипом `\x00`.
+Большие целые числа и десятичные значения, такие как `Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512`, можно разобрать из значения BSON Binary с двоичным подтипом `\x00`.
 В этом случае формат проверяет, что размер бинарных данных соответствует размеру ожидаемого значения.
 
 <Note>
   Этот формат не работает должным образом на платформах Big-Endian.
 </Note>
 
-<div id="example-usage">
-  ## Пример использования
-</div>
+## Пример использования {#example-usage}
 
-<div id="inserting-data">
-  ### Вставка данных
-</div>
+### Вставка данных {#inserting-data}
 
 Используя BSON-файл `football.bson` со следующими данными:
 
@@ -124,9 +118,7 @@ doc_type: 'reference'
 INSERT INTO football FROM INFILE 'football.bson' FORMAT BSONEachRow;
 ```
 
-<div id="reading-data">
-  ### Чтение данных
-</div>
+### Чтение данных {#reading-data}
 
 Читайте данные в формате `BSONEachRow`:
 
@@ -140,9 +132,7 @@ FORMAT BSONEachRow
   BSON — это бинарный формат, который не отображается в терминале в человекочитаемом виде. Используйте `INTO OUTFILE` для вывода файлов BSON.
 </Tip>
 
-<div id="format-settings">
-  ## Настройки формата
-</div>
+## Настройки формата {#format-settings}
 
 | Настройка                                                                                                                                                                                       | Описание                                                                                                              | По умолчанию |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------ |

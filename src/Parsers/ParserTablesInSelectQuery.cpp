@@ -14,6 +14,7 @@
 #include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
 #include <Core/Joins.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -69,7 +70,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
                 ParserAlias alias_parser(allow_alias_without_as_keyword);
                 ASTPtr alias_node;
                 if (alias_parser.parse(pos, alias_node, expected))
-                    res->subquery->setAlias(getIdentifierName(alias_node));
+                    setParsedAlias(res->subquery->as<ASTSubquery &>(), alias_node);
             }
             else
             {
@@ -116,7 +117,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         }
     }
 
-    /// STREAM [CURSOR '{...}']
+    /// STREAM
     if (ParserKeyword(Keyword::STREAM).ignore(pos, expected))
     {
         ParserStreamSettings stream_settings_p;
@@ -413,9 +414,9 @@ bool ParserTablesInSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserTablesInSelectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserTablesInSelectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["FROM"] =
     {
@@ -472,6 +473,8 @@ It is applicable when selecting data from tables using the following table engin
 - `AggregatingMergeTree`
 - `CollapsingMergeTree`
 - `VersionedCollapsingMergeTree`
+
+Since version 27.1, `FINAL` written on a view applies to the tables that the view's query reads, as the [final](/reference/settings/session-settings/other#final) setting does. Earlier versions ignored it, unless the view was a plain `SELECT` from one `Distributed` table.
 
 `SELECT` queries with `FINAL` are executed in parallel. The [max_final_threads](/reference/settings/session-settings/max#max_final_threads) setting limits the number of threads used.
 
@@ -715,9 +718,9 @@ SELECT a, b, val FROM t1 INNER JOIN t2 ON t1.a = t2.key OR t1.b = t2.key AND t2.
 
 In addition to equality conditions, the `ON` section can contain conditions that compare columns of different tables with other operators. Such conditions are supported with `ALL`, `ANY`, `SEMI`, and `ANTI` strictness for every JOIN type that the strictness allows. They are not supported with `ASOF` strictness.
 
-When the `ON` section contains an equality between the two tables next to the inequality, the equality is the JOIN key and the inequality is checked on the rows it matched. Such a mixed condition is executed by the [`hash`](/concepts/features/operations/select/join-algorithms#hash), [`parallel_hash`](/concepts/features/operations/select/join-algorithms#parallel-hash), and [`grace_hash`](/concepts/features/operations/select/join-algorithms#grace-hash) algorithms. When [`ie_join`](/concepts/features/operations/select/join-algorithms#ie-join) is listed ahead of those algorithms in [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) and the `ON` section contains two inequality conditions, `ie_join` executes the JOIN instead and applies the equality as a filter.
+When the `ON` section contains an equality between the two tables next to the inequality, the equality is the JOIN key and the inequality is checked on the rows it matched. Such a mixed condition is executed by the [`hash`](/concepts/features/operations/select/join-algorithms#hash), [`parallel_hash`](/concepts/features/operations/select/join-algorithms#parallel-hash), and [`grace_hash`](/concepts/features/operations/select/join-algorithms#grace-hash) algorithms. When [`inequality`](/concepts/features/operations/select/join-algorithms#inequality) is listed ahead of those algorithms in [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) and the `ON` section contains two inequality conditions, `inequality` executes the JOIN instead and applies the equality as a filter.
 
-When the `ON` section contains no equality between the two tables, there is no JOIN key to match on. Such a JOIN is executed by [`ie_join`](/concepts/features/operations/select/join-algorithms#ie-join) when the condition is a pair of inequalities, or otherwise as a [block nested loop join](#join-with-an-arbitrary-on-condition).
+When the `ON` section contains no equality between the two tables, there is no JOIN key to match on. Such a JOIN is executed by [`inequality`](/concepts/features/operations/select/join-algorithms#inequality) when the condition is a pair of inequalities, or otherwise as a [block nested loop join](#join-with-an-arbitrary-on-condition).
 
 A condition evaluated during the join may not contain `arrayJoin`, because it must preserve the number of rows; use `ARRAY JOIN` in a subquery instead.
 
@@ -769,7 +772,7 @@ key4    f    2    3    4            0    0    \N
 
 ## JOIN with an arbitrary ON condition {#join-with-an-arbitrary-on-condition}
 
-The `ON` section may be an arbitrary boolean expression over the columns of both tables, such as a range check, an arithmetic comparison, or a call to a scalar function. When it contains no equality between the two tables, there is no JOIN key to match rows on. A pair of inequality conditions is executed by `ie_join` whenever that algorithm is listed in [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm), with no requirement that it come first, because no other `join_algorithm` value can execute such a condition. The default value of `join_algorithm` includes `ie_join` since version 26.8. Any other condition is executed as a [block nested loop join](https://en.wikipedia.org/wiki/Nested_loop_join): the right table is materialized and the condition is evaluated on every pair of rows. An `ALL INNER JOIN` takes the equivalent form of a `CROSS JOIN` with the condition as a filter.
+The `ON` section may be an arbitrary boolean expression over the columns of both tables, such as a range check, an arithmetic comparison, or a call to a scalar function. When it contains no equality between the two tables, there is no JOIN key to match rows on. A pair of inequality conditions is executed by `inequality` whenever that algorithm is listed in [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm), with no requirement that it come first, because no other `join_algorithm` value can execute such a condition. The default value of `join_algorithm` includes `inequality` since version 26.8. Any other condition is executed as a [block nested loop join](https://en.wikipedia.org/wiki/Nested_loop_join): the right table is materialized and the condition is evaluated on every pair of rows. An `ALL INNER JOIN` takes the equivalent form of a `CROSS JOIN` with the condition as a filter.
 
 The block nested loop join supports every JOIN type and strictness except `ASOF JOIN`, `PASTE JOIN` and `ANY FULL JOIN`. It is not one of the `join_algorithm` values: it is the last resort, used only when no other algorithm can execute the condition. In `EXPLAIN` output it appears as a `BlockNestedLoopJoin` step. When [`allow_block_nested_loop_join`](/reference/settings/session-settings/allow#allow_block_nested_loop_join) is disabled, a query that would need it is rejected with `INVALID_JOIN_ON_EXPRESSION`.
 
@@ -875,7 +878,7 @@ When the JOIN keys of the left and the right table have different types, ClickHo
 - With `ON`, the conversion applies only to the comparison. The key columns keep their original types in the result.
 - With `USING`, the merged column has the common type in the result. When `semi_join_include_columns_from_both_sides` or `anti_join_include_columns_from_both_sides` is disabled, the merged column of a `SEMI JOIN` or an `ANTI JOIN` keeps the type of the preserved table.
 
-If the key types have no common supertype and both are integer types or tuples of integer types, as is the case for `UInt64` and `Int64`, ClickHouse converts both keys to a type that holds the values that both key types have in common. For `UInt64` and `Int64`, this type is `UInt64`. A key value that this type cannot represent does not match any value. This conversion is used for the equality conditions in `ON`, except `isNotDistinctFrom`, and for `USING` in an `INNER JOIN` or a `SEMI JOIN`. It is not used for the closest-match condition of an `ASOF JOIN`, for the inequality conditions that `ie_join` executes, or for `USING` in other JOINs, because their result column must also hold the values without a match. This conversion is available since version 26.9.
+If the key types have no common supertype and both are integer types or tuples of integer types, as is the case for `UInt64` and `Int64`, ClickHouse converts both keys to a type that holds the values that both key types have in common. For `UInt64` and `Int64`, this type is `UInt64`. A key value that this type cannot represent does not match any value. This conversion is used for the equality conditions in `ON`, except `isNotDistinctFrom`, and for `USING` in an `INNER JOIN` or a `SEMI JOIN`. It is not used for the closest-match condition of an `ASOF JOIN`, for the inequality conditions that `inequality` executes, or for `USING` in other JOINs, because their result column must also hold the values without a match. This conversion is available since version 26.9.
 
 If the key types have no common supertype and this conversion does not apply, as is the case for `String` and `Int32` or for `UInt64` and `Float64`, the query fails with an exception, such as `NO_COMMON_TYPE`.
 
@@ -1290,11 +1293,11 @@ This function is normally used with `ARRAY JOIN`. It allows counting something j
 SELECT
     count() AS Reaches,
     countIf(num = 1) AS Hits
-FROM test.hits
+FROM datasets.metrica_hits
 ARRAY JOIN
     GoalsReached,
     arrayEnumerate(GoalsReached) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 170282
 LIMIT 10
 ```
 
@@ -1310,8 +1313,8 @@ In this example, Reaches is the number of conversions (the strings received afte
 SELECT
     sum(length(GoalsReached)) AS Reaches,
     count() AS Hits
-FROM test.hits
-WHERE (CounterID = 160656) AND notEmpty(GoalsReached)
+FROM datasets.metrica_hits
+WHERE (CounterID = 170282) AND notEmpty(GoalsReached)
 ```
 
 ```text
@@ -1331,28 +1334,28 @@ SELECT
     Goals.ID AS GoalID,
     sum(Sign) AS Reaches,
     sumIf(Sign, num = 1) AS Visits
-FROM test.visits
+FROM datasets.metrica_visits
 ARRAY JOIN
     Goals,
     arrayEnumerateUniq(Goals.ID) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 235712
 GROUP BY GoalID
-ORDER BY Reaches DESC
+ORDER BY Reaches DESC, Visits DESC
 LIMIT 10
 ```
 
 ```text
 ┌──GoalID─┬─Reaches─┬─Visits─┐
-│   53225 │    3214 │   1097 │
-│ 2825062 │    3188 │   1097 │
-│   56600 │    2803 │    488 │
-│ 1989037 │    2401 │    365 │
-│ 2830064 │    2396 │    910 │
-│ 1113562 │    2372 │    373 │
-│ 3270895 │    2262 │    812 │
-│ 1084657 │    2262 │    345 │
-│   56599 │    2260 │    799 │
-│ 3271094 │    2256 │    812 │
+│   41937 │    3214 │   1097 │
+│ 3302195 │    3188 │   1097 │
+│   52272 │    2803 │    488 │
+│ 2067254 │    2401 │    365 │
+│ 3718198 │    2396 │    910 │
+│ 1682752 │    2372 │    373 │
+│ 3356218 │    2262 │    812 │
+│ 1808465 │    2262 │    345 │
+│   64754 │    2260 │    799 │
+│ 3275897 │    2256 │    812 │
 └─────────┴─────────┴────────┘
 ```
 
@@ -1645,6 +1648,14 @@ Approximated query processing can be useful in the following cases:
 You can only use sampling with the tables in the [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family, and only if the sampling expression was specified during table creation (see [MergeTree engine](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
 
+Since version 27.1, `SAMPLE` written on a view applies to the table that each `SELECT` of the view reads. That table must support sampling, as above. A view does not support sampling if:
+
+- a `SELECT` of the view has a `JOIN`, a subquery in `FROM`, its own `SAMPLE`, or no table;
+- the view uses `INTERSECT` or `EXCEPT`;
+- the view is `SQL SECURITY NONE`, or `SQL SECURITY DEFINER` and read by a user other than its definer.
+
+Earlier versions ignored `SAMPLE` on a view, unless the view was a plain `SELECT` from one `Distributed` table.
+
 The features of data sampling are listed below:
 
 - Data sampling is a deterministic mechanism. The result of the same `SELECT .. SAMPLE` query is always the same.
@@ -1669,10 +1680,10 @@ In a `SAMPLE k` clause, the sample is taken from the `k` fraction of data. The e
 SELECT
     Title,
     count() * 10 AS PageViews
-FROM hits_distributed
+FROM datasets.metrica_hits
 SAMPLE 0.1
 WHERE
-    CounterID = 34
+    CounterID = 170282
 GROUP BY Title
 ORDER BY PageViews DESC LIMIT 1000
 ```
@@ -1691,28 +1702,28 @@ When using the `SAMPLE n` clause, you do not know which relative percent of data
 
 The `_sample_factor` column contains relative coefficients that are calculated dynamically. This column is created automatically when you [create](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) a table with the specified sampling key. The usage examples of the `_sample_factor` column are shown below.
 
-Let's consider the table `visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
+Let's consider the table `datasets.metrica_visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
 
 ```sql
 SELECT sum(PageViews * _sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The next example shows how to calculate the total number of visits:
 
 ```sql
 SELECT sum(_sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The example below shows how to calculate the average session duration. Note that you do not need to use the relative coefficient to calculate the average values.
 
 ```sql
 SELECT avg(Duration)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 ## SAMPLE K OFFSET M {#sample-k-offset-m}

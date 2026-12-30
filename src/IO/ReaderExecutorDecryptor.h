@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <IO/ChainedBuffers.h>
 #include <IO/FileEncryptionCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -28,7 +24,7 @@ namespace DB
 class ReaderExecutorDecryptor
 {
 public:
-    using KeyFinderFunc = std::function<String(UInt128 key_fingerprint, const String & path_for_logs)>;
+    using KeyFinderFunc = std::function<SecretString(UInt128 key_fingerprint, const String & path_for_logs)>;
 
     /// Add a decryption layer. Call `parseHeaders` once after all layers.
     void addLayer(String path, KeyFinderFunc key_finder);
@@ -61,7 +57,7 @@ private:
         /// Resolves the header's key fingerprint to the key; cleared once `parseHeaders` resolves `key`.
         KeyFinderFunc key_finder;
         /// Populated by `parseHeaders`.
-        String key;
+        SecretString key;
     };
 
     VectorWithMemoryTracking<Layer> layers;
@@ -70,5 +66,3 @@ private:
 };
 
 }
-
-#endif

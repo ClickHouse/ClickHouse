@@ -55,14 +55,11 @@ struct RowRef
         , block_no(static_cast<UInt32>(block_no_) | INLINE_FLAG)
     {
         /// Both fields are stored in 32 bits: blocks are limited to 4G rows (checked in
-        /// addBlockToJoin) and the join is limited to 2^31 stored blocks (checked in
+        /// addChunk) and the join is limited to 2^31 stored blocks (checked in
         /// StoredColumnsIndex::add), so this is only a defensive re-check of those limits.
         if (block_no_ > BLOCK_NO_MASK || row_no_ > std::numeric_limits<UInt32>::max()) [[unlikely]]
             throwRowRefOutOfRange(block_no_, row_no_);
     }
-
-    [[nodiscard]] UInt32 blockNo() const { return block_no & BLOCK_NO_MASK; }
-    [[nodiscard]] UInt32 rowNo() const { return row_no; }
 
     /// Encode this ref into the single UInt64 stored in hash map cells and `LazyOutput` entries.
     /// Built with explicit shifts (not std::bit_cast of the struct) so that the bit layout is the
@@ -164,7 +161,7 @@ struct RowRefList
     [[nodiscard]] const Batch * asBatch() const
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<const Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<const Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Not const on purpose: a const-qualified version returning a mutable `Batch *` would leak
@@ -173,7 +170,7 @@ struct RowRefList
     Batch * asBatch() /// NOLINT(readability-make-member-function-const)
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Total rows for this key, load-free unless the count saturated. Wider than the in-word
@@ -352,7 +349,8 @@ struct RowRefList
             }
 
             /// Range mode (inline ref / rerange run): consecutive rows live in one block, only row_no advances.
-            if (--range_remaining)
+            --range_remaining;
+            if (range_remaining)
                 ++range_word;
         }
 
@@ -377,15 +375,25 @@ struct RowRefList
     [[nodiscard]] std::default_sentinel_t end() const { return {}; } /// NOLINT(readability-convert-member-functions-to-static)
 
 private:
+    static UInt64 unpackBatchPointer(UInt64 value)
+    {
+#if defined(OS_SUNOS) && defined(__x86_64__)
+        /// Discard the count and restore the high bits of upper-half mappings on illumos.
+        return static_cast<UInt64>(static_cast<Int64>(value << 16) >> 16);
+#else
+        return value & PTR_MASK;
+#endif
+    }
+
     /// Repoint `word` at `b` with the saturating row count in bits 62..48. The cell-node pointer is
     /// stable across inserts, so this only rewrites the count bits of an already-resident cache line.
     void setListWord(Batch * b, UInt64 total_rows_)
     {
         const UInt64 ptr = reinterpret_cast<UInt64>(b);
-        if (ptr & ~PTR_MASK) [[unlikely]]
+        if (unpackBatchPointer(ptr) != ptr) [[unlikely]]
             throwRowRefPointerTooLarge();
         const UInt64 count = total_rows_ < COUNT_SAT ? total_rows_ : COUNT_SAT;
-        word = ptr | (count << COUNT_SHIFT);
+        word = (ptr & PTR_MASK) | (count << COUNT_SHIFT);
     }
 };
 
@@ -443,24 +451,18 @@ struct RefWordSelection
 };
 
 /// Describes how a join output column is read from a `StoredBlock`: directly from `columns[index]`
-/// (`Columns`), or as a `(field_offset, field_size)` slice of the block's row store (`RowStore`).
+/// (`Columns`), or as field `index` of the block's row store layout (`RowStore`).
 struct ColumnAccessIndex
 {
     enum Type : uint8_t { Columns, RowStore };
 
-    ColumnAccessIndex(Type type_, size_t index_, size_t field_offset_ = 0, size_t field_size_ = 0, bool is_nullable_ = false, bool is_string_ = false)
-        : type(type_), index(index_), field_offset(field_offset_), field_size(field_size_), is_nullable(is_nullable_), is_string(is_string_)
+    ColumnAccessIndex(Type type_, size_t index_)
+        : type(type_), index(index_)
     {
     }
 
     Type type;
     size_t index;
-
-    /// Valid only when type is RowStore.
-    size_t field_offset;
-    size_t field_size;
-    bool is_nullable;
-    bool is_string;
 
     bool operator==(const ColumnAccessIndex &) const = default;
 };
@@ -513,7 +515,16 @@ struct GatherColumn
     /// Indexed by block_no; null when no block stores this column as `ColumnReplicated`.
     const GatherRowRemap * remap_by_block = nullptr;
     bool in_row_store = false;
+    size_t emit_bytes = 0;
+    size_t emit_rows = 0;
+    size_t emit_dictionary_bytes = 0;
+    size_t emit_dictionary_values_bytes = 0;
 };
+
+/// `byteSize` of `column` once the join emits it: a `ColumnReplicated` or `ColumnConst`, also below another column, repeats
+/// the average row of its nested column and a `ColumnSparse` its default, where a `LowCardinality` costs its indexes and
+/// each dictionary value they point to once.
+size_t getMaterializedByteSize(const IColumn & column);
 
 /// One column an emit table is asked for. `position` is the column's position in the saved block
 /// sample, which keys the table; `access` says where a stored block keeps it. The destination type
@@ -565,6 +576,13 @@ public:
         /// Owns the shape when no live block resolved one - see `resolveEmitColumns`.
         MutableColumnPtr shape_prototype;
         bool in_row_store = false;
+        /// Logical bytes of this column over the live rows of the stored blocks, and those rows. A `LowCardinality` counts its
+        /// indexes there; its dictionary values count in `emit_dictionary_bytes`, each value the stored rows can point
+        /// to once, and in `emit_dictionary_values_bytes`, one value per index.
+        size_t emit_bytes = 0;
+        size_t emit_rows = 0;
+        size_t emit_dictionary_bytes = 0;
+        size_t emit_dictionary_values_bytes = 0;
     };
 
     /// Registers a stored block, returns its block_no. Throws when the 2^31 limit
@@ -640,6 +658,8 @@ struct SortedLookupVectorBase
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
     virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
+    /// Safe before or during the first `findAsof`: sorting never reallocates the entries buffer.
+    virtual void prefetchSearch() const = 0;
 };
 
 

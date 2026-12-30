@@ -1,0 +1,36 @@
+granted location: 1
+granted location, connection string: 1
+granted location, upper case scheme and host: 1
+another container: denied READ ON AZURE
+another container, write: denied WRITE ON AZURE
+another account: denied READ ON AZURE
+another account, write: denied WRITE ON AZURE
+another path: denied READ ON AZURE
+a filter of the blob path alone: denied READ ON AZURE
+a system container: not denied, HTTP 404
+a leading slash in the blob path: denied READ ON AZURE
+a SAS in the account URL: not denied, HTTP 403
+a SAS in the connection string: not denied, HTTP 403
+a port not followed by / in the connection string: denied READ ON AZURE
+DESCRIBE in another container: denied READ ON AZURE
+the cluster function, granted location: 1
+the cluster function, a filter of the blob path alone: denied READ ON AZURE
+url('abfss://...'), granted location: not denied, ACCESS_DENIED
+url('abfss://...'), a filter of the blob path alone: denied READ ON AZURE
+a OneLake DFS endpoint elsewhere, write: denied WRITE ON AZURE
+partitions with an escape in the path: [0,1]
+a partition outside the grant: denied WRITE ON AZURE
+a renamed key outside the grant: denied WRITE ON AZURE
+backup: BACKUP_CREATED
+backup to another container: denied WRITE ON AZURE
+restore: RESTORED
+restored rows: 1
+restore from another container: denied READ ON AZURE
+escaped dot segments in the account URL: denied READ ON AZURE
+dot segments in the container: denied READ ON AZURE
+empty segment in the container: denied READ ON AZURE
+query in the account URL: denied READ ON AZURE
+query in the container: denied WRITE ON AZURE
+fragment in the container: denied READ ON AZURE
+backslash in the container: denied READ ON AZURE
+backslash in the blob path: denied READ ON AZURE

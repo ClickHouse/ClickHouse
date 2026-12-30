@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/CrossToInnerJoinPass.h>
 
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -23,6 +24,7 @@ namespace Setting
 {
     extern const SettingsBool allow_dynamic_type_in_join_keys;
     extern const SettingsUInt64 cross_to_inner_join_rewrite;
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
 }
 
 namespace ErrorCodes
@@ -76,7 +78,7 @@ bool canMoveToJoinExpression(const QueryTreeNodePtr & node)
 
         if (const auto * function_node = current->as<FunctionNode>())
         {
-            if (function_node->isWindowFunction() || !function_node->isOrdinaryFunction())
+            if (function_node->isWindowCall() || !function_node->isOrdinaryCall())
                 return false;
 
             auto function_base = function_node->getFunction();
@@ -192,8 +194,12 @@ public:
             bool dynamic_key_rejected = !getSettings()[Setting::allow_dynamic_type_in_join_keys]
                 && (hasDynamicType(key_types[0]) || hasDynamicType(key_types[1]));
 
+            /// `equals` matches `Variant` values held by different alternatives, which a JOIN key does not.
+            bool variant_key_rejected = getSettings()[Setting::use_variant_default_implementation_for_comparisons]
+                && (hasVariantType(key_types[0]) || hasVariantType(key_types[1]));
+
             /// If there is common key type, we can join on this condition
-            if (common_key_type && !dynamic_key_rejected)
+            if (common_key_type && !dynamic_key_rejected && !variant_key_rejected)
             {
                 auto left_src = getExpressionSource(lhs_equi_argument).first;
                 auto right_src = getExpressionSource(rhs_equi_argument).first;
@@ -285,9 +291,6 @@ public:
                         active_set.insert(dest);
                 }
 
-                // std::cerr << "Added : " << graph.nodes[node].table_node->dumpTree() << std::endl;
-                // if (auto conj = makeConjunction(equi_conditions))
-                //     std::cerr << "Cond : " << conj->dumpTree() << std::endl;
                 res.emplace_back(graph.nodes[node].table_node, std::move(equi_conditions), graph.nodes[node].join_type);
             }
         }

@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/MultiVersion.h>
 #include <Common/Priority.h>
+#include <Common/SecretString.h>
 
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Timespan.h>
@@ -52,7 +53,7 @@ using HostsByShard = std::vector<Strings>;
 struct ClusterConnectionParameters
 {
     const String & username;
-    const String & password;
+    std::string_view password;
     UInt16 clickhouse_port;
     bool treat_local_as_remote;
     bool treat_local_port_as_remote;
@@ -60,7 +61,7 @@ struct ClusterConnectionParameters
     const String & bind_host;
     Priority priority{1};
     String cluster_name;
-    String cluster_secret;
+    std::string_view cluster_secret;
 };
 
 /// Cluster contains connection pools to each node
@@ -176,14 +177,14 @@ public:
         UInt16 stateless_worker_port{0};
         UInt16 streaming_exchange_port{0};
         String user;
-        String password;
+        SecretString password;
         String proto_send_chunked = "notchunked";
         String proto_recv_chunked = "notchunked";
         String quota_key;
 
         /// For inter-server authorization
         String cluster;
-        String cluster_secret;
+        SecretString cluster_secret;
 
         UInt32 shard_index{}; /// shard serial number in configuration file, starting from 1.
         UInt32 replica_index{}; /// replica serial number in this shard, starting from 1; zero means no replicas.
@@ -193,6 +194,8 @@ public:
         /// The locality is determined at the initialization, and is not changed even if DNS is changed
         /// The locality can be auto-reinitialized by reloading cluster config if DNSCacheUpdater is enabled
         bool is_local = false;
+        /// The replica is this server, also when `default_database` keeps it from being `is_local` (it is then queried over TCP).
+        bool is_this_server = false;
         bool user_specified = false;
 
         Protocol::Compression compression = Protocol::Compression::Enable;
@@ -208,7 +211,7 @@ public:
             const Poco::Util::AbstractConfiguration & config,
             const String & config_prefix,
             const String & cluster_,
-            const String & cluster_secret_,
+            std::string_view cluster_secret_,
             UInt32 shard_index_ = 0,
             UInt32 replica_index_ = 0,
             bool treat_local_port_as_remote = false);
@@ -244,7 +247,7 @@ public:
         bool operator==(const Address & other) const { return tuple() == other.tuple(); }
 
     private:
-        [[nodiscard]] bool isLocal(UInt16 clickhouse_port) const;
+        [[nodiscard]] bool isThisServer(UInt16 clickhouse_port) const;
     };
 
     using Addresses = std::vector<Address>;
@@ -306,7 +309,7 @@ public:
     /// Returns an array of arrays of strings in the format 'escaped_host_name:port' for all replicas of all shards in the cluster.
     [[nodiscard]] std::vector<Strings> getHostIDs() const;
 
-    [[nodiscard]] const String & getSecret() const { return secret; }
+    [[nodiscard]] const SecretString & getSecret() const { return secret; }
 
     /// Get a subcluster consisting of one shard - index by count (from 0) of the shard of this cluster.
     [[nodiscard]] std::unique_ptr<Cluster> getClusterWithSingleShard(size_t index) const;
@@ -393,7 +396,7 @@ private:
         bool internal_replication = false);
 
     /// Inter-server secret
-    String secret;
+    SecretString secret;
 
     /// Description of the cluster shards.
     ShardsInfo shards_info;

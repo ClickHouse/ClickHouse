@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
 #include <Common/Logger.h>
 #include <Common/assert_cast.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -21,7 +18,7 @@ public:
     WriteBufferFromEncryptedFile(
         size_t buffer_size_,
         std::unique_ptr<WriteBufferFromFileBase> out_,
-        const String & key_,
+        const SecretString & key_,
         const FileEncryption::Header & header_,
         size_t old_file_size,
         bool use_adaptive_buffer_size_,
@@ -50,5 +47,3 @@ private:
 };
 
 }
-
-#endif

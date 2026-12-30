@@ -29,7 +29,9 @@ SETTINGS compile_aggregate_expressions = 1, compile_expressions = 1,
 FORMAT Null
 "
 
-$CLICKHOUSE_CLIENT -q "SYSTEM RELOAD ASYNCHRONOUS METRICS"
+# SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+# about the server's state (e.g. high CPU usage) would reach stderr.
+$CLICKHOUSE_CLIENT --send_logs_level=error -q "SYSTEM RELOAD ASYNCHRONOUS METRICS"
 
 # After the compile: the JIT arena must hold some bytes, and the cache must have at least one entry.
 echo "arena_active_after_compile $($CLICKHOUSE_CLIENT -q "

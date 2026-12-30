@@ -47,7 +47,7 @@ struct ArrayCountImpl
         /// UInt64, and not UInt32: an array can contain more than 2^32 elements, and the count of the
         /// matching ones has to be exact for such an array as well. UInt32 is kept only behind the
         /// `array_count_legacy_uint32_result` compatibility setting.
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
@@ -63,7 +63,7 @@ struct ArrayCountImpl
 
             if (column_filter_const->getValue<UInt8>())
             {
-                const IColumn::Offsets & offsets = array.getOffsets();
+                IColumn::OffsetsView offsets = array.getOffsets();
                 auto out_column = ColumnVector<ResultType>::create(offsets.size());
                 typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 
@@ -87,8 +87,8 @@ struct ArrayCountImpl
             return ColumnVector<ResultType>::create(array.size(), ResultType(0));
         }
 
-        const IColumn::Filter & filter = column_filter->getData();
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::FilterView filter = column_filter->getData();
+        IColumn::OffsetsView offsets = array.getOffsets();
         auto out_column = ColumnVector<ResultType>::create(offsets.size());
         typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 
@@ -132,7 +132,9 @@ If `func` is not specified, it returns the number of non-zero elements in the ar
 
 `arrayCount` is a [higher-order function](/reference/functions/regular-functions/overview#higher-order-functions).
 
-<Note title="Use setting `array_count_legacy_uint32_result` to return `UInt32`">
+<Note>
+**Use setting `array_count_legacy_uint32_result` to return `UInt32`**
+
 Version 26.10 introduced a backward-incompatible change: `arrayCount` returns `UInt64` instead of `UInt32`, so that the result is exact for arrays with more than `4294967295` matching elements.
 The constness of the result also changed: for a non-constant array and a predicate that folds to a constant false, the result was a constant column before 26.10 (`isConstant(arrayCount(...))` returned `1`), and now it is a full column (`isConstant` returns `0`), matching `length(arrayFilter(...))`.
 To retain the previous behavior (both the `UInt32` result type and the result constness), set setting `array_count_legacy_uint32_result` (default: `false`) to `true`.

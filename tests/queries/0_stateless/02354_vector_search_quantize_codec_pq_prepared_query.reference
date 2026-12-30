@@ -1,0 +1,6 @@
+plan	1
+far	10
+near	10
+far_one_thread	10
+near_one_thread	10
+two_searches	10	10

@@ -177,6 +177,16 @@ def test_clickhouse_ddl_for_mysql_database(started_cluster):
         assert is_perm_ordinary == "0", f"Expected is_permanently=0 for ordinary detach, got {is_perm_ordinary}"
         clickhouse_node.query("ATTACH TABLE test_database.test_table")
 
+        # A short ATTACH in a session whose `mysql_datatypes_support_level` differs from the default keeps the stored
+        # definition: the session value is not added to its SETTINGS, which DatabaseMySQL would reject.
+        for settings in ({"mysql_datatypes_support_level": "decimal"}, {"compatibility": "26.6"}):
+            clickhouse_node.query("DETACH TABLE test_database.test_table")
+            clickhouse_node.query("ATTACH TABLE test_database.test_table", settings=settings)
+            assert "test_table" in clickhouse_node.query("SHOW TABLES FROM test_database")
+            clickhouse_node.query("DETACH DATABASE test_database")
+            clickhouse_node.query("ATTACH DATABASE test_database", settings=settings)
+            assert "mysql_datatypes_support_level" not in clickhouse_node.query("SHOW CREATE DATABASE test_database")
+
         clickhouse_node.query("DROP DATABASE test_database")
         assert "test_database" not in clickhouse_node.query("SHOW DATABASES")
 
@@ -1044,6 +1054,61 @@ def test_restart_server(started_cluster):
             clickhouse_node.restart_clickhouse()
             clickhouse_node.query_and_get_error("SHOW TABLES FROM test_restart")
         assert "test_table" in clickhouse_node.query("SHOW TABLES FROM test_restart")
+
+
+def test_restart_server_with_unreachable_mysql(started_cluster):
+    # Startup metadata loading must not connect to MySQL: tables are fetched on first access.
+    with contextlib.closing(
+        MySQLNodeInstance(
+            started_cluster,
+            "mysql80",
+            "root", mysql_pass, started_cluster.mysql8_ip, started_cluster.mysql8_port
+        )
+    ) as mysql_node:
+        mysql_node.query("DROP DATABASE IF EXISTS test_unreachable_mysql")
+        clickhouse_node.query("DROP DATABASE IF EXISTS test_unreachable_mysql")
+
+        mysql_node.query("CREATE DATABASE test_unreachable_mysql DEFAULT CHARACTER SET 'utf8'")
+        mysql_node.query(
+            "CREATE TABLE `test_unreachable_mysql`.`test_table` ( `id` int(11) NOT NULL, `n` int(11) NULL, PRIMARY KEY (`id`) ) ENGINE=InnoDB;"
+        )
+        mysql_node.query("INSERT INTO `test_unreachable_mysql`.`test_table` VALUES (1, NULL)")
+        # connect_timeout * connection_max_tries (180 s) exceeds the 120 s start window below.
+        clickhouse_node.query(
+            f"CREATE DATABASE test_unreachable_mysql ENGINE = MySQL('mysql80:3306', 'test_unreachable_mysql', 'root', '{mysql_pass}') "
+            "SETTINGS connect_timeout = 60, connection_max_tries = 3"
+        )
+        assert "test_table" in clickhouse_node.query("SHOW TABLES FROM test_unreachable_mysql")
+
+        clickhouse_node.stop_clickhouse()
+        with PartitionManager() as pm:
+            # DROP black-holes the packets, so a connect hangs until connect_timeout.
+            pm.partition_instances(clickhouse_node, mysql_node, action="DROP")
+            clickhouse_node.start_clickhouse(start_wait_sec=120)
+
+            assert clickhouse_node.query("SELECT 1").strip() == "1"
+            assert "test_unreachable_mysql" in clickhouse_node.query("SHOW DATABASES")
+            # The server log is rotated on start (rotateOnOpen), so it holds only this server's lines.
+            assert int(clickhouse_node.count_in_log("Connecting to test_unreachable_mysql@")) == 0
+
+            # A TCP reset makes the first access fail fast instead of waiting for connect_timeout.
+            pm.heal_all()
+            pm.partition_instances(
+                clickhouse_node, mysql_node, action="REJECT --reject-with tcp-reset"
+            )
+            clickhouse_node.query_and_get_error("SHOW TABLES FROM test_unreachable_mysql")
+
+        # The first successful fetch fills the cache shared by all queries: its types must not depend on the query settings.
+        for use_nulls in (0, 1):
+            assert (
+                clickhouse_node.query(
+                    f"SELECT toTypeName(n), n FROM test_unreachable_mysql.test_table SETTINGS external_table_functions_use_nulls = {use_nulls}"
+                )
+                == "Nullable(Int32)\t\\N\n"
+            )
+
+        clickhouse_node.query("DROP DATABASE test_unreachable_mysql")
+        mysql_node.query("DROP DATABASE test_unreachable_mysql")
 
 
 def test_memory_leak(started_cluster):

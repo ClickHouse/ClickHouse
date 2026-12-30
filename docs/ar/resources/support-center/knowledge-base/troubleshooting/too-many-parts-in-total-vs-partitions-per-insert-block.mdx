@@ -1,0 +1,192 @@
+---
+title: 'حل الخطأ TOO_MANY_PARTS (الخطأ 252) الناتج عن كثرة التقسيمات'
+sidebarTitle: 'الخطأ TOO_MANY_PARTS الناتج عن كثرة التقسيمات'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block
+description: 'ميّز بين رسائل الخطأ 252 TOO_MANY_PARTS، وتعرّف على الرسالتين الناتجتين عن مفتاح التقسيم لا عن بطء عمليات الدمج، ثم أصلح مفتاح التقسيم.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Data Modelling']
+keywords: ['TOO_MANY_PARTS', 'Too many parts', 'Too many partitions for single INSERT block', 'max_parts_in_total', 'max_partitions_per_insert_block', 'partition key']
+---
+
+يُثار الخطأ 252 (`TOO_MANY_PARTS`) عند تجاوز أيٍّ من عدة حدود مختلفة، ولا سبيل لمعرفة الحد المعني إلا من نص الرسالة. وتشير رسالتان منها إلى مفتاح التقسيم لا إلى بطء عمليات الدمج، وهما: `Too many parts (N) in all partitions in total` و`Too many partitions for single INSERT block`. فأجزاء البيانات لا تُدمج إلا داخل التقسيم الواحد، ولذلك لا يمكن أن يقل عدد أجزاء البيانات النشطة في الجدول عن عدد التقسيمات. فإذا تقارب العددان، فهذا يعني أن عمليات الدمج لم يعد لديها ما تفعله، ويكمن الحل في اعتماد مفتاح تقسيم أقل دقة.
+
+## ما الحد الذي تم بلوغه {#which-limit-was-reached}
+
+| تبدأ الرسالة بـ                                                                                                    | الحد الأقصى                                                                                                              | القيمة الافتراضية | ما يتم احتسابه                                        |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ----------------- | ----------------------------------------------------- |
+| `Too many parts (N with average size of S) in table` ... `Merges are processing significantly slower than inserts` | [`parts_to_throw_insert`](/ar/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert)                        | 3000              | أجزاء البيانات النشطة في تقسيم واحد                   |
+| `Too many parts (N) in all partitions in total in table`                                                           | [`max_parts_in_total`](/ar/reference/settings/merge-tree-settings/max-parts#max_parts_in_total)                             | 100000            | أجزاء البيانات النشطة في الجدول بأكمله                |
+| `Too many partitions for single INSERT block (more than N)`                                                        | [`max_partitions_per_insert_block`](/ar/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) | 100               | التقسيمات التي تتوزّع عليها كتلة مُدرَجة واحدة        |
+| `Too many inactive parts (N) in table`                                                                             | `inactive_parts_to_throw_insert`                                                                                         | 0 (معطّل)         | أجزاء البيانات غير النشطة في تقسيم واحد               |
+| `Too many dead blobs in queue (N) on disks of table`                                                               | `dead_blobs_to_throw_insert`                                                                                             | 1000000           | الكائنات المعلّقة للحذف على أقراص الجدول              |
+| `Cannot move N parts at once`                                                                                      | `max_parts_to_move`                                                                                                      | 1000              | أجزاء البيانات المنقولة بعملية `MOVE PARTITION` واحدة |
+
+يمثّل الصف الأول الحالة المعتادة الناتجة عن كثرة عمليات الإدراج الصغيرة، وقد تناولناها في [حل استثناء «عدد كبير جدًا من أجزاء البيانات»](/ar/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts). أما بقية هذه المقالة فتتناول الصفين الثاني والثالث.
+
+لمعرفة الحدود التي بلغتها عمليات الإدراج لديك، جمّع الاستعلامات الفاشلة حسب الرسالة:
+
+```sql
+SELECT
+    multiIf(
+        exception LIKE '%in all partitions in total%', 'max_parts_in_total',
+        exception LIKE '%Too many partitions for single INSERT block%', 'max_partitions_per_insert_block',
+        exception LIKE '%Merges are processing significantly slower than inserts%', 'parts_to_throw_insert',
+        'other') AS limit_reached,
+    count() AS failed_queries
+FROM system.query_log
+WHERE exception_code = 252 AND event_date >= today() - 1
+GROUP BY limit_reached
+ORDER BY limit_reached;
+```
+
+## مثال {#example}
+
+الجدول مقسّم حسب اليوم والمستأجر. ولإبقاء المثال صغيرًا، خُفِّضت قيمة `max_parts_in_total` إلى 100.
+
+```sql
+CREATE TABLE metrics
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY (toDate(event_time), tenant_id)
+ORDER BY (tenant_id, metric, event_time)
+SETTINGS max_parts_in_total = 100;
+
+INSERT INTO metrics
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+تغطي البيانات 40 يومًا و3 مستأجرين، أي 120 تقسيمًا، ولذلك يُرفض الإدراج:
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. Large number of partitions is a common misconception. It will lead to severe negative performance impact, including slow server startup, slow INSERT queries and slow SELECT queries. Recommended total number of partitions for a table is under 1000..10000. Please note, that partitioning is not intended to speed up SELECT queries (ORDER BY key is sufficient to make range queries fast). Partitions are intended for data manipulation (DROP PARTITION, etc). (TOO_MANY_PARTS)
+```
+
+يتيح رفع الحد لهذا الاستعلام تمرير عملية الإدراج، فتُنشئ جزء بيانات واحدًا لكل تقسيم:
+
+```sql
+INSERT INTO metrics
+SETTINGS max_partitions_per_insert_block = 0
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+يضم الجدول الآن 120 جزء بيانات، أي أكثر من قيمة `max_parts_in_total` الخاصة به، لذا تفشل عملية الإدراج التالية بسبب الحد الآخر:
+
+```sql
+INSERT INTO metrics VALUES ('2026-03-01 00:00:00', 1, 'cpu', 1);
+```
+
+```text
+Code: 252. DB::Exception: Too many parts (120) in all partitions in total in table 'default.metrics (<table UUID>)'. This indicates wrong choice of partition key. The threshold can be modified with 'max_parts_in_total' setting in <merge_tree> element in config.xml or with per-table setting. (TOO_MANY_PARTS)
+```
+
+بعد هاتين المحاولتين الفاشلتين، يُعيد الاستعلام على `system.query_log` ما يلي:
+
+```text
+   ┌─limit_reached───────────────────┬─failed_queries─┐
+1. │ max_partitions_per_insert_block │              1 │
+2. │ max_parts_in_total              │              1 │
+   └─────────────────────────────────┴────────────────┘
+```
+
+## مقارنة عدد أجزاء البيانات بعدد التقسيمات {#compare-parts-with-partitions}
+
+```sql
+SELECT
+    count() AS active_parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'metrics' AND active;
+```
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │          120 │        120 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+يوجد جزء بيانات واحد لكل تقسيم، وعشرة صفوف في كل جزء بيانات. ولا تستطيع عمليات الدمج تقليص هذا العدد، إذ يُبقي الأمر `OPTIMIZE TABLE metrics FINAL` على 120 جزء بيانات. وعندما تقترب قيمة `active_parts` من قيمة `partitions`:
+
+* لا تبحث عن السبب في معدل النقل لعمليات الدمج أو في التجميع في دفعات لعمليات الإدراج، فعدد التقسيمات هو الحدّ الأدنى لعدد أجزاء البيانات.
+* لا يؤدي رفع قيمة `max_parts_in_total` إلا إلى كسب بعض الوقت، إلى أن يرتفع عدد التقسيمات ليبلغ القيمة الجديدة.
+* تحقّق من عناصر مفتاح التقسيم التي تضاعف العدد. فمفتاح من نوع Tuple يُنتج ما يصل إلى تقسيم واحد لكل تركيبة من عناصره. وفي هذا المثال، يساوي العدد 40 يومًا مضروبة في 3 مستأجرين:
+
+```sql
+SELECT
+    uniqExact(toDate(event_time)) AS days,
+    uniqExact(tenant_id) AS tenants
+FROM metrics;
+```
+
+```text
+   ┌─days─┬─tenants─┐
+1. │   40 │       3 │
+   └──────┴─────────┘
+```
+
+## تصحيح مفتاح التقسيم {#fix-the-partition-key}
+
+قارن مفتاح التقسيم بمفتاح الفرز. في هذا المثال، يأتي `tenant_id` عمودًا أول في `ORDER BY`، ولذلك يحصر الفهرس الأساسي الاستعلام أصلًا في مستأجر واحد، ولا يفيد تكرار العمود في `PARTITION BY` إلا في مضاعفة عدد التقسيمات. كما أن التقسيم اليومي أدقّ مما يحتاجه هذا الحجم من البيانات. راجع [اختيار مفتاح التقسيم](/ar/concepts/best-practices/partitioning-keys#choose-a-low-cardinality-partitioning-key) للاطلاع على الإرشادات.
+
+لا يمكن تغيير مفتاح التقسيم لجدول موجود، إذ لا يتوفر الأمر `ALTER TABLE ... MODIFY PARTITION BY`. لذا أنشئ جدولًا جديدًا، وانسخ البيانات إليه، ثم بدّل الجدولين:
+
+```sql
+CREATE TABLE metrics_new
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_time)
+ORDER BY (tenant_id, metric, event_time);
+
+INSERT INTO metrics_new SELECT * FROM metrics;
+
+EXCHANGE TABLES metrics AND metrics_new;
+```
+
+أصبح الاستعلام نفسه على `system.parts` يُعيد الآن ما يلي:
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │            2 │          2 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+يجب إيقاف العمليات التي تُدرج البيانات أثناء النسخ مؤقتًا أو توجيهها إلى الجدول الجديد، ويمكنك حذف `metrics_new` (البيانات القديمة) بعد التحقق من النتيجة. وإذا لم تعد التقسيمات القديمة لازمة، فإن استخدام `TTL` أو `ALTER TABLE ... DROP PARTITION` يقلّل عددها أيضًا، لكنه لا يغيّر سرعة ظهور التقسيمات الجديدة.
+
+## عندما يمتد `INSERT` واحد عبر تقسيمات كثيرة في جدول مُقسَّم بشكل جيد {#one-insert-spans-many-partitions}
+
+قد يظهر الخطأ `Too many partitions for single INSERT block` حتى مع مفتاح تقسيم معقول، كأن تُحمِّل عملية استكمال البيانات التاريخية بيانات عدة أشهر في جدول مُقسَّم حسب اليوم. وفي هذه الحالة تتوفر الخيارات التالية:
+
+* قسِّم عملية التحميل بحيث يغطي كل `INSERT` عددًا أقل من التقسيمات، كأن يغطي كل استعلام شهرًا واحدًا.
+* ارفع قيمة `max_partitions_per_insert_block` لذلك الاستعلام، أو اضبطها على 0 لإلغاء الحد، كما في المثال أعلاه.
+* اضبط [`throw_on_max_partitions_per_insert_block`](/ar/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) على 0 لتسجيل تحذير ومتابعة التنفيذ.
+
+هذه إعدادات على مستوى الاستعلام: اضبطها في استعلام `INSERT`، أو في الـ session، أو في ملف تعريف الإعدادات الخاص بالمستخدم الذي ينفّذ عملية الإدراج. لا تنطبق عبارة `SETTINGS` الواردة داخل `SELECT` الخاص بالعرض المُجسَّد على عملية الكتابة في جدول الهدف التابع للعرض، لذا اضبطها على `INSERT` في الجدول المصدر.
+
+يتحوّل كل تقسيم في الكتلة المُدرَجة إلى جزء بيانات منفصل. ولا بأس برفع الحد عند إجراء استكمال محدود للبيانات التاريخية في جدول ذي مفتاح تقسيم واسع. أما في جدول يقترب أصلًا من `max_parts_in_total`، فإن ذلك لا يفعل سوى نقل الفشل من رسالة خطأ إلى أخرى، كما في المثال.
+
+## صفحات ذات صلة {#related-pages}
+
+* [معالجة استثناء «عدد كبير جدًا من أجزاء البيانات»](/ar/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [اختيار مفتاح التقسيم](/ar/concepts/best-practices/partitioning-keys)
+* [مفتاح التقسيم المخصص](/ar/reference/engines/table-engines/mergetree-family/custom-partitioning-key)

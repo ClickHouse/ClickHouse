@@ -14,9 +14,11 @@
 #include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/FilesystemReadPrefetchesLog.h>
 #include <Interpreters/Context.h>
 #include <base/getThreadId.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace CurrentMetrics
@@ -62,7 +64,7 @@ AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     bool enable_prefetches_log_,
     AsyncReadCountersPtr async_read_counters_,
     FilesystemReadPrefetchesLogPtr prefetches_log_)
-    : ReadBufferFromFileBase(0, nullptr, 0, impl_->getFileSize())
+    : ReadBufferFromFileBase(0, nullptr, 0, impl_->tryGetFileSize())
     , impl(std::move(impl_))
     , base_priority(priority_)
     , page_cache_block_size(page_cache_block_size_)
@@ -117,7 +119,7 @@ bool AsynchronousBoundedReadBuffer::hasPendingDataToRead()
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Read beyond last offset ({} > {}): file size = {}, info: {}",
-                file_offset_of_buffer_end, *read_until_position, getFileSize(), impl->getInfoForLog());
+                file_offset_of_buffer_end, *read_until_position, file_size ? toString(*file_size) : "unknown", impl->getInfoForLog());
         }
     }
 
@@ -251,7 +253,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (!hasPendingDataToRead())
         return false;
 
-    chassert(file_offset_of_buffer_end <= getFileSize());
     size_t old_file_offset_of_buffer_end = file_offset_of_buffer_end;
 
     IAsynchronousReader::Result result;
@@ -325,8 +326,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
 
     file_offset_of_buffer_end = result.file_offset_of_buffer_end;
 
-    chassert(file_offset_of_buffer_end <= getFileSize());
-
     if (read_until_position && (file_offset_of_buffer_end > *read_until_position))
     {
         size_t excessive_bytes_read = file_offset_of_buffer_end - *read_until_position;
@@ -351,12 +350,17 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
     size_t new_pos = 0;
     if (whence == SEEK_SET)
     {
-        chassert(offset >= 0);
-        new_pos = offset;
+        if (offset < 0)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
+        new_pos = static_cast<size_t>(offset);
     }
     else if (whence == SEEK_CUR)
     {
-        new_pos = static_cast<size_t>(getPosition()) + offset;
+        /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
+        off_t target = 0;
+        if (common::addOverflow(getPosition(), offset, target) || target < 0)
+            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", getPosition(), offset);
+        new_pos = static_cast<size_t>(target);
     }
     else
     {
@@ -423,7 +427,7 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
     * Note: we read in range [file_offset_of_buffer_end, read_until_position).
     */
     if (!impl->isSeekCheap() && file_offset_of_buffer_end && read_until_position && new_pos < *read_until_position
-        && new_pos > file_offset_of_buffer_end && new_pos < file_offset_of_buffer_end + min_bytes_for_seek)
+        && new_pos > file_offset_of_buffer_end && new_pos - file_offset_of_buffer_end < min_bytes_for_seek)
     {
         ProfileEvents::increment(ProfileEvents::RemoteFSLazySeeks);
         bytes_to_ignore = new_pos - file_offset_of_buffer_end;
@@ -551,9 +555,28 @@ size_t AsynchronousBoundedReadBuffer::readBigAt(char * to, size_t n, size_t rang
 
 std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & name) const
 {
-    if (auto * provider = dynamic_cast<IReadBufferMetadataProvider *>(impl.get()))
-        return provider->getMetadata(name);
-    return std::nullopt;
+    const auto * provider = dynamic_cast<const IReadBufferMetadataProvider *>(impl.get());
+    if (!provider)
+        return std::nullopt;
+
+    /// An in-flight prefetch reads from `impl` in another thread, and `impl` is not thread-safe.
+    /// Besides, the metadata can be a result of that read (e.g. the headers of the HTTP response),
+    /// so asking for it earlier gives an answer that depends on timing. Wait for the prefetch
+    /// without consuming it. `readBigAt` can consume it concurrently, hence the same locking as there.
+    if (prefetch_pending.load(std::memory_order_acquire))
+    {
+        std::lock_guard lock(prefetch_future_mutex);
+        if (prefetch_future.valid())
+        {
+            /// Park the CPU lease while waiting for the prefetch
+            CPULeaseParkGuard cpu_park;
+            ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
+            CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
+            prefetch_future.wait();
+        }
+    }
+
+    return provider->getMetadata(name);
 }
 
 }
