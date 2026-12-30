@@ -694,7 +694,7 @@ For the `iceberg*`, `deltaLake*` and `hudi` functions, the engine (`Iceberg*`, `
 For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`, the engine (`MySQL`, `PostgreSQL`, `MSSQL`, `Oracle`, `MongoDB`, `YTsaurus`, `Executable`, `FuzzQuery`, `FuzzJSON`) takes the arguments as they are written, without `structure` and with `SETTINGS` as the `SETTINGS` of the table. For these, the query is stored as written when:
 
 - it has a column list;
-- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`, a subquery);
+- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`), except the input queries of `executable` and `query('...')` in `mssql` and `oracle`;
 - `mysql` or `postgresql` gets a query in place of the table;
 - `mysql` uses a named collection together with `SETTINGS`;
 - `mongodb` uses a named collection;

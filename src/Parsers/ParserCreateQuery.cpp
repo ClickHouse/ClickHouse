@@ -2249,7 +2249,7 @@ Since version 27.1, a table created `AS iceberg(...)`, `AS deltaLake(...)`, `AS 
 Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS mssql(...)`, `AS oracle(...)`, `AS mongodb(...)`, `AS ytsaurus(...)`, `AS executable(...)`, `AS fuzzQuery(...)` or `AS fuzzJSON(...)` is also stored as a table of the engine, with the arguments as written. For these, the query is stored as written when:
 
 - it has a column list;
-- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`, a subquery);
+- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`), except the input queries of `executable` and `query('...')` in `mssql` and `oracle`;
 - `mysql` or `postgresql` gets a query in place of the table;
 - `mysql` uses a named collection together with `SETTINGS`;
 - `mongodb` uses a named collection;
