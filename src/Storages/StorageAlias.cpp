@@ -576,7 +576,15 @@ void StorageAlias::truncate(
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
 
     /// Dropping an alias leaves the target intact, but truncating it must pass the target's drop check.
+    size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
     target_storage->checkTableCanBeDropped(local_context);
+    /// One `force_drop_table` flag allows the whole statement, so the size checks inside `truncate` must not need another one.
+    if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+    {
+        auto unlimited_context = Context::createCopy(local_context);
+        unlimited_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
+        local_context = unlimited_context;
+    }
 
     /// The target is what executes the truncate, so it carries the lock its own engine needs, and the
     /// caller's holder is the alias's, not the target's. A MergeTree removes its data under its own

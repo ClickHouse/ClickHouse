@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The size limit of a `TimeSeries` table covers inner tables that are not loaded yet, and the target of an `Alias`
-# that stands in place of an inner table.
+# that stands in place of an inner table. `DROP DATABASE` also checks an inner table moved to another database.
+# One `force_drop_table` flag allows the whole statement.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -40,3 +41,59 @@ $CLICKHOUSE_LOCAL --multiline -q "
     DROP TABLE m.ts SETTINGS max_table_size_to_drop = 300000;
     SELECT 'dropped', count() FROM m.big;
 "
+
+echo "--- DROP DATABASE with an inner table moved to another database"
+$CLICKHOUSE_LOCAL --path "$path" --multiline -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE DATABASE d ENGINE = Atomic;
+    CREATE DATABASE outside ENGINE = Atomic;
+    CREATE TABLE d.ts UUID '11111111-1111-4111-8111-111111111111' ENGINE = TimeSeries;
+    INSERT INTO d.ts (metric_name, tags, samples)
+    SELECT 'm', map('host', randomPrintableASCII(1000)), [(now64(3), 1)] FROM numbers(1000);
+    RENAME TABLE d.\`.inner_id.tags.11111111-1111-4111-8111-111111111111\` TO outside.tags;
+
+    DROP DATABASE d SYNC SETTINGS max_table_size_to_drop = 300000; -- { serverError TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT }
+    SELECT 'refused', count() FROM system.tables WHERE database IN ('d', 'outside');
+    SELECT 'samples', sum(length(samples)) FROM d.ts;
+"
+mkdir -p "$path/flags"
+touch "$path/flags/force_drop_table"
+# The first query loads the moved table.
+$CLICKHOUSE_LOCAL --path "$path" --multiline -q "
+    SELECT 'moved', count() FROM outside.tags;
+    DROP DATABASE d SYNC SETTINGS max_table_size_to_drop = 300000;
+    SELECT 'one flag', count() FROM system.tables WHERE database IN ('d', 'outside');
+"
+rm -rf "$path"
+
+# Truncates with one flag a table whose inner tables `samples` and `tags` are replaced by aliases of tables above the limit.
+function truncate_with_one_flag()
+{
+    mkdir -p "$path/flags"
+    touch "$path/flags/force_drop_table"
+    $CLICKHOUSE_LOCAL --path "$path" --multiline -q "
+        SET allow_experimental_time_series_table = 1;
+        CREATE DATABASE m ENGINE = Memory;
+        CREATE TABLE m.ts ENGINE = TimeSeries;
+        CREATE TABLE m.ts_alias ENGINE = Alias(m, ts);
+        $2
+        CREATE TABLE m.big_samples (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(1000);
+        CREATE TABLE m.big_tags (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(1000);
+        DROP TABLE m.\`.inner.samples.ts\` SETTINGS max_table_size_to_drop = 0;
+        DROP TABLE m.\`.inner.tags.ts\` SETTINGS max_table_size_to_drop = 0;
+        CREATE TABLE m.\`.inner.samples.ts\` ENGINE = Alias(m, big_samples);
+        CREATE TABLE m.\`.inner.tags.ts\` ENGINE = Alias(m, big_tags);
+
+        TRUNCATE TABLE m.$1 SETTINGS max_table_size_to_drop = 1;
+        SELECT '$1', (SELECT count() FROM m.\`.inner.recentsamples.ts\`), (SELECT count() FROM m.big_samples), (SELECT count() FROM m.big_tags);
+    " 2>&1 | grep -oE '\([A-Z_]+\)|^ts.*' | head -n1
+    rm -rf "$path"
+}
+
+echo "--- one flag, only the targets of two aliases are above the limit"
+truncate_with_one_flag ts ""
+
+echo "--- one flag, an ordinary inner table is above the limit too"
+insert="INSERT INTO m.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);"
+truncate_with_one_flag ts "$insert"
+truncate_with_one_flag ts_alias "$insert"

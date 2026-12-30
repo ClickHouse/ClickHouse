@@ -727,6 +727,8 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
                         getStorageID().getNameForLogs());
     }
 
+    bool flag_consumed = false;
+
     /// The inner tables are truncated one by one, so everything is authorized before the first of them is changed.
     /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
     /// `TRUNCATE` on to other tables, as an `Alias` does, and that requires the grants on those tables.
@@ -741,10 +743,18 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
             for (const auto & [database, table] : target_chain)
                 local_context->checkAccess(AccessType::TRUNCATE, database, table);
 
+            /// One `force_drop_table` flag allows the whole statement.
+            if (flag_consumed)
+                continue;
+
             /// `checkTableCanBeDropped` does not check the target, because `DROP` leaves it intact.
             const auto & [target_database, target_table] = target_chain.back();
             if (auto target = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), local_context))
+            {
+                size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
                 target->checkTableSizeBelowDropLimit(local_context);
+                flag_consumed = Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before;
+            }
         }
     }
 
