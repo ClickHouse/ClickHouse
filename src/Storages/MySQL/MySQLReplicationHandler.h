@@ -334,6 +334,8 @@ private:
         const String & session_time_zone, std::optional<UInt32> statement_microseconds, bool strict_mode,
         std::optional<bool> explicit_defaults_for_timestamp);
     void applyDropTable(const String & table);
+    /// The database is dropped in MySQL, or replaced by `CREATE OR REPLACE DATABASE` of MariaDB: `how` tells which.
+    void dropAllTables(std::string_view how);
     void applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours);
     void applyTruncateTable(const String & table);
 

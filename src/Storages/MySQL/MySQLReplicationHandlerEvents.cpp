@@ -1043,19 +1043,7 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
                 database_name = Poco::toLower(database_name);
             if (database_name == our_database)
             {
-                if (!state.tables.empty())
-                {
-                    flush();
-                    LOG_INFO(log, "The database {} is dropped in MySQL: all its tables are dropped", connection_parameters.database);
-                    Names tables;
-                    for (const auto & [table, _] : state.tables)
-                        tables.push_back(table);
-                    for (const auto & table : tables)
-                    {
-                        dropNestedTable(table);
-                        forgetTable(table);
-                    }
-                }
+                dropAllTables("dropped");
 
                 /// There is no database and no default character set of it until it is created again.
                 state.database_charset.clear();
@@ -1068,6 +1056,11 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             String database_name = statement.database;
             if (server_info.lower_case_table_names)
                 database_name = Poco::toLower(database_name);
+
+            /// MariaDB's `CREATE OR REPLACE DATABASE` drops the database with all its tables first. The binary log
+            /// has only this statement: there are no events of `DROP DATABASE` or `DROP TABLE` for it.
+            if (database_name == our_database && statement.or_replace)
+                dropAllTables("replaced");
 
             /// `CREATE DATABASE IF NOT EXISTS` of a database which exists changes nothing.
             if (database_name == our_database && !(statement.if_not_exists && !state.database_charset.empty()))
@@ -1541,6 +1534,21 @@ void MySQLReplicationHandler::applyDropTable(const String & table)
     dropNestedTable(table);
     forgetTable(table);
     LOG_INFO(log, "The table {} is dropped", table);
+}
+
+void MySQLReplicationHandler::dropAllTables(std::string_view how)
+{
+    if (state.tables.empty())
+        return;
+
+    flush();
+    LOG_INFO(log, "The database {} is {} in MySQL: all its tables are dropped", connection_parameters.database, how);
+    Names tables;
+    for (const auto & [table, _] : state.tables)
+        tables.push_back(table);
+    for (const auto & table : tables)
+        applyDropTable(table);
+    state_is_changed = true;
 }
 
 void MySQLReplicationHandler::applyRenameTable(const String & from, bool from_is_tracked, const String & to, bool to_is_ours)
