@@ -1153,15 +1153,9 @@ static void splitAndModifyMutationCommands(
         {
             if (part_columns.has(rename_from))
             {
-                /// A formerly stored column may now be `EPHEMERAL` or `ALIAS`.
-                if (table_columns.hasPhysical(rename_to))
-                {
-                    for_interpreter.push_back(
-                    {
-                        .type = MutationCommand::Type::READ_COLUMN,
-                        .column_name = rename_to,
-                    });
-                }
+                /// A `READ_COLUMN` for `rename_to` is redundant here: the copy loop below rewrites
+                /// every surviving part column once `part_columns.rename` has renamed it in place,
+                /// and that loop also skips a destination that is now `EPHEMERAL` or `ALIAS`.
 
                 /// Not needed for compact parts (not executed), added here only to produce correct
                 /// set of columns for new part and their serializations
