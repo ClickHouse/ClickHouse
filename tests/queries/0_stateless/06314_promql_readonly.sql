@@ -17,7 +17,7 @@ GRANT SELECT ON * TO {CLICKHOUSE_DATABASE:Identifier};
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT getSetting('readonly');
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT value FROM prometheusQuery(ts, 'up', 110);
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT arrayMap(s -> s.2, samples) FROM prometheusQueryRange(ts, 'up', 100, 110, 10);
-EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM timeSeriesSelector(ts, 'up', min_time = 0, max_time = 110, return_columns = 'timestamp_and_value');
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM timeSeriesSelector(ts, 'up', min_time = 0, max_time = 110, return_columns = 'id_timestamp_value');
 
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
 DROP TABLE ts;
