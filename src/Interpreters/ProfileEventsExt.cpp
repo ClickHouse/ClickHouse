@@ -16,6 +16,11 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
+#include "config.h"
+#if USE_GPU
+#include <GPU/GPUMemory.h>
+#endif
+
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -141,6 +146,26 @@ static void dumpMemoryTracker(ProfileEventsSnapshot const & snapshot, DB::Mutabl
     ++i;
     columns[i]->insert(snapshot.peak_memory_usage);
 }
+
+#if USE_GPU
+/// Only of a query that has taken device memory. Keep the names in sync with `ClientBase::onProfileEvents`.
+static void dumpDeviceMemory(ProfileEventsSnapshot const & snapshot, const DB::GPU::QueryDeviceMemoryUsage & usage, DB::MutableColumns & columns, String const & host_name)
+{
+    if (usage.peak == 0)
+        return;
+
+    for (const auto & [name, value] : {std::pair<std::string_view, Int64>{"GPUMemoryUsage", usage.current}, {"GPUMemoryPeakUsage", usage.peak}})
+    {
+        size_t i = 0;
+        columns[i++]->insertData(host_name.data(), host_name.size());
+        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
+        columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
+        columns[i++]->insert(Type::GAUGE);
+        columns[i++]->insertData(name.data(), name.size());
+        columns[i]->insert(value);
+    }
+}
+#endif
 
 static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
@@ -268,6 +293,9 @@ DB::Block getProfileEvents(
     dumpProfileEvents(group_snapshot, columns, host_name);
     dumpMemoryTracker(group_snapshot, columns, host_name);
     dumpTempDataOnDiskUsage(group_snapshot, columns, host_name);
+#if USE_GPU
+    dumpDeviceMemory(group_snapshot, DB::GPU::QueryDeviceMemory::instance().usageOf(*thread_group), columns, host_name);
+#endif
 
     Block curr_block;
 

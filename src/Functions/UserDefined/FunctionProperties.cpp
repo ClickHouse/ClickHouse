@@ -3,8 +3,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
-#include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Parsers/ASTFunction.h>
 
 
@@ -30,27 +29,16 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(
             .is_deterministic_in_scope_of_query = *is_deterministic,
             .is_stateful = false};
 
-    FunctionOverloadResolverPtr function;
-
-    /// `WASM` functions are stored together with the SQL user-defined ones. A SQL one is skipped: it is replaced by its body
-    /// before an expression gets here.
-    const auto user_defined_function
-        = can_be_user_defined_sql_function_call ? UserDefinedSQLFunctionFactory::instance().tryGet(function_name) : nullptr;
-    if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
-    {
-        UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(context);
-        function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function_name, context);
-    }
+    const auto function = can_be_user_defined_sql_function_call
+        ? tryGetOrdinaryFunction(function_name, context)
+        : FunctionFactory::instance().tryGet(function_name, context);
 
     if (!function)
     {
-        /// `get` throws `UNKNOWN_FUNCTION` with hints, and with a note if the name belongs to an aggregate function.
-        const auto & factory = FunctionFactory::instance();
-        function = throw_if_unknown ? factory.get(function_name, context) : factory.tryGet(function_name, context);
-    }
-
-    if (!function)
+        if (throw_if_unknown)
+            FunctionFactory::instance().throwUnknownFunction(function_name);
         return std::nullopt;
+    }
 
     return FunctionProperties{
         .name = function->getName(),
