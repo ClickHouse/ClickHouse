@@ -362,10 +362,10 @@ def test_predefined_query_handler():
         assert b"Maximum parse depth" in response.content
 
         # The stored query is server-owned, so it is parsed as ClickHouse SQL whatever `dialect` the request
-        # names. A request that switches the dialect would otherwise feed the stored `SELECT ...` to the PRQL,
+        # names. A request that switches the dialect would otherwise feed the stored `SELECT ...` to the Trino,
         # KQL, PromQL, polyglot or JSON parser and make the handler uninvokable.
         for dialect_params in (
-            "dialect=prql",
+            "dialect=trino",
             "dialect=kusto",
             "dialect=promql",
             "dialect=polyglot",
