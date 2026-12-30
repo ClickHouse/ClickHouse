@@ -3921,7 +3921,7 @@ void ReadFromFile::orderFilesByTopKBound(
     struct State
     {
         Strings files;
-        std::vector<std::optional<Field>> bounds;
+        VectorWithMemoryTracking<std::optional<Field>> bounds;
         std::shared_ptr<StorageFile> storage;
         ContextPtr context;
         QueryStatusPtr query_status;
@@ -4075,7 +4075,7 @@ void ReadFromFile::orderFilesByTopKBound(
     /// Files without a bound keep their order, after the others.
     const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
     const auto & bounds = state->bounds;
-    std::vector<size_t> order(bounds.size());
+    VectorWithMemoryTracking<size_t> order(bounds.size());
     iota(order.data(), order.size(), size_t(0));
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
