@@ -4995,9 +4995,9 @@ void StatementGenerator::updateGeneratorFromSingleQuery(const SingleSQLQuery & s
 
             if (!backup.partition_id.has_value())
             {
-                for (const auto & [key, val] : backup.databases)
+                for (const auto & [_, val] : backup.databases)
                 {
-                    this->databases[key] = val;
+                    this->databases[val->name] = val;
                 }
                 forEachCatalogObject(
                     [&](const SQLBase & b) { return !b.db || this->databases.contains(b.db->name); },
