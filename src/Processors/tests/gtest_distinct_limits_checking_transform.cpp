@@ -22,7 +22,7 @@ struct TestChunkInfo : ChunkInfoCloneable<TestChunkInfo>
 
 SharedHeader makeHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "k")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "k")});
 }
 
 Chunk makeChunk(UInt64 value)
@@ -55,9 +55,12 @@ struct ConnectedLimit
         for (auto & source : upstream)
         {
             connect(source, *input);
-            connect(*output, *sink++);
-            inputs.push_back(&*input++);
-            outputs.push_back(&*output++);
+            connect(*output, *sink);
+            ++sink;
+            inputs.push_back(&*input);
+            ++input;
+            outputs.push_back(&*output);
+            ++output;
         }
     }
 
@@ -81,7 +84,7 @@ TEST(DistinctLimitsCheckingTransform, KeepsStreamsSeparateAndHonorsDemand)
         limit.prepare();
         ASSERT_TRUE(source->canPush());
         auto chunk = makeChunk(stream * 10);
-        DistinctTransform distinct(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+        DistinctTransform distinct(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
         static_cast<ISimpleTransform &>(distinct).transform(chunk);
         chunk.getChunkInfos().add(std::make_shared<TestChunkInfo>());
         source->push(std::move(chunk));
@@ -122,7 +125,7 @@ TEST(DistinctLimitsCheckingTransform, GlobalBreakStopsIdlePartitionsAfterEmittin
             sink.setNeeded();
         EXPECT_EQ(limit.prepare(), IProcessor::Status::NeedData);
 
-        DistinctTransform distinct(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+        DistinctTransform distinct(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
         auto chunk = makeChunk(10);
         static_cast<ISimpleTransform &>(distinct).transform(chunk);
         chunk.getChunkInfos().add(std::make_shared<TestChunkInfo>());
@@ -162,8 +165,8 @@ TEST(DistinctLimitsCheckingTransform, ClosedOutputDoesNotPreventGlobalBreakOnOth
         sink.setNeeded();
     limit.prepare();
 
-    DistinctTransform first(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
-    DistinctTransform second(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+    DistinctTransform first(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+    DistinctTransform second(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
     auto discarded = makeChunk(0);
     static_cast<ISimpleTransform &>(first).transform(discarded);
     limit.upstream.front().push(std::move(discarded));
@@ -194,8 +197,8 @@ TEST(DistinctLimitsCheckingTransform, ThrowLimitCountsKeysAcrossStreams)
         sink.setNeeded();
     limit.prepare();
 
-    DistinctTransform first(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
-    DistinctTransform second(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+    DistinctTransform first(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+    DistinctTransform second(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
     auto first_chunk = makeChunk(0);
     auto second_chunk = makeChunk(10);
     static_cast<ISimpleTransform &>(first).transform(first_chunk);
@@ -229,8 +232,8 @@ TEST(DistinctLimitsCheckingTransform, CountsConstantKeysWithoutSetAllocations)
     ConnectedLimit limit(1, SizeLimits(1, 0, OverflowMode::BREAK));
     const ColumnPtr constant = ColumnConst::create(ColumnUInt64::create(1, UInt64(7)), 4);
     const auto header
-        = std::make_shared<const Block>(Block{ColumnWithTypeAndName(constant->cloneEmpty(), std::make_shared<DataTypeUInt64>(), "k")});
-    DistinctTransform distinct(header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+        = std::make_shared<const Block>(Block{ColumnWithTypeAndName(constant->cloneEmpty(), DB::make_intrusive<DataTypeUInt64>(), "k")});
+    DistinctTransform distinct(header, {}, 0, ColumnNumbers{header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
     Chunk chunk(Columns{constant}, 4);
     static_cast<ISimpleTransform &>(distinct).transform(chunk);
     limit.downstream.front().setNeeded();
@@ -254,7 +257,7 @@ TEST(DistinctLimitsCheckingTransform, GlobalBreakStopsWithinUpdatedBatch)
         UInt64 value = 0;
         for (auto & source : limit.upstream)
         {
-            DistinctTransform distinct(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+            DistinctTransform distinct(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
             auto chunk = makeChunk(value);
             static_cast<ISimpleTransform &>(distinct).transform(chunk);
             source.push(std::move(chunk));
@@ -305,7 +308,7 @@ TEST(DistinctLimitsCheckingTransform, ByteLimitUsesRetainedSetAllocations)
             sink.setNeeded();
         limit.prepare();
 
-        DistinctTransform distinct(limit.header, {}, 0, Names{"k"}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
+        DistinctTransform distinct(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, /*max_bytes_before_pass_through_=*/ 0, limit.shared_set_bytes);
         auto chunk = makeChunk(10);
         static_cast<ISimpleTransform &>(distinct).transform(chunk);
         limit.upstream.back().push(std::move(chunk));
@@ -335,8 +338,8 @@ TEST(DistinctLimitsCheckingTransform, ByteLimitCountsConcurrentSets)
         sink.setNeeded();
     limit.prepare();
 
-    DistinctTransform first(limit.header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
-    DistinctTransform second(limit.header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
+    DistinctTransform first(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
+    DistinctTransform second(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
     auto first_chunk = makeChunk(0);
     static_cast<ISimpleTransform &>(first).transform(first_chunk);
     limit.upstream.front().push(std::move(first_chunk));
@@ -358,7 +361,7 @@ TEST(DistinctLimitsCheckingTransform, ReleasedSetsDoNotCountTowardsLaterAllocati
     limit.prepare();
 
     {
-        DistinctTransform first(limit.header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
+        DistinctTransform first(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
         auto chunk = makeChunk(0);
         static_cast<ISimpleTransform &>(first).transform(chunk);
         limit.upstream.front().push(std::move(chunk));
@@ -366,7 +369,7 @@ TEST(DistinctLimitsCheckingTransform, ReleasedSetsDoNotCountTowardsLaterAllocati
     }
     EXPECT_EQ(limit.shared_set_bytes->load(), 0);
 
-    DistinctTransform second(limit.header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
+    DistinctTransform second(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
     auto chunk = makeChunk(10);
     static_cast<ISimpleTransform &>(second).transform(chunk);
     limit.upstream.back().push(std::move(chunk));
@@ -384,7 +387,7 @@ TEST(DistinctLimitsCheckingTransform, PendingChunksRetainMemoryLimitSnapshots)
     limit.downstream.front().setNeeded();
     limit.prepare();
     {
-        DistinctTransform distinct(limit.header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
+        DistinctTransform distinct(limit.header, {}, 0, ColumnNumbers{limit.header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
         auto chunk = makeChunk(0);
         static_cast<ISimpleTransform &>(distinct).transform(chunk);
         limit.upstream.front().push(std::move(chunk));
@@ -395,7 +398,7 @@ TEST(DistinctLimitsCheckingTransform, PendingChunksRetainMemoryLimitSnapshots)
 
 TEST(DistinctLimitsCheckingTransform, DuplicateOnlyChunksEnforceByteLimits)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
     auto dictionary = type->createColumn();
     for (size_t i = 0; i < 200000; ++i)
@@ -409,7 +412,7 @@ TEST(DistinctLimitsCheckingTransform, DuplicateOnlyChunksEnforceByteLimits)
     {
         SCOPED_TRACE(static_cast<int>(mode));
         ConnectedLimit limit(1, SizeLimits(0, 100000, mode), header);
-        DistinctTransform distinct(header, {}, 0, Names{"k"}, false, false, 0, limit.shared_set_bytes);
+        DistinctTransform distinct(header, {}, 0, ColumnNumbers{header->getPositionByName("k")}, false, false, 0, limit.shared_set_bytes);
         limit.downstream.front().setNeeded();
         limit.prepare();
         Chunk first(Columns{small->cut(0, 3)}, 3);
@@ -440,14 +443,14 @@ TEST(DistinctLimitsCheckingTransform, DuplicateOnlyChunksEnforceByteLimits)
 
 TEST(DistinctLimitsCheckingTransform, LowCardinalityMemoryCanDecrease)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    const auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
     auto dictionary = type->createColumn();
     for (size_t i = 0; i < 200000; ++i)
         dictionary->insert(Field(std::to_string(i)));
 
     auto shared_set_bytes = std::make_shared<std::atomic<UInt64>>(0);
-    DistinctTransform distinct(header, {}, 0, Names{"k"}, false, false, 0, shared_set_bytes);
+    DistinctTransform distinct(header, {}, 0, ColumnNumbers{header->getPositionByName("k")}, false, false, 0, shared_set_bytes);
     UInt64 previous_bytes = 0;
     for (size_t i = 0; i < 5; ++i)
     {

@@ -2,7 +2,6 @@
 description: 'Overview of Model Context Protocol and the ClickHouse MCP server'
 keywords: ['ClickHouse', 'MCP', 'Model Context Protocol', 'AI', 'interfaces']
 sidebarTitle: 'Model Context Protocol (MCP)'
-slug: /concepts/features/connect-to-clickhouse/native-tools/mcp
 title: 'Model Context Protocol (MCP)'
 doc_type: 'reference'
 ---
@@ -32,6 +31,9 @@ MCP follows a client-server architecture:
 </div>
 
 You can find community-maintained collections of [MCP clients](https://github.com/punkpeye/awesome-mcp-clients) and [MCP servers](https://github.com/punkpeye/awesome-mcp-servers) on GitHub.
+
+[ClickHouse Loom provides shared memory for coding agents](https://loom.clickhouse.com/docs/use-cases/agent-memory) through a self-hosted MCP server.
+It carries project decisions across sessions and links saved lessons to indexed code.
 
 ## ClickHouse MCP server {#clickhouse-mcp-server}
 

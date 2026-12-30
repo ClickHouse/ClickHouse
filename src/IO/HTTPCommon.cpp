@@ -8,18 +8,14 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/AcceptCertificateHandler.h>
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#    include <Poco/Net/InvalidCertificateHandler.h>
-#    include <Poco/Net/PrivateKeyPassphraseHandler.h>
-#    include <Poco/Net/RejectCertificateHandler.h>
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#endif
+#include <Poco/Net/AcceptCertificateHandler.h>
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
+#include <Poco/Net/InvalidCertificateHandler.h>
+#include <Poco/Net/PrivateKeyPassphraseHandler.h>
+#include <Poco/Net/RejectCertificateHandler.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureStreamSocket.h>
 
 
 #include <algorithm>
@@ -59,10 +55,11 @@ HTTPSessionPtr makeHTTPSession(
     const ConnectionTimeouts & timeouts,
     const ProxyConfiguration & proxy_configuration,
     UInt64 * connect_time,
-    HTTPConnectionTransport transport)
+    HTTPConnectionTransport transport,
+    std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     auto connection_pool = HTTPConnectionPools::instance().getPool(group, uri, proxy_configuration, transport);
-    return connection_pool->getConnection(timeouts, connect_time);
+    return connection_pool->getConnection(timeouts, connect_time, deadline);
 }
 
 bool isRedirect(const Poco::Net::HTTPResponse::HTTPStatus status)
@@ -175,7 +172,7 @@ std::string scrubSecrets(std::string_view text, const Strings & secrets)
 
 Strings collectRequestCredentials(const std::string & uri, const Strings & request_secrets)
 {
-    Strings secrets = presignedURLCredentials(uri);
+    Strings secrets = urlCredentials(uri);
     secrets.insert(secrets.end(), request_secrets.begin(), request_secrets.end());
     std::ranges::sort(secrets);
     secrets.erase(std::ranges::unique(secrets).begin(), secrets.end());

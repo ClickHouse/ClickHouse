@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
@@ -66,7 +67,10 @@ const ActionsDAG::Node * unwrapAlias(const ActionsDAG::Node * node)
 }
 
 /// Each conjunct of an `and` is a necessary condition for the row to survive the filter.
-void collectConjuncts(const ActionsDAG::Node * node, VectorWithMemoryTracking<const ActionsDAG::Node *> & out)
+void collectConjuncts(
+    const ActionsDAG::Node * node,
+    VectorWithMemoryTracking<const ActionsDAG::Node *> & out,
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & expanded)
 {
     node = unwrapAlias(node);
     if (!node)
@@ -74,8 +78,10 @@ void collectConjuncts(const ActionsDAG::Node * node, VectorWithMemoryTracking<co
     if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
         && node->function_base->getName() == "and")
     {
+        if (!expanded.insert(node).second)
+            return;
         for (const auto * child : node->children)
-            collectConjuncts(child, out);
+            collectConjuncts(child, out, expanded);
         return;
     }
     out.push_back(node);
@@ -117,7 +123,7 @@ size_t tryPushHavingPrefilterIntoAggregation(
     /// buckets in one output block, which `rowNumberInBlock` can see.
     if (aggregating->isMergingSkipped())
         return 0;
-    if (params.bucket_top_k || params.top_k || params.having_prefilter_op != Op::Disabled)
+    if (params.bucket_top_k.hasRank() || params.top_k || params.having_prefilter_op != Op::Disabled)
         return 0;
 
     const auto & expression = filter->getExpression();
@@ -129,7 +135,8 @@ size_t tryPushHavingPrefilterIntoAggregation(
         return 0;
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
-    collectConjuncts(filter_node, conjuncts);
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
+    collectConjuncts(filter_node, conjuncts, expanded);
 
     for (const auto * conjunct : conjuncts)
     {

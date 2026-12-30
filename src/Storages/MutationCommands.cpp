@@ -1,4 +1,6 @@
 #include <Storages/MutationCommands.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -9,9 +11,11 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTPartition.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 
 
@@ -55,6 +59,21 @@ bool MutationCommand::affectsAllColumns() const
     return type == DELETE
         || type == APPLY_DELETED_MASK
         || type == REWRITE_PARTS;
+}
+
+bool MutationCommand::isClearOfBlockColumns(const StorageInMemoryMetadata & metadata) const
+{
+    return type == DROP_COLUMN && clear && DB::isClearOfBlockColumns(column_name, metadata);
+}
+
+bool isClearOfBlockColumns(const String & column_name, const StorageInMemoryMetadata & metadata)
+{
+    if (column_name != BlockNumberColumn::name && column_name != BlockOffsetColumn::name)
+        return false;
+
+    /// A real column of the table overrides the virtual one.
+    return !metadata.columns.has(column_name)
+        && metadata.virtuals.tryGetDescription(column_name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All) != nullptr;
 }
 
 namespace
@@ -237,7 +256,7 @@ std::optional<MutationCommand> MutationCommand::parse(
         {
             res.type = MutationCommand::Type::READ_COLUMN;
             res.column_name = ast_col_decl.name;
-            res.data_type = DataTypeFactory::instance().get(ast_col_decl.getType());
+            res.data_type = getStoredDataType(ast_col_decl.getType());
             return res;
         }
 
@@ -431,6 +450,28 @@ NameSet MutationCommands::getAllUpdatedColumns() const
             res.insert(child->as<ASTAssignment &>().column_name);
     }
     return res;
+}
+
+void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows)
+{
+    affected_rows[command_identifier] += rows;
+}
+
+void addAffectedRowsToMutation(
+    VectorWithMemoryTracking<UInt64> & total_rows_by_command,
+    size_t command_index,
+    UInt64 rows,
+    const String & mutation_name,
+    const LoggerPtr & log)
+{
+    if (command_index >= total_rows_by_command.size())
+    {
+        LOG_WARNING(log, "The affected rows of mutation {} are not counted: it has {} commands, but a part has rows affected by the command {}",
+            mutation_name, total_rows_by_command.size(), command_index);
+        return;
+    }
+
+    total_rows_by_command[command_index] += rows;
 }
 
 }

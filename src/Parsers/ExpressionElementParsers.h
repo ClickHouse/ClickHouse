@@ -6,12 +6,14 @@
 
 #include <optional>
 #include <string_view>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
 {
 
 class ASTLiteral;
+class ASTWithAlias;
 
 /** The SELECT or EXPLAIN subquery, in parentheses.
   */
@@ -76,11 +78,31 @@ protected:
 class ParserCompoundIdentifier : public IParserBase
 {
 public:
+    struct Options
+    {
+        bool table_name = false;             /// build `ASTTableIdentifier`, `db.ns.t` is read as (`db`, `ns.t`); implies no JSON subcolumns
+        bool allow_uuid_clause = false;      /// accept a trailing `UUID '...'`; requires `table_name`
+        bool allow_query_parameter = false;
+        bool allow_json_subcolumns = true;   /// `.:Type`, `.^path`, `.@path` and `[]` sugar for JSON subcolumns
+        Highlight highlight = Highlight::identifier;
+    };
+
+    explicit ParserCompoundIdentifier(Options options_)
+        : options(options_)
+    {
+        if (options.table_name)
+            options.allow_json_subcolumns = false;
+        options.allow_uuid_clause = options.allow_uuid_clause && options.table_name;
+    }
+
+    /// legacy spelling: `table_name_with_optional_uuid` means table name, `UUID` clause allowed, no JSON subcolumns
     explicit ParserCompoundIdentifier(
         bool table_name_with_optional_uuid_ = false, bool allow_query_parameter_ = false, Highlight highlight_type_ = Highlight::identifier)
-        : table_name_with_optional_uuid(table_name_with_optional_uuid_)
-        , allow_query_parameter(allow_query_parameter_)
-        , highlight_type(highlight_type_)
+        : ParserCompoundIdentifier(Options{
+            .table_name = table_name_with_optional_uuid_,
+            .allow_uuid_clause = table_name_with_optional_uuid_,
+            .allow_query_parameter = allow_query_parameter_,
+            .highlight = highlight_type_})
     {
     }
 
@@ -99,9 +121,7 @@ protected:
 
     [[nodiscard]] const char * getName() const override { return "compound identifier"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    bool table_name_with_optional_uuid;
-    bool allow_query_parameter;
-    Highlight highlight_type;
+    Options options;
 };
 
 /** *, t.*, db.table.*, COLUMNS('<regular expression>') APPLY(...) or EXCEPT(...) or REPLACE(...)
@@ -119,19 +139,17 @@ public:
     static constexpr auto AllTransformers
         = ColumnTransformers{ColumnTransformer::APPLY, ColumnTransformer::EXCEPT, ColumnTransformer::REPLACE};
 
-    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers, bool is_strict_ = false)
+    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers)
         : allowed_transformers(allowed_transformers_)
-        , is_strict(is_strict_)
     {
     }
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "COLUMNS transformers"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     ColumnTransformers allowed_transformers;
-    bool is_strict;
 };
 
 
@@ -280,7 +298,8 @@ protected:
 class ParserNull : public IParserBase
 {
 protected:
-    [[nodiscard]] const char * getName() const override { return "NULL"; }
+    /// The keyword itself: `Expected` tells the variants apart by address.
+    [[nodiscard]] const char * getName() const override;
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -288,8 +307,12 @@ protected:
   */
 class ParserBool : public IParserBase
 {
+public:
+    /// One object for every translation unit: `Expected` tells the variants apart by address.
+    static constexpr char name[] = "Bool";
+
 protected:
-    [[nodiscard]] const char * getName() const override { return "Bool"; }
+    [[nodiscard]] const char * getName() const override { return name; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -297,8 +320,12 @@ protected:
   */
 class ParserNumber : public IParserBase
 {
+public:
+    /// One object for every translation unit: `Expected` tells the variants apart by address.
+    static constexpr char name[] = "number";
+
 protected:
-    [[nodiscard]] const char * getName() const override { return "number"; }
+    [[nodiscard]] const char * getName() const override { return name; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };
@@ -427,6 +454,9 @@ private:
     [[nodiscard]] const char * getName() const override { return "alias"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
+
+/// Sets an alias parsed by `ParserAlias` on `node`, replacing a previous alias of either kind.
+void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias);
 
 
 /** Prepared statements.
@@ -588,6 +618,9 @@ struct LiteralAsText
     bool all_non_negative = true;
     /// It holds a `NULL`, which only a `Nullable` target reads back.
     bool has_null = false;
+    /// It holds a round bracket, which the text keeps as a tuple even where the expression parser reads it as a
+    /// parenthesized expression: `[(1)]` is the array `[1]` in an expression.
+    bool has_round_bracket = false;
 };
 
 /** Reads a literal - a number, or an array or a tuple of numbers, strings and `NULL`s - as text, leaving
