@@ -59,7 +59,9 @@ SQLQueryPiece aggregateRangeVector(
 
     res.select_query = builder.getSelectQuery();
     if (from_selector)
-        res.select_query = joinSeriesTags(std::move(res.select_query), range_vector.series, {ColumnNames::Values}, context.subqueries);
+        res.select_query = joinSeriesTags(
+            std::move(res.select_query), range_vector.series, {ColumnNames::Values}, context.subqueries,
+            /* filtered_by_series = */ context.materialize_tags);
 
     return res;
 }

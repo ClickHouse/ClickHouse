@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
@@ -64,6 +65,13 @@ namespace
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
         /// range of at least a bucket it also returns the rows with only histogram samples, with empty `samples`: they add no
         /// samples, and `finalizeSQL` drops the series left without any.
+        ///
+        /// If the tags are kept in a materialized CTE (see ConverterContext::materialize_tags), it filters the samples too:
+        ///
+        /// SELECT id, samples
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'id_samples', filter_by_selector = false)
+        /// WHERE id IN (SELECT id FROM <series>)
         SelectQueryBuilder builder;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
@@ -98,9 +106,9 @@ namespace
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
-        auto make_selector = [&](const char * return_columns)
+        auto make_selector = [&](const char * return_columns, bool filter_by_selector)
         {
-            return makeASTFunction(
+            auto selector = makeASTFunction(
                 "timeSeriesSelector",
                 make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
                 make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
@@ -108,10 +116,11 @@ namespace
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{return_columns})));
+            if (!filter_by_selector)
+                selector->arguments->children.push_back(
+                    makeASTFunction("equals", make_intrusive<ASTIdentifier>("filter_by_selector"), make_intrusive<ASTLiteral>(false)));
+            return selector;
         };
-
-        builder.from_table_function = make_selector(table_has_bucketed_samples ? "id_samples" : "id_timestamp_value");
-        res.select_query = builder.getSelectQuery();
 
         /// SELECT id, tags
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
@@ -119,10 +128,24 @@ namespace
         SelectQueryBuilder series_builder;
         series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
         series_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
-        series_builder.from_table_function = make_selector("id_tags");
+        series_builder.from_table_function = make_selector("id_tags", /* filter_by_selector = */ true);
 
-        context.subqueries.emplace_back(context.subqueries.size(), series_builder.getSelectQuery(), SQLSubqueryType::TABLE);
+        context.subqueries.emplace_back(
+            context.subqueries.size(), series_builder.getSelectQuery(),
+            context.materialize_tags ? SQLSubqueryType::MATERIALIZED_TABLE : SQLSubqueryType::TABLE);
         res.series = context.subqueries.back().name;
+
+        builder.from_table_function = make_selector(
+            table_has_bucketed_samples ? "id_samples" : "id_timestamp_value", /* filter_by_selector = */ !context.materialize_tags);
+        if (context.materialize_tags)
+        {
+            SelectQueryBuilder ids_builder;
+            ids_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
+            ids_builder.from_table = res.series;
+            builder.where = makeASTFunction(
+                "in", make_intrusive<ASTIdentifier>(ColumnNames::ID), make_intrusive<ASTSubquery>(ids_builder.getSelectQuery()));
+        }
+        res.select_query = builder.getSelectQuery();
 
         return res;
     }

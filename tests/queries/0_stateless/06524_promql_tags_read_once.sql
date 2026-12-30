@@ -1,0 +1,96 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- On one server a PromQL selector reads the tags table once: it keeps the tags in a materialized CTE, which filters the samples by `id` too.
+
+SET allow_experimental_time_series_table = 1;
+SET session_timezone = 'UTC';
+SET enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS ts;
+DROP TABLE IF EXISTS ts_rows;
+DROP TABLE IF EXISTS ts_tags_only;
+DROP TABLE IF EXISTS ts_rows_tags_only;
+
+-- A table without samples keeps the read of the tags in the plan: the primary key of the samples isn't analyzed.
+CREATE TABLE ts_tags_only ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+CREATE TABLE ts_rows_tags_only ENGINE = TimeSeries SETTINGS version = 10;
+INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_tags_only) (metric_name, tags, bucket) VALUES
+    ('m', {'host': 'h1'}, 86400), ('n', {'host': 'h1'}, 86400);
+INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_rows_tags_only) (metric_name, tags) VALUES
+    ('m', {'host': 'h1'}), ('n', {'host': 'h1'});
+
+SELECT '-- reads of the tags table, materialized CTEs';
+SELECT 'one selector', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110));
+SELECT 'range selector', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm[1m]', 110));
+SELECT 'two selectors', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('ts_tags_only', 'sum by (host) (m) / on(host) sum by (host) (n)', 110, 130, 10));
+
+SELECT '-- the tags are read twice if a materialized CTE cannot be used';
+SELECT 'one sample per row', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_rows_tags_only', 'm', 110));
+SELECT 'enable_materialized_cte = 0', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+SETTINGS enable_materialized_cte = 0;
+-- The plan of a distributed query doesn't show all its reads.
+SELECT 'make_distributed_plan = 1', '-', countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+SELECT 'enable_parallel_replicas = 1', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 1;
+
+DROP TABLE ts_tags_only;
+DROP TABLE ts_rows_tags_only;
+
+-- A granule stores one row, so the number of the granules tells how many series are read.
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+SAMPLES ENGINE = AggregatingMergeTree ORDER BY (id, bucket) SETTINGS index_granularity = 1;
+CREATE TABLE ts_rows ENGINE = TimeSeries SETTINGS version = 10;
+INSERT INTO ts (metric_name, tags, samples)
+SELECT 'm', map('host', 'h' || toString(number)), [(toDateTime64(100, 3), number), (toDateTime64(110, 3), number * 2)] FROM numbers(16);
+INSERT INTO ts_rows (metric_name, tags, samples)
+SELECT 'm', map('host', 'h' || toString(number)), [(toDateTime64(100, 3), number), (toDateTime64(110, 3), number * 2)] FROM numbers(16);
+
+SELECT '-- the primary key of the samples is still used';
+SELECT countIf(explain LIKE '%id in 1-element set%'), min(toUInt64OrNull(extract(explain, 'Granules: (\\d+)/16'))) <= 2
+FROM (EXPLAIN indexes = 1 SELECT * FROM prometheusQuery('ts', 'm{host="h3"}', 110));
+
+SELECT '-- the same result';
+SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', 110) ORDER BY value;
+SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', 110) ORDER BY value SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+SELECT count() FROM prometheusQuery('ts', 'm{host="unknown"}', 110);
+SELECT count() FROM prometheusQuery('ts', 'm', 1000);
+SELECT tags, value FROM prometheusQuery('ts', 'sum(m{host="h3"}) + on() sum(m{host="h4"})', 110) SETTINGS join_use_nulls = 1;
+
+-- The bucket of the samples 100 and 110 is read for the time between them, but it has no samples there.
+SELECT '-- no samples in the time range';
+SELECT count() FROM prometheusQuery('ts', 'm[5s]', 105);
+SELECT count() FROM prometheusQuery('ts', 'last_over_time(m[5s])', 105);
+SELECT count() FROM prometheusQuery('ts', 'count(last_over_time(m[5s]))', 105);
+SELECT count() FROM prometheusQuery('ts', 'sum by (host) (count_over_time(m[5s]))', 105);
+SELECT count() FROM prometheusQuery('ts', 'topk(1, sum_over_time(m[5s]))', 105);
+SELECT count() FROM prometheusQuery('ts', 'm unless on(host) last_over_time(m[5s])', 105);
+SELECT tags, value FROM prometheusQuery('ts', 'absent_over_time(m[5s])', 105);
+SELECT tags, samples FROM prometheusQueryRange('ts', 'count(last_over_time(m[5s]))', 100, 110, 5);
+
+SELECT '-- the argument `filter_by_selector` of the table function `timeSeriesSelector`';
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples');
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', filter_by_selector = true);
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', filter_by_selector = false);
+SELECT count() FROM timeSeriesSelector('ts', [], return_columns = 'id_samples');
+SELECT count() FROM timeSeriesSelector('ts', [], return_columns = 'id_samples', filter_by_selector = false);
+SELECT count(), min(timestamp) FROM timeSeriesSelector('ts', 'm{host="h3"}', min_time = 105, return_columns = 'id_timestamp_value', filter_by_selector = false);
+SELECT count(), min(timestamp) FROM timeSeriesSelector('ts_rows', 'm{host="h3"}', min_time = 105, return_columns = 'id_timestamp_value', filter_by_selector = false);
+SELECT count() FROM timeSeriesSelector('ts', 'm', min_time = 101, max_time = 109, return_columns = 'id_samples');
+SELECT count(), countIf(empty(samples)) FROM timeSeriesSelector('ts', 'm', min_time = 101, max_time = 109, return_columns = 'id_samples', filter_by_selector = false);
+SELECT count() FROM timeSeriesSelector('ts', 'm', min_time = 101, max_time = 109, return_columns = 'id_timestamp_value', filter_by_selector = false);
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', filter_by_selector = false); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'tag_name', filter_by_selector = false); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', store_tags_in_context = true, filter_by_selector = false); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', filter_by_selector = 'no'); -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE ts;
+DROP TABLE ts_rows;

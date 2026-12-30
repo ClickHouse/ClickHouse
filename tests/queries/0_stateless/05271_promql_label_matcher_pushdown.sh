@@ -108,12 +108,13 @@ $CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'lim / on(instance)
 # Prints the label values each selector filters by. EXPLAIN keeps the selector filters in the plan only for an empty table.
 # Only the filter lines are looked at: the join with the time ranges table lists `metric_name` among its input columns too.
 # A runtime filter on the tags of the series, which `timeSeriesTagsToMap` makes from `metric_name`, isn't a filter of a selector.
+# The pretty format can show the column `tags` as the expression `timeSeriesTagsToMap(tags, ...)` with the same name, so it's turned off.
 function selectors()
 {
     echo "$1"
     $CLIENT -q "
-        SELECT DISTINCT arrayStringConcat(extractAll(explain, '= \'([a-z0-9]+)\''), ' ') AS filter
-        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
+        SELECT DISTINCT arrayStringConcat(extractAll(explain, '(?:metric_name|String[)]), \'([a-z0-9]+)\'_String'), ' ') AS filter
+        FROM (EXPLAIN pretty = 0 SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
         WHERE explain LIKE '%Filter column:%metric_name%' AND explain NOT LIKE '%timeSeriesTagsToMap%'
         ORDER BY filter"
 }
@@ -155,14 +156,15 @@ echo "-- the setting turns the pushdown off"
 CLIENT="$CLIENT --promql_push_down_label_matchers=0" selectors 'rate(lim[30s]) / on(instance) rate(req{instance="i1"}[30s])'
 
 # Prints how many times the query reads the tags table and how many joins it makes.
-# A selector reads the tags table twice, for the identifiers of the samples and for the tags joined to them.
+# On one server a selector reads the tags table once: a materialized CTE gives both the identifiers of the samples and the tags.
 # Only the hash joins are counted: the PromQL operators and the joins of the tags are executed with a hash join,
 # while each selector joins the time ranges table with a merge join.
 function reads()
 {
     $CLIENT -q "
         SELECT countIf(explain LIKE '%metric_name = %'), countIf(explain LIKE '%Join (JOIN FillRightFirst)%')
-        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))"
+        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
+        SETTINGS enable_parallel_replicas = 0"
 }
 
 echo "-- the two sides become the same, so they are read once"

@@ -90,6 +90,10 @@ public:
         /// Whether the tags of the time series are registered for `timeSeriesIdToTags` (the argument `store_tags_in_context`
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
+
+        /// If false, the samples of all time series in the time range are returned, without reading the tags table: the query calling
+        /// the table function filters them by `id` (the argument `filter_by_selector` of the table function).
+        bool filter_by_selector = true;
     };
 
     static Configuration getConfiguration(ASTs & args, const ContextPtr & context);

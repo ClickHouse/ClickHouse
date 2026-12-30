@@ -448,8 +448,10 @@ namespace
                 /// Step 2: Add the tags.
                 ///
                 /// SELECT tags, samples
-                /// FROM <step1> INNER JOIN <series> USING (id)
-                result.select_query = joinSeriesTags(std::move(result.select_query), result.series, {ColumnNames::Samples}, context.subqueries);
+                /// FROM <step1> JOIN <series> USING (id)
+                result.select_query = joinSeriesTags(
+                    std::move(result.select_query), result.series, {ColumnNames::Samples}, context.subqueries,
+                    /* filtered_by_series = */ context.materialize_tags);
 
                 /// Step 3: Cast the samples and skip the series whose arrays became empty after the stale markers were filtered out.
                 ///

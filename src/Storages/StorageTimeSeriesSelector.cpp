@@ -331,10 +331,10 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     std::string_view function_name = "timeSeriesSelector";
 
     /// Every argument can be given by name (`name = value`): `database`, `table`, `selector`, and the optional `min_time`,
-    /// `max_time`, `return_columns`, `store_tags_in_context`, `tag_name`. The positional arguments get the names of their positions,
-    /// so the values of the arguments are read by name only.
-    static constexpr std::array<std::string_view, 8> argument_names
-        = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name"};
+    /// `max_time`, `return_columns`, `store_tags_in_context`, `tag_name`, `filter_by_selector`. The positional arguments get the names
+    /// of their positions, so the values of the arguments are read by name only.
+    static constexpr std::array<std::string_view, 9> argument_names
+        = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context", "tag_name", "filter_by_selector"};
 
     MapWithMemoryTracking<String, ASTPtr> named_args;
     auto add_named_arg = [&](const String & name, const ASTPtr & value)
@@ -476,23 +476,34 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         return_columns = parseReturnColumns(return_columns_str, function_name);
     }
 
-    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`,
-    /// false by default.
-    bool store_tags_in_context = false;
-    if (auto store_tags_arg = find_named_arg("store_tags_in_context"))
+    auto get_bool_arg = [&](const String & name, bool default_value)
     {
-        const auto store_tags_value = evaluateConstantExpressionAsColumn(store_tags_arg, context);
-        if (!isBool(removeLowCardinalityAndNullable(store_tags_value.getType())) || store_tags_value.isNull())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'store_tags_in_context' must be a literal with type Bool, got {}",
-                            store_tags_value.isNull() ? "NULL" : store_tags_value.getType()->getName());
-        store_tags_in_context = store_tags_value.getBool();
-    }
+        auto arg = find_named_arg(name);
+        if (!arg)
+            return default_value;
+        const auto value = evaluateConstantExpressionAsColumn(arg, context);
+        if (!isBool(removeLowCardinalityAndNullable(value.getType())) || value.isNull())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' must be a literal with type Bool, got {}",
+                            name, value.isNull() ? "NULL" : value.getType()->getName());
+        return value.getBool();
+    };
+
+    /// The argument `store_tags_in_context` tells whether the tags of the time series are registered for `timeSeriesIdToTags`.
+    const bool store_tags_in_context = get_bool_arg("store_tags_in_context", /* default_value = */ false);
 
     if (store_tags_in_context && ((return_columns == ReturnColumns::TagName) || (return_columns == ReturnColumns::TagValue)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table function '{}' with the argument 'return_columns' = {} returns no identifiers of time series, "
             "so it can't be used with the argument 'store_tags_in_context' = true",
             function_name, quoteString(return_columns_str));
+
+    /// The argument `filter_by_selector` = false turns off the filter of the samples by the selector, which needs the tags table.
+    const bool filter_by_selector = get_bool_arg("filter_by_selector", /* default_value = */ true);
+    if (!filter_by_selector && (store_tags_in_context || !needsSamplesTable(return_columns)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Table function '{}' with the argument 'filter_by_selector' = false reads no tags, so it requires the argument 'return_columns' "
+            "to return samples and can't be used with the argument 'store_tags_in_context' = true",
+            function_name);
 
     /// The argument `tag_name` names the tag whose values 'tag_value' returns.
     String tag_name;
@@ -537,6 +548,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     config.min_time = min_time;
     config.max_time = max_time;
     config.store_tags_in_context = store_tags_in_context;
+    config.filter_by_selector = filter_by_selector;
     return config;
 }
 
@@ -1237,8 +1249,11 @@ namespace
 
         /// id IN (SELECT id FROM (select_id_query))
         /// Wrap the SELECT in ASTSubquery so it formats with surrounding parentheses.
-        auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
-        conditions.push_back(makeASTFunction("in", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        if (select_query_from_tags_table)
+        {
+            auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
+            conditions.push_back(makeASTFunction("in", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        }
 
         /// For a whole-metric selector over a table storing one sample per row with a metric-clustered id layout one more condition is
         /// added: indexHint(<raw id column> >= tuple(hash(metric_name), min) AND <raw id column>
@@ -1261,6 +1276,7 @@ namespace
     ///       AND (id IN <select_query_from_tags_table>)
     ///
     /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
+    /// Without `select_query_from_tags_table` there is no condition on `id`.
     ///
     /// For a table of an earlier version storing one sample per row (`samples_bucket_step_seconds` is zero):
     ///
@@ -1473,7 +1489,9 @@ namespace
             /// so only a range shorter than a bucket needs the filter. They cover the samples of every kind, so with one kind read a
             /// longer range can still return a row with an empty array: its samples in the range are all of another kind.
             const auto & range = time_range_to_filter_samples;
-            const bool filter_empty_slices = samples_bucket_step_seconds && range.min_time && range.max_time
+            /// Without the filter by selector the rows are kept: this condition would run before the caller's filter by `id` and read
+            /// the arrays of all time series.
+            const bool filter_empty_slices = config.filter_by_selector && samples_bucket_step_seconds && range.min_time && range.max_time
                 && static_cast<Int128>(range.max_time->value) - range.min_time->value < scaleBucketStep(samples_bucket_step_seconds, config.table_timestamp_type);
             if (filter_empty_slices)
             {
@@ -1680,7 +1698,7 @@ void StorageTimeSeriesSelector::readImpl(
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
     auto time_series_settings = time_series_storage->getStorageSettings();
 
-    if (config.selectors.empty())
+    if (config.selectors.empty() && config.filter_by_selector)
     {
         /// No selectors match no time series. Nothing is read - an uninitialized query plan reads from an empty source.
         LOG_DEBUG(log, "No selectors are specified: returning nothing");
@@ -1688,7 +1706,7 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     /// 'id_tags', 'tag_name' and 'tag_value' return the tags of the time series, so only the tags table is read;
-    /// otherwise the tags table gives the identifiers of the time series to read their samples.
+    /// otherwise the tags table gives the identifiers of the time series to read their samples, unless `filter_by_selector` is false.
     const bool needs_samples_table = needsSamplesTable(config.return_columns);
 
     /// Prefer the recent samples table when the whole range fits in its TTL window: it's a much smaller copy of the recent samples.
@@ -1792,12 +1810,16 @@ void StorageTimeSeriesSelector::readImpl(
 
     /// For 'id_tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
     /// (see convertToReturnColumns).
-    ASTPtr select_query = makeSelectQueryFromTagsTable(
-        tags_table_id, select_id, /* store_tags_in_context = */ needs_samples_table && config.store_tags_in_context,
-        select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
-        config.selectors, time_range_to_filter_ids, column_name_by_tag_name, tags_table_supports_subcolumns,
-        tags_bucket_step_seconds, end_inclusive_buckets, time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
-        tags_table_settings);
+    ASTPtr select_query;
+    if (config.filter_by_selector)
+    {
+        select_query = makeSelectQueryFromTagsTable(
+            tags_table_id, select_id, /* store_tags_in_context = */ needs_samples_table && config.store_tags_in_context,
+            select_all_tags, select_tag_names, select_tag_values, config.tag_name, distinct_from_tags_table,
+            config.selectors, time_range_to_filter_ids, column_name_by_tag_name, tags_table_supports_subcolumns,
+            tags_bucket_step_seconds, end_inclusive_buckets, time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
+            tags_table_settings);
+    }
 
     if (needs_samples_table)
     {
@@ -1808,7 +1830,7 @@ void StorageTimeSeriesSelector::readImpl(
         /// the granules of the selected series only, while the probe would cost a query per selector.
         /// The probe is made for one selector, so several selectors read the samples table with the id set too.
         ASTPtr whole_metric_id_range_condition;
-        if (!time_series_settings->hasBucketedSamples() && (config.selectors.size() == 1))
+        if (!time_series_settings->hasBucketedSamples() && (config.selectors.size() == 1) && config.filter_by_selector)
         {
             whole_metric_id_range_condition = tryMakeWholeMetricIDRangeConditions(
                 metric_id_ranges,

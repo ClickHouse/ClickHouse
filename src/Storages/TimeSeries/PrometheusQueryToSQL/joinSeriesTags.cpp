@@ -10,7 +10,8 @@
 namespace DB::PrometheusQueryToSQL
 {
 
-ASTPtr joinSeriesTags(ASTPtr && query, const String & series, const Strings & columns, SQLSubqueries & subqueries)
+ASTPtr joinSeriesTags(
+    ASTPtr && query, const String & series, const Strings & columns, SQLSubqueries & subqueries, bool filtered_by_series)
 {
     chassert(!series.empty());
 
@@ -30,7 +31,7 @@ ASTPtr joinSeriesTags(ASTPtr && query, const String & series, const Strings & co
 
     builder.from_table = with_id;
     builder.join_table = series;
-    builder.join_kind = JoinKind::Inner;
+    builder.join_kind = filtered_by_series ? JoinKind::Left : JoinKind::Inner;
     builder.join_strictness = JoinStrictness::All;
     builder.join_on = makeASTFunction(
         "equals",

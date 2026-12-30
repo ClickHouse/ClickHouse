@@ -36,7 +36,9 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool enable_materialized_cte;
+    extern const SettingsBool make_distributed_plan;
     extern const SettingsBool promql_push_down_label_matchers;
 }
 
@@ -214,6 +216,18 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
     context.setSetting("enable_nullable_tuple_type", true);
 }
 
+bool StoragePrometheusQuery::canMaterializeTags(const Context & context)
+{
+    const auto & settings = context.getSettingsRef();
+    if (!settings[Setting::enable_materialized_cte])
+        return false;
+
+    /// The setting of the query applies to the whole plan, a subquery can't turn it off.
+    const bool make_distributed_plan = settings[Setting::make_distributed_plan]
+        || (context.hasQueryContext() && context.getQueryContext()->getSettingsRef()[Setting::make_distributed_plan]);
+    return !make_distributed_plan && (settings[Setting::allow_experimental_parallel_reading_from_replicas] == 0);
+}
+
 
 void StoragePrometheusQuery::readImpl(
     QueryPlan & query_plan,
@@ -228,18 +242,19 @@ void StoragePrometheusQuery::readImpl(
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.evaluation_settings.time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
 
+    /// Isolate the settings required by generated PromQL from the outer query.
+    auto query_context = Context::createCopy(context);
+    applySettingsForPrometheusQuery(*query_context);
+
     LOG_DEBUG(log, "Building SQL to evaluate promql: {}", *config.promql_query);
     auto evaluation_settings = config.evaluation_settings;
     evaluation_settings.push_down_label_matchers = context->getSettingsRef()[Setting::promql_push_down_label_matchers];
+    evaluation_settings.materialize_tags = canMaterializeTags(*query_context);
     PrometheusQueryToSQL::Converter converter{config.promql_query, evaluation_settings};
     ASTPtr select_query = converter.getSQL();
 
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
-
-    /// Isolate the settings required by generated PromQL from the outer query.
-    auto query_context = Context::createCopy(context);
-    applySettingsForPrometheusQuery(*query_context);
 
     InterpreterSelectQueryAnalyzer interpreter(select_query, query_context, options, column_names);
     interpreter.addStorageLimits(*query_info.storage_limits);

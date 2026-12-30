@@ -71,6 +71,10 @@ struct PrometheusQueryEvaluationSettings
     UInt64 max_points_per_series = 0;
     /// Copy label matchers across binary operators, see the setting `promql_push_down_label_matchers`.
     bool push_down_label_matchers = true;
+
+    /// Read the tags of each selector once and keep them in a materialized CTE, see StoragePrometheusQuery::canMaterializeTags.
+    /// If false, they are read twice: to filter the samples by `id` and to join the tags.
+    bool materialize_tags = false;
 };
 
 }

@@ -23,7 +23,7 @@ enum class SQLSubqueryType
     /// executing context (the entry points running the generated SQL enable it), and the analyzer falls
     /// back to inlining a marked subquery if it turns out to be referenced only once.
     ///
-    /// Only per-series grids (one row per series) should be marked: their materialized size is bounded
+    /// Only subqueries returning one row per series (grids or tags) should be marked: their materialized size is bounded
     /// by the series count, while a raw-data (per-sample) stream could buffer arbitrary amounts of data.
     MATERIALIZED_TABLE,
 

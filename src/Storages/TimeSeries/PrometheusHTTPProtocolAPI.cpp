@@ -252,12 +252,13 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         evaluation_settings.max_points_per_series = getContext()->getSettingsRef()[Setting::promql_max_points_per_series];
     }
 
-    PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
-    auto sql_query = converter.getSQL();
-
     /// Isolate the settings required by generated PromQL from the request context.
     auto query_context = Context::createCopy(getContext());
     StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
+    evaluation_settings.materialize_tags = StoragePrometheusQuery::canMaterializeTags(*query_context);
+
+    PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
+    auto sql_query = converter.getSQL();
 
     /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
     const auto result_type = converter.getResultType();

@@ -223,9 +223,9 @@ This function is similar to [range selectors](https://prometheus.io/docs/prometh
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
-timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
-timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
+timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...])
+timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...])
+timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...][, filter_by_selector = ...])
 ```
 
 ## Arguments {#arguments}
@@ -243,12 +243,17 @@ timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ..
 - `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
   It can't be `true` with `return_columns = 'tag_name'` or `'tag_value'`.
 - `tag_name` - The name of the tag whose values are returned with `return_columns = 'tag_value'`. Required with it, and not allowed with other `return_columns`.
+- `filter_by_selector` - If `false`, the function returns the samples of all time series in the time range, without reading their tags:
+  the query filters them by `id` itself. Some of the returned arrays of samples can be empty then.
+  Optional, `true` by default. It can be `false` only with the `return_columns` returning samples.
+  Available since version 27.1.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
 
 The positional arguments are `table, selector` or `database, table, selector`. Every argument can be given by name (`name = value`)
-after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns`, `store_tags_in_context` and `tag_name` are given by name only,
+after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns`, `store_tags_in_context`, `tag_name` and `filter_by_selector`
+are given by name only,
 e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')`
 or `timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
