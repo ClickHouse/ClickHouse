@@ -55,11 +55,18 @@ def get_query_cache_hits():
     return int(node.query("SELECT sum(value) FROM system.events WHERE event = 'QueryCacheHits'"))
 
 
-def test_query_cache_stores_selector_by_default():
-    # The transpiled SQL of a selector contains only deterministic functions, so the default
+@pytest.mark.parametrize("query, value", [("up", "1"), ("sum(rate(up[5m]))", None), ("sum(sum_over_time(up[5m]))", "1")])
+def test_query_cache_stores_and_hits_by_default(query, value):
+    # The transpiled SQL contains only deterministic functions, so the default
     # query_cache_nondeterministic_function_handling = 'throw' doesn't reject the query.
-    run_instant_query({"use_query_cache": 1})
+    result = run_instant_query({"use_query_cache": 1}, query=query)
+    # The rate of a series with one sample is empty.
+    assert [row["value"][1] for row in result["result"]] == ([value] if value else [])
     assert int(node.query("SELECT count() FROM system.query_cache")) == 1
+
+    hits_before = get_query_cache_hits()
+    assert run_instant_query({"use_query_cache": 1}, query=query) == result
+    assert get_query_cache_hits() == hits_before + 1
 
 
 def test_query_cache_rejected_by_default():
