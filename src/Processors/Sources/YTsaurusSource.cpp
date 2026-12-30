@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <Processors/Sources/YTsaurusSource.h>
 #include <Storages/YTsaurus/YTsaurusSettings.h>
 #include <Processors/Sources/NullSource.h>
@@ -489,4 +486,3 @@ Pipe YTsaurusSourceFactory::createPipe(
 }
 
 }
-#endif

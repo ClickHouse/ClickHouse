@@ -2,7 +2,6 @@
 
 #include "config.h"
 
-#if USE_SSL
 #include <mutex>
 
 #include <Disks/IDisk.h>
@@ -429,5 +428,3 @@ private:
 };
 
 }
-
-#endif
