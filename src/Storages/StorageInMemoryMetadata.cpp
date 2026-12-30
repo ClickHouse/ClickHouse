@@ -241,6 +241,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     if (context->isReadFromReceivedQueryPlan())
         new_context->setReadFromReceivedQueryPlan();
 
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
+
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
 

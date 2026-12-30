@@ -101,7 +101,7 @@ bool hasLinks(const IOSchedulingSettings & io_scheduling)
     return io_scheduling.read_resource_link || io_scheduling.write_resource_link;
 }
 
-void countBoundCachedReader([[maybe_unused]] const IOSchedulingSettings & io_scheduling, [[maybe_unused]] bool bind)
+void countBoundCachedReader(const IOSchedulingSettings & io_scheduling, bool bind)
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
     for (const auto * link : {&io_scheduling.read_resource_link, &io_scheduling.write_resource_link})
@@ -113,6 +113,8 @@ void countBoundCachedReader([[maybe_unused]] const IOSchedulingSettings & io_sch
         else
             link->scheduling_context->bound_cached_readers.fetch_sub(1);
     }
+#else
+    UNUSED(io_scheduling, bind);
 #endif
 }
 
@@ -969,13 +971,13 @@ void FileSegment::renameToIncludeSizeInNameUnlocked(const FileSegmentGuard::Lock
 
         /// A reader that opened this segment while it was still named `old_path` left an entry in
         /// `OpenedFileCache` keyed by `old_path`. When this segment is later removed,
-        /// `removeFileSegmentImpl` invalidates only the current (`new_path`) name, so without this the
+        /// `KeyMetadata::removeFileOfFileSegment` invalidates only the current (`new_path`) name, so without this the
         /// `old_path` entry would survive. A future segment created at the same key and offset is again
         /// named `old_path` while it downloads, so opening it could reuse the stale descriptor of this —
         /// by then removed — segment and read its old bytes. Drop the `old_path` entry now; existing
         /// readers keep their own shared descriptors (the inode is unchanged across the rename), so this
         /// only prevents future opens from reusing the pre-rename descriptor. Mirror the flag handling in
-        /// `removeFileSegmentImpl`: the file may have been opened with or without `O_DIRECT`.
+        /// `KeyMetadata::removeFileOfFileSegment`: the file may have been opened with or without `O_DIRECT`.
         const int flags = getFlagsForLocalRead();
         OpenedFileCache::instance().remove(old_path, flags);
         OpenedFileCache::instance().remove(old_path, flags | O_DIRECT);

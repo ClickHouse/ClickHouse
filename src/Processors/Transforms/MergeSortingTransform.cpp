@@ -23,6 +23,14 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// The final merge holds about one block of every temporary file, so a file is written in at least this many blocks.
+constexpr size_t MIN_BLOCKS_IN_SPILLED_RUN = 8;
+
+}
+
 namespace FailPoints
 {
     extern const char merge_sorting_transform_remerge_pause[];
@@ -30,7 +38,7 @@ namespace FailPoints
 
 MergeSortingTransform::MergeSortingTransform(
     SharedHeader header,
-    const SortDescription & description_,
+    const PositionalSortDescription & description_,
     size_t max_merged_block_size_,
     size_t max_block_bytes_,
     UInt64 limit_,
@@ -227,11 +235,17 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     size_t reserve_size = getTemporaryFileReserveSize(sum_bytes_in_blocks, min_free_disk_space);
     SharedHeader shared_header_without_constants = std::make_shared<const Block>(header_without_constants);
     TemporaryBlockStreamHolder tmp_stream(shared_header_without_constants, tmp_data, reserve_size);
+    const size_t spill_block_bytes = max_block_bytes
+        ? std::min(max_block_bytes, std::max<size_t>(1, sum_bytes_in_blocks / MIN_BLOCKS_IN_SPILLED_RUN)) : 0;
     merge_sorter = std::make_unique<MergeSorter>(
         shared_header_without_constants, std::move(chunks), description, max_merged_block_size, limit,
-        merge_mode, max_block_bytes);
+        merge_mode, spill_block_bytes);
+    /// The merged output keeps the block size of `max_block_bytes`, not of the smaller spill blocks.
     if (runs.empty())
-        external_merge_block_size = merge_sorter->getMaxMergedBlockSize();
+        external_merge_block_size = max_block_bytes && merge_sorter->getInputRows()
+            ? MergeSorter::calculateMaxMergedBlockSize(
+                max_merged_block_size, max_block_bytes, merge_sorter->getInputRows(), merge_sorter->getInputBytes())
+            : max_merged_block_size;
     auto sink = std::make_shared<BufferingToFileSink>(shared_header_without_constants, std::move(tmp_stream), log);
 
     sum_bytes_in_blocks = 0;
@@ -298,10 +312,11 @@ void MergeSortingTransform::generate()
                 const size_t rows = generated_chunk.getNumRows();
                 if (rows_generated + rows >= limit)
                 {
-                    if (auto sort_column_position = header_without_constants.findPositionByName(description.front().column_name))
+                    /// Without a sort column every key is constant.
+                    if (!description.empty())
                     {
                         Field value;
-                        generated_chunk.getColumns()[*sort_column_position]->get(limit - rows_generated - 1, value);
+                        generated_chunk.getColumns()[description.front().column_number]->get(limit - rows_generated - 1, value);
                         threshold_tracker->testAndSet(value);
                     }
                     generated_threshold_published = true;
@@ -344,11 +359,11 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     {
         /// The merges in memory and the intermediate merges keep one row per key in each input, which
         /// the window `[0, 1)` requires.
-        merge = [header, description = description, block_size = external_merge_block_size](
+        merge = [header, key_description = getNamedSortDescription(description, *header), block_size = external_merge_block_size](
                     const SharedHeaders & headers) -> ProcessorPtr
         {
             return std::make_shared<GroupLimitSortedTransform>(
-                "DistinctSortedTransform", headers, header, description, /*seen_rows_column=*/ std::nullopt,
+                "DistinctSortedTransform", headers, header, key_description, /*seen_rows_column=*/ std::nullopt,
                 /*precedence_description=*/ SortDescription{}, /*group_offset=*/ 0, /*group_limit_end=*/ 1,
                 block_size, /*max_block_size_bytes=*/ 0);
         };
@@ -358,7 +373,7 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     {
         /// The final merge produces the sorted result of the stream, so it publishes the value at the limit.
         /// Without temporary files, `generate` publishes it from the merge in memory instead.
-        final_merge = [merge_sorted, tracker = threshold_tracker, sort_column = description.front().column_name,
+        final_merge = [merge_sorted, tracker = threshold_tracker, sort_column = description.front().column_number,
                        limit = limit](const SharedHeaders & headers) -> ProcessorPtr
         {
             auto merging_sorted = merge_sorted(headers);
@@ -426,10 +441,9 @@ void MergeSortingTransform::remerge()
         Field value;
         /// Chunk columns follow `header_without_constants` order; the first sort column
         /// is not necessarily at position 0 (e.g. lazy materialization can place a
-        /// WHERE-only column before it). Resolve its actual position by name.
+        /// WHERE-only column before it).
         chassert(!description.empty());
-        size_t sort_column_position = header_without_constants.getPositionByName(description.front().column_name);
-        chunks[0].getColumns()[sort_column_position]->get(limit - 1, value);
+        chunks[0].getColumns()[description.front().column_number]->get(limit - 1, value);
         threshold_tracker->testAndSet(value);
         LOG_DEBUG(log, "TopK threshold tracker is updated");
     }

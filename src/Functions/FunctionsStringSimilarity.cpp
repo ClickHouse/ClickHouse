@@ -167,7 +167,8 @@ struct NgramDistanceImpl
             }
 
             pos += length;
-            code_points[num++] = res;
+            code_points[num] = res;
+            ++num;
         }
         return num;
     }
@@ -177,7 +178,7 @@ struct NgramDistanceImpl
         const char * data,
         const size_t size,
         NgramCount * ngram_stats,
-        [[maybe_unused]] NgramCount * ngram_storage,
+        NgramCount * ngram_storage,
         size_t (*read_code_points)(CodePoint *, const char *&, const char *),
         UInt16 (*hash_functor)(const CodePoint *))
     {
@@ -196,7 +197,10 @@ struct NgramDistanceImpl
                 ++len;
                 UInt16 hash = hash_functor(cp + i);
                 if constexpr (save_ngrams)
-                    *ngram_storage++ = hash;
+                {
+                    *ngram_storage = hash;
+                    ++ngram_storage;
+                }
                 ++ngram_stats[hash];
             }
             i = 0;
@@ -214,7 +218,7 @@ struct NgramDistanceImpl
         const size_t size,
         NgramCount * ngram_stats,
         size_t & distance,
-        [[maybe_unused]] UInt16 * ngram_storage,
+        UInt16 * ngram_storage,
         size_t (*read_code_points)(CodePoint *, const char *&, const char *),
         UInt16 (*hash_functor)(const CodePoint *))
     {
