@@ -235,6 +235,18 @@ SELECT count() FROM t_decimal WHERE j.p = 1.5 SETTINGS force_data_skipping_indic
 SELECT count() FROM t_array_int WHERE j.a = [7];
 1
 SELECT count() FROM t_array_int WHERE j.a = [7] SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+DROP TABLE IF EXISTS t_array_nested_nullable;
+CREATE TABLE t_array_nested_nullable (id UInt64, j JSON(a Array(Nullable(Int64)), b Array(Bool)), INDEX idx JSONAllValues(j) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO t_array_nested_nullable VALUES (1, '{"a": [7], "b": [true]}'), (2, '{"a": [7, null], "b": [false]}');
+SELECT id FROM t_array_nested_nullable WHERE j.a = [7]::Array(Int64) SETTINGS force_data_skipping_indices = 'idx';
+1
+SELECT id FROM t_array_nested_nullable WHERE j.a = [7, NULL]::Array(Nullable(Int64)) SETTINGS force_data_skipping_indices = 'idx';
+2
+SELECT count() FROM t_array_nested_nullable WHERE j.b = [true, NULL];
+0
+SELECT count() FROM t_array_nested_nullable WHERE j.b = [true, NULL] SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+DROP TABLE t_array_nested_nullable;
 SELECT count() FROM t_array_string WHERE has(j.a, 'a');
 1
 SELECT count() FROM t_array_string WHERE has(j.a, 'a') SETTINGS use_skip_indexes = 0;
