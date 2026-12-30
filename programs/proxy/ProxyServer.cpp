@@ -221,8 +221,12 @@ void ConnectionRegistry::add(int fd)
 void ConnectionRegistry::remove(int fd)
 {
     std::lock_guard lock(mutex);
-    if (auto it = fds.find(fd); it != fds.end() && --it->second == 0)
-        fds.erase(it);
+    if (auto it = fds.find(fd); it != fds.end())
+    {
+        --it->second;
+        if (it->second == 0)
+            fds.erase(it);
+    }
     --handlers;
     /// Under the lock: once `waitAll` can observe zero handlers, the registry may be destroyed.
     if (handlers == 0)

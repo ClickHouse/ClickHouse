@@ -325,7 +325,9 @@ UInt8 RecordingReader::readByte()
 {
     if (!ensure(1))
         throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Unexpected end of stream while parsing a packet");
-    return static_cast<UInt8>(buffer[pos++]);
+    UInt8 byte = static_cast<UInt8>(buffer[pos]);
+    ++pos;
+    return byte;
 }
 
 UInt8 RecordingReader::peekByte()
@@ -423,7 +425,8 @@ bool RecordingReader::readLine(String & line, size_t max_length)
         if (buffer.size() - pos == 0 && !ensure(1))
             return !line.empty();
 
-        char c = buffer[pos++];
+        char c = buffer[pos];
+        ++pos;
         if (c == '\n')
         {
             if (!line.empty() && line.back() == '\r')

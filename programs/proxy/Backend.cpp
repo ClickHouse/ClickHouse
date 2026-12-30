@@ -88,7 +88,8 @@ void Backend::reportFailure(UInt16 port, UInt32 failures_to_mark_down)
 {
     std::lock_guard lock(health_mutex);
     Health & entry = health[port];
-    if (++entry.consecutive_failures >= failures_to_mark_down)
+    ++entry.consecutive_failures;
+    if (entry.consecutive_failures >= failures_to_mark_down)
         entry.alive = false;
 }
 
