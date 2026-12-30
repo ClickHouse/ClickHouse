@@ -1117,7 +1117,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
         task.holder->scheduleAfter(reschedule_interval_ms);
 
-        UInt64 unregister_threshold_ms;
+        UInt64 unregister_threshold_ms = 0;
         {
             std::lock_guard lock(mutex);
             unregister_threshold_ms = idle_unregister_threshold_ms;
