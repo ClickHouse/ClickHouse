@@ -117,3 +117,35 @@ SETTINGS optimize_redundant_comparisons = 1;
 SELECT count() FROM t_or_chain_datetime WHERE x = toDateTime('2024-01-01 00:00:00', 'UTC') OR x != toDate('2024-01-01') SETTINGS optimize_redundant_comparisons = 1;
 SELECT count() FROM t_or_chain_datetime WHERE lc != toDate32('2024-01-01') OR lc = toDateTime('2024-01-01 00:00:00', 'UTC') SETTINGS optimize_redundant_comparisons = 1;
 DROP TABLE t_or_chain_datetime;
+
+SELECT '-- a Date32 bound of a DateTime in another time zone than the session one is compared in the session time zone';
+SELECT count() FROM values('x DateTime(\'America/New_York\')', ('2024-01-01 00:00:00'))
+WHERE x <= toDate32('2024-01-01') OR x > toDateTime('2024-01-01 00:00:00', 'America/New_York')
+SETTINGS session_timezone = 'UTC', optimize_redundant_comparisons = 1;
+SELECT count() FROM values('x DateTime(\'America/New_York\')', ('2024-01-01 00:00:00'))
+WHERE toDateTime('2024-01-01 00:00:00', 'America/New_York') < x OR toDate32('2024-01-01') >= x
+SETTINGS session_timezone = 'UTC', optimize_redundant_comparisons = 1;
+SELECT count() FROM (SELECT toLowCardinality(toDateTime('2024-01-01 00:00:00', 'America/New_York')) AS x)
+WHERE x <= toDate32('2024-01-01') OR x > toDateTime('2024-01-01 00:00:00', 'America/New_York')
+SETTINGS session_timezone = 'UTC', optimize_redundant_comparisons = 1, allow_suspicious_low_cardinality_types = 1;
+SELECT count() FROM values('x DateTime(\'America/New_York\')', ('2024-01-01 00:00:00'))
+WHERE x <= toDate32('2024-01-01') OR x > toDateTime('2024-01-01 00:00:00', 'America/New_York')
+SETTINGS session_timezone = 'UTC', optimize_redundant_comparisons = 0;
+
+SELECT '-- a folded OR keeps the type of the IN argument above it on the shards';
+DROP TABLE IF EXISTS t_or_chain_remote;
+CREATE TABLE t_or_chain_remote (id String) ENGINE = Memory;
+INSERT INTO t_or_chain_remote VALUES ('a'), ('b'), ('c');
+SELECT if(id != 'b' OR id != 'a', 'a', 'x') IN ('c', 'b') AS r
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_chain_remote)
+GROUP BY r
+SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 1, optimize_if_transform_strings_to_enum = 0, optimize_redundant_comparisons = 1;
+SELECT if(id != 'b' AND id = 'b', 'a', 'x') IN ('c', 'b') AS r
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_chain_remote)
+GROUP BY r
+SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 1, optimize_if_transform_strings_to_enum = 0, optimize_redundant_comparisons = 1;
+SELECT if(id < 'b' AND id > 'c' OR id = 'zz' AND id = 'yy', 'a', 'x') IN ('c', 'b') AS r
+FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_chain_remote)
+GROUP BY r
+SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 1, optimize_if_transform_strings_to_enum = 0, optimize_redundant_comparisons = 1;
+DROP TABLE t_or_chain_remote;

@@ -381,6 +381,16 @@ static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_
     return true;
 }
 
+/// A `DateTime` compared with a `Date` or a `Date32` can be compared in a time zone other than the one of the `DateTime`
+/// (a `Date32` makes the comparison use `DateTime64` in the session time zone), while the rewrites convert the date to the
+/// midnight in the time zone of the `DateTime`. So two bounds that the rewrites find equal can be different time points.
+static bool isDateComparedWithDateTime(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const WhichDataType which_expression(removeNullable(removeLowCardinality(expression_type)));
+    const WhichDataType which_constant(removeNullable(removeLowCardinality(constant_type)));
+    return which_expression.isDateTimeOrDateTime64() && which_constant.isDateOrDate32();
+}
+
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
 static void collectFlattenedLogicalArguments(const FunctionNode & node, const String & function_name, QueryTreeNodes & result)
 {
@@ -2202,7 +2212,7 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    /// The constants that `and` functions were replaced with.
+    /// The constants that `and` and `or` functions were replaced with.
     UnorderedSetWithMemoryTracking<QueryTreeNodePtr> folded_ands;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
@@ -2380,6 +2390,8 @@ public:
         if (function_node->getFunctionName() == "or")
         {
             tryOptimizeOrCompareChain(node);
+            if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
+                folded_ands.insert(node);
             /// Folded to a constant or to its only operand.
             function_node = node->as<FunctionNode>();
             if (!function_node || function_node->getFunctionName() != "or")
@@ -2400,7 +2412,7 @@ public:
     }
 
     /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
-    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard gets a folded `and` as a constant
+    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard gets a folded `and` or `or` as a constant
     /// from the start and can find another type, so a conversion keeps the type found here. Returns whether the node has a folded `and`.
     bool keepTypesOfInArguments(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
     {
@@ -3550,6 +3562,7 @@ private:
             /// Like in AND chains, operands with non-deterministic or aggregate functions are kept as they are.
             if (!constant || !isTotallyOrderedType(expression->getResultType())
                 || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
+                || isDateComparedWithDateTime(expression->getResultType(), constant->getResultType())
                 || hasNonDeterministicFunction(expression) || hasAggregateFunctionNodes(expression))
             {
                 /// A comparison with a constant that does not convert to the type of the expression can throw,
