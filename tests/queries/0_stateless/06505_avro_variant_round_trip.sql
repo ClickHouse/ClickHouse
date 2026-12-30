@@ -73,6 +73,10 @@ INSERT INTO FUNCTION file(currentDatabase() || '_position.avro', Avro, 'id UInt3
     SELECT number, if(number = 0, 5000000000::Int64::Variant(Int64, UInt32), 4000000000::UInt32::Variant(Int64, UInt32)) FROM numbers(2);
 SELECT v, variantType(v) FROM file(currentDatabase() || '_position.avro', Avro, 'id UInt32, v Variant(UInt32, UInt64)') ORDER BY id;
 
+SELECT '-- Map keys at the limits of a smaller integer type';
+INSERT INTO FUNCTION file(currentDatabase() || '_keys_limits.avro', Avro, 'v Variant(Map(UInt32, String), Float32)') SELECT map(0, 'a', 255, 'b')::Map(UInt32, String);
+SELECT v, variantType(v) FROM file(currentDatabase() || '_keys_limits.avro', Avro, 'v Variant(Map(UInt8, String), Float32)');
+
 SELECT '-- The regular expression for writing `String` is not used for reading, so it can be invalid';
 INSERT INTO FUNCTION file(currentDatabase() || '_pattern.avro', Avro, 'v Variant(UInt32, String)') SELECT 'str';
 SELECT v, variantType(v) FROM file(currentDatabase() || '_pattern.avro', Avro, 'v Variant(UInt32, String)')
@@ -94,6 +98,11 @@ SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(Int8, Stri
 SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(UInt16, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT v FROM file(currentDatabase() || '_int.avro', Avro, 'v Variant(Int16, String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT a FROM file(currentDatabase() || '_int.avro', Avro, 'a Variant(Array(UInt8), String)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+-- The same for integer map keys, which Avro stores as text: `257` must not become a second key `1`.
+INSERT INTO FUNCTION file(currentDatabase() || '_keys.avro', Avro, 'v Variant(Map(UInt32, String), Float32), n Variant(Array(Map(Int32, String)), Float32)')
+    SELECT map(1, 'a', 257, 'b')::Map(UInt32, String), [map(-129, 'c')]::Array(Map(Int32, String));
+SELECT v FROM file(currentDatabase() || '_keys.avro', Avro, 'v Variant(Map(UInt8, String), Float32)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT n FROM file(currentDatabase() || '_keys.avro', Avro, 'n Variant(Array(Map(Int8, String)), Float32)'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 -- Alternatives that cannot be written to Avro do not affect the lookup of the others.
 INSERT INTO FUNCTION file(currentDatabase() || '_not_writable.avro', Avro, 'v Variant(UInt32)') SELECT 1::UInt32;
 SELECT * FROM file(currentDatabase() || '_not_writable.avro', Avro, 'v Variant(Tuple(`a b` Tuple(x Int32)), Time, UInt32)')

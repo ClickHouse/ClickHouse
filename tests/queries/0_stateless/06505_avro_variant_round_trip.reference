@@ -69,6 +69,8 @@ None	['None']	None	None
 -- The alternative is found by type, not by position
 5000000000	UInt64
 4000000000	UInt32
+-- Map keys at the limits of a smaller integer type
+{0:'a',255:'b'}	Map(UInt8, String)
 -- The regular expression for writing `String` is not used for reading, so it can be invalid
 str	String
 -- Errors

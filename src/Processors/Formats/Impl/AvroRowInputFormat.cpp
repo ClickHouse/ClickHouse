@@ -1032,11 +1032,17 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 auto keys_source_type = root_node->leafAt(0);
                 auto values_source_type = root_node->leafAt(1);
                 auto keys_serialization = keys_type->getDefaultSerialization();
-                auto keys_deserializer = [keys_serialization, this](IColumn & column, avro::Decoder & decoder)
+                if (check_int_range && !settings_with_int_range_check)
+                {
+                    settings_with_int_range_check.emplace(settings);
+                    settings_with_int_range_check->check_integer_text_overflow = true;
+                }
+                const FormatSettings & keys_settings = check_int_range ? *settings_with_int_range_check : settings;
+                auto keys_deserializer = [keys_serialization, &keys_settings](IColumn & column, avro::Decoder & decoder)
                 {
                     String key = decoder.decodeString();
                     ReadBufferFromString buf(key);
-                    keys_serialization->deserializeWholeText(column, buf, settings);
+                    keys_serialization->deserializeWholeText(column, buf, keys_settings);
                     return true;
                 };
 

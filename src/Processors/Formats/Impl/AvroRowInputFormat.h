@@ -184,6 +184,8 @@ private:
     /// Set while `createDeserializeFn` is building for a `Variant` alternative that was found by its written type.
     /// `UInt8` is written as `int`, but an `int` in the file does not have to fit into `UInt8`.
     bool check_int_range = false;
+    /// For map keys, which Avro stores as text.
+    std::optional<FormatSettings> settings_with_int_range_check;
 
     bool null_as_default = false;
 
