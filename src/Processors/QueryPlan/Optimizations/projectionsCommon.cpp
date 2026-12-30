@@ -46,6 +46,7 @@ namespace Setting
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
     extern const SettingsBool cast_keep_nullable;
+    extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsBool force_index_by_date;
     extern const SettingsBool force_primary_key;
     extern const SettingsMaxThreads max_threads;
@@ -226,7 +227,7 @@ static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTrackin
 }
 
 /// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
-static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
+static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast, const ContextPtr & context)
 {
     while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
         node = node->children.front();
@@ -248,8 +249,12 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
         if (depends_on_settings || node->function_base->dependsOnArgumentNames())
             return false;
 
+        /// The projection has the server's value of the setting, so its `tuple` can have names when the one of the query has none.
+        if (func->name == "tuple" && context->getGlobalContext()->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+            return false;
+
         for (size_t i = 0; i < ast_args.size(); ++i)
-            if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
+            if (!matchDAGNodeToAST(node->children[i], ast_args[i], context))
                 return false;
 
         return true;
@@ -300,7 +305,7 @@ static bool containsNonDeterministicFunctions(const ASTPtr & expr, const Context
 /// A filter from an enclosing query may have been resolved with different settings from those of the read.
 static bool matchesProjectionConjunct(const ActionsDAG::Node * atom, const ASTPtr & conjunct, const ContextPtr & context)
 {
-    return matchDAGNodeToAST(atom, conjunct) && hasTypesOfContext(*atom, context);
+    return matchDAGNodeToAST(atom, conjunct, context) && hasTypesOfContext(*atom, context);
 }
 
 bool doesQueryFilterImplyProjectionWhere(
