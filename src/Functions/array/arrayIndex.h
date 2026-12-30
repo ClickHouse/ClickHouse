@@ -1729,8 +1729,13 @@ private:
             auto & expanded_data = expanded->getData();
             const auto & compared_data = matches->getData();
             for (size_t row = 0, compared = 0; row < rows; ++row)
+            {
                 if ((*compared_filter)[row])
-                    expanded_data[row] = compared_data[compared++];
+                {
+                    expanded_data[row] = compared_data[compared];
+                    ++compared;
+                }
+            }
             matches = std::move(expanded);
         }
         foldNullMaps(matches->getData(), bare_elements, elements_null_map_column, bare_needles, needles_null_map_column);
@@ -1819,8 +1824,13 @@ private:
 
         const auto & verified_data = (*verified)->getData();
         for (size_t row = 0, verified_row = 0; row < size; ++row)
+        {
             if (to_verify[row])
-                matches_data[row] = verified_data[verified_row++];
+            {
+                matches_data[row] = verified_data[verified_row];
+                ++verified_row;
+            }
+        }
         return matches;
     }
 
@@ -2848,8 +2858,13 @@ private:
 
         size_t fallback_row = 0;
         for (size_t row = 0; row < rows_to_fill.size(); ++row)
+        {
             if (rows_to_fill[row])
-                result_data[row] = fallback_data[fallback_row++];
+            {
+                result_data[row] = fallback_data[fallback_row];
+                ++fallback_row;
+            }
+        }
     }
 
     /// A constant array is searched by comparing `Field`s, and the `Field` of an `Enum` value is its number,
