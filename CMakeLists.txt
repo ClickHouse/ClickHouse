@@ -96,7 +96,6 @@ if (ENABLE_FUZZING)
     message (STATUS "Fuzzing instrumentation enabled")
     set (FUZZER "libfuzzer")
     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -nostdlib++")
-    set (ENABLE_SSL 1)
     set (ENABLE_EXAMPLES 0)
     set (ENABLE_UTILS 0)
     set (ENABLE_THINLTO 0)
@@ -112,7 +111,6 @@ if (ENABLE_FUZZING)
 endif()
 
 if (ENABLE_BUZZHOUSE)
-    set (ENABLE_SSL 1)
     set (ENABLE_PROTOBUF 1)
 endif()
 
@@ -1014,7 +1012,7 @@ endif ()
 # their own groups instead of next to their translation units all over `.text`. Startup then reads a few
 # hundred contiguous pages instead of thousands scattered over the binary, which matters most when the
 # binary is not in the page cache. Supported by lld and mold; same exclusions as above.
-if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS)
+if (NOT OS_DARWIN AND NOT OS_WASM AND NOT OS_WINDOWS AND NOT LINKER_IS_SOLARIS)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,keep-text-section-prefix")
 endif ()
 

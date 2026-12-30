@@ -1,8 +1,7 @@
 ---
-slug: /clickstack/observability/migration/jaeger
 title: 'Migrating from Jaeger'
 sidebarTitle: 'Migrating from Jaeger'
-description: 'Send traces from Jaeger, and from applications that report to Jaeger, to managed or self-managed ClickHouse Observability.'
+description: 'Send spans from Jaeger v2 agents and collectors to managed or self-managed ClickHouse Observability.'
 doc_type: 'guide'
 keywords: ['Jaeger', 'Jaeger v2', 'tracing', 'migration', 'OpenTelemetry', 'ClickHouse Observability']
 ---
@@ -15,13 +14,12 @@ import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry
 
 <ClickStackIntegrates signals={['traces']} />
 
-Jaeger v2 runs on the OpenTelemetry Collector, and the Jaeger client libraries are retired in favor of the OpenTelemetry SDKs. Most Jaeger setups already speak OTLP, so moving traces to ClickHouse Observability is a configuration change. Pick the path that matches your setup:
+Jaeger v2 can send the spans it receives to any OTLP endpoint. Point its OTLP HTTP exporter at ClickHouse Observability. Your applications don't change.
 
-| Your setup | What to change |
-| --- | --- |
-| Applications use OpenTelemetry SDKs and send to Jaeger | [Point the SDKs at ClickHouse Observability](#from-opentelemetry-sdks) |
-| You run Jaeger v2 | [Add one exporter to Jaeger](#from-jaeger-v2) and keep Jaeger running while you compare |
-| You run Jaeger v1 | [Upgrade to Jaeger v2](#from-jaeger-v1) first; v1 can't forward over OTLP |
+## Prerequisites {#prerequisites}
+
+- **Version:** Jaeger v2. Jaeger v1 can't send spans over OTLP, and it [reached end of life](https://www.jaegertracing.io/download/) on December 31, 2025. If you run v1, [upgrade to v2](https://www.jaegertracing.io/docs/latest/external-guides/migration/) first.
+- **Tested with:** Jaeger 2.23.0, 2.15.0, and 2.0.0, December 2026.
 
 ## Connection details {#connection-details}
 
@@ -40,54 +38,115 @@ Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST
 </Tab>
 </Tabs>
 
-## From OpenTelemetry SDKs {#from-opentelemetry-sdks}
+## Configure Jaeger {#configure-jaeger}
 
-Applications instrumented with OpenTelemetry SDKs usually reach Jaeger through its OTLP ports, 4317 or 4318. Point the exporter at ClickHouse Observability instead:
+Jaeger v2 is configured with a YAML file, which you pass with `--config`. In it, the `traces` pipeline connects receivers, which take spans in, to exporters, which send them on. `otlp_http` is the exporter for OTLP endpoints. What you change depends on the [role](https://www.jaegertracing.io/docs/latest/architecture/#roles) Jaeger runs in.
 
-```shell
-export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
-export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
-export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
-```
+<Tabs>
+<Tab title="Agent" id="agent">
 
-Trace-specific variables take precedence over these generic ones. If an application sets `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, or `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to reach Jaeger, unset them or point them at ClickHouse Observability too, otherwise spans keep going to Jaeger. A trace-specific endpoint is used as is, so include the `/v1/traces` path, for example `https://YOUR_OTEL_ENDPOINT:4318/v1/traces`.
-
-If an application still sets `OTEL_TRACES_EXPORTER=jaeger`, change it to `otlp`. The OpenTelemetry SDKs deprecated their Jaeger exporters, and most have removed them.
-
-## From Jaeger v2 {#from-jaeger-v2}
-
-Jaeger v2 ships the `otlphttp` exporter, so it can forward a copy of every span to ClickHouse Observability. Your applications don't change, and Jaeger keeps storing traces as before, so you can compare both before switching over.
-
-Add the `otlphttp/clickstack` exporter and list it in the traces pipeline of your Jaeger configuration:
+A Jaeger agent runs on the host or as a sidecar and forwards spans. Forward them to ClickHouse Observability instead of your Jaeger collector. This is a complete configuration file for an agent:
 
 ```yaml
-exporters:
-  # Your existing storage exporter stays as it is.
-  jaeger_storage_exporter:
-    trace_storage: some_store
-  otlphttp/clickstack:
-    endpoint: https://YOUR_OTEL_ENDPOINT:4318
-    headers:
-      authorization: Bearer YOUR_API_KEY
-
 service:
   pipelines:
     traces:
-      receivers: [otlp, jaeger, zipkin]
-      processors: [batch, adaptive_sampling]
-      exporters: [jaeger_storage_exporter, otlphttp/clickstack]
+      receivers: [otlp, jaeger]
+      processors: [batch]
+      exporters: [otlp_http]
+
+receivers:
+  otlp:
+    protocols:
+      grpc: {}
+      http: {}
+  jaeger:
+    protocols:
+      grpc: {}
+      thrift_binary: {}
+      thrift_compact: {}
+      thrift_http: {}
+
+processors:
+  batch: {}
+
+exporters:
+  otlp_http:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
 ```
 
-The pipeline above follows Jaeger's default configuration. Keep your own receivers and processors; only the exporter is new. Restart Jaeger to apply the change.
+If you already run agents, keep your receivers and processors, and change only the exporter. To keep sending to your Jaeger collector as well, leave its exporter in the list.
 
-Tested with Jaeger 2.21.0, December 2026.
+</Tab>
+<Tab title="Collector or all-in-one" id="collector">
 
-Jaeger v2 also accepts the Jaeger and Zipkin protocols, so spans from applications that still use Jaeger or Zipkin client libraries are converted to OTLP and forwarded too.
+A Jaeger collector writes spans to storage. To send a copy to ClickHouse Observability, add `otlp_http` to its configuration file, next to the storage exporter:
 
-## From Jaeger v1 {#from-jaeger-v1}
+```yaml
+service:
+  pipelines:
+    traces:
+      # Keep the exporters you already have in this list.
+      exporters: [jaeger_storage_exporter, otlp_http]
 
-Jaeger v1 can't forward spans over OTLP. Upgrade to Jaeger v2, which accepts the same Jaeger protocols your agents and clients use today, and then follow the previous section. If you can't upgrade, an OpenTelemetry Collector with the `jaeger` receiver can forward spans instead; see [Ingesting with OpenTelemetry](/clickstack/observability/ingesting-data/opentelemetry).
+exporters:
+  otlp_http:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+```
+
+Everything else in the file stays as it is, and Jaeger keeps storing spans, so you can compare both.
+
+</Tab>
+</Tabs>
+
+Before Jaeger 2.15, this exporter is called `otlphttp`. Restart Jaeger to apply the change.
+
+### Flags and environment variables {#flags}
+
+If you start the all-in-one without a configuration file, add the exporter to its built-in configuration with `--set` flags:
+
+```shell
+jaeger \
+  --set='exporters.otlp_http.endpoint=https://YOUR_OTEL_ENDPOINT:4318' \
+  --set='exporters.otlp_http.headers.authorization=Bearer YOUR_API_KEY' \
+  --set='service.pipelines.traces.exporters=[jaeger_storage_exporter, otlp_http]'
+```
+
+Jaeger v2 doesn't read its settings from environment variables, as v1 did. The configuration file can refer to them, for example `Bearer ${env:OTLP_API_KEY}`, which keeps the key out of the file.
+
+### Kubernetes {#kubernetes}
+
+Jaeger v2 runs on Kubernetes [with the OpenTelemetry Operator or with its Helm chart](https://www.jaegertracing.io/docs/latest/deployment/kubernetes/).
+
+With the Operator, the configuration goes under `spec.config` of an `OpenTelemetryCollector` resource that runs the Jaeger image. For agents, set `mode` to `sidecar`, or to `daemonset` for one agent per node:
+
+```yaml
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: jaeger-agent
+spec:
+  mode: sidecar
+  image: jaegertracing/jaeger:2.23.0
+  config:
+    # The configuration for an agent from above goes here.
+```
+
+Keep the `{}` after keys without settings, because Kubernetes drops keys that have no value.
+
+The Helm chart runs the all-in-one. Its `userconfig` value is the whole configuration file, so put the complete file there, not only the lines you add. If you don't set `userconfig`, pass the `--set` flags from above in `jaeger.args`.
 
 ## Verify {#verify}
 
-Open **Search** and select your traces source. Spans keep their Jaeger names: the Jaeger service becomes `ServiceName`, process tags become resource attributes, and span tags become span attributes, so existing filters translate directly.
+Use an application that reports to Jaeger. In ClickHouse Observability, open **Search**, select your traces source, and search for the service name you know from Jaeger. The Jaeger service becomes `ServiceName`, process tags become resource attributes, and span tags become span attributes.
+
+## Troubleshooting {#troubleshooting}
+
+- **Jaeger doesn't start and reports `references exporter "otlp_http" which is not configured`.** The pipeline lists the exporter, but it's missing under the top-level `exporters` key, or spelled differently there.
+- **Jaeger doesn't start and reports `unknown type: "otlp_http"`.** You run a version before 2.15. Use `otlphttp` in both places.
+- **Jaeger logs `Exporting failed` with status 401.** Check that the header value is `Bearer`, a space, and your API key.
+- **Spans arrive in ClickHouse Observability but no longer in Jaeger.** On a collector or all-in-one, the storage exporter is missing from the `exporters` list. It's `jaeger_storage_exporter` unless you renamed it.

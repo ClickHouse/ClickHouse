@@ -22,13 +22,15 @@ class RPNBuilderFunctionTreeNode;
   * A map, and an array or tuple with more than 100 elements, is named `_CAST(__hash_<high>_<low>, '<type>')` by the hash of its column.
   * A type with a custom name, e.g. `SimpleAggregateFunction(any, Bool)`, is not a literal type even if it is equal to one.
   * A `DateTime` or `DateTime64` type without an explicit time zone adds its time zone, e.g. `_CAST(0, 'DateTime', 'UTC')`,
-  * because `toString` writes the value in it, and `session_timezone` can differ between the key and the query.
+  * because `toString` writes the value in it, and `session_timezone` can differ between the key and the query. The types of
+  * the values of a `Dynamic` or `JSON` constant are taken from its column. A value in their shared variant or shared data gets
+  * the time zone of the session that reads it, so with `for_key` (a constant of a key) the name never matches a predicate constant.
   * The literal spelling is what the key and index column names have, as they are formatted from the AST.
   * With `remove_nullable_and_low_cardinality`, `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name,
   * e.g. `toNullable(19)` is named `19`. Otherwise it is named `_CAST(19, 'Nullable(UInt8)')`. The removal is correct only where the
   * function that reads the constant gives the same value for both, see `RPNBuilderTreeNode::getColumnName`.
   */
-String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type, bool remove_nullable_and_low_cardinality);
+String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypePtr & type, bool remove_nullable_and_low_cardinality, bool for_key = false);
 
 /** The names of the nodes of `dag` that compute a function which depends on the names of its arguments
   * (see `IFunctionBase::dependsOnArgumentNames`), or that have such a node in their arguments.
@@ -38,6 +40,13 @@ String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypeP
   * nodes that read them.
   */
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
+
+/** The name of a node of the DAG of a key or an index, built in the same way as `RPNBuilderTreeNode::getColumnName` builds
+  * the name of a predicate node, so that index analysis can match them. The DAG names its constants as the analyzer does,
+  * e.g. `1_UInt8`, so the constants are named here by their values (see `getConstantNameForIndexAnalysis`).
+  * A `Nullable` or `LowCardinality` constant keeps its type, because the key can compute another value for it.
+  */
+String getKeyNodeNameForIndexAnalysis(const ActionsDAG::Node & node, const ContextPtr & context);
 
 /** RPNBuilderTreeNode is wrapper around an ActionsDAG node.
   * It defines unified interface for index analysis.

@@ -2224,7 +2224,7 @@ ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table`, because the new table can read the data with those credentials. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned off (it is turned on by default since version 27.1), such a copy needs the `SELECT` privilege on `db.table` instead, and it is refused when a row policy applies to the user on `db.table`, because the new table would read the rows that the policy hides.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -3453,6 +3453,14 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 ```
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known:
+
+- in `default_compression_codec`;
+- in `TTL ... RECOMPRESS CODEC(...)`;
+- for a `Dynamic` or `JSON` column, whose values get their data types at insert, also when `ALTER TABLE ... MODIFY COLUMN` changes a column to such a type and keeps its codec.
+
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
 
 ## Related content {#related-content}
 
