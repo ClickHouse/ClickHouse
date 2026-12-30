@@ -16,6 +16,10 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/parseRemoteDescription.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Poco/URI.h>
 
 #include <string_view>
@@ -35,6 +39,33 @@ class PullingPipelineExecutor;
 
 bool urlPathHasListableGlobs(std::string_view uri);
 void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context);
+
+/// Whether an argument is the `http_method`/`method` key-value argument of `URL`/`url`.
+/// Its value is evaluated once, when the table is defined, and persisted as a literal in the
+/// stored definition, so an expression there is not a non-deterministic engine/table-function
+/// argument. Mirrors the key detection in `StorageURL::evalArgsAndCollectHeaders`.
+inline bool isURLHTTPMethodArgument(const ASTs & arguments, size_t position)
+{
+    if (position >= arguments.size())
+        return false;
+
+    const auto * function = arguments[position]->as<ASTFunction>();
+    if (!function || function->name != "equals" || !function->arguments)
+        return false;
+
+    const auto * equals_args = function->arguments->as<ASTExpressionList>();
+    if (!equals_args || equals_args->children.size() != 2)
+        return false;
+
+    if (const auto * identifier = equals_args->children[0]->as<ASTIdentifier>())
+        return identifier->name() == "http_method" || identifier->name() == "method";
+
+    if (const auto * literal = equals_args->children[0]->as<ASTLiteral>())
+        return literal->value.getType() == Field::Types::Which::String
+            && (literal->value.safeGet<String>() == "http_method" || literal->value.safeGet<String>() == "method");
+
+    return false;
+}
 
 /// Names of the `url` family surfaces, as they appear in the glob expansion error messages.
 inline constexpr auto TABLE_FUNCTION_URL_CALLER = "Table function 'url'";
@@ -93,6 +124,7 @@ public:
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const String & http_method,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
@@ -102,6 +134,7 @@ public:
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const String & http_method,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
@@ -114,9 +147,12 @@ public:
     static std::optional<time_t> tryGetLastModificationTime(
         const String & url,
         const HTTPHeaderEntries & headers,
+        const String & read_method,
         const Poco::Net::HTTPBasicCredentials & credentials,
         const ContextPtr & context,
         bool check_redirect_access);
+
+    static std::string chooseReadMethod(const String & http_method);
 
 protected:
     friend class ReadFromURL;
@@ -151,7 +187,7 @@ protected:
     // In this case, format_settings is not set.
     std::optional<FormatSettings> format_settings;
     HTTPHeaderEntries headers;
-    String http_method; /// For insert can choose Put instead of default Post.
+    String http_method;
     ASTPtr partition_by;
     bool distributed_processing;
     /// Reads through the `url` table function also check `READ ON URL` for expanded URLs and redirect targets.
@@ -201,6 +237,7 @@ private:
         const String & uri,
         CompressionMethod compression_method,
         const HTTPHeaderEntries & headers,
+        const String & http_method,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller,
@@ -279,7 +316,7 @@ public:
     StorageURLSource(
         const ReadFromFormatInfo & info,
         std::shared_ptr<IteratorWrapper> uri_iterator_,
-        const std::string & http_method,
+        const std::string & http_method_,
         std::function<void(WriteBuffer &)> callback,
         const String & format,
         const std::optional<FormatSettings> & format_settings,
@@ -359,6 +396,7 @@ private:
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     HTTPHeaderEntries headers;
+    String http_method;
     /// A hash of the request headers of the table, which are a part of the query condition cache key,
     /// see `makeQueryConditionCacheFileKey`. The OpenTelemetry headers added per query are not included.
     UInt128 request_headers_hash;
@@ -492,6 +530,11 @@ public:
     {
         std::string url;
         std::string http_method;
+        /// Set by the inline `http_method = '...'` argument, not by a named collection.
+        bool inline_http_method = false;
+        /// The method a storage gets. A named collection's method is for writes only, so its `POST`
+        /// (the write default anyway) is dropped to keep reads on `GET`, as before.
+        [[nodiscard]] String storageHTTPMethod() const;
         HTTPHeaderEntries headers;
         std::string addresses_expr;
     };
@@ -499,10 +542,14 @@ public:
     static Configuration getConfiguration(
         ASTs & args, const ContextPtr & context, const StorageID * table_id = nullptr, bool is_replayed_definition = false);
 
-    /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
-    /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
-    /// Returns number of arguments excluding `headers(...)`.
-    static size_t evalArgsAndCollectHeaders(ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments = true);
+    /// Evaluates all arguments and moves `headers(...)` before the key-value arguments (to the end if there are none).
+    /// With `out_http_method`, also reads `http_method = '...'` and moves it to the end. Returns the count of the other arguments.
+    static size_t evalArgsAndCollectHeaders(
+        ASTs & url_function_args,
+        HTTPHeaderEntries & header_entries,
+        const ContextPtr & context,
+        bool evaluate_arguments = true,
+        String * out_http_method = nullptr);
 
     static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
 
