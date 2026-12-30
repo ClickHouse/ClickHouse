@@ -73,6 +73,8 @@ export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
 
 `%20` encodes the space between `Bearer` and the key in the header variable.
 
+You can also turn the exports on in the agent's configuration file, `buildkite-agent.cfg`: `opentelemetry-tracing=true`, `opentelemetry-metrics=true`, and `job-logs-otlp=true` on v4, or `tracing-backend=opentelemetry` and `job-logs-otlp=true` on v3. The endpoint, protocol, and key are environment variables either way.
+
 `BUILDKITE_JOB_LOGS_OTLP` exports each line of job output as a log record, next to the normal job log in Buildkite. The agent redacts the secrets it knows about first; anything else a build prints is exported. Leave the variable out to send traces only.
 
 ## Verify {#verify}

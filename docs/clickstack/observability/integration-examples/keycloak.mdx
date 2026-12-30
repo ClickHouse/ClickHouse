@@ -58,6 +58,20 @@ bin/kc.sh start \
 ```
 
 </Tab>
+<Tab title="Configuration file" id="configuration-file">
+
+Add these lines to `conf/keycloak.conf`:
+
+```conf
+tracing-enabled=true
+telemetry-endpoint=https://YOUR_OTEL_ENDPOINT:4318
+telemetry-protocol=http/protobuf
+telemetry-header-Authorization=Bearer YOUR_API_KEY
+```
+
+To keep the key out of the file, set it as an environment variable and refer to it, for example `Bearer ${CLICKSTACK_API_KEY}`.
+
+</Tab>
 <Tab title="Environment variables">
 
 ```shell
