@@ -1259,7 +1259,6 @@ catch (...)
 }
 
 
-#if USE_SSL
 TEST_F(DiskObjectStorageTest, ReadPipelineEncrypted)
 try
 {
@@ -1309,8 +1308,6 @@ catch (...)
 {
     FAIL() << DB::getCurrentExceptionMessage(true);
 }
-#endif
-
 /// A storage of a part bound to its directory (as under `leader_election`, see `pinSharedStorageIdentity`) must not
 /// read the files of another directory that has got the same name: a reader that still holds the part after another
 /// server has replaced or removed the directory gets an exception instead of the data of the replacement. The identity
