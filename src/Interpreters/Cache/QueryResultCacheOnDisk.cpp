@@ -614,13 +614,13 @@ void QueryResultCacheOnDisk::clear(const Settings & settings, const std::optiona
     const auto & user_id = FileCache::getCommonOrigin().user_id;
 
     /// The entries are ordinary keys of the filesystem cache, which may hold millions of segments of other data (e.g. of MergeTree
-    /// parts on object storage). Finding the entries walks the in-memory metadata of the whole filesystem cache once, under its
-    /// locks, but reads from disk only for keys which carry the marker of the on-disk query result cache (see `makeFileCacheKey`), so
-    /// the disk IO is proportional to the number of entries and not to the size of the filesystem cache. Every marked key whose first
-    /// segment is downloaded is a candidate, and only the candidates which start with the magic of an entry are removed. Collect the
-    /// candidates first, the filesystem cache must not be accessed from inside `iterate`. The remainder of an entry whose first segment
-    /// was already evicted is left alone: it stays until it is evicted as well or the entry is written again (see `probeExistingEntry`),
-    /// and it is never served, because a reader requires the whole entry starting from the header.
+    /// parts on object storage). Finding the entries walks the in-memory metadata of the whole filesystem cache once, but reads
+    /// from disk only for keys which carry the marker of the on-disk query result cache (see `makeFileCacheKey`), so the disk IO is
+    /// proportional to the number of entries and not to the size of the filesystem cache. Every marked key whose first segment is
+    /// downloaded is a candidate, and only the candidates which start with the magic of an entry are removed. The remainder of an
+    /// entry whose first segment was already evicted is left alone: it stays until it is evicted as well or the entry is written
+    /// again (see `probeExistingEntry`), and it is never served, because a reader requires the whole entry starting from the
+    /// header.
     std::unordered_set<FileCacheKey> candidates;
     size_t num_segments_scanned = 0;
     file_cache->iterate([&](const FileSegmentInfo & info)

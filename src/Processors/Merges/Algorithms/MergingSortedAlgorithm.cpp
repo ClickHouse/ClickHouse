@@ -30,7 +30,7 @@ static void rememberVirtualRowBoundary(const SortCursorImpl & cursor, Columns & 
         virtual_row_boundary.push_back(cursor.sort_columns[i]->cut(cursor.getRow(), 1));
 }
 
-static void checkVirtualRowBoundary(const SortCursorImpl & cursor, Columns & virtual_row_boundary, const SortDescription & description, size_t source_num)
+static void checkVirtualRowBoundary(const SortCursorImpl & cursor, Columns & virtual_row_boundary, const Block & header, const PositionalSortDescription & description, size_t source_num)
 {
     if (virtual_row_boundary.empty() || cursor.rows == 0)
         return;
@@ -49,7 +49,7 @@ static void checkVirtualRowBoundary(const SortCursorImpl & cursor, Columns & vir
             ErrorCodes::LOGICAL_ERROR,
             "Virtual row boundary violated in MergingSortedAlgorithm for input {} on sort column '{}' {}: "
             "the virtual row announced {} but the source then produced {}, which would mis-order the merge",
-            source_num, description[i].column_name, description[i].direction > 0 ? "ASC" : "DESC",
+            source_num, header.getByPosition(description[i].column_number).name, description[i].direction > 0 ? "ASC" : "DESC",
             applyVisitor(FieldVisitorDump(), (*virtual_row_boundary[i])[0]),
             applyVisitor(FieldVisitorDump(), (*cursor.sort_columns[i])[row]));
     }
@@ -67,7 +67,7 @@ constexpr static bool do_debug_checks = false;
 MergingSortedAlgorithm::MergingSortedAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    const SortDescription & description_,
+    const PositionalSortDescription & description_,
     size_t max_block_size_,
     size_t max_block_size_bytes_,
     std::optional<size_t> max_dynamic_subcolumns_,
@@ -91,11 +91,10 @@ MergingSortedAlgorithm::MergingSortedAlgorithm(
     DataTypes sort_description_types;
     sort_description_types.reserve(description.size());
 
-    /// Replace column names in description to positions.
     for (const auto & column_description : description)
     {
         has_collation |= column_description.collator != nullptr;
-        sort_description_types.emplace_back(header->getByName(column_description.column_name).type);
+        sort_description_types.emplace_back(header->getByPosition(column_description.column_number).type);
     }
 
     queue_variants = SortQueueVariants(sort_description_types, description);
@@ -118,14 +117,14 @@ void MergingSortedAlgorithm::limitVirtualRowToCoveredSortPrefix(SortCursorImpl &
     size_t num_covered = 0;
     for (const auto & column_description : description)
     {
-        if (!pk_block.has(column_description.column_name))
+        if (!pk_block.has(header->getByPosition(column_description.column_number).name))
             break;
         ++num_covered;
     }
 
     if (num_covered == 0 && !description.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Virtual row does not cover the first sort column '{}'", description.front().column_name);
+            "Virtual row does not cover the first sort column '{}'", header->getByPosition(description.front().column_number).name);
 
     if (num_covered < description.size())
         cursor.sort_prefix_limit = num_covered;
@@ -147,7 +146,7 @@ void MergingSortedAlgorithm::initialize(Inputs inputs)
         input.skip_last_row = true;
     }
 
-    removeReplicatedFromSortingColumns(header, inputs, description);
+    removeReplicatedFromSortingColumns(inputs, description);
     removeConstAndSparse(inputs);
     merged_data.initialize(*header, inputs);
 
@@ -167,7 +166,7 @@ void MergingSortedAlgorithm::initialize(Inputs inputs)
         if (!chunk)
             continue;
 
-        cursors[source_num] = SortCursorImpl(*header, chunk.getColumns(), chunk.getNumRows(), description, source_num);
+        cursors[source_num] = SortCursorImpl(chunk.getColumns(), chunk.getNumRows(), description, source_num);
         if (virtual_row_blocks[source_num].columns())
             limitVirtualRowToCoveredSortPrefix(cursors[source_num], virtual_row_blocks[source_num]);
     }
@@ -293,7 +292,7 @@ void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
         input.skip_last_row = true;
     }
 
-    removeReplicatedFromSortingColumns(header, input, description);
+    removeReplicatedFromSortingColumns(input, description);
     removeConstAndSparse(input);
 
     /// A late-arriving chunk may bring non-sort `ColumnReplicated` columns even if the initial
@@ -303,7 +302,7 @@ void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
         merged_data.setMayHaveReplicatedColumns(true);
 
     current_inputs[source_num].swap(input);
-    cursors[source_num].reset(current_inputs[source_num].chunk.getColumns(), *header, current_inputs[source_num].chunk.getNumRows());
+    cursors[source_num].reset(current_inputs[source_num].chunk.getColumns(), current_inputs[source_num].chunk.getNumRows());
     if (virtual_row_block.columns())
         limitVirtualRowToCoveredSortPrefix(cursors[source_num], virtual_row_block);
 
@@ -319,7 +318,7 @@ void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
         if (is_virtual_row && !has_collation)
             rememberVirtualRowBoundary(cursors[source_num], virtual_row_boundary[source_num]);
         else
-            checkVirtualRowBoundary(cursors[source_num], virtual_row_boundary[source_num], description, source_num);
+            checkVirtualRowBoundary(cursors[source_num], virtual_row_boundary[source_num], *header, description, source_num);
     }
 
     if (sorting_queue_strategy == SortingQueueStrategy::Default)

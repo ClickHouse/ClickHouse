@@ -1,6 +1,6 @@
--- make_distributed_plan auto-disables correlated_subqueries_use_in_memory_buffer (issue #109476):
+-- A distributed plan without Cascades does not use the buffer of correlated_subqueries_use_in_memory_buffer (issue #109476):
 -- the in-memory buffer for a decorrelated subquery is process-local and its steps are not
--- serializable, so a multi-stage distributed plan used to fail with SUPPORT_IS_DISABLED
+-- serializable, so a multi-stage distributed plan would fail with SUPPORT_IS_DISABLED
 -- ("step 'SaveSubqueryResultToBuffer' ... is not serializable for remote execution").
 
 DROP TABLE IF EXISTS t_corr_big;
@@ -14,7 +14,7 @@ INSERT INTO t_corr_big SELECT number, number % 100 FROM numbers(10000);
 INSERT INTO t_corr_small SELECT number * 2, number FROM numbers(50);
 
 -- The buffer setting is pinned to its default (on) so the bug path is provably exercised;
--- the auto-switch disables it for distributed plans regardless.
+-- each reference to the common subplan gets a copy of it regardless.
 -- correlated_subqueries_substitute_equivalent_expressions is pinned off: with the substitution
 -- the decorrelated plan has no common subplan and the buffer is never engaged.
 -- query_plan_merge_filter_into_join_condition is pinned on: the randomizer may set it to 0, and
