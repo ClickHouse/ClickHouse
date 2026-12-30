@@ -330,7 +330,12 @@ bool PageAllocator::retainGrowLimitGetSet(ThreadState * thread_state, size_t * o
     if (old_limit != nullptr)
         *old_limit = size_classes::pageSizeClassIdxToSize(exponential_grow.limit);
     if (new_limit != nullptr)
+    {
         exponential_grow.limit = new_idx;
+        /// Make the new limit effective immediately for the next growth.
+        if (exponential_grow.next > new_idx)
+            exponential_grow.next = new_idx;
+    }
     grow_mutex.unlock(thread_state);
 
     return false;

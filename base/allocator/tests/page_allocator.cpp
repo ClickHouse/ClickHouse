@@ -398,6 +398,13 @@ TEST(PageAllocator, DecaySettings)
     REQUIRE(big != nullptr);
     CHECK_EQ(page_allocator.exponential_grow.next, size_classes::pageSizeToPageSizeClassIdx(size_t(4) << 20));
     s.deallocate(big);
+    /// Lowering the limit clamps the next growth immediately; raising it leaves the next growth unchanged.
+    new_limit = size_t(1) << 20;
+    CHECK(!page_allocator.retainGrowLimitGetSet(nullptr, nullptr, &new_limit));
+    CHECK_EQ(page_allocator.exponential_grow.next, size_classes::pageSizeToPageSizeClassIdx(size_t(1) << 20));
+    new_limit = size_t(4) << 20;
+    CHECK(!page_allocator.retainGrowLimitGetSet(nullptr, nullptr, &new_limit));
+    CHECK_EQ(page_allocator.exponential_grow.next, size_classes::pageSizeToPageSizeClassIdx(size_t(1) << 20));
     s.destroy();
 }
 
