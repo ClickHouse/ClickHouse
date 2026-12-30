@@ -127,12 +127,14 @@ ${CLICKHOUSE_CLIENT} --query "
     SETTINGS input_format_parallel_parsing = 1, max_threads = 1, max_parsing_threads = 2, max_block_size = 1000,
         min_chunk_bytes_for_parallel_parsing = 100, optimize_count_from_files = 0, ${SETTINGS}"
 
-# The segments of `TabSeparated` exactly: the numbers of rows in the segments of a file, and how many files have them.
+# The segments of `TabSeparated` exactly: the numbers of rows in the segments of a file, how many files have them,
+# and the least and the most bytes in such a file. The lengths of the files are consecutive, so this is every file.
 # All the files are read, so a limit that is off by one byte changes the numbers.
-echo "TabSeparated, segments of 100 bytes: the case, the rows in the segments of a file, the number of files"
+echo "TabSeparated, segments of 100 bytes: the case, the rows in the segments of a file, the number of files, the least and the most bytes in a file"
 ${CLICKHOUSE_CLIENT} --query "
-    WITH arrayStringConcat(arrayPopBack(splitByChar('_', substring(_file, position(_file, '_usual_') + length('_usual_')))), '_') AS name
-    SELECT name, rows_in_segments, count() FROM
+    WITH arrayStringConcat(arrayPopBack(splitByChar('_', substring(_file, position(_file, '_usual_') + length('_usual_')))), '_') AS name,
+        toUInt32(splitByChar('.', splitByChar('_', _file)[-1])[1]) AS bytes
+    SELECT name, rows_in_segments, count(), min(bytes), max(bytes) FROM
     (
         SELECT name, _file, arrayMap(x -> x.2, arraySort(groupArray((n, c)))) AS rows_in_segments FROM
         (
