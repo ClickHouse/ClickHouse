@@ -9,7 +9,7 @@
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/assert_cast.h>
-#include <Common/FieldVisitorDump.h>
+#include <Common/FieldBinaryEncoding.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/Utils.h>
@@ -564,7 +564,11 @@ std::vector<String> getIgnoredTypeDetails(const IDataType & type)
         else if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&t))
         {
             for (const auto & parameter : aggregate_function_type->getParameters())
-                result.push_back(applyVisitor(FieldVisitorDump(), parameter));
+            {
+                WriteBufferFromOwnString buf;
+                encodeField(parameter, buf);
+                result.push_back(buf.str());
+            }
             for (const auto & argument_type : aggregate_function_type->getArgumentsDataTypes())
                 std::ranges::copy(getIgnoredTypeDetails(*argument_type), std::back_inserter(result));
         }
