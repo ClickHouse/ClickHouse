@@ -944,8 +944,8 @@ RelationStats estimateRelationStatsUnderFilter(
     if (node.children.empty())
         return {};
 
-    /// Join ordering sees `DelayedCreatingSetsStep`. When `addPlansForSets` appends the set builders,
-    /// the first child still supplies all the rows and columns of `CreatingSetsStep`.
+    /// The first input supplies all output rows and columns unchanged.
+    /// Additional inputs only build lookup sets and contribute no rows to the result.
     if (typeid_cast<const DelayedCreatingSetsStep *>(node.step.get()) || typeid_cast<const CreatingSetsStep *>(node.step.get()))
         return estimateRelationStatsUnderFilter(*node.children.front(), filter, /*filter_over_expressions=*/false, options);
 
