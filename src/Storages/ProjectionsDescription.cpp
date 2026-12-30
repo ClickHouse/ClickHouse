@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -798,21 +799,42 @@ void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block
         to.insert(*exact);
 }
 
+/// Whether the analyzer inlines the body of a SQL function into the expression: a call of it, or its name as an argument of a
+/// higher-order function. The body can name columns that are not in the text of the expression.
+static bool namesSQLFunction(const IAST & ast)
+{
+    const auto & sql_functions = UserDefinedSQLFunctionFactory::instance();
+    const auto * function = ast.as<ASTFunction>();
+    const auto * identifier = ast.as<ASTIdentifier>();
+    if ((function && sql_functions.has(function->name)) || (identifier && sql_functions.has(identifier->name())))
+        return true;
+
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return namesSQLFunction(*child); });
+}
+
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
     const auto & columns = table_metadata.getColumns();
     auto virtuals = MergeTreeData::createVirtuals(&table_metadata.partition_key);
 
-    if (findColumnMatcherInProjectionQuery(*query_ast))
+    ASTs expressions{query_ast};
+    for (const auto & column : columns)
+        if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression)
+            expressions.push_back(column.default_desc.expression);
+
+    const bool has_sql_functions = !UserDefinedSQLFunctionFactory::instance().empty();
+    const auto can_name_any_column = [&](const ASTPtr & ast)
+    {
+        return findColumnMatcherInExpression(*ast) || (has_sql_functions && namesSQLFunction(*ast));
+    };
+    if (std::ranges::any_of(expressions, can_name_any_column))
         return createProjectionQuerySource(columns, std::move(virtuals));
 
     /// analysis drops some named columns from `required_columns` (an unused lambda argument, `NULL IN (b, 1)`), so a column is also kept
-    /// when the first piece of its name is a piece of an identifier of the query or of an ALIAS: the analyzer binds identifiers by that piece
+    /// when the first piece of its name is a piece of an identifier: the analyzer binds identifiers by that piece
     IdentifierNameSet identifier_names;
-    query_ast->collectIdentifierNames(identifier_names);
-    for (const auto & column : columns)
-        if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression)
-            column.default_desc.expression->collectIdentifierNames(identifier_names);
+    for (const auto & expression : expressions)
+        expression->collectIdentifierNames(identifier_names);
     UnorderedSetWithMemoryTracking<String> identifier_pieces;
     for (const auto & identifier_name : identifier_names)
         for (const auto piece : std::views::split(identifier_name, '.'))
