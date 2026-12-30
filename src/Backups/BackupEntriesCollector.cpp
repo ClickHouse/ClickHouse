@@ -922,8 +922,8 @@ void BackupEntriesCollector::makeBackupEntriesForTablesData()
         if (!it.second.should_backup_data)
         {
             /// A structure_only backup has no data entries at all.
-            if (!backup_settings.structure_only && it.second.storage)
-                it.second.storage->backupWithoutData(*this, it.second.data_path_in_backup);
+            if (!backup_settings.structure_only)
+                addBackupEntry(backupNoDataMarkerPath(it.second.data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
             continue;
         }
         runner.enqueueAndKeepTrack([&]()

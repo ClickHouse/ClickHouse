@@ -788,12 +788,6 @@ void StorageEmbeddedRocksDB::backupData(BackupEntriesCollector & backup_entries_
     backup_entries_collector.addPostTask(post_collecting_task);
 }
 
-void StorageEmbeddedRocksDB::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
-{
-    /// Not registered with addRocksDBTable(): a table without data must not be elected to dump a shared rocksdb_dir.
-    backup_entries_collector.addBackupEntry(backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
-}
-
 /// backupData() always writes data.bin (holding zero records for an empty table). Peeking at the
 /// first record tells whether the backup actually carries any rows.
 static bool backupHasRows(const BackupPtr & backup, const String & data_file)

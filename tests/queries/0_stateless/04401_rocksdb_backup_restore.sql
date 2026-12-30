@@ -219,3 +219,20 @@ SELECT count() FROM 04401_rocksdb_ts_xeng_dst;
 
 DROP TABLE 04401_rocksdb_ts_xeng_src SYNC;
 DROP TABLE 04401_rocksdb_ts_xeng_dst SYNC;
+
+-- The same for a table that is not loaded yet when it is backed up.
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE TABLE 04401_rocksdb_lazy (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+INSERT INTO 04401_rocksdb_lazy VALUES (1, 'a'), (2, 'b');
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '04401_rocksdb_lazy';
+BACKUP TABLE 04401_rocksdb_lazy EXCEPT DATA FROM TABLE 04401_rocksdb_lazy TO Memory('04401_rocksdb_lazy_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_lazy SYNC;
+RESTORE TABLE 04401_rocksdb_lazy FROM Memory('04401_rocksdb_lazy_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_lazy;
+
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;

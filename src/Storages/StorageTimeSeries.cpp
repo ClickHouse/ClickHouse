@@ -20,7 +20,6 @@
 #include <Backups/BackupPathUtils.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Backups/BackupEntriesCollector.h>
-#include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Storages/AlterCommands.h>
@@ -1002,14 +1001,6 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
     }
 }
 
-void StorageTimeSeries::backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup)
-{
-    /// One marker for the whole table: those of the inner tables would be inside the data folder of this table.
-    if (hasInnerTables())
-        backup_entries_collector.addBackupEntry(
-            backupNoDataMarkerPath(data_path_in_backup), std::make_shared<BackupEntryFromMemory>(String{}));
-}
-
 String StorageTimeSeries::getTargetDataPathInBackup(const IBackup & backup, const String & data_path_in_backup, ViewTarget::Kind target_kind)
 {
     String kind_str{magic_enum::enum_name(target_kind)};
@@ -1031,6 +1022,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
     if (!hasInnerTables())
         return;
 
+    /// The marker is for the whole table, the inner tables would not find it by their own paths.
     if (restorer.getBackup()->fileExists(backupNoDataMarkerPath(data_path_in_backup)))
         return;
 
