@@ -32,6 +32,10 @@ SET allow_experimental_nullable_tuple_type = 1, allow_suspicious_low_cardinality
     ('n30', 'Tuple(a UInt32, b UInt32)', 'Tuple(b UInt32, c UInt32)', ['tuple(1, 2)', 'tuple(3, 4)', 'tuple(0, 0)'], ['@.b', '@.c'], '@.b = 4'),
     ('n31', 'Array(Tuple(x UInt32))', 'Array(Tuple(size0 UInt32))', ['[tuple(7)]', '[tuple(77), tuple(78)]', '[]'], ['@.size0'], 'has(@.size0, 77)'),
     ('n32', 'Array(Tuple(size0 UInt32))', 'Array(Tuple(x UInt32))', ['[tuple(7)]', '[tuple(77), tuple(78)]', '[]'], ['@.size0', '@.x'], '@.size0 = 2'),
+    ('n33', 'Nullable(Tuple(a Map(String, UInt32)))', 'Nullable(Tuple(a Map(String, String)))', ['NULL', "tuple(map('k', 5))", 'tuple(map())'], ['@.a.key_k', '@.a'], '@.a.key_k IS NULL'),
+    ('n34', 'Array(Nullable(Tuple(a Array(UInt32))))', 'Array(Nullable(Tuple(a Array(UInt64))))', ['[NULL]', '[NULL, tuple([1, 2])]', '[]'], ['@.a.size1', '@.a'], 'has(@.a.size1, 2)'),
+    ('n35', 'Nullable(Tuple(a Array(UInt32), b UInt32))', 'Nullable(Tuple(a String, b Nullable(UInt64)))', ['NULL', 'tuple([1, 2], 3)', 'tuple([], 0)'], ['@.a', 'length(@.a)', '@.b.null'], '@.b.null IS NULL'),
+    ('n37', 'Nullable(Tuple(a Variant(UInt64, String)))', 'Nullable(Tuple(a String))', ['NULL', "tuple('bb')", 'tuple(NULL)'], ['@.a', 'length(@.a)'], "@.a = ''"),
 ] %}
 
 {% macro q(label, name, before, after, select, prewhere) -%}

@@ -41,6 +41,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/NullableUtils.h>
 #include <DataTypes/hasNullable.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/CastOverloadResolver.h>
@@ -771,6 +772,30 @@ bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const Dat
     return isNullableOrLowCardinalityNullable(type_from) && !isNullableOrLowCardinalityNullable(type_to);
 }
 
+bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const DataTypePtr & type_to, std::string_view subcolumn_name)
+{
+    if (conversionReplacesNullsWithDefault(type_from, type_to))
+        return true;
+
+    /// A `Nullable` around a part of the name hides in the type of the subcolumn that the rest of the name loses its own NULLs.
+    auto get_type_without_parent_nullable = [&](const DataTypePtr & type, size_t size) -> DataTypePtr
+    {
+        auto parent = size ? type->tryGetSubcolumnType(subcolumn_name.substr(0, size)) : type;
+        while (parent && isArray(parent))
+            parent = assert_cast<const DataTypeArray &>(*parent).getNestedType();
+        return parent ? removeNullable(parent)->tryGetSubcolumnType(subcolumn_name.substr(size ? size + 1 : 0)) : nullptr;
+    };
+
+    for (size_t size = 0; size < subcolumn_name.size(); size = subcolumn_name.find('.', size + 1))
+    {
+        auto from = get_type_without_parent_nullable(type_from, size);
+        auto to = get_type_without_parent_nullable(type_to, size);
+        if (from && to && conversionReplacesNullsWithDefault(from, to))
+            return true;
+    }
+    return false;
+}
+
 namespace
 {
 
@@ -911,6 +936,12 @@ bool castCanDropNull(const DataTypePtr & from, const DataTypePtr & to)
     return isVariant(*from_nested) || isDynamic(*from_nested);
 }
 
+/// Whether a component of type `type` inside a `Nullable`, read as a subcolumn, is NULL where the `Nullable` is NULL.
+bool keepsNullsOfParent(const DataTypePtr & type)
+{
+    return canContainNull(*makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(type));
+}
+
 /// Whether a `SKIP REGEXP` of `type` removes `path` under any match mode: `CAST` tests the root path and every ancestor of the path.
 bool canBeSkippedByRegexp(const DataTypeObject & type, std::string_view path)
 {
@@ -953,6 +984,9 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
         size_t size = 0;
         String in_part;
         std::optional<String> rest;
+        DataTypePtr part;
+        DataTypePtr table;
+        bool inside_nullable = false;
     };
 
     std::vector<Boundary> boundaries{Boundary{}};
@@ -964,6 +998,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
     size_t array_level = 0;
     /// The arrays around the current types since the start of the name: an object names the subcolumns of its typed paths after them.
     size_t object_array_level = 0;
+    bool inside_nullable = false;
 
     auto rest_of_name = [&](size_t size)
     {
@@ -983,7 +1018,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
     {
         const auto & last = boundaries.back();
         size_t size = last.size == 0 ? component_size : last.size + 1 + component_size;
-        boundaries.push_back(Boundary{size, join(last.in_part, component_in_part), std::move(rest)});
+        boundaries.push_back(Boundary{size, join(last.in_part, component_in_part), std::move(rest), new_part, new_table, inside_nullable});
         part = std::move(new_part);
         table = std::move(new_table);
         array_level = 0;
@@ -994,11 +1029,14 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
         const auto & current = boundaries.back();
         auto rest = rest_of_name(current.size);
 
-        if (rest.empty() || equalsCached(part, table))
+        if (equalsCached(part, table))
         {
             accepted = current;
             break;
         }
+
+        if (rest.empty())
+            break;
 
         auto is_substream_in_both = [&](ISerialization::Substream::Type kind)
         {
@@ -1035,6 +1073,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             }
             part = part_nullable->getNestedType();
             table = table_nullable->getNestedType();
+            inside_nullable = true;
             continue;
         }
 
@@ -1052,6 +1091,14 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
                 break;
             size_t part_element = *(*positions)[*element];
             if (hasOverlappingName(part_tuple->getElementNames(), part_element))
+                break;
+            /// An element read alone has its own NULLs and those of the `Nullable` in one null map. The conversion of the whole column
+            /// gives a default or an error for the first ones, if the new type of the element has no NULL, and never throws on the others.
+            const auto & type_of_part_element = part_tuple->getElement(part_element);
+            const auto & type_of_table_element = table_tuple->getElement(*element);
+            if (inside_nullable
+                && (castCanDropNull(type_of_part_element, type_of_table_element)
+                    || (keepsNullsOfParent(type_of_part_element) && !keepsNullsOfParent(type_of_table_element))))
                 break;
             consume(
                 table_tuple->getElementNames()[*element].size(),
@@ -1173,6 +1220,29 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
         return result;
     };
 
+    /// Whether the subcolumn read through the prefix has the value of the whole column where a `Nullable` around the prefix is NULL.
+    auto has_nulls_of_whole_column = [&](const Boundary & boundary)
+    {
+        if (!boundary.inside_nullable)
+            return true;
+        bool is_whole_name = boundary.size == subcolumn_name.size();
+        /// A prefix that cannot be NULL has a default there: an empty array or map stays empty, a CAST of others may give another value.
+        if (!keepsNullsOfParent(boundary.part))
+            return is_whole_name
+                && ((isArray(boundary.part) && isArray(boundary.table)) || (isMap(boundary.part) && isMap(boundary.table)));
+        if (is_whole_name)
+            return true;
+        if (!keepsNullsOfParent(boundary.table))
+            return false;
+
+        /// `null` of the prefix is a null map that already includes these NULLs, `null` of the whole column is NULL there.
+        std::string_view rest = boundary.rest ? std::string_view(*boundary.rest) : rest_of_name(boundary.size);
+        auto prefix_type = type_in_table->tryGetSubcolumnType(subcolumn_name.substr(0, boundary.size));
+        auto rest_type = prefix_type ? prefix_type->tryGetSubcolumnType(rest) : nullptr;
+        auto subcolumn_type = type_in_table->tryGetSubcolumnType(subcolumn_name);
+        return rest_type && subcolumn_type && rest_type->equals(*subcolumn_type);
+    };
+
     size_t max_size = max_prefix_size.value_or(subcolumn_name.size());
 
     /// From the accepted boundary on, every component boundary of the name can be read: the rest is the same in both types.
@@ -1191,7 +1261,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
     }
 
     for (auto it = boundaries.rbegin(); it != boundaries.rend(); ++it)
-        if (it->size <= max_size)
+        if (it->size <= max_size && has_nulls_of_whole_column(*it))
             return make_result(it->size, it->in_part, it->rest);
 
     return {};

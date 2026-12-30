@@ -133,6 +133,36 @@ c patch n30 pw	[(2)]	OK
 c patch n30 pwx0	[(1,2),(2,4),(3,0)]	OK
 c patch n30 pwx1	[(1,0),(2,0),(3,0)]	OK
 c patch n30 pwsub	[(2,\'(4,0)\')]	OK
+c patch n33 stale parts	1	0
+c patch n33 e0	[(1,NULL),(2,\'5\'),(3,\'\')]	OK
+c patch n33 e1	[(1,{}),(2,{\'k\':\'5\'}),(3,{})]	OK
+c patch n33 pw	[(1)]	OK
+c patch n33 pwx0	[(2,\'5\'),(3,\'\')]	OK
+c patch n33 pwx1	[(2,{\'k\':\'5\'}),(3,{})]	OK
+c patch n33 pwsub	[(1,NULL)]	OK
+c patch n34 stale parts	1	0
+c patch n34 e0	[(1,[NULL]),(2,[NULL,2]),(3,[])]	OK
+c patch n34 e1	[(1,[[]]),(2,[[],[1,2]]),(3,[])]	OK
+c patch n34 pw	[(2)]	OK
+c patch n34 pwx0	[(1,[NULL]),(2,[NULL,2]),(3,[])]	OK
+c patch n34 pwx1	[(1,[[]]),(2,[[],[1,2]]),(3,[])]	OK
+c patch n34 pwsub	[(2,\'[NULL,([1,2])]\')]	OK
+c patch n35 stale parts	1	0
+c patch n35 e0	[(1,NULL),(2,\'[1,2]\'),(3,\'[]\')]	OK
+c patch n35 e1	[(1,NULL),(2,5),(3,2)]	OK
+c patch n35 e2	[(1,NULL),(2,0),(3,0)]	OK
+c patch n35 pw	[(1)]	OK
+c patch n35 pwx0	[(2,\'[1,2]\'),(3,\'[]\')]	OK
+c patch n35 pwx1	[(2,5),(3,2)]	OK
+c patch n35 pwx2	[(2,0),(3,0)]	OK
+c patch n35 pwsub	[(1,NULL)]	OK
+c patch n37 stale parts	1	0
+c patch n37 e0	[(1,NULL),(2,\'bb\'),(3,\'\')]	OK
+c patch n37 e1	[(1,NULL),(2,2),(3,0)]	OK
+c patch n37 pw	[(3)]	OK
+c patch n37 pwx0	[(2,\'bb\'),(3,\'\')]	OK
+c patch n37 pwx1	[(2,2),(3,0)]	OK
+c patch n37 pwsub	[(3,\'(\\\'\\\')\')]	OK
 c patchx c1 stale parts	1	0
 c patchx c1 e0	[(1,1),(2,2),(3,0)]	OK
 c patchx c1 pw	[(2)]	OK
@@ -268,6 +298,36 @@ c patchx n30 pw	[(2)]	OK
 c patchx n30 pwx0	[(1,2),(2,4),(3,0)]	OK
 c patchx n30 pwx1	[(1,0),(2,0),(3,0)]	OK
 c patchx n30 pwsub	[(2,\'(4,0)\')]	OK
+c patchx n33 stale parts	1	0
+c patchx n33 e0	[(1,NULL),(2,\'5\'),(3,\'\')]	OK
+c patchx n33 e1	[(1,{}),(2,{\'k\':\'5\'}),(3,{})]	OK
+c patchx n33 pw	[(1)]	OK
+c patchx n33 pwx0	[(2,\'5\'),(3,\'\')]	OK
+c patchx n33 pwx1	[(2,{\'k\':\'5\'}),(3,{})]	OK
+c patchx n33 pwsub	[(1,NULL)]	OK
+c patchx n34 stale parts	1	0
+c patchx n34 e0	[(1,[NULL]),(2,[NULL,2]),(3,[])]	OK
+c patchx n34 e1	[(1,[[]]),(2,[[],[1,2]]),(3,[])]	OK
+c patchx n34 pw	[(2)]	OK
+c patchx n34 pwx0	[(1,[NULL]),(2,[NULL,2]),(3,[])]	OK
+c patchx n34 pwx1	[(1,[[]]),(2,[[],[1,2]]),(3,[])]	OK
+c patchx n34 pwsub	[(2,\'[NULL,([1,2])]\')]	OK
+c patchx n35 stale parts	1	0
+c patchx n35 e0	[(1,NULL),(2,\'[1,2]\'),(3,\'[]\')]	OK
+c patchx n35 e1	[(1,NULL),(2,5),(3,2)]	OK
+c patchx n35 e2	[(1,NULL),(2,0),(3,0)]	OK
+c patchx n35 pw	[(1)]	OK
+c patchx n35 pwx0	[(2,\'[1,2]\'),(3,\'[]\')]	OK
+c patchx n35 pwx1	[(2,5),(3,2)]	OK
+c patchx n35 pwx2	[(2,0),(3,0)]	OK
+c patchx n35 pwsub	[(1,NULL)]	OK
+c patchx n37 stale parts	1	0
+c patchx n37 e0	[(1,NULL),(2,\'bb\'),(3,\'\')]	OK
+c patchx n37 e1	[(1,NULL),(2,2),(3,0)]	OK
+c patchx n37 pw	[(3)]	OK
+c patchx n37 pwx0	[(2,\'bb\'),(3,\'\')]	OK
+c patchx n37 pwx1	[(2,2),(3,0)]	OK
+c patchx n37 pwsub	[(3,\'(\\\'\\\')\')]	OK
 c oldpatch c1 stale parts	1	0
 c oldpatch c1 e0	[(1,1),(2,1),(3,0)]	OK
 c oldpatch c1 pw	[]	OK
@@ -403,3 +463,33 @@ c oldpatch n30 pw	[]	OK
 c oldpatch n30 pwx0	[(1,2),(2,2),(3,0)]	OK
 c oldpatch n30 pwx1	[(1,0),(2,0),(3,0)]	OK
 c oldpatch n30 pwsub	[]	OK
+c oldpatch n33 stale parts	1	0
+c oldpatch n33 e0	[(1,NULL),(2,NULL),(3,\'\')]	OK
+c oldpatch n33 e1	[(1,{}),(2,{}),(3,{})]	OK
+c oldpatch n33 pw	[(1),(2)]	OK
+c oldpatch n33 pwx0	[(3,\'\')]	OK
+c oldpatch n33 pwx1	[(3,{})]	OK
+c oldpatch n33 pwsub	[(1,NULL),(2,NULL)]	OK
+c oldpatch n34 stale parts	1	0
+c oldpatch n34 e0	[(1,[NULL]),(2,[NULL]),(3,[])]	OK
+c oldpatch n34 e1	[(1,[[]]),(2,[[]]),(3,[])]	OK
+c oldpatch n34 pw	[]	OK
+c oldpatch n34 pwx0	[(1,[NULL]),(2,[NULL]),(3,[])]	OK
+c oldpatch n34 pwx1	[(1,[[]]),(2,[[]]),(3,[])]	OK
+c oldpatch n34 pwsub	[]	OK
+c oldpatch n35 stale parts	1	0
+c oldpatch n35 e0	[(1,NULL),(2,NULL),(3,\'[]\')]	OK
+c oldpatch n35 e1	[(1,NULL),(2,NULL),(3,2)]	OK
+c oldpatch n35 e2	[(1,NULL),(2,NULL),(3,0)]	OK
+c oldpatch n35 pw	[(1),(2)]	OK
+c oldpatch n35 pwx0	[(3,\'[]\')]	OK
+c oldpatch n35 pwx1	[(3,2)]	OK
+c oldpatch n35 pwx2	[(3,0)]	OK
+c oldpatch n35 pwsub	[(1,NULL),(2,NULL)]	OK
+c oldpatch n37 stale parts	1	0
+c oldpatch n37 e0	[(1,NULL),(2,NULL),(3,\'\')]	OK
+c oldpatch n37 e1	[(1,NULL),(2,NULL),(3,0)]	OK
+c oldpatch n37 pw	[(3)]	OK
+c oldpatch n37 pwx0	[(3,\'\')]	OK
+c oldpatch n37 pwx1	[(3,0)]	OK
+c oldpatch n37 pwsub	[(3,\'(\\\'\\\')\')]	OK

@@ -8797,26 +8797,24 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (auto it = column_to_subcolumns_used_in_keys.find(command.column_name); it != column_to_subcolumns_used_in_keys.end())
             {
                 const auto & new_columns = new_metadata.getColumns();
-
-                /// Replacing the NULLs of the column changes the values of its key subcolumns even if their types stay the same.
-                const auto & old_column = old_columns.getPhysical(command.column_name);
-                auto new_column = new_columns.tryGetPhysical(command.column_name);
-                if (new_column && !isSecondaryDDLReplay(local_context)
-                    && conversionReplacesNullsWithDefault(old_column.type, new_column->type))
-                    throw Exception(
-                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                        "ALTER of column {} is forbidden because its subcolumn {} is part of a key expression and converting "
-                        "the column from {} to {} replaces its NULL values, which changes the key",
-                        backQuoteIfNeed(command.column_name),
-                        backQuoteIfNeed(it->second.front()),
-                        old_column.type->getName(),
-                        new_column->type->getName());
-
                 for (const String & subcolumn : it->second)
                 {
                     auto old_subcolumn = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, subcolumn);
                     chassert(old_subcolumn.has_value());
                     auto new_subcolumn = new_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, subcolumn);
+
+                    /// Replacing NULLs in the column changes the values of the key subcolumn even if its type stays the same.
+                    if (new_subcolumn && !isSecondaryDDLReplay(local_context)
+                        && conversionReplacesNullsWithDefault(
+                            old_subcolumn->getTypeInStorage(), new_subcolumn->getTypeInStorage(), old_subcolumn->getSubcolumnName()))
+                        throw Exception(
+                            ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                            "ALTER of column {} is forbidden because its subcolumn {} is part of a key expression and converting "
+                            "the column from {} to {} replaces NULL values of the subcolumn, which changes the key",
+                            backQuoteIfNeed(command.column_name),
+                            backQuoteIfNeed(subcolumn),
+                            old_subcolumn->getTypeInStorage()->getName(),
+                            new_subcolumn->getTypeInStorage()->getName());
 
                     /// A missing new subcolumn means the ALTER removes it (e.g. drops a Tuple element);
                     /// a changed type must be safe for the key representation, same as a top-level key column.
@@ -8910,6 +8908,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     /// Removed or retyped after the ALTER: its on-disk bytes no longer match.
                     auto new_column = new_columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, required);
                     if (!new_column || new_column->type->getName() != old_column->type->getName())
+                        return true;
+
+                    /// The type is the same, but the NULLs under it are replaced.
+                    if (!isSecondaryDDLReplay(local_context)
+                        && conversionReplacesNullsWithDefault(
+                            old_column->getTypeInStorage(), new_column->getTypeInStorage(), old_column->getSubcolumnName()))
                         return true;
                 }
                 return false;

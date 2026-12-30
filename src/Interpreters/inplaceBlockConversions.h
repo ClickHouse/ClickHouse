@@ -71,6 +71,9 @@ void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 /// Whether the conversion of a column from `type_from` to `type_to` replaces its NULL values with the default.
 bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const DataTypePtr & type_to);
 
+/// Whether the conversion of a column replaces NULL values of its subcolumn with the default, or fails on them.
+bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const DataTypePtr & type_to, std::string_view subcolumn_name);
+
 /// The longest prefix of a subcolumn of a column of type `type_in_table`, stored as `type_in_part`, that can be read from the
 /// part and converted to its type in the table with `CAST` on its own: the subcolumn then has the value it has in the whole
 /// column converted by `performRequiredConversions`. The rest of the subcolumn is extracted from the converted prefix.

@@ -14,6 +14,7 @@ SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 
     ('j3', 'JSON(a Tuple(b UInt32))', 'JSON(a Tuple(b String))', ["'{\"a\": {\"b\": 7}}'", "'{\"a\": {\"b\": 77}}'", "'{}'"], ['@.a.b', 'length(@.a.b)'], "@.a.b = '77'"),
     ('j4', 'JSON(a Nullable(UInt32))', 'JSON(a UInt32)', ["'{\"a\": null}'", "'{\"a\": 7}'", "'{}'"], ['@.a'], '@.a = 0'),
     ('n22', 'JSON', 'JSON(max_dynamic_paths = 0)', ["'{\"a\": 1}'", "'{\"b\": 2}'", "'{}'"], ['@.a', '@.a.:Int64'], '@.a.:Int64 = 1'),
+    ('j5', 'Nullable(JSON(a Map(String, UInt32)))', 'Nullable(JSON(a Map(String, String)))', ['NULL', "'{\"a\": {\"k\": 5}}'", "'{}'"], ['@.a.key_k', '@.a'], '@.a.key_k IS NULL'),
 ] %}
 
 {% set lazy_cases = [
@@ -21,6 +22,7 @@ SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 
         ["'{\"a\": [1, 2, 3], \"m\": {\"k1\": 1, \"k2\": 2}, \"k\": 5}'", "'{\"a\": [4], \"n\": 5, \"m\": {\"k3\": 3}}'", "'{}'"],
         ['@.a.size0', '@.n.null', '@.m', '@.k', '@.a'], '@.a.size0 = 3'),
     ('n17', 'JSON', 'JSON(n Nullable(UInt32), a UInt32)', ["'{\"a\": 7}'", "'{\"n\": 5, \"a\": \"8\"}'", "'{}'"], ['@.n', '@.n.null', '@.a'], '@.n.null = 0'),
+    ('n36', 'Nullable(JSON)', 'Nullable(JSON(a Array(UInt32)))', ['NULL', "'{\"a\": [1, 2]}'", "'{}'"], ['@.a.size0', '@.a'], '@.a.size0 IS NULL'),
 ] %}
 
 {% macro q(label, name, before, after, select, prewhere) -%}

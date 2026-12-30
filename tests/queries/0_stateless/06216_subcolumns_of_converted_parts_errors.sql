@@ -3,7 +3,8 @@
 -- subcolumn of a block of the old type as the whole column converted. A typed `JSON` path named as a combined subcolumn or a
 -- sub-object of another path is read as that typed path, a typed path of a `JSON` inside arrays has the size subcolumns
 -- named after the arrays around it, and a NULL of a typed path whose new type has no NULL is read as the default. A `Tuple` element
--- renamed by position in a `Nested` member is read from the element of the part.
+-- renamed by position in a `Nested` member is read from the element of the part. A subcolumn inside a `Nullable` keeps its NULLs in
+-- a `Memory` table (06210 has it for `MergeTree` parts).
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 SET allow_experimental_nullable_tuple_type = 1;
@@ -14,6 +15,7 @@ DROP TABLE IF EXISTS t_omitted;
 DROP TABLE IF EXISTS t_sorting_key;
 DROP TABLE IF EXISTS t_partition_key;
 DROP TABLE IF EXISTS t_not_key;
+DROP TABLE IF EXISTS t_json_key;
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_tuple_memory;
 DROP TABLE IF EXISTS t_json_memory;
@@ -27,6 +29,7 @@ DROP TABLE IF EXISTS t_json_null_wide;
 DROP TABLE IF EXISTS t_json_null_compact;
 DROP TABLE IF EXISTS t_nested_wide;
 DROP TABLE IF EXISTS t_nested_compact;
+DROP TABLE IF EXISTS t_null_memory;
 
 CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -63,7 +66,7 @@ UPDATE t_compact SET k = 1 WHERE id = 1;
 SELECT v.String FROM t_wide; -- { serverError TYPE_MISMATCH }
 SELECT v.String FROM t_compact; -- { serverError TYPE_MISMATCH }
 
--- Replacing the NULLs of a column changes its key subcolumn.
+-- Replacing the NULLs of a column or of a typed path of `JSON` changes its key subcolumn.
 CREATE TABLE t_sorting_key (id UInt64, x Nullable(Tuple(a Nullable(UInt64), b UInt64)))
 ENGINE = MergeTree ORDER BY x.a SETTINGS allow_nullable_key = 1;
 CREATE TABLE t_partition_key (id UInt64, x Nullable(Tuple(a Nullable(UInt64), b UInt64)))
@@ -78,6 +81,15 @@ ALTER TABLE t_partition_key MODIFY COLUMN x Tuple(a Nullable(UInt64), b UInt64) 
 ALTER TABLE t_not_key MODIFY COLUMN x Tuple(a Nullable(UInt64), b UInt64) DEFAULT tuple(7, 8) SETTINGS mutations_sync = 2;
 SELECT 'not key', id, x, x.a FROM t_not_key ORDER BY id;
 SELECT 'sorting key', id, x, x.a FROM t_sorting_key ORDER BY id;
+
+CREATE TABLE t_json_key (id UInt64, x Nullable(JSON(a Nullable(UInt32), b UInt32)), y JSON(a Nullable(Tuple(b Nullable(UInt32)))))
+ENGINE = MergeTree ORDER BY (x.a, y.a.b) SETTINGS allow_nullable_key = 1;
+INSERT INTO t_json_key VALUES (1, NULL, '{}'), (2, '{"a": null}', '{"a": {"b": null}}'), (3, '{"a": 5}', '{"a": {"b": 6}}');
+ALTER TABLE t_json_key MODIFY COLUMN x Nullable(JSON(a UInt32, b UInt32)) SETTINGS enable_json_lazy_type_hints = 0; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_json_key MODIFY COLUMN x Nullable(JSON(a UInt32, b UInt32)) SETTINGS enable_json_lazy_type_hints = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_json_key MODIFY COLUMN y JSON(a Nullable(Tuple(b UInt32))); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_json_key MODIFY COLUMN x Nullable(JSON(a Nullable(UInt32), b String)) SETTINGS mutations_sync = 2;
+SELECT 'json key', id, x.a, x.b, y.a.b FROM t_json_key ORDER BY id;
 
 -- A block of `Memory` keeps the type it was inserted with.
 CREATE TABLE t_memory (id UInt8, m Map(String, UInt8), m16 Map(String, UInt8), v Variant(UInt64, String), t Tuple(x UInt32), a Array(Tuple(x UInt32)))
@@ -199,12 +211,28 @@ SELECT 'nested wide whole', id, n.x, n.w FROM t_nested_wide ORDER BY id;
 SELECT 'nested wide prewhere', id, n.w.b.d FROM t_nested_wide PREWHERE has(n.x.b, 7);
 SELECT 'nested compact prewhere', id, n.w.b.d FROM t_nested_compact PREWHERE has(n.x.b, 7);
 
+CREATE TABLE t_null_memory (
+    id UInt8,
+    t Nullable(Tuple(a Map(String, UInt32), b UInt32)),
+    r Array(Nullable(Tuple(a Array(UInt32)))),
+    j Nullable(JSON(a Array(UInt32))),
+    n Nullable(Tuple(a Nullable(UInt32))))
+ENGINE = Memory;
+INSERT INTO t_null_memory VALUES (1, NULL, [NULL, tuple([1, 2])], NULL, NULL), (2, tuple(map('k', 5), 7), [], '{"a": [1, 2]}', tuple(NULL));
+ALTER TABLE t_null_memory MODIFY COLUMN t Nullable(Tuple(a Map(String, String), b Nullable(UInt32))),
+    MODIFY COLUMN r Array(Nullable(Tuple(a Array(UInt64)))), MODIFY COLUMN j Nullable(JSON(a Array(String))),
+    MODIFY COLUMN n Nullable(Tuple(a UInt32));
+SELECT 'null memory', id, t.a.key_k, t.b.null, r.a.size1, j.a.size0, j.a FROM t_null_memory ORDER BY id;
+SELECT n.a FROM t_null_memory; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT n FROM t_null_memory; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_omitted;
 DROP TABLE t_sorting_key;
 DROP TABLE t_partition_key;
 DROP TABLE t_not_key;
+DROP TABLE t_json_key;
 DROP TABLE t_memory;
 DROP TABLE t_tuple_memory;
 DROP TABLE t_json_memory;
@@ -218,3 +246,4 @@ DROP TABLE t_json_null_wide;
 DROP TABLE t_json_null_compact;
 DROP TABLE t_nested_wide;
 DROP TABLE t_nested_compact;
+DROP TABLE t_null_memory;
