@@ -26,7 +26,6 @@
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/ProfileEvents.h>
-#include <Common/SipHash.h>
 
 #include <array>
 #include <string_view>
@@ -171,17 +170,6 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
     bool prefer_alias_to_column_name = subquery.preferAliasToColumnName();
 
     auto hash = subquery.getTreeHash(/*ignore_aliases=*/ true);
-    /// A subquery in a row policy filter reads the tables of the policy's database.
-    if (data.getContext()->areExternalTablesIsolated())
-    {
-        SipHash salted;
-        salted.update(hash.low64);
-        salted.update(hash.high64);
-        const auto database = data.getContext()->getCurrentDatabase();
-        salted.update(database.size());
-        salted.update(database);
-        hash = getSipHash128AsPair(salted);
-    }
     const auto scalar_query_hash_str = toString(hash);
 
     std::unique_ptr<InterpreterSelectQueryAnalyzer> interpreter;
