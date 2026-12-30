@@ -9030,9 +9030,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// already covered above).
             auto ttl_offending_expr = [&](const TTLDescription & ttl) -> ASTPtr
             {
-                if (names_use_changed_subcolumn(ttl.expression_source_columns.getNames(), stored_name_kind))
+                if (names_use_changed_subcolumn(ttl.expression_columns.getNames(), stored_name_kind))
                     return ttl.expression_ast;
-                if (names_use_changed_subcolumn(ttl.where_expression_source_columns.getNames(), stored_name_kind))
+                if (names_use_changed_subcolumn(ttl.where_expression_columns.getNames(), stored_name_kind))
                     return ttl.where_expression_ast;
                 return nullptr;
             };

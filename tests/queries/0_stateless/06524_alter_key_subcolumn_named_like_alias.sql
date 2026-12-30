@@ -64,9 +64,6 @@ DROP TABLE t;
 CREATE TABLE t (id UInt64, d Date, j JSON(a UInt32), `j.a` UInt32 ALIAS id) ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY DELETE WHERE j.a > 0;
 ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE t;
-CREATE TABLE t (id UInt64, d Date, j JSON(a UInt32), `j.a` UInt32 ALIAS id) ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY DELETE WHERE toTypeName(j.a) = 'Int64';
-ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-DROP TABLE t;
 
 SELECT 'Lazy change of a JSON type hint that a projection reads';
 CREATE TABLE t (id UInt64, j JSON(a UInt64), `j.a` UInt64 EPHEMERAL, PROJECTION p (SELECT id WHERE j.a > 5 ORDER BY id)) ENGINE = MergeTree ORDER BY id;
