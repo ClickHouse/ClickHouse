@@ -187,6 +187,9 @@ public:
     void setIgnoreCase(bool value) { ignore_case = value; }
     void setEscapeDelay(int milliseconds) { terminal.setEscapeDelay(milliseconds); }
     void pushPendingInput(std::string_view bytes) { terminal.pushPendingInput(bytes); }
+    /// Whether bytes queued by `pushPendingInput` (typeahead replayed into the next prompt) are
+    /// still unread: they count as input waiting, like bytes queued in the TTY itself.
+    [[nodiscard]] bool hasPendingInput() const { return terminal.hasPendingInput(); }
     void installWindowChangeHandler() { terminal.installWindowChangeHandler(); }
     void enableBracketedPaste();
     void disableBracketedPaste();

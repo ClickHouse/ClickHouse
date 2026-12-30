@@ -128,6 +128,9 @@ public:
     /// and escape sequences may be queued; a partial one is held back by the caller.
     void pushPendingInput(std::string_view bytes);
 
+    /// Whether bytes queued by `pushPendingInput` have not been read yet.
+    [[nodiscard]] bool hasPendingInput() const { return pending_input_pos < pending_input.size(); }
+
 #if defined(OS_WINDOWS)
     /// Reads a line that the console itself has let to enter and to edit, when the line is not edited here.
     /// A narrow read of a console does not give UTF-8, even with the input code page set to it: on older
