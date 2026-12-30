@@ -28,6 +28,15 @@ FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND (a.v >= b.v AND intDiv(1,
 SELECT 'contradicting comparisons', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND a.id = 1 AND a.id = 2 AND 1 = 2 INNER JOIN fc AS c ON a.id = c.id;
 
+SELECT 'or', count(), countIf(b.v > 0)
+FROM fa AS a ASOF LEFT JOIN fb AS b ON (a.id = b.id AND a.v >= b.v AND 1 = 2) OR 0 INNER JOIN fc AS c ON a.id = c.id;
+
+SELECT 'if', count(), countIf(b.v > 0)
+FROM fa AS a ASOF LEFT JOIN fb AS b ON if(1, a.id = b.id AND a.v >= b.v AND 1 = 2, 0) INNER JOIN fc AS c ON a.id = c.id;
+
+SELECT 'no columns', count()
+FROM fa AS a ASOF LEFT JOIN fb AS b ON 1 = 2 INNER JOIN fc AS c ON a.id = c.id; -- { serverError INVALID_JOIN_ON_EXPRESSION }
+
 SELECT 'comma join', count(), countIf(b.v > 0)
 FROM fa AS a ASOF LEFT JOIN fb AS b ON a.id = b.id AND a.v >= b.v AND 1 = 2, fc AS c;
 

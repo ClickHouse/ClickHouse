@@ -4,6 +4,8 @@ inner, inner	0	0	0	0
 left, left	36	330	0	93
 nested and	24	0
 contradicting comparisons	24	0
+or	24	0
+if	24	0
 comma join	180	0
 array join	40	0
 two asof joins	20	0	0
