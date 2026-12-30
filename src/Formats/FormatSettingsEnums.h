@@ -139,6 +139,8 @@ struct FormatSettingsEnums
         Bar,
         Scatter,
         Heatmap, /// Never chosen automatically.
+        Sparkline,
+        Horizon,
     };
 
     /// The representation of a chart written by the `Chart` output format.

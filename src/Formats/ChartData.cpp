@@ -586,10 +586,17 @@ ChartColumns resolveChartColumns(const Block & header, const FormatSettings & se
     if (chart.type == FormatSettings::ChartType::Heatmap)
         return resolveHeatmapColumns(header, settings);
 
-    if (!chart.value.empty())
+    /// The same query can also be drawn as a heatmap with a row per category. In that notation
+    /// `chart_y` names the rows and `chart_value` names the measurements.
+    const bool explicit_values = !chart.value.empty();
+    if (explicit_values && !chartHasSeriesRows(chart.type))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The setting `chart_value` names the columns of the values of a heatmap, but the chart is not a heatmap. "
-            "Set `chart_type = 'heatmap'`, or name the columns in the setting `chart_y`");
+            "The setting `chart_value` applies only to heatmaps, sparklines and horizon charts. "
+            "For other charts, name the columns in the setting `chart_y`");
+
+    if (explicit_values && !chart.y.empty() && !chart.series.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "When `chart_value` names the values, use either `chart_y` or `chart_series` to name the rows");
 
     ChartColumns res;
     VectorWithMemoryTracking<UInt8> has_role(num_columns, 0);
@@ -598,7 +605,7 @@ ChartColumns resolveChartColumns(const Block & header, const FormatSettings & se
     {
         if (has_role[position])
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The column `{}` is used more than once in the settings `chart_x`, `chart_y`, `chart_series` (the last time in `{}`)",
+                "The column `{}` is used more than once in the chart settings (the last time in `{}`)",
                 header.getByPosition(position).name, setting_name);
         has_role[position] = 1;
     };
@@ -609,22 +616,29 @@ ChartColumns resolveChartColumns(const Block & header, const FormatSettings & se
         assign_role(*res.x, "chart_x");
     }
 
-    if (!chart.series.empty())
+    if (explicit_values && !chart.y.empty())
+    {
+        res.series = findColumn(header, "chart_y", chart.y);
+        assign_role(*res.series, "chart_y");
+    }
+    else if (!chart.series.empty())
     {
         res.series = findColumn(header, "chart_series", chart.series);
         assign_role(*res.series, "chart_series");
     }
 
-    if (!chart.y.empty())
+    const auto & value_columns = explicit_values ? chart.value : chart.y;
+    if (!value_columns.empty())
     {
-        res.y = findColumns(header, "chart_y", chart.y);
+        const char * setting = explicit_values ? "chart_value" : "chart_y";
+        res.y = findColumns(header, setting, value_columns);
         for (size_t position : res.y)
         {
-            assign_role(position, "chart_y");
+            assign_role(position, setting);
             if (!isNumericColumn(header, position))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The column `{}` of type {} cannot be drawn along the Y axis (setting `chart_y`): it is not numeric",
-                    header.getByPosition(position).name, header.getByPosition(position).type->getName());
+                    "The column `{}` of type {} cannot be drawn along the Y axis (setting `{}`): it is not numeric",
+                    header.getByPosition(position).name, header.getByPosition(position).type->getName(), setting);
         }
     }
 
@@ -645,7 +659,7 @@ ChartColumns resolveChartColumns(const Block & header, const FormatSettings & se
     {
         if (isNumericColumn(header, position))
         {
-            if (chart.y.empty())
+            if (value_columns.empty())
                 res.y.push_back(position);
         }
         else
@@ -872,7 +886,7 @@ ChartData buildChartData(const Block & header, const ChartColumns & columns, con
             data.type = FormatSettings::ChartType::Scatter;
     }
 
-    if (data.type == FormatSettings::ChartType::Line)
+    if (data.type == FormatSettings::ChartType::Line || chartHasSeriesRows(data.type))
     {
         for (auto & series : data.series)
             sortByX(series);
