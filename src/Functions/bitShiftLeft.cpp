@@ -13,12 +13,33 @@ namespace ErrorCodes
 namespace
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `BitShiftLeftImpl`. It is not in the method of the struct, which is a function for every pair
+/// of types of the arguments: the code depends only on the width of the left one, and the linker does not fold
+/// the copies of such a function.
+NO_INLINE llvm::Value * compileBitShiftLeft(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, size_t left_width_bits)
+{
+    if (!left->getType()->isIntegerTy())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitShiftLeftImpl expected an integral type");
+
+    /// A shift by the width of the left operand or more answers zero in `apply`, while `shl` by such an
+    /// amount is poison. The width is that of the operand as declared: `compileImpl` has already
+    /// widened both values to the result type, while the interpreted path clamps at `8 * sizeof(A)`.
+    auto * width = llvm::ConstantInt::get(left->getType(), left_width_bits);
+    return b.CreateSelect(
+        b.CreateICmpULT(right, width), b.CreateShl(left, right), llvm::ConstantInt::get(left->getType(), 0));
+}
+#endif
+
 template <typename A, typename B>
 struct BitShiftLeftImpl
 {
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = true;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// Documentation-only: the legacy validator stays authoritative, including
     /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
     static constexpr auto signature_documentation =
@@ -32,7 +53,7 @@ struct BitShiftLeftImpl
         " OR (F : FixedString, NativeInteger) -> F";
 
     template <typename Result = ResultType>
-    static NO_SANITIZE_UNDEFINED Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
+    static NO_SANITIZE_UNDEFINED Result apply(A a, B b)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftLeft is not implemented for big integers as second argument");
@@ -47,7 +68,7 @@ struct BitShiftLeftImpl
     }
 
     /// For String
-    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos [[maybe_unused]], const UInt8 * end [[maybe_unused]], const B & b [[maybe_unused]], ColumnString::Chars & out_vec, ColumnString::Offsets & out_offsets)
+    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos, const UInt8 * end, const B & b, ColumnString::Chars & out_vec, ColumnString::Offsets & out_offsets)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftLeft is not implemented for big integers as second argument");
@@ -114,7 +135,7 @@ struct BitShiftLeftImpl
     }
 
     /// For FixedString
-    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos [[maybe_unused]], const UInt8 * end [[maybe_unused]], const B & b [[maybe_unused]], ColumnFixedString::Chars & out_vec)
+    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos, const UInt8 * end, const B & b, ColumnFixedString::Chars & out_vec)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftLeft is not implemented for big integers as second argument");
@@ -171,15 +192,7 @@ struct BitShiftLeftImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        if (!left->getType()->isIntegerTy())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitShiftLeftImpl expected an integral type");
-
-        /// A shift by the width of the left operand or more answers zero above, while `shl` by such an
-        /// amount is poison. The width is that of the operand as declared: `compileImpl` has already
-        /// widened both values to the result type, while the interpreted path clamps at `8 * sizeof(A)`.
-        auto * width = llvm::ConstantInt::get(left->getType(), 8 * sizeof(A));
-        return b.CreateSelect(
-            b.CreateICmpULT(right, width), b.CreateShl(left, right), llvm::ConstantInt::get(left->getType(), 0));
+        return compileBitShiftLeft(b, left, right, 8 * sizeof(A));
     }
 #endif
 };

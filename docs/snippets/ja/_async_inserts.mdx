@@ -2,13 +2,13 @@
 title: 非同期 INSERT
 ---
 
-ClickHouse の非同期 INSERT は、クライアント側でのバッチ処理が現実的でない場合に有効な代替手段です。これは特にオブザーバビリティのワークロードで有用です。このようなワークロードでは、何百、何千ものエージェントが、ログ、メトリクス、トレースといったデータを、多くの場合小さなリアルタイムのペイロードで継続的に送信します。こうした環境でクライアント側にデータをバッファリングすると複雑さが増し、十分な大きさのバッチを送信できるようにするための集中管理キューが必要になります。
+ClickHouse の非同期挿入 は、クライアント側でのバッチ処理が現実的でない場合に有効な代替手段です。これは特にオブザーバビリティのワークロードで有用です。このようなワークロードでは、何百、何千ものエージェントが、ログ、メトリクス、トレースといったデータを、多くの場合小さなリアルタイムのペイロードで継続的に送信します。こうした環境でクライアント側にデータをバッファリングすると複雑さが増し、十分な大きさのバッチを送信できるようにするための集中管理キューが必要になります。
 
 <Note>
   同期モードで多数の小さなバッチを送信することは推奨されません。多くのパーツが作成される原因になるためです。これにより、クエリ性能の低下や [&quot;パーツが多すぎる&quot;](/ja/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts) エラーにつながります。
 </Note>
 
-非同期 INSERT では、受信したデータをメモリ内バッファに書き込み、その後、設定可能なしきい値に基づいてストレージへフラッシュすることで、バッチ処理の責務をクライアントからサーバーへ移します。このアプローチにより、パーツ作成のオーバーヘッドが大幅に減り、CPU 使用率が下がり、高い同時実行性の下でもインジェストを効率的に維持できます。
+非同期挿入 では、受信したデータをメモリ内バッファに書き込み、その後、設定可能なしきい値に基づいてストレージへフラッシュすることで、バッチ処理の責務をクライアントからサーバーへ移します。このアプローチにより、パーツ作成のオーバーヘッドが大幅に減り、CPU 使用率が下がり、高い同時実行性の下でもインジェストを効率的に維持できます。
 
 中核となる動作は [`async_insert`](/ja/reference/settings/session-settings/async-insert#async_insert) 設定によって制御されます。
 
@@ -16,13 +16,13 @@ ClickHouse の非同期 INSERT は、クライアント側でのバッチ処理�
   <img src="/images/bestpractices/async_inserts.webp" alt="非同期挿入" />
 </Frame>
 
-非同期 INSERT は HTTP と native TCP の両方のインターフェイスでサポートされています。
+非同期挿入 は HTTP と native TCP の両方のインターフェイスでサポートされています。
 
 有効化されている場合 (`async_insert = 1`) 、挿入 はバッファリングされ、次のフラッシュ条件のいずれかが満たされた時点でのみ ディスク に書き込まれます。
 
-* バッファが指定されたデータサイズに達する ([`async_insert_max_data_size`](/ja/reference/settings/session-settings/async-insert#async_insert_max_data_size)、デフォルトは 100 MiB) 。
+* バッファが指定されたデータサイズに達する ([`async_insert_max_data_size`](/ja/reference/settings/session-settings/async-insert#async_insert_max_data_size)、デフォルトは 10 MiB、Cloud では 100 MiB) 。
 * 時間しきい値が経過する ([`async_insert_busy_timeout_ms`](/ja/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms)、デフォルトは 200 ms、Cloud では 1000 ms) 。
-* 挿入 クエリの最大数が蓄積される ([`async_insert_max_query_number`](/ja/reference/settings/session-settings/async-insert#async_insert_max_query_number)、デフォルトは 450) 。
+* INSERT クエリの最大数が蓄積される ([`async_insert_max_query_number`](/ja/reference/settings/session-settings/async-insert#async_insert_max_query_number)、デフォルトは 450) 。
 
 最初に到達したしきい値でフラッシュがトリガーされます。
 

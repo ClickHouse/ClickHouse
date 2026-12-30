@@ -6,11 +6,13 @@
 
 #include <Core/Defines.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/InlineVector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Parsers/TokenIterator.h>
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -19,6 +21,8 @@ namespace DB
 struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
+struct FailedLiteralReadings;
+struct FailedDataTypeReadings;
 
 namespace ErrorCodes
 {
@@ -68,7 +72,7 @@ struct HighlightedRange
 /// Expand string_like, string_similar_to, and string_regexp ranges into character-level sub-ranges
 /// with string, string_escape, and string_metacharacter highlight types.
 /// Other ranges are passed through unchanged.
-std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> & highlights);
+VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights);
 
 
 /** Collects variants, how parser could proceed further at rightmost position.
@@ -77,11 +81,13 @@ std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> 
   */
 struct Expected
 {
-    InlineVector<const char *, 7> variants;
+    /// Descriptions of what the parser could accept at `max_parsed_pos`, the rightmost position it reached;
+    /// a syntax error lists them as "Expected one of: ...".
+    InlinedVectorWithMemoryTracking<const char *, 7> variants;
     const char * max_parsed_pos = nullptr;
 
     bool enable_highlighting = false;
-    std::set<HighlightedRange> highlights;
+    SetWithMemoryTracking<HighlightedRange> highlights;
 
     /// Optional map for capturing literal token positions during parsing.
     /// Used by ValuesBlockInputFormat for ConstantExpressionTemplate construction
@@ -89,11 +95,35 @@ struct Expected
     /// The caller must allocate and manage the map's lifetime.
     LiteralTokenMap * literal_token_map = nullptr;
 
-    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse; copies share it.
+    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse, and of brackets after SOME and ALL
+    /// whose array reading failed; copies share it.
     std::shared_ptr<FailedKeywordReadings> failed_keyword_readings;
 
     /// Positions of opening brackets where `ParserSubquery` failed in this parse; copies share it.
     std::shared_ptr<FailedSubqueryReadings> failed_subquery_readings;
+
+    /// Opening brackets where reading a literal failed in this parse; copies share it.
+    std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
+
+    /// Positions where reading a data type for a cast failed in this parse; copies share it.
+    std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
+    /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
+    struct SavedState
+    {
+        InlinedVectorWithMemoryTracking<const char *, 7> variants;
+        const char * max_parsed_pos = nullptr;
+        LiteralTokenMap * literal_token_map = nullptr;
+    };
+
+    [[nodiscard]] SavedState save() const { return {variants, max_parsed_pos, literal_token_map}; }
+
+    void restore(const SavedState & state)
+    {
+        variants = state.variants;
+        max_parsed_pos = state.max_parsed_pos;
+        literal_token_map = state.literal_token_map;
+    }
 
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)

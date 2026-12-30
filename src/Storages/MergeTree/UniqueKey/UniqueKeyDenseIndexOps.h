@@ -12,6 +12,7 @@ namespace DB
 {
 
 class MergeTreeData;
+class IDataPartStorage;
 class IMergeTreeDataPart;
 struct StorageInMemoryMetadata;
 
@@ -36,12 +37,16 @@ public:
         const StorageMetadataPtr & metadata_snapshot,
         const Names & uk_names);
 
+    /// Copy `unique_key_index.sst` into a part whose rows are the source's, in the same order.
+    static void copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync);
+
     /// ===== Per-storage load lifecycle (instance) =====
 
     /// Materializes `unique_key_index.sst` when it is missing OR present but
-    /// invalid. Presence alone is not trusted: the existing file is validated
-    /// against the RocksDB block checksums and the part's row count, and
-    /// removed+rebuilt if it fails.
+    /// invalid. Presence alone is not trusted: the existing file is opened
+    /// and its entry count compared with the part's row count. It is removed+rebuilt
+    /// if the file is corrupt or the counts differ; an I/O error keeps the file and
+    /// fails the load.
     ///
     /// The SST is recorded in `checksums.txt`, so a missing or wrongly-sized file
     /// is rejected earlier by `checkConsistencyBase` and the part is detached as
@@ -61,12 +66,6 @@ public:
 
     /// Per-part ATTACH hook: `ensureValidDenseIndex`.
     void onPartAttach(MutableDataPartPtr & part) const;
-
-    /// MERGE-path entry point: writes the finalized merged part's `unique_key_index.sst`
-    /// from `unique_key_columns`, the UK columns the merge retained from its own output
-    /// (row i == part offset i). No-op on an empty part, fails closed otherwise.
-    void writeDenseIndexOnMerge(
-        MutableDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const Block & unique_key_columns) const;
 
 private:
     MergeTreeData & data;

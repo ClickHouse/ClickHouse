@@ -70,46 +70,7 @@ public:
             removeConstAndSparse(input);
     }
 
-    static bool anyChunkColumnReplicated(const Chunk & chunk)
-    {
-        if (!chunk)
-            return false;
-        for (const auto & column : chunk.getColumns())
-            if (column->isReplicated())
-                return true;
-        return false;
-    }
-
-    static bool anyInputColumnReplicated(const Inputs & inputs)
-    {
-        for (const auto & input : inputs)
-            if (anyChunkColumnReplicated(input.chunk))
-                return true;
-        return false;
-    }
-
-    static void removeReplicatedFromSortingColumns(const SharedHeader & header, Input & input, const SortDescription & description)
-    {
-        if (!input.chunk)
-            return;
-
-        size_t num_rows = input.chunk.getNumRows();
-        auto columns = input.chunk.detachColumns();
-        for (const auto & column_desc : description)
-        {
-            size_t column_number = header->getPositionByName(column_desc.column_name);
-            columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
-        }
-        input.chunk.setColumns(std::move(columns), num_rows);
-    }
-
-    static void removeReplicatedFromSortingColumns(const SharedHeader & header, Inputs & inputs, const SortDescription & description)
-    {
-        for (auto & input : inputs)
-            removeReplicatedFromSortingColumns(header, input, description);
-    }
-
-    static void removeReplicatedFromSortingColumns(Input & input, const SortDescriptionWithPositions & description)
+    static void removeReplicatedFromSortingColumns(Input & input, const PositionalSortDescription & description)
     {
         if (!input.chunk)
             return;
@@ -121,7 +82,7 @@ public:
         input.chunk.setColumns(std::move(columns), num_rows);
     }
 
-    static void removeReplicatedFromSortingColumns(Inputs & inputs, const SortDescriptionWithPositions & description)
+    static void removeReplicatedFromSortingColumns(Inputs & inputs, const PositionalSortDescription & description)
     {
         for (auto & input : inputs)
             removeReplicatedFromSortingColumns(input, description);

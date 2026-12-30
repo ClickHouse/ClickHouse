@@ -25,8 +25,8 @@ public:
     /// consider is should we return more than one pair of hint?
     [[nodiscard]] std::pair<String, String> getHintForTable(const String & table_name) const;
 
-    /// getExtendedHintsForTable tries to get hint for the given table_name across all
-    /// the databases that are available in the database catalog.
+    /// getExtendedHintsForTable tries to get hint for the given table_name across the databases
+    /// whose tables can be listed without a request to another server.
     [[nodiscard]] std::pair<String, String> getExtendedHintForTable(const String & table_name) const;
 
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;

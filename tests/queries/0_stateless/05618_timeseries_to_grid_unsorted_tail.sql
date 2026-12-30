@@ -1,7 +1,7 @@
 -- Tags: distributed
 
--- Tests the unsorted-tail storage of the `timeSeries*ToGrid` aggregate functions: a bucket keeps a sorted prefix and
--- appends out-of-order samples to an unsorted tail, which is sorted and merged into the prefix when the state is read.
+-- Tests the `timeSeries*ToGrid` aggregate functions on samples which arrive mostly in order: a sorted prefix
+-- (samples with ascending timestamps) is followed by an unsorted tail (samples arriving out of order).
 -- Every case puts all samples into ONE bucket (a single grid point whose window covers everything) and must equal the
 -- same functions over explicitly sorted input with unique timestamps (the largest real value wins at a duplicate timestamp).
 

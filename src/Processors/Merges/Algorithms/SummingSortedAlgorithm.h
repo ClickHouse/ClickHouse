@@ -19,7 +19,7 @@ class SummingSortedAlgorithm final : public IMergingAlgorithmWithDelayedChunk
 public:
     SummingSortedAlgorithm(
         SharedHeader header, size_t num_inputs,
-        SortDescription description_,
+        PositionalSortDescription description_,
         /// List of columns to be summed. If empty, all numeric columns that are not in the description are taken.
         const Names & column_names_to_sum,
         /// List of partition key columns. They have to be excluded.
@@ -77,6 +77,8 @@ public:
 
         /// Record the origin header before tuple flattening.
         SharedHeader origin_header;
+        /// The sort columns in `origin_header`.
+        PositionalSortDescription origin_description;
 
         bool allow_tuple_element_aggregation = false;
 

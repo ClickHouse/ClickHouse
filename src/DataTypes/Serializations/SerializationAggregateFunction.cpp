@@ -37,7 +37,6 @@ UInt128 SerializationAggregateFunction::getHash(const AggregateFunctionPtr & fun
     hash.update(type_name_.size());
     hash.update(type_name_);
     hash.update(version_);
-    hash.update(static_cast<UInt8>(function_->getStateVariant()));
     return hash.get128();
 }
 
@@ -88,7 +87,7 @@ void SerializationAggregateFunction::deserializeBinary(IColumn & column, ReadBuf
 void SerializationAggregateFunction::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
     const ColumnAggregateFunction & real_column = typeid_cast<const ColumnAggregateFunction &>(column);
-    const ColumnAggregateFunction::Container & vec = real_column.getData();
+    ColumnAggregateFunction::ContainerView vec = real_column.getData();
 
     size_t end = vec.size();
     if (limit)
@@ -224,7 +223,9 @@ void SerializationAggregateFunction::deserializeTextEscaped(IColumn & column, Re
 void SerializationAggregateFunction::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     auto str = serializeToString(function, column, row_num, version);
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(str, ostr);
+    else if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(str, ostr);
     else
         writeQuotedString(str, ostr);

@@ -4,7 +4,7 @@
 #include <cstring>
 #include <limits>
 
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 
 #include <base/types.h>
 #include <Common/Exception.h>
@@ -60,10 +60,10 @@ namespace
         if (size)
             out.write(data, size);
 
-        uLong crc = crc32_z(0, reinterpret_cast<const Bytef *>(type), 4);
+        UInt32 crc = Deflate::crc32(0, type, 4);
         if (size)
-            crc = crc32_z(crc, reinterpret_cast<const Bytef *>(data), size);
-        writeBinaryBigEndian(static_cast<UInt32>(crc), out);
+            crc = Deflate::crc32(crc, data, size);
+        writeBinaryBigEndian(crc, out);
     }
 
     /// Write one `fdAT` chunk. It holds the same Deflate stream as an `IDAT` chunk would, but prefixed with
@@ -84,11 +84,11 @@ namespace
         if (size)
             out.write(data, size);
 
-        uLong crc = crc32_z(0, reinterpret_cast<const Bytef *>(type), 4);
-        crc = crc32_z(crc, reinterpret_cast<const Bytef *>(sequence), sizeof(sequence));
+        UInt32 crc = Deflate::crc32(0, type, 4);
+        crc = Deflate::crc32(crc, sequence, sizeof(sequence));
         if (size)
-            crc = crc32_z(crc, reinterpret_cast<const Bytef *>(data), size);
-        writeBinaryBigEndian(static_cast<UInt32>(crc), out);
+            crc = Deflate::crc32(crc, data, size);
+        writeBinaryBigEndian(crc, out);
     }
 
     /// A sink for the Deflate-compressed pixel stream of one image or frame that flushes it to `out` as a
@@ -113,7 +113,11 @@ namespace
             if (offset() == 0)
                 return;
             if (as_fdat)
-                writeFrameDataChunk(out, sequence_number++, working_buffer.begin(), offset());
+            {
+                const UInt32 old_sequence_number = sequence_number;
+                ++sequence_number;
+                writeFrameDataChunk(out, old_sequence_number, working_buffer.begin(), offset());
+            }
             else
                 writeChunk(out, "IDAT", working_buffer.begin(), offset());
         }
@@ -331,7 +335,8 @@ void PNGWriter::writeFrame(const unsigned char * pixels, UInt16 delay_num, UInt1
     /// fcTL: frame control (26 bytes). Every frame covers the whole canvas, so the frame rectangle is the
     /// image itself and there is no offset.
     char fctl[26];
-    putBigEndian32(fctl, sequence_number++);
+    putBigEndian32(fctl, sequence_number);
+    ++sequence_number;
     putBigEndian32(fctl + 4, static_cast<UInt32>(width));
     putBigEndian32(fctl + 8, static_cast<UInt32>(height));
     putBigEndian32(fctl + 12, 0); /// x_offset
@@ -372,8 +377,8 @@ void PNGWriter::patchDeclaredFrameCount(char * datastream, size_t size) const
     putBigEndian32(datastream + ACTL_DATA_POS, static_cast<UInt32>(frames_written));
 
     /// The CRC of a chunk covers its type and data.
-    const uLong crc = crc32_z(0, reinterpret_cast<const Bytef *>(datastream + ACTL_TYPE_POS), 4 + ACTL_DATA_SIZE);
-    putBigEndian32(datastream + ACTL_CRC_POS, static_cast<UInt32>(crc));
+    const UInt32 crc = Deflate::crc32(0, datastream + ACTL_TYPE_POS, 4 + ACTL_DATA_SIZE);
+    putBigEndian32(datastream + ACTL_CRC_POS, crc);
 }
 
 void PNGWriter::finalize()

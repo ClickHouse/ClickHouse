@@ -145,7 +145,7 @@ elseif (ARCH_AMD64)
         list (APPEND RUSTFLAGS_CPU "-C" "target-cpu=x86-64-v${X86_ARCH_LEVEL}")
 
         # PCLMULQDQ is not formally part of any psABI microarchitecture level but ClickHouse's baseline has always included it and
-        # third-party dependencies (zlib-ng, RocksDB) rely on it. All CPUs that support x86-64-v2 also support PCLMULQDQ.
+        # the checksums in `src/IO/Deflate` and third-party dependencies (RocksDB) rely on it. All CPUs that support x86-64-v2 also support PCLMULQDQ.
         set (COMPILER_FLAGS "${COMPILER_FLAGS} -mpclmul")
         list (APPEND RUSTFLAGS_CPU "-C" "target-feature=+pclmulqdq")
     endif ()

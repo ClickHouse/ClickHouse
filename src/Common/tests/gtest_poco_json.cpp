@@ -7,6 +7,8 @@
 
 #include <Common/Exception.h>
 
+#include <iostream>
+
 using namespace std::literals;
 
 
@@ -30,23 +32,166 @@ TEST(PocoJSON, roundtrip)
         Poco::Dynamic::Var res_json = parser.parse(source_str);
         const Poco::JSON::Object::Ptr & object = res_json.extract<Poco::JSON::Object::Ptr>();
 
-        std::stringstream destination;
-        Poco::JSON::Stringifier::stringify(*object, destination);
+        std::string destination = Poco::JSON::Stringifier::stringify(*object);
 
-        EXPECT_EQ(formatted_str, destination.str());
+        EXPECT_EQ(formatted_str, destination);
 
-        Poco::Dynamic::Var res_json2 = parser.parse(destination.str());
+        Poco::Dynamic::Var res_json2 = parser.parse(destination);
         const Poco::JSON::Object::Ptr & object2 = res_json.extract<Poco::JSON::Object::Ptr>();
 
-        std::stringstream destination2;
-        Poco::JSON::Stringifier::stringify(*object2, destination2);
+        std::string destination2 = Poco::JSON::Stringifier::stringify(*object2);
 
-        EXPECT_EQ(destination.str(), destination2.str());
+        EXPECT_EQ(destination, destination2);
     }
     catch (...)
     {
         std::cerr << DB::getCurrentExceptionMessage(true) << "\n";
     }
+}
+
+
+TEST(PocoJSON, stringify)
+{
+    /// `Poco::JSON` wrote into a `std::ostream` before. The expected strings are the output of that implementation.
+    Poco::JSON::Object::Ptr inner = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
+    inner->set("z", 1);
+    inner->set("a", "é/\n");
+
+    Poco::JSON::Array::Ptr array = new Poco::JSON::Array;
+    array->add(1.5);
+    array->add(true);
+    array->add(Poco::Dynamic::Var());
+    array->add(inner);
+    array->add(Poco::JSON::Array::Ptr(new Poco::JSON::Array));
+    array->add(Poco::JSON::Object::Ptr(new Poco::JSON::Object));
+
+    Poco::JSON::Object root;
+    root.set("b", array);
+    root.set("a", -42);
+
+    EXPECT_EQ(root.stringify(), R"({"a":-42,"b":[1.5,true,null,{"z":1,"a":"é\/\n"},[],{}]})");
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify(root), root.stringify());
+
+    /// With an indent the step is the indent by default.
+    EXPECT_EQ(root.stringify(2), R"({
+  "a" : -42,
+  "b" : [
+    1.5,
+    true,
+    null,
+    {
+      "z" : 1,
+      "a" : "é\/\n"
+    },
+    [
+
+    ],
+    {
+    }
+  ]
+})");
+
+    EXPECT_EQ(root.stringify(4, 1), R"({
+    "a" : -42,
+    "b" : [
+     1.5,
+     true,
+     null,
+     {
+      "z" : 1,
+      "a" : "é\/\n"
+     },
+     [
+
+     ],
+     {
+     }
+    ]
+   })");
+
+    EXPECT_EQ(root.stringify(0, 2), R"({"a":-42,
+"b":[
+  1.5,
+  true,
+  null,
+  {
+    "z" : 1,
+    "a" : "é\/\n"
+  },
+  [
+
+  ],
+  {
+  }
+]
+})");
+
+    /// With the step of zero there is no line break after an element, only the indent before it.
+    /// Ordinary literals, one element each: the style check refuses a comma followed by two spaces
+    /// in a source line, also inside a raw string.
+    EXPECT_EQ(
+        array->stringify(2, 0),
+        "[\n  1.5,"
+        "  true,"
+        "  null,"
+        "  {\n  \"z\" : 1,"
+        "  \"a\" : \"é\\/\\n\"  },"
+        "  [\n  ],"
+        "  {\n  }  ]");
+
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify(array, 1), R"([
+ 1.5,
+ true,
+ null,
+ {
+  "z" : 1,
+  "a" : "é\/\n"
+ },
+ [
+
+ ],
+ {
+ }
+])");
+
+    /// `Stringifier` sets the flag of the containers it visits, and it stays there.
+    EXPECT_EQ(
+        Poco::JSON::Stringifier::stringify(inner, 0, -1, Poco::JSON_WRAP_STRINGS | Poco::JSON_ESCAPE_UNICODE),
+        R"({"z":1,"a":"\u00E9\/\n"})");
+    EXPECT_EQ(inner->stringify(), R"({"z":1,"a":"\u00E9\/\n"})");
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify(inner, 2, 1, 0), R"({
+  "z" : 1,
+  "a" : "é\/\n"
+ })");
+    EXPECT_EQ(inner->stringify(), R"({"z":1,"a":"é\/\n"})");
+
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify(Poco::Dynamic::Var()), "null");
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify("a/b"s), R"("a\/b")");
+    EXPECT_EQ(Poco::JSON::Stringifier::stringify("a/b"s, 0, -1, 0), R"(a\/b)");
+
+    /// A container held by a `Var` is converted to a string with the indent of 2.
+    EXPECT_EQ(Poco::Dynamic::Var(inner).toString(), R"({
+  "z" : 1,
+  "a" : "é\/\n"
+})");
+    EXPECT_EQ(root.getValue<std::string>("b"), array->stringify(2));
+    EXPECT_EQ(Poco::Dynamic::Var(Poco::JSON::Array()).toString(), "[\n\n]");
+
+    /// The functions with an output argument append to it.
+    std::string out = "inner: ";
+    inner->stringify(out);
+    out += ", array: ";
+    array->stringify(out);
+    out += ", condensed: ";
+    Poco::JSON::Stringifier::condense(inner, out);
+    out += ", strings: ";
+    Poco::JSON::Stringifier::formatString("\té", out);
+    Poco::JSON::Stringifier::formatString("\té", out, Poco::JSON_ESCAPE_UNICODE);
+    Poco::JSON::Stringifier::stringify(root.get("a"), out);
+    EXPECT_EQ(
+        out,
+        R"(inner: {"z":1,"a":"é\/\n"}, array: [1.5,true,null,{"z":1,"a":"é\/\n"},[],{}], condensed: {"z":1,"a":"é\/\n"}, )"
+        R"(strings: "\té"\t\u00E9-42)");
 }
 
 

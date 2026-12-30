@@ -1,5 +1,6 @@
 #include <Client/ClientApplicationBase.h>
 #include <Client/ClientApplicationBaseParser.h>
+#include <base/pathToString.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -68,7 +69,8 @@ parseOptions(const std::vector<std::string> & arguments, const po::options_descr
     const auto append_positional = [&](const std::string & argument)
     {
         po::option option;
-        option.position_key = position_index++;
+        option.position_key = position_index;
+        ++position_index;
         option.value.push_back(argument);
         option.original_tokens.push_back(argument);
         result.options.options.push_back(std::move(option));
@@ -125,11 +127,15 @@ parseOptions(const std::vector<std::string> & arguments, const po::options_descr
 
     while (argument_index < arguments.size())
     {
-        const auto & argument = arguments[argument_index++];
+        const auto & argument = arguments[argument_index];
+        ++argument_index;
         if (argument == "--")
         {
             while (argument_index < arguments.size())
-                append_positional(arguments[argument_index++]);
+            {
+                append_positional(arguments[argument_index]);
+                ++argument_index;
+            }
             break;
         }
         if (argument.size() < 2 || !argument.starts_with('-'))
@@ -271,7 +277,7 @@ void ClientApplicationBase::parseAndCheckOptions(
             std::error_code ec;
             if (token.contains(' '))
                 option = "query";
-            else if (std::filesystem::is_regular_file(std::filesystem::path{token}, ec))
+            else if (std::filesystem::is_regular_file(pathFromString(token), ec))
                 option = "queries-file";
             else if (token.contains('/') || token.contains('.'))
                 /// The argument looks like a file path (contains `/` or `.`) but doesn't exist on disk.

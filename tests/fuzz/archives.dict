@@ -1,0 +1,38 @@
+# Signatures and extra fields of the zip format (src/IO/Archives/ZipFormat.h).
+
+# Local file header
+"PK\x03\x04"
+# Central directory header
+"PK\x01\x02"
+# Digital signature
+"PK\x05\x05"
+# End of central directory
+"PK\x05\x06"
+# Zip64 end of central directory
+"PK\x06\x06"
+# Zip64 end of central directory locator
+"PK\x06\x07"
+# Data descriptor
+"PK\x07\x08"
+# Extra field: Zip64
+"\x01\x00"
+# Extra field: AES encryption of WinZip
+"\x01\x99"
+# AES vendor id
+"AE"
+# Saturated sizes and counts, which mean that the Zip64 fields are used
+"\xff\xff"
+"\xff\xff\xff\xff"
+# Compression methods: store, deflate, bzip2, lzma, zstd (deprecated id), zstd, xz, AES
+"\x00\x00"
+"\x08\x00"
+"\x0c\x00"
+"\x0e\x00"
+"\x14\x00"
+"\x5d\x00"
+"\x5f\x00"
+"\x63\x00"
+# Magic numbers of the compressed data
+"BZh"
+"\x28\xb5\x2f\xfd"
+"\xfd7zXZ\x00"

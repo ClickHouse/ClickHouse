@@ -7,6 +7,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
 #include <base/TypeLists.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -34,7 +35,9 @@ DataTypeLowCardinality::DataTypeLowCardinality(DataTypePtr dictionary_type_)
     if (dictionary_type->isNullable())
         inner_type = static_cast<const DataTypeNullable &>(*dictionary_type).getNestedType();
 
-    if (!inner_type->canBeInsideLowCardinality())
+    /// For `SimpleAggregateFunction(f, Nullable(T))` the custom name is on the `Nullable` type itself.
+    if (!inner_type->canBeInsideLowCardinality()
+        || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(dictionary_type->getCustomName()))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "DataTypeLowCardinality is supported only for numbers, strings, Date or DateTime, but got {}",
                         dictionary_type->getName());
@@ -143,7 +146,7 @@ Field DataTypeLowCardinality::getDefault() const
 
 bool DataTypeLowCardinality::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const auto & low_cardinality_rhs= static_cast<const DataTypeLowCardinality &>(rhs);
@@ -162,7 +165,7 @@ SerializationPtr DataTypeLowCardinality::doGetSerialization(const SerializationI
 
 DataTypePtr DataTypeLowCardinality::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeLowCardinality>(new_children[0]);
+    return make_intrusive<DataTypeLowCardinality>(new_children[0]);
 }
 
 
@@ -172,7 +175,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "LowCardinality data type family must have single argument - type of elements");
 
-    return std::make_shared<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
+    return make_intrusive<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 void registerDataTypeLowCardinality(DataTypeFactory & factory)

@@ -28,11 +28,10 @@ class Query
 {
 public:
     Query(Connection * conn_, const std::string & query_string);
-    Query(const Query & other);
-    Query & operator= (const Query & other);
-    ~Query();
 
-    /** Execute a query whose result is not meaningful (almost everything except SELECT). */
+    /** Execute a query whose result is not meaningful (almost everything except SELECT).
+      * If it returns rows, they are skipped.
+      */
     void execute();
 
     /** Execute query with the ability to load rows to the client one by one.
