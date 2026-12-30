@@ -15,11 +15,15 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/SchemaInferenceUtils.h>
 #include <Functions/ComparisonParams.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
@@ -1254,26 +1258,134 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
-/// A `Dynamic` or `Variant` value has the type of its row, not of its path.
-static bool holdsValuesOfSeveralTypes(const IDataType & type)
+/// A `Dynamic` or `Variant` value is compared in its own type after converting the constant (a stored `true` equals `1`),
+/// and its cast to `String` follows the query's format settings, while `JSONAllValues` holds its text in the default format.
+static bool readsDynamicOrVariantValues(const IDataType & type)
 {
-    return anyInTypeTree(type, [](const IDataType & part) { return isDynamic(part) || isVariant(part); });
+    return anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
 }
 
-static bool isCastFunction(const RPNBuilderTreeNode & node)
+/// The JSON path that `node` reads, under a cast if `node` is one.
+static const ActionsDAG::Node * getJSONPathUnderCast(const RPNBuilderTreeNode & node, bool & is_cast_to_string)
 {
-    if (!node.isFunction())
+    const auto * path_node = node.getDAGNode();
+    if (node.isFunction())
+    {
+        const auto function = node.toFunctionNode();
+        const auto function_name = function.getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function.getArgumentsSize() == 2)
+        {
+            is_cast_to_string = path_node && isString(path_node->result_type);
+            path_node = function.getArgumentAt(0).getDAGNode();
+        }
+    }
+    return path_node;
+}
+
+/// Whether a cast to `String` writes the values JSON stores as `JSONAllValues` does, with the default format settings.
+static bool castToStringMatchesIndexText(const IDataType & path_type, const ContextPtr & context)
+{
+    /// The cast drops the trailing zero bytes of a `FixedString` value and writes an infinite float in an object as `null`,
+    /// while `JSONAllValues` keeps the zero bytes and quotes the infinity.
+    if (anyInTypeTree(path_type, [](const IDataType & type) { return isFixedString(type) || isObject(type); }))
         return false;
 
-    const auto function = node.toFunctionNode();
-    const auto function_name = function.getFunctionName();
-    return (function_name == "CAST" || function_name == "_CAST") && function.getArgumentsSize() == 2;
+    const auto format_settings = getFormatSettings(context);
+    /// The cast unescapes the dots in the keys of an object, which `JSONAllValues` keeps escaped.
+    return format_settings.hasDefaultValueOutputSettings() && !format_settings.json.json_type_escape_dots_in_keys;
 }
 
-/// The JSON path in the node, as `tryMatchNodeToJSONIndex` matches it.
-static RPNBuilderTreeNode getJSONPathNode(const RPNBuilderTreeNode & node)
+static bool isSubstringSearchFunction(std::string_view function_name);
+
+/// With a string needle, these functions accept only a string haystack.
+static bool searchesOnlyStrings(const String & function_name)
 {
-    return isCastFunction(node) ? node.toFunctionNode().getArgumentAt(0) : node;
+    return function_name == "hasToken" || function_name == "hasTokenOrNull"
+        || function_name == "like" || function_name == "ilike" || function_name == "match" || function_name == "fullMatch"
+        || function_name == "startsWith" || function_name == "endsWith" || isSubstringSearchFunction(function_name);
+}
+
+bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & path_type, const String & needle) const
+{
+    /// Such text can be read as an array, a tuple or a map, and an equal composite value can have other text (`[-0]` equals `[0]`).
+    const size_t first = needle.find_first_not_of(" \t\n\v\f\r");
+    if (first != String::npos && (needle[first] == '[' || needle[first] == '(' || needle[first] == '{'))
+        return false;
+
+    /// Besides strings and composite values: the types JSON infers for a path without a type hint, and the ones `Native` input adds.
+    DataTypes types;
+    if (isDynamic(path_type))
+    {
+        for (const char * name : {"Int64", "UInt64", "Float64", "Bool", "Date", "DateTime", "DateTime64(9)", "UUID", "IPv4", "IPv6"})
+            types.push_back(DataTypeFactory::instance().get(name));
+    }
+    else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&path_type))
+        types = variant_type->getVariants();
+    else
+        return false;
+
+    const auto format_settings = getFormatSettings(getContext());
+    const DataTypeString string_type;
+    const auto needle_tokens = stringToTokens(std::string_view(needle), /*compact=*/ true);
+    for (const auto & type : types)
+    {
+        /// The conversion that `equals` applies to the constant: if it fails, no value of this type equals the constant.
+        const Field value = tryConvertFieldToType(Field(needle), *type, &string_type, format_settings);
+        if (value.isNull())
+            continue;
+
+        /// A `FixedString` value equals a longer constant if the rest of the constant is zero bytes.
+        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(&removeLowCardinality(*type));
+            fixed_string_type && value.getType() == Field::Types::String && value.safeGet<String>().size() > fixed_string_type->getN())
+            return false;
+
+        std::vector<Field> equal_values{value};
+        if (value.getType() == Field::Types::Float64 && value.safeGet<Float64>() == 0)
+            equal_values.emplace_back(-value.safeGet<Float64>());
+
+        for (const auto & equal_value : equal_values)
+        {
+            const String text = serializeFieldAsText(equal_value, type);
+            VectorWithMemoryTracking<String> text_tokens;
+            try
+            {
+                text_tokens = stringToTokens(std::string_view(text), /*compact=*/ false);
+            }
+            catch (const Exception &)
+            {
+                /// Unknown which tokens the index has for this value if the preprocessor rejects its text, e.g. `toUInt64` on `true`.
+                return false;
+            }
+            if (!std::ranges::all_of(needle_tokens, [&](const String & token) { return std::ranges::contains(text_tokens, token); }))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool MergeTreeIndexConditionText::canSearchJSONAllValues(
+    const RPNBuilderTreeNode & node, const String & function_name, const DataTypePtr & value_type, const Field & value) const
+{
+    bool is_cast_to_string = false;
+    const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
+    if (!path_node)
+        return false;
+
+    if (!readsDynamicOrVariantValues(*path_node->result_type))
+        return true;
+
+    if (node.isFunction())
+        return is_cast_to_string && castToStringMatchesIndexText(*path_node->result_type, getContext());
+
+    if (!WhichDataType(value_type).isStringOrFixedString())
+        return false;
+
+    /// Only a `String` value, whose text the index holds, can satisfy a search that accepts only a string haystack.
+    if (searchesOnlyStrings(function_name))
+        return true;
+
+    return function_name == "equals" && WhichDataType(value_type).isString()
+        && equalValuesContainTokens(*path_node->result_type, value.safeGet<String>());
 }
 
 /// Whether `JSONAllValues` writes one text for a value of the type: a `DateTime` without a time zone is written
@@ -1323,7 +1435,8 @@ static std::optional<String> getTextOfEqualValue(
         converted = value;
     else if (isStringOrFixedString(constant_type))
         converted = tryConvertFieldToType(value, *type, constant_type.get(), ComparisonParams(context).format_settings);
-    else if (isNativeNumber(constant_type) && isNativeNumber(type))
+    else if ((isNativeNumber(constant_type) && isNativeNumber(type))
+        || constant_type->equals(*removeNullableRecursively(type, ComparisonParams(context).format_settings)))
         converted = tryConvertFieldToTypeExact(value, *type, constant_type.get());
 
     if (converted.isNull() || containsFloatZero(converted))
@@ -1365,30 +1478,28 @@ bool MergeTreeIndexConditionText::readsStoredJSONValue(const RPNBuilderTreeNode 
 
 std::optional<String> MergeTreeIndexConditionText::tryGetTextOfJSONTypeHintDefault(const RPNBuilderTreeNode & node) const
 {
-    const auto path = getJSONPathNode(node);
-    const auto * path_dag_node = path.getDAGNode();
+    bool is_cast_to_string = false;
+    const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
     bool is_type_hint = false;
-    if (!path_dag_node || canContainNull(*path_dag_node->result_type) || !readsStoredJSONValue(path, &is_type_hint) || !is_type_hint)
+    if (!path_node || canContainNull(*path_node->result_type)
+        || !readsStoredJSONValue(RPNBuilderTreeNode(path_node, getContext()), &is_type_hint) || !is_type_hint)
         return {};
 
-    return serializeFieldAsText(path_dag_node->result_type->getDefault(), path_dag_node->result_type);
+    return serializeFieldAsText(path_node->result_type->getDefault(), path_node->result_type);
 }
 
 bool MergeTreeIndexConditionText::canUseJSONAllValuesForPath(const RPNBuilderTreeNode & node) const
 {
-    const auto path = getJSONPathNode(node);
-    const auto * path_dag_node = path.getDAGNode();
-    if (!path_dag_node)
+    bool is_cast_to_string = false;
+    const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
+    if (!path_node || !hasStableText(*path_node->result_type))
         return false;
 
-    const auto path_type = removeNullable(removeLowCardinality(path_dag_node->result_type));
-    if (!hasStableText(*path_type))
-        return false;
-
-    if (holdsValuesOfSeveralTypes(*path_type))
+    if (readsDynamicOrVariantValues(*path_node->result_type))
         return true;
 
-    return !isCastFunction(node) && readsStoredJSONValue(path);
+    const bool is_cast = path_node != node.getDAGNode();
+    return !is_cast && readsStoredJSONValue(node);
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1746,38 +1857,31 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     else if (tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
     {
-        if (!canUseJSONAllValuesForPath(index_column_node))
+        if (!canSearchJSONAllValues(index_column_node, function_name, value_type, value_field)
+            || !canUseJSONAllValuesForPath(index_column_node))
             return false;
 
-        const bool is_like = function_name == "like" || function_name == "ilike";
+        /// A `.:T` element that cannot be NULL reads this where the path is missing, and `JSONAllValues` does not store it.
+        const auto type_hint_default = tryGetTextOfJSONTypeHintDefault(index_column_node);
 
         /// `JSONAllValues` holds the text of a typed path's value in the path's type.
-        const auto path_type = removeNullable(removeLowCardinality(getJSONPathNode(index_column_node).getDAGNode()->result_type));
-        if (!holdsValuesOfSeveralTypes(*path_type) && !isString(path_type))
+        const auto path_type = removeNullable(removeLowCardinality(index_column_node.getDAGNode()->result_type));
+        const bool has_one_type = !readsDynamicOrVariantValues(*path_type);
+        if (has_one_type && !isString(path_type) && function_name == "equals")
         {
-            if (function_name == "equals")
-            {
-                auto text = getTextOfEqualValue(path_type, value_field, value_type, getContext());
-                if (!text || text == tryGetTextOfJSONTypeHintDefault(index_column_node))
-                    return false;
-
-                value_field = std::move(*text);
-                value_type = make_intrusive<DataTypeString>();
-            }
-            else if (!isFixedString(path_type) && !is_like)
-            {
+            auto text = getTextOfEqualValue(path_type, value_field, value_type, getContext());
+            if (!text || text == type_hint_default)
                 return false;
-            }
-        }
-        else if (function_name == "equals" && tryGetTextOfJSONTypeHintDefault(index_column_node))
-        {
-            /// `equals` converts the constant to the path's type, so a constant of another text can equal the default.
-            return false;
-        }
 
-        /// `LIKE` matches the same text of the value as `JSONAllValues` stores, but also the default, which is not stored.
-        if (is_like && tryGetTextOfJSONTypeHintDefault(index_column_node))
+            value_field = std::move(*text);
+            value_type = make_intrusive<DataTypeString>();
+        }
+        else if (type_hint_default
+            || (has_one_type && !isStringOrFixedString(path_type) && function_name != "like" && function_name != "ilike"))
+        {
+            /// `LIKE` casts the value to `String` in the default format, as `JSONAllValues` writes it.
             return false;
+        }
 
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
@@ -3041,10 +3145,15 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         }
         if (!tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types) || !canUseJSONAllValuesForPath(node))
             return false;
+        bool is_cast_to_string = false;
+        const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
+        if (readsDynamicOrVariantValues(*path_node->result_type)
+            && !(is_cast_to_string && castToStringMatchesIndexText(*path_node->result_type, getContext())))
+            return false;
         json_type_hint_default = tryGetTextOfJSONTypeHintDefault(node);
 
         /// `JSONAllValues` stores a `FixedString` value with its padding.
-        const auto path_type = removeNullable(removeLowCardinality(getJSONPathNode(node).getDAGNode()->result_type));
+        const auto path_type = removeNullable(removeLowCardinality(node.getDAGNode()->result_type));
         if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(path_type.get()))
             fixed_string_size = fixed_string_type->getN();
         return true;
