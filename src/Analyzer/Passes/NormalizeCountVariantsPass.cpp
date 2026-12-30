@@ -9,7 +9,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Access/ContextAccess.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -57,10 +59,18 @@ bool isNonNullableStoredColumn(const QueryTreeNodePtr & node, const ContextPtr &
 
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*snapshot->data);
     /// On-the-fly mutations can throw while reading a column, and `count()` may read any column, not only this one.
+    /// Metadata mutations (`DROP COLUMN`, `CLEAR COLUMN`, `RENAME COLUMN`) are always in the snapshot. They can make the
+    /// reader ignore a stored column of another name and evaluate its default expression, which `count()` may choose.
     if (!snapshot_data.parts || !snapshot_data.mutations_snapshot || snapshot_data.mutations_snapshot->hasDataMutations()
-        || snapshot_data.mutations_snapshot->hasAlterMutations()
+        || snapshot_data.mutations_snapshot->hasAlterMutations() || snapshot_data.mutations_snapshot->hasMetadataMutations()
         || snapshot_data.mutations_snapshot->getColumnsChangedOnFly().contains(column_node->getColumnName())
         || merge_tree->hasEnabledMaskingPolicies(context))
+        return false;
+
+    /// The planner checks `SELECT` only for the columns left in the query, and `count()` passes with a grant on any column.
+    /// Keep the argument if the user may not read it, so that the query is denied as without the rewrite.
+    const auto & storage_id = table_node->getStorageID();
+    if (!context->getAccess()->isGranted(AccessType::SELECT, storage_id.getDatabaseName(), storage_id.getTableName(), column_node->getColumnName()))
         return false;
 
     return true;
@@ -71,14 +81,20 @@ bool isNonNullableStoredColumn(const QueryTreeNodePtr & node, const ContextPtr &
 /// the mutations snapshot omits them. So require that every stored column of every captured part
 /// is read without a conversion, and that a column absent from a part does not evaluate an expression.
 /// Inspect the captured parts, since a mutation can finish after the snapshot was taken.
+/// The result depends only on the list of columns of a part, and parts share the lists interned per table,
+/// so check each distinct list once: a table with many parts and many columns does not pay parts times columns.
 bool areAllStoredColumnsReadWithoutConversion(const StorageSnapshot & snapshot)
 {
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*snapshot.data);
     const auto & columns = snapshot.metadata->getColumns();
     const auto physical_columns = columns.getAllPhysical();
 
+    UnorderedSetWithMemoryTracking<const NamesAndTypesList *> checked_part_columns;
     for (const auto & part : *snapshot_data.parts)
     {
+        if (!checked_part_columns.insert(&part.data_part->getColumns()).second)
+            continue;
+
         for (const auto & physical_column : physical_columns)
         {
             const auto stored_column = part.data_part->tryGetColumn(physical_column.name);
