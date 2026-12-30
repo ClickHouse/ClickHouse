@@ -51,6 +51,7 @@
 #include <Common/DateLUT.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorHash.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -389,7 +390,7 @@ void AsynchronousInsertQueue::InsertData::Entry::finish(std::exception_ptr excep
         return;
 
     resetChunk();
-    promise.set_exception(exception_);
+    promise.set_exception(std::move(exception_));
     countFailure();
 }
 
@@ -988,7 +989,10 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     /// Pool admission can wait for a running flush to finish. Keep that backpressure on this
     /// producer, but allow other inserts to append to their buffers in the same queue shard.
     if (data_to_process)
+    {
+        CPULeaseParkGuard park;
         scheduleDataProcessingJob(key, std::move(data_to_process), getContext(), shard_num);
+    }
 
     return PushResult
     {

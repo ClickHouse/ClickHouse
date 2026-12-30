@@ -279,6 +279,7 @@ namespace FailPoints
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
+    extern const char rmt_mutations_finalizing_task_skip[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char replicated_table_remove_zk_before_get_children[];
@@ -927,7 +928,8 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_DEBUG(log, "Mutation {} is done {} or failed {} (status: '{}')", mutation_id, mutation_status->is_done, !mutation_status->latest_fail_reason.empty(), mutation_status->latest_fail_reason);
 
                 /// In some cases latest_fail_reason may be retryable and there's a chance it will be cleared after the next attempt
-                if (++retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
+                ++retries_on_failed_mutation;
+                if (retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
                     continue;
 
                 if (mutation_status->is_done)
@@ -1378,19 +1380,32 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     {
         size_t response_num = 0;
 
-        const auto & zk_host                        = response_exists[response_num++].data;
-        const auto & zk_log_pointer                 = response_exists[response_num++].data;
-        const auto & zk_queue                       = response_exists[response_num++].data;
-        const auto & zk_parts                       = response_exists[response_num++].data;
-        const auto & zk_flags                       = response_exists[response_num++].data;
-        const auto & zk_is_lost                     = response_exists[response_num++].data;
-        const auto & zk_metadata                    = response_exists[response_num++].data;
-        const auto & zk_columns                     = response_exists[response_num++].data;
-        const auto & zk_metadata_version            = response_exists[response_num++].data;
-        const auto & zk_min_unprocessed_insert_time = response_exists[response_num++].data;
-        const auto & zk_max_processed_insert_time   = response_exists[response_num++].data;
-        const auto & zk_mutation_pointer            = response_exists[response_num++].data;
-        const auto & zk_creator_info                = response_exists[response_num++].data;
+        const auto & zk_host                        = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_log_pointer                 = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_queue                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_parts                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_flags                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_is_lost                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata                    = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_columns                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata_version            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_min_unprocessed_insert_time = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_max_processed_insert_time   = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_mutation_pointer            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_creator_info                = response_exists[response_num].data;
+        ++response_num;
 
         /// The `metadata` and `columns` nodes could have been written by a server version that
         /// serialized the same table definition to a different text: the redundant parentheses
@@ -1574,7 +1589,7 @@ std::vector<String> StorageReplicatedMergeTree::getZookeeperZeroCopyLockPaths() 
     return result;
 }
 
-void StorageReplicatedMergeTree::dropZookeeperZeroCopyLockPaths(zkutil::ZooKeeperPtr zookeeper, std::vector<String> zero_copy_locks_paths,
+void StorageReplicatedMergeTree::dropZookeeperZeroCopyLockPaths(zkutil::ZooKeeperPtr zookeeper, const std::vector<String> & zero_copy_locks_paths,
                                                                 LoggerPtr logger)
 {
     for (const auto & zero_copy_locks_root : zero_copy_locks_paths)
@@ -2428,7 +2443,7 @@ bool StorageReplicatedMergeTree::checkPartChecksumsAndAddCommitOps(
     if (part_name.empty())
         part_name = part->name;
 
-    auto local_part_header = ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(part->getColumns(), part->checksums);
+    auto local_part_header = ReplicatedMergeTreePartHeader::fromPart(*part);
 
     Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
     std::shuffle(replicas.begin(), replicas.end(), thread_local_rng);
@@ -2475,7 +2490,8 @@ bool StorageReplicatedMergeTree::checkPartChecksumsAndAddCommitOps(
             replica_part_header = ReplicatedMergeTreePartHeader::fromString(part_zk_str);
         }
 
-        if (replica_part_header.getColumnsHash() != local_part_header.getColumnsHash())
+        if (replica_part_header.getColumnsHash() != local_part_header.getColumnsHash()
+            && replica_part_header.getColumnsHash() != ReplicatedMergeTreePartHeader::getStoredColumnsHash(*part))
         {
             /// Currently there are only one (known) cases when it may happen:
             ///  - KILL MUTATION query had removed mutation before all replicas have executed assigned MUTATE_PART entries.
@@ -2514,7 +2530,7 @@ bool StorageReplicatedMergeTree::getOpsToCheckPartChecksumsAndCommit(const ZooKe
     NameSet absent_part_paths_on_replicas;
 
     size_t prev_ops_size = ops.size();
-    getLockSharedDataOps(*part, zookeeper, replace_zero_copy_lock, hardlinked_files, ops);
+    getLockSharedDataOps(*part, zookeeper, replace_zero_copy_lock, std::move(hardlinked_files), ops);
 
     /// Checksums are checked here and `ops` is filled. In fact, the part is added to ZK just below, when executing `multi`.
     bool part_found = checkPartChecksumsAndAddCommitOps(zookeeper, part, ops, part->name, absent_part_paths_on_replicas);
@@ -2545,7 +2561,7 @@ bool StorageReplicatedMergeTree::getOpsToCheckPartChecksumsAndCommit(const ZooKe
 
 
 MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAndCommit(Transaction & transaction,
-    const MutableDataPartPtr & part, std::optional<HardlinkedFiles> hardlinked_files, bool replace_zero_copy_lock)
+    const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files, bool replace_zero_copy_lock)
 {
     auto zookeeper = std::make_shared<ZooKeeperWithFaultInjection>(getZooKeeper());
 
@@ -2564,7 +2580,8 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
     {
         /// It still makes sense to make a few attempts on shutdown because we already did some job to create a part
         /// and also we want to reduce the probability of issues with unexpected parts on restart
-        if (++retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
+        ++retries_count;
+        if (retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
             throw Exception(ErrorCodes::ABORTED, "Cannot commit part because shutdown called");
 
         Coordination::Requests ops;
@@ -4347,9 +4364,12 @@ void StorageReplicatedMergeTree::cloneReplicaIfNeeded(zkutil::ZooKeeperPtr zooke
         if (source_replica_name == replica_name)
             continue;
 
-        auto get_is_lost     = replicas_info[replicas_info_num++];
-        auto get_log_pointer = replicas_info[replicas_info_num++];
-        auto get_queue       = replicas_info[replicas_info_num++];
+        auto get_is_lost     = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_log_pointer = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_queue       = replicas_info[replicas_info_num];
+        ++replicas_info_num;
 
         if (get_is_lost.error != Coordination::Error::ZOK)
         {
@@ -4654,6 +4674,16 @@ bool StorageReplicatedMergeTree::partIsAssignedToBackgroundOperation(const DataP
     return queue.isVirtualPart(part);
 }
 
+static bool hasUncommittedUpdate(const CommittingBlocksSet & committing_blocks, Int64 min_block, Int64 max_block)
+{
+    for (auto it = committing_blocks.upper_bound(min_block); it != committing_blocks.end() && it->number < max_block; ++it)
+    {
+        if (it->op == CommittingBlock::Op::Update || it->op == CommittingBlock::Op::Unknown)
+            return true;
+    }
+    return false;
+}
+
 void StorageReplicatedMergeTree::mergeSelectingTask()
 {
     if (!is_leader)
@@ -4844,6 +4874,16 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             if (!merge_predicate)
                 merge_predicate = queue.getMergePredicate(zookeeper, PartitionIdsHint{});
 
+            const bool supports_lightweight_update = supportsLightweightUpdate().has_value();
+
+            /// Committing blocks of a partition, read after a mutation with version `valid_up_to` was loaded.
+            struct PartitionCommittingBlocks
+            {
+                Int64 valid_up_to = -1;
+                CommittingBlocksSet blocks;
+            };
+            std::unordered_map<String, PartitionCommittingBlocks> committing_blocks_by_partition;
+
             /// Choose a part to mutate.
             DataPartsVector data_parts = getDataPartsVectorForInternalUsage();
             for (const auto & part : data_parts)
@@ -4858,6 +4898,28 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 auto expected = merge_predicate->getExpectedMutationVersion(part);
                 if (!expected)
                     continue;
+
+                if (supports_lightweight_update)
+                {
+                    const auto & partition_id = part->info.getPartitionId();
+                    auto & cached = committing_blocks_by_partition[partition_id];
+                    if (cached.valid_up_to < expected->first)
+                    {
+                        std::optional<PartitionIdsHint> partition_ids_hint = PartitionIdsHint{partition_id};
+                        auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                        auto it = committing_blocks.find(partition_id);
+                        cached = {expected->first, it != committing_blocks.end() ? std::move(it->second) : CommittingBlocksSet{}};
+                    }
+
+                    /// The patch of an uncommitted update below the version is not in the log yet: a replica could mutate without it.
+                    if (hasUncommittedUpdate(cached.blocks, part->info.min_block, expected->first))
+                    {
+                        LOG_DEBUG(log, "Will not mutate part {} to version {} yet because a lightweight update with a lower block number "
+                            "is not committed yet", part->name, expected->first);
+                        queue.addPartsPostponeReasons(part->name, PostponeReasons::PENDING_LIGHTWEIGHT_UPDATE);
+                        continue;
+                    }
+                }
 
                 create_result = createLogEntryToMutatePart(
                     *part,
@@ -4924,7 +4986,12 @@ void StorageReplicatedMergeTree::mutationsFinalizingTask()
             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {}), cannot finalize mutations", replica_path);
         }
 
-        needs_reschedule = queue.tryFinalizeMutations(zookeeper);
+        bool skip = false;
+        fiu_do_on(FailPoints::rmt_mutations_finalizing_task_skip, { skip = true; });
+        if (skip)
+            needs_reschedule = true;
+        else
+            needs_reschedule = queue.tryFinalizeMutations(zookeeper);
     }
     catch (...)
     {
@@ -5886,8 +5953,7 @@ bool StorageReplicatedMergeTree::fetchPart(
         /// Fetch for zero-copy replication is cheap and straightforward, so we don't use local clone here
         if (source_part && !is_zero_copy_part(source_part))
         {
-            auto source_part_header = ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(
-                source_part->getColumns(), source_part->checksums);
+            auto source_part_header = ReplicatedMergeTreePartHeader::fromPart(*source_part);
 
             String part_path = zkutil::joinZooKeeperPath(source_replica_path, "parts", part_name);
             String part_znode = zookeeper->get(part_path);
@@ -6110,7 +6176,7 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::fetchExistsPart(
     const StorageMetadataPtr & metadata_snapshot,
     const String & source_replica_path,
     DiskPtr replaced_disk,
-    String replaced_part_path)
+    const String & replaced_part_path)
 {
     auto zookeeper = getZooKeeper();
     const auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
@@ -7518,7 +7584,10 @@ void StorageReplicatedMergeTree::alter(
         std::map<std::string, MutationCommands> unfinished_mutations;
         for (const auto & command : commands)
         {
-            if (command.isDropOrRename())
+            const bool can_change_mutation_reads = command.type == AlterCommand::ADD_COLUMN
+                || command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::MODIFY_TTL
+                || command.type == AlterCommand::ADD_INDEX || command.type == AlterCommand::ADD_PROJECTION;
+            if (command.isDropOrRename() || can_change_mutation_reads)
             {
                 if (shutdown_called || partial_shutdown_called)
                     throw Exception(ErrorCodes::ABORTED, "Cannot assign alter because shutdown called");
@@ -7531,9 +7600,13 @@ void StorageReplicatedMergeTree::alter(
                     pulled_queue = true;
                 }
 
-                checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
+                if (command.isDropOrRename())
+                    checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
             }
         }
+
+        if (pulled_queue)
+            checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, *metadata_snapshot, future_metadata, query_context);
 
         /// Clear nodes from previous iteration
         alter_entry.emplace();
@@ -7814,6 +7887,16 @@ bool StorageReplicatedMergeTree::getFakePartCoveringAllPartsInPartition(
     const String & partition_id, MergeTreePartInfo & part_info,
     std::optional<EphemeralLockInZooKeeper> & delimiting_block_lock, bool for_replace_range)
 {
+    delimiting_block_lock = allocateBlockNumber(
+        partition_id,
+        getZooKeeper(),
+        {});
+    return getFakePartCoveringAllPartsInPartition(partition_id, part_info, delimiting_block_lock->getNumber(), for_replace_range);
+}
+
+bool StorageReplicatedMergeTree::getFakePartCoveringAllPartsInPartition(
+    const String & partition_id, MergeTreePartInfo & part_info, Int64 delimiting_block_number, bool for_replace_range)
+{
     /// Even if there is no data in the partition, you still need to mark the range for deletion.
     /// - Because before executing DETACH, tasks for downloading parts to this partition can be executed.
     Int64 left = 0;
@@ -7824,20 +7907,11 @@ bool StorageReplicatedMergeTree::getFakePartCoveringAllPartsInPartition(
       * NOTE: If you need to similarly support a `DROP PART` request, you will have to think of some new mechanism for it,
       *     to guarantee this invariant.
       */
-    Int64 right = 0;
-    Int64 mutation_version = 0;
-
-    {
-        delimiting_block_lock = allocateBlockNumber(
-            partition_id,
-            getZooKeeper(),
-            {});
-        right = delimiting_block_lock->getNumber();
-        /// Make sure we cover all parts in drop range.
-        /// There might be parts with mutation version greater than current block number
-        /// if some part mutation has been assigned after block number allocation, but before creation of DROP_RANGE entry.
-        mutation_version = MergeTreePartInfo::MAX_BLOCK_NUMBER;
-    }
+    Int64 right = delimiting_block_number;
+    /// Make sure we cover all parts in drop range.
+    /// There might be parts with mutation version greater than current block number
+    /// if some part mutation has been assigned after block number allocation, but before creation of DROP_RANGE entry.
+    Int64 mutation_version = MergeTreePartInfo::MAX_BLOCK_NUMBER;
 
     if (for_replace_range)
     {
@@ -7992,12 +8066,15 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
         for (const auto & part_name : active_parts_names)
         {
             command.partition = make_intrusive<ASTLiteral>(part_name);
+            /// These are the table's own active parts, which may keep the function their column had
+            /// before an `ALTER` changed it through a plain type.
             attachPartitionImpl(
                 command,
                 metadata_snapshot,
                 getContext(),
                 /* allow_attach_while_readonly */ true,
-                /* deduplicate_part */ false);
+                /* deduplicate_part */ false,
+                /* check_simple_aggregate_functions */ false);
         }
     }
 
@@ -8116,7 +8193,12 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context)
 {
     return attachPartitionImpl(
-        command, metadata_snapshot, query_context, /* allow_attach_while_readonly */ false, /* deduplicate_part */ true);
+        command,
+        metadata_snapshot,
+        query_context,
+        /* allow_attach_while_readonly */ false,
+        /* deduplicate_part */ true,
+        /* check_simple_aggregate_functions */ true);
 }
 
 PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
@@ -8124,7 +8206,8 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr query_context,
     bool allow_attach_while_readonly,
-    bool deduplicate_part)
+    bool deduplicate_part,
+    bool check_simple_aggregate_functions)
 {
     if (!allow_attach_while_readonly)
         assertNotReadonly();
@@ -8132,7 +8215,9 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachPartition");
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// An attached part keeps its metadata version, so the newer `RENAME COLUMN` and `DROP COLUMN` apply to it.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, check_simple_aggregate_functions, /* pending_metadata_mutations_apply */ true);
 
     /// TODO Allow to use quorum here.
     ReplicatedMergeTreeSink output(
@@ -8210,6 +8295,16 @@ void StorageReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & new_na
                         "Cannot move Replicated table to Ordinary database, because zookeeper_path contains implicit "
                         "'uuid' macro. If you really want to rename table, you should edit metadata file first "
                         "and restart server or reattach the table.");
+}
+
+void StorageReplicatedMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    /// The name is in use only in `EXCHANGE DATABASES`. A table of the other database may own the path this table would get.
+    if (zookeeper_info.depends_on_database_name && DatabaseCatalog::instance().isDatabaseExist(new_database_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange the database of Replicated table {} with {}, because zookeeper_path or replica name of the table "
+            "contains implicit 'database' macro. The table would use another path in ZooKeeper after it is loaded again",
+            getStorageID().getNameForLogs(), backQuoteIfNeed(new_database_name));
 }
 
 void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, const StorageID & new_table_id)
@@ -8815,8 +8910,10 @@ void StorageReplicatedMergeTree::getReplicaDelays(time_t & out_absolute_delay, t
 
         const auto & is_active_path              = replica_paths[replica_num];
 
-        const auto & is_active                   = replica_result[replica_num++];
-        const auto & min_unprocessed_insert_time = replica_result[replica_num++];
+        const auto & is_active                   = replica_result[replica_num];
+        ++replica_num;
+        const auto & min_unprocessed_insert_time = replica_result[replica_num];
+        ++replica_num;
 
         /// Skip dead replicas.
         if (is_active.error == Coordination::Error::ZNONODE)
@@ -9609,7 +9706,7 @@ CancellationCode StorageReplicatedMergeTree::killMutation(const String & mutatio
     return CancellationCode::CancelSent;
 }
 
-bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const
+bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, const std::set<CommittingBlock::Op> & ops) const
 {
     {
         std::lock_guard lock(queue.state_mutex);
@@ -9668,7 +9765,7 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
     return false;
 }
 
-void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
+void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, const std::set<CommittingBlock::Op> & ops, size_t backoff_ms, size_t sync_timeout_ms)
 {
     /// Nothing sets an event on cancellation and the wait is not driven by the pipeline, so `KILL QUERY`
     /// and `max_execution_time` are noticed only if the query status is asked explicitly, once per poll.
@@ -10060,7 +10157,9 @@ void StorageReplicatedMergeTree::clearLockedBlockNumbersInPartition(
                 "probably it is created by a replica that running newer version of ClickHouse. "
                 "Cannot remove it, will wait for this lock to disappear. Upgrade remaining hosts in the cluster to address this warning.";
 
-            if (result.data.starts_with(zookeeper_path + EphemeralLockInZooKeeper::LEGACY_LOCK_PREFIX))
+            if (auto op = deserializeCommittingBlockOpFromString(result.data); op != CommittingBlock::Op::Unknown)
+                LOG_INFO(log, "Block {} is locked by a concurrent {} operation, will wait for it to finish", paths_to_get[i], op);
+            else if (result.data.starts_with(zookeeper_path + EphemeralLockInZooKeeper::LEGACY_LOCK_PREFIX))
                 LOG_WARNING(log, old_version_warning, paths_to_get[i], result.data);
             else
                 LOG_WARNING(log, new_version_warning, paths_to_get[i], result.data);
@@ -11165,7 +11264,7 @@ void StorageReplicatedMergeTree::getCommitPartOps(
     /// Information about the part, in the replica
     ops.emplace_back(zkutil::makeCreateRequest(
         zkutil::joinZooKeeperPath(replica_path, "parts", part->name),
-        ReplicatedMergeTreePartHeader::fromColumnsAndChecksums(part->getColumns(), part->checksums).toString(),
+        ReplicatedMergeTreePartHeader::fromPart(*part).toString(),
         zkutil::CreateMode::Persistent));
 }
 
@@ -11231,8 +11330,18 @@ void StorageReplicatedMergeTree::onActionLockRemove(StorageActionBlockType actio
 bool StorageReplicatedMergeTree::waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::waitForProcessingQueue");
+    auto zookeeper = getZooKeeperAndAssertNotStaticStorage();
+    if (is_readonly)
+    {
+        /// Note that we need to check shutdown_prepared_called, not shutdown_called, since the table will be marked as readonly
+        /// after calling StorageReplicatedMergeTree::flushAndPrepareForShutdown().
+        if (shutdown_prepared_called)
+            throw Exception(ErrorCodes::ABORTED, "Shutdown is called for table");
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {})", replica_path);
+    }
+
     /// Let's fetch new log entries firstly
-    queue.pullLogsToQueue(getZooKeeperAndAssertNotReadonly(), {}, ReplicatedMergeTreeQueue::SYNC);
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
     if (sync_mode == SyncReplicaMode::PULL)
         return true;
@@ -11428,18 +11537,15 @@ bool StorageReplicatedMergeTree::dropPartImpl(
 bool StorageReplicatedMergeTree::addOpsToDropAllPartsInPartition(
     zkutil::ZooKeeper & zookeeper,
     const String & partition_id,
+    Int64 delimiting_block_number,
     bool detach,
     Coordination::Requests & ops,
     std::vector<LogEntryPtr> & entries,
-    std::vector<EphemeralLockInZooKeeper> & delimiting_block_locks,
     std::vector<size_t> & log_entry_ops_idx)
 {
     MergeTreePartInfo drop_range_info;
 
-    /// It would prevent other replicas from assigning merges which intersect locked block number.
-    std::optional<EphemeralLockInZooKeeper> delimiting_block_lock;
-
-    if (!getFakePartCoveringAllPartsInPartition(partition_id, drop_range_info, delimiting_block_lock))
+    if (!getFakePartCoveringAllPartsInPartition(partition_id, drop_range_info, delimiting_block_number))
     {
         LOG_INFO(log, "Will not drop partition {}, it is empty.", partition_id);
         return false;
@@ -11482,8 +11588,6 @@ bool StorageReplicatedMergeTree::addOpsToDropAllPartsInPartition(
     log_entry_ops_idx.push_back(ops.size());
     ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zookeeper_path, "log/log-"), entry->toString(),
                                                zkutil::CreateMode::PersistentSequential));
-    delimiting_block_lock->getUnlockOp(ops);
-    delimiting_block_locks.push_back(std::move(*delimiting_block_lock));
     entries.push_back(std::move(entry));
     return true;
 }
@@ -11502,14 +11606,21 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
         zookeeper.get(alter_partition_version_path, &alter_partition_version_stat);
 
         Coordination::Requests ops;
-        std::vector<EphemeralLockInZooKeeper> delimiting_block_locks;
         std::vector<size_t> log_entry_ops_idx;
         ops.reserve(partition_ids.size() * 2);
-        delimiting_block_locks.reserve(partition_ids.size());
         log_entry_ops_idx.reserve(partition_ids.size());
 
-        for (const auto & partition_id : partition_ids)
-            addOpsToDropAllPartsInPartition(zookeeper, partition_id, detach, ops, entries, delimiting_block_locks, log_entry_ops_idx);
+        /// Delimiting block numbers prevent merges that intersect the drop ranges. Allocating them for all partitions in one request
+        /// orders this query the same way in every partition relative to other multi-partition holders, e.g. lightweight updates.
+        EphemeralLocksInPartitions delimiting_block_locks(
+            zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers"), "block-", zkutil::joinZooKeeperPath(zookeeper_path, "temp"),
+            /*znode_data=*/ std::nullopt, zookeeper, std::set<String>(partition_ids.begin(), partition_ids.end()),
+            zkutil::joinZooKeeperPath(replica_path, "host"));
+
+        for (const auto & lock : delimiting_block_locks.getLocks())
+            addOpsToDropAllPartsInPartition(zookeeper, lock.partition_id, lock.number, detach, ops, entries, log_entry_ops_idx);
+
+        delimiting_block_locks.getUnlockOps(ops);
 
         /// Check and update version to avoid race with REPLACE_RANGE.
         /// Otherwise new parts covered by drop_range_info may appear after execution of current DROP_RANGE entry
@@ -11534,8 +11645,7 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
 
         if (code == Coordination::Error::ZOK)
         {
-            for (auto & lock : delimiting_block_locks)
-                lock.assumeUnlocked();
+            delimiting_block_locks.assumeUnlocked();
         }
         else if (code == Coordination::Error::ZBADVERSION)
         {

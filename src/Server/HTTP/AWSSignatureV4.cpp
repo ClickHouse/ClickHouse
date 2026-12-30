@@ -1,5 +1,3 @@
-#include "config.h"
-
 #include <Server/HTTP/AWSSignatureV4.h>
 
 #include <Server/HTTP/HTTPServerRequest.h>
@@ -17,10 +15,8 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/trim.hpp>
 
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#    include <openssl/evp.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/evp.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -36,7 +32,6 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int NOT_IMPLEMENTED;
     extern const int OPENSSL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -98,7 +93,6 @@ String awsURIEncode(std::string_view str)
     return res;
 }
 
-#if USE_SSL
 String sha256Hex(std::string_view data)
 {
     String binary = encodeSHA256(data);
@@ -106,12 +100,6 @@ String sha256Hex(std::string_view data)
     encodeHexStringLower(reinterpret_cast<uint8_t *>(res.data()), reinterpret_cast<const uint8_t *>(binary.data()), binary.size());
     return res;
 }
-#else
-String sha256Hex(std::string_view)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AWS Signature Version 4 authentication requires ClickHouse to be built with SSL");
-}
-#endif
 
 bool isLowercaseHexSHA256(std::string_view str)
 {
@@ -395,7 +383,6 @@ String buildCanonicalRequest(
     return res;
 }
 
-#if USE_SSL
 /// Verifies SHA-256 of the data read through it at the end of the data.
 class PayloadHashVerifyingReadBuffer : public ReadBuffer
 {
@@ -458,7 +445,6 @@ private:
     bool handed_out = false;
     bool verified = false;
 };
-#endif
 
 /// Decodes the `aws-chunked` content encoding without chunk signatures:
 ///     <hex size>\r\n<data>\r\n ... 0\r\n<trailer headers>\r\n\r\n
@@ -762,11 +748,7 @@ std::unique_ptr<ReadBuffer> wrapAWSSignatureV4RequestBody(
         return std::make_unique<AWSChunkedReadBuffer>(std::move(body), decoded_content_length);
     }
 
-#if USE_SSL
     return std::make_unique<PayloadHashVerifyingReadBuffer>(std::move(body), payload_hash);
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AWS Signature Version 4 authentication requires ClickHouse to be built with SSL");
-#endif
 }
 
 bool isAWSRangeFromBeginning(const String & range)

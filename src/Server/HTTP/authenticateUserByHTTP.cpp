@@ -24,9 +24,7 @@
 #include <algorithm>
 #include <optional>
 
-#if USE_SSL
-#    include <Common/Crypto/X509Certificate.h>
-#endif
+#include <Common/Crypto/X509Certificate.h>
 
 
 namespace DB
@@ -37,7 +35,6 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace ServerSetting
@@ -159,7 +156,6 @@ bool authenticateUserByHTTP(
     bool has_aws_signature_v4 = allow_aws_signature_v4 && isAWSSignatureV4Request(request);
     std::optional<AWSSignatureV4Request> aws_signature_v4;
 
-#if USE_SSL
     std::string spnego_token;
     X509Certificate::Subjects certificate_subjects;
 
@@ -173,7 +169,6 @@ bool authenticateUserByHTTP(
         peer_certificate = request.peerCertificate();
         session.setClientCertificate(*peer_certificate);
     }
-#endif
 
     /// Client info and its effective address must be ready before the early empty-user
     /// rejection below, so its session-log record has the same address as regular HTTP
@@ -227,7 +222,6 @@ bool authenticateUserByHTTP(
     }
     else if (has_ssl_certificate_auth)
     {
-#if USE_SSL
         /// It is prohibited to mix different authorization schemes. The mix is rejected before
         /// the empty user name is resolved through the default session user: a handler with
         /// fixed credentials ignores the setting, so a stray incomplete authentication header
@@ -253,11 +247,6 @@ bool authenticateUserByHTTP(
         if (certificate_subjects.empty())
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                             "Invalid authentication: SSL certificate authentication requires nonempty certificate's Common Name or Subject Alternative Name");
-#else
-        UNUSED(log);
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "SSL certificate authentication disabled because ClickHouse was built without SSL library");
-#endif
     }
     else if (has_auth_headers)
     {
@@ -309,7 +298,6 @@ bool authenticateUserByHTTP(
         }
         else if (Poco::icompare(scheme, "Negotiate") == 0)
         {
-#if USE_SSL
             if (auth_info.empty())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: SPNEGO challenge is empty");
 
@@ -319,9 +307,6 @@ bool authenticateUserByHTTP(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Malformed token in the `Authorization` HTTP header for the `Negotiate` scheme");
             spnego_token = std::move(*decoded);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTP `Negotiate` authentication is disabled because ClickHouse was built without SSL library");
-#endif
         }
         else
         {
@@ -369,7 +354,6 @@ bool authenticateUserByHTTP(
             aws_signature_v4->string_to_sign,
             aws_signature_v4->signature);
     }
-#if USE_SSL
     else if (!certificate_subjects.empty())
     {
         chassert(!user.empty());
@@ -408,7 +392,6 @@ bool authenticateUserByHTTP(
             return false;
         }
     }
-#endif
     else // I.e., now using user name and password strings ("Basic").
     {
         if (!current_credentials)
