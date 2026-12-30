@@ -481,7 +481,7 @@ bool hasTrivialCountIncompatibleModifiers(
 /// always-true. Mirrors the effective-filter check used by
 /// buildRowPolicyFilterIfNeeded.
 /// Use the name resolved by the analyzer even if the storage has since been renamed by `EXCHANGE TABLES`.
-RowPolicyFilterPtr getEffectiveRowPolicyFilter(const StorageID & storage_id, const ContextPtr & query_context)
+RowPolicyFilterPtr getEffectiveRowPolicyFilter(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & query_context)
 {
     if (!storage_id.hasDatabase())
         return nullptr;
@@ -526,7 +526,7 @@ bool applyTrivialCountIfPossible(
             table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot(), query_context))
         return false;
 
-    if (getEffectiveRowPolicyFilter(storage_id, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return false;
 
     if (select_query_info.additional_filter_ast)
@@ -654,7 +654,7 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
             table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot(), query_context))
         return false;
 
-    if (getEffectiveRowPolicyFilter(storage_id, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return false;
 
     if (select_query_info.additional_filter_ast)
@@ -911,7 +911,8 @@ void updatePrewhereOutputsIfNeeded(SelectQueryInfo & table_expression_query_info
     prewhere_outputs.insert(prewhere_outputs.end(), required_output_nodes.begin(), required_output_nodes.end());
 }
 
-std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StorageID & storage_id,
+std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & storage,
+    const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
     std::set<std::string> & used_row_policies,
@@ -919,7 +920,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StorageID & stor
 {
     const auto & query_context = planner_context->getQueryContext();
 
-    auto row_policy_filter = getEffectiveRowPolicyFilter(storage_id, query_context);
+    auto row_policy_filter = getEffectiveRowPolicyFilter(storage, storage_id, query_context);
     if (!row_policy_filter)
         return {};
 
@@ -1270,7 +1271,7 @@ void pushOrderByIntoView(
     /// `StorageView` does not support prewhere), so pushing `LIMIT` would
     /// truncate before the row-policy filter runs and could return fewer rows
     /// than expected.
-    if (getEffectiveRowPolicyFilter(storage_id, query_context))
+    if (getEffectiveRowPolicyFilter(storage, storage_id, query_context))
         return;
 
     /// Skip when `additional_table_filters` matches this view: the additional
@@ -1716,7 +1717,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// planning further down: the trivial-LIMIT optimization must be disabled
             /// whenever those filters actually apply, so the flags must agree.
             bool has_additional_filters = !!table_expression_query_info.additional_filter_ast
-                || !!getEffectiveRowPolicyFilter(storage_id, query_context);
+                || !!getEffectiveRowPolicyFilter(storage, storage_id, query_context);
             if (!has_additional_filters)
                 max_block_size_limited = mainQueryNodeBlockSizeByLimit(select_query_info);
             if (max_block_size_limited)
@@ -1944,7 +1945,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     table_expression_data.setRowLevelFilterActions(row_policy_filter_info->actions.clone());
