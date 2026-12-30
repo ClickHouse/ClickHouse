@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database, no-ordinary-database, long, no-msan, no-async-insert
-# Tag no-async-insert: async inserts inside transactions are not supported. The test would stop halfway and leave a transaction open until its session expires.
+# Tags: no-fasttest, no-replicated-database, no-ordinary-database, long, no-msan
 
 set -e -o pipefail
 
