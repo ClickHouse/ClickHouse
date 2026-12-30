@@ -9,6 +9,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Databases/LoadingStrictnessLevel.h>
 
 #include <memory>
 #include <string>
@@ -162,6 +163,9 @@ public:
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }
 
+    /// For `CREATE TABLE ... AS f(...)`: how the table definition is loaded. Set before `parseArguments`.
+    virtual void setLoadingStrictnessLevel(LoadingStrictnessLevel) {}
+
     /// Create storage according to the query.
     /// `check_create_temporary_table` is passed as false by database engines that resolve their
     /// tables through a table function (e.g. the `URL` database): the table is referenced in the
@@ -226,6 +230,10 @@ protected:
     /// `cached_columns` come from the metadata of a table created `AS` this function, so `executeImpl` receives
     /// them only for such a table definition, including its replay, and never for a call in a query.
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
+
+    /// Whether a stored definition is built now, when it is loaded, and nothing retries a failure.
+    /// Else `StorageTableFunctionProxy` builds it on first use, or the DDL queue retries it. Must match the branches of `execute`.
+    bool mayKeepFormatUnresolved(const ColumnsDescription & cached_columns, const ColumnsDescription & columns) const;
 
     /// The context for the arguments in `parseArguments`: for a call that builds a table, a copy of `context` (same user) with the
     /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
