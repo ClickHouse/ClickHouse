@@ -1345,6 +1345,18 @@ This setting also affects broken batches (that may appears because of abnormal s
 You should not rely on automatic batch splitting, since this may hurt performance.
 </Note>
 )", 0, distributed_directory_monitor_split_batch_on_failure) \
+    DECLARE(UInt64, distributed_background_insert_max_retries, 0, R"(
+The maximum number of failed attempts to send a file of a background (asynchronous) `INSERT` into a [Distributed](/reference/engines/table-engines/special/distributed) table.
+After this many failed attempts (each failed attempt to send a batch containing the file counts), the file is marked as broken: it is moved to the `broken` subdirectory of the table data directory and is not sent anymore. Its data does not reach the remote shard unless it is recovered manually.
+
+Possible values:
+
+- 0 — Unlimited: the file is retried until it is sent (unless the error is one that marks the file as broken immediately, such as a corrupted file).
+- Positive integer — The maximum number of failed attempts.
+
+The number of attempts is kept in memory, so it starts from zero again after a server restart or reattaching the table.
+)", 0, \
+        {"27.1", 0, 0, "New setting to limit the number of failed attempts to send a file of a background `INSERT` into a `Distributed` table."}) \
     \
     DECLARE(Bool, optimize_trivial_view_pushdown_to_distributed, true, R"(
 When enabled, for views over [Distributed](/reference/engines/table-engines/special/distributed) tables whose `SELECT` list contains only column references, `*`,
@@ -6357,6 +6369,16 @@ Connection pool push/pop retries number for PostgreSQL table engine and database
     DECLARE(Bool, postgresql_connection_pool_auto_close_connection, false, R"(
 Close connection before returning connection to the pool.
 )", 0) \
+    DECLARE(Bool, postgresql_decode_bytea, true, R"(
+Read `bytea` and `bytea[]` columns of PostgreSQL into `String` and `FixedString` as bytes, and write such columns from bytes.
+It applies to the `postgresql` table function, the `PostgreSQL` table and database engines, and dictionaries with the PostgreSQL source.
+A condition on such a column is evaluated by ClickHouse and is not sent to PostgreSQL.
+
+If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
+
+A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
+)", 0, \
+        {"27.1", false, true, "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}) \
     DECLARE(Float, postgresql_fault_injection_probability, 0.0f, R"(
 Approximate probability of failing internal (for replication) PostgreSQL queries. Valid value is in interval [0.0f, 1.0f]
 )", 0, \
