@@ -39,9 +39,9 @@
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/StorageDummy.h>
@@ -1438,7 +1438,7 @@ static Block makeBlockFromPrimaryKey(
     {
         /// The prefix values of the counted runs, one entry per run and primary key column.
         /// The index is released when the part is analyzed, so indexes of different parts are not retained together.
-        std::vector<std::vector<Field>> counted_prefix_values;
+        VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> counted_prefix_values;
         MarkRanges counted;
         MarkRanges to_read;
         size_t rows_to_read = 0;
@@ -1555,7 +1555,7 @@ static Block makeBlockFromPrimaryKey(
             part_count.counted_prefix_values.reserve(part_count.counted.size());
             for (const auto & run : part_count.counted)
             {
-                std::vector<Field> values;
+                VectorWithMemoryTracking<Field> values;
                 values.reserve(candidate.prefix_size);
                 for (size_t pos = 0; pos < candidate.prefix_size; ++pos)
                 {
