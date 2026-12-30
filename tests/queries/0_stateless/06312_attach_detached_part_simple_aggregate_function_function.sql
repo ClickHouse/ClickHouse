@@ -1,5 +1,6 @@
--- Tags: zookeeper, no-shared-merge-tree
+-- Tags: zookeeper, no-shared-merge-tree, no-replicated-database
 -- Tag no-shared-merge-tree: FETCH PARTITION is not supported by SharedMergeTree
+-- Tag no-replicated-database: FETCH PARTITION can select the second replica before it has all the parts
 -- https://github.com/ClickHouse/ClickHouse/pull/142860
 
 SET insert_keeper_fault_injection_probability = 0;
