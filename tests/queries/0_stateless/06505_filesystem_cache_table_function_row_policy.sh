@@ -19,6 +19,7 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT --query "DROP ROW POLICY IF EXISTS $policy ON system.filesystem_cache"
     $CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS $user"
+    $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS cache_table"
 }
 # The row policy on `system.filesystem_cache` must never outlive the test, even if it fails early.
 trap cleanup EXIT
