@@ -300,6 +300,11 @@ La caché de expresiones compiladas se activa o desactiva con la configuración 
 
 Limpia la caché de condiciones de consulta.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Vacía la [caché de resultados de llamadas de IA](/es/reference/functions/regular-functions/ai-functions#ai-call-result-cache), es decir, la caché que almacena las respuestas de los proveedores de IA.
+Su tamaño se configura mediante el ajuste del servidor `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP CACHE DE ENCABEZADOS DE CIFRADO {#drop-encryption-headers-cache}
 
 Borra la caché de encabezados de cifrado. Esta caché almacena los encabezados de cifrado leídos al inicio de los archivos cifrados para evitar volver a leerlos; su tamaño se configura mediante el ajuste del servidor `encryption_header_cache_size`.
@@ -1023,7 +1028,7 @@ SYSTEM RESTART REPLICA [ON CLUSTER cluster_name] [db.]replicated_merge_tree_fami
 
 Restaura una réplica si [posiblemente] los datos están presentes, pero se han perdido los metadatos de ZooKeeper.
 
-Funciona solo en tables `ReplicatedMergeTree` en modo de solo lectura.
+Funciona solo en tablas `ReplicatedMergeTree` en modo de solo lectura.
 
 La consulta puede ejecutarse después de:
 
@@ -1040,7 +1045,7 @@ Las partes presentes en una réplica antes de la pérdida de metadatos no se vue
 
 La sentencia también vacía las cachés de datos de todo el servidor: las partes restauradas reciben nuevos nombres, que pueden coincidir con los nombres y rutas anteriores de otras partes, por lo que las entradas almacenadas en caché para esos nombres quedarían obsoletas.
 
-Esto afecta a todas las tables del servidor, no solo a la restaurada: las consultas sobre ellas tendrán que volver a llenar las cachés. Con `ON CLUSTER`, las cachés se vacían en todos los servidores donde se restaure la réplica.
+Esto afecta a todas las tablas del servidor, no solo a la restaurada: las consultas sobre ellas tendrán que volver a llenar las cachés. Con `ON CLUSTER`, las cachés se vacían en todos los servidores donde se restaure la réplica.
 
 Las cachés que se vacían son:
 
@@ -1056,10 +1061,9 @@ Las cachés que se vacían son:
 * [páginas](#drop-page-cache)
 * [columnas](#drop-columns-cache)
 * [condiciones de consulta](#drop-query-condition-cache)
-* [encabezados de cifrado](#drop-encryption-headers-cache)
 * Cachés de mapas de bits de eliminación de `UNIQUE KEY`
 
-La [caché de consultas](#drop-query-cache) y la [caché del sistema de archivos](#drop-filesystem-cache) se conservan.
+La [caché de consultas](#drop-query-cache), la [caché del sistema de archivos](#drop-filesystem-cache) y la [caché de encabezados de cifrado](#drop-encryption-headers-cache) se conservan.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

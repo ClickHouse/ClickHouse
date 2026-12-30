@@ -25,11 +25,10 @@ class FunctionAiExtract final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiExtract";
 
-    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiExtract) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiExtract);
         return std::make_shared<FunctionAiExtract>(context_);
     }
 
@@ -54,17 +53,11 @@ public:
             {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeString>());
     }
 
 private:
-    static constexpr float default_temp = 0.0f;
     static constexpr size_t instruction_arg_index = 1;
-
-    [[nodiscard]] AIParamSpecs functionParams() const override
-    {
-        return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}};
-    }
 
     static bool isJSONSchema(const String & instruction)
     {
@@ -250,7 +243,7 @@ are taken from the `credentials` key of the optional parameter map, or from the
         .arguments = {
             {"text", "Text to extract information from.", {"String"}},
             {"instruction_or_schema", "Free-form extraction instruction, or a constant JSON object describing the fields to extract.", {"const String"}},
-            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
+            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; not sent by default, the provider default applies), `max_tokens` (maximum output tokens per call; default `4096`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
         },
         .returned_value = {"A single extracted value (instruction mode) or a JSON object string (schema mode). Returns the default value for the column type (empty string) if the request failed and `ai_function_throw_on_error` is disabled.", {"String"}},
         .examples = {

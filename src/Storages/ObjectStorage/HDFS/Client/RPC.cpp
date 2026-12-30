@@ -29,7 +29,7 @@
 #include <atomic>
 #include <random>
 
-#include <config.h>
+#include "config.h"
 
 #if USE_KRB5
 #    include <gssapi/gssapi.h>
@@ -474,7 +474,7 @@ private:
 }
 
 
-String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, [[maybe_unused]] const String & ticket_cache_path)
+String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path)
 {
 #if USE_KRB5
     gss_cred_id_t credentials = acquireCredentials(principal, ticket_cache_path);
@@ -495,8 +495,54 @@ String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, 
         throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
     return String(static_cast<const char *>(buffer.value), buffer.length);
 #else
+    UNUSED(principal, ticket_cache_path);
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
 #endif
+}
+
+
+String readRPCResponseFrame(ReadBuffer & in, const String & server_address)
+{
+    UInt32 size = 0;
+    readBinaryBigEndian(size, in);
+    if (size > MAX_RESPONSE_SIZE)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too large response of size {} from HDFS {}", size, server_address);
+    return readReceivedSize(in, size);
+}
+
+RPCResponse parseRPCResponseFrame(std::string_view frame)
+{
+    ProtobufWireReader rest(frame);
+    RPCResponse response;
+    /// `RpcResponseHeaderProto` of `RpcHeader.proto`.
+    MessageReader header(rest.readBytes());
+    UInt64 status = 0;
+    while (header.next())
+    {
+        switch (header.field())
+        {
+            case 1: response.call_id = static_cast<Int32>(static_cast<UInt32>(header.varint())); break; /// callId
+            case 2: status = header.varint(); break; /// status
+            case 4: response.exception_class = header.string(); break; /// exceptionClassName
+            case 5: response.error_message = header.string(); break; /// errorMsg
+            default: header.skip();
+        }
+    }
+
+    /// `RpcStatusProto`: SUCCESS = 0, ERROR = 1, FATAL = 2.
+    if (status == 0)
+    {
+        if (!rest.atEnd())
+            response.body = String(rest.readBytes());
+    }
+    else
+    {
+        response.error = true;
+        response.fatal = status != 1;
+        if (response.exception_class.empty())
+            response.exception_class = "UnknownError";
+    }
+    return response;
 }
 
 
@@ -554,15 +600,7 @@ public:
     std::chrono::steady_clock::time_point last_used;
 
 private:
-    struct Response
-    {
-        Int32 call_id = 0;
-        bool error = false;
-        bool fatal = false;
-        String exception_class;
-        String error_message;
-        String body;
-    };
+    using Response = RPCResponse;
 
     void open()
     {
@@ -741,44 +779,8 @@ private:
     /// The same as `Client.Connection.receiveRpcResponse` and `Client.IpcStreams.readResponse` in Hadoop.
     Response receiveResponse()
     {
-        UInt32 size = 0;
-        readBinaryBigEndian(size, *in);
-        if (size > MAX_RESPONSE_SIZE)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Too large response of size {} from HDFS {}", size, client.getAddress());
-        String frame(size, '\0');
-        in->readStrict(frame.data(), size);
-
-        ProtobufWireReader rest(frame);
-        Response response;
-        /// `RpcResponseHeaderProto` of `RpcHeader.proto`.
-        MessageReader header(rest.readBytes());
-        UInt64 status = 0;
-        while (header.next())
-        {
-            switch (header.field())
-            {
-                case 1: response.call_id = static_cast<Int32>(static_cast<UInt32>(header.varint())); break; /// callId
-                case 2: status = header.varint(); break; /// status
-                case 4: response.exception_class = header.string(); break; /// exceptionClassName
-                case 5: response.error_message = header.string(); break; /// errorMsg
-                default: header.skip();
-            }
-        }
-
-        /// `RpcStatusProto`: SUCCESS = 0, ERROR = 1, FATAL = 2.
-        if (status == 0)
-        {
-            if (!rest.atEnd())
-                response.body = String(rest.readBytes());
-        }
-        else
-        {
-            response.error = true;
-            response.fatal = status != 1;
-            if (response.exception_class.empty())
-                response.exception_class = "UnknownError";
-        }
-        return response;
+        const String frame = readRPCResponseFrame(*in, client.getAddress());
+        return parseRPCResponseFrame(frame);
     }
 
     Poco::Net::SocketAddress address;

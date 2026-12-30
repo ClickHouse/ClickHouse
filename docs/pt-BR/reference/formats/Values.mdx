@@ -66,7 +66,7 @@ SELECT * FROM t ORDER BY id;
 Ao contrário da maioria dos formatos de entrada, `Values` pode avaliar expressões SQL em cada campo,
 em vez de aceitar apenas literais. Isso é controlado por
 [`input_format_values_interpret_expressions`](#format-settings) (ativado por
-padrão): quando um campo não pode ser lido pelo parser rápido de streaming, o ClickHouse
+padrão): quando um campo não pode ser lido pelo analisador sintático de fluxo rápido, o ClickHouse
 recorre ao parser SQL e interpreta o campo como uma expressão.
 
 ```sql title="Query"
@@ -88,16 +88,28 @@ Uma expressão é avaliada com os direitos de acesso do usuário que executa a c
 da mesma forma que seria se estivesse escrita na própria consulta. Por exemplo, uma subconsulta nos
 dados só pode ler as tabelas que esse usuário tem permissão para ler.
 
-Um motor de tabela de streaming ([Kafka](/pt-BR/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/pt-BR/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/pt-BR/reference/engines/table-engines/integrations/nats),
-[S3Queue](/pt-BR/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/pt-BR/reference/engines/table-engines/special/filelog) e similares) consome os
-dados por conta própria quando alimenta visões materializadas, e não há nenhum usuário cujos direitos de acesso
-possam ser aplicados. O mesmo vale para a origem de um [dicionário](/pt-BR/reference/statements/create/dictionary)
-(um arquivo, a resposta de um servidor HTTP, a saída de um comando). Expressões nunca são
-interpretadas nesses dados, independentemente das configurações: apenas literais são aceitos, e um
-valor que não seja um literal gera um erro de análise sintática.
+Quando o servidor lê os dados, ele interpreta as expressões somente quando os direitos de
+acesso de um usuário se aplicam a elas. Quando nenhum se aplica, apenas literais são aceitos, independentemente
+das configurações. Nesse caso, um valor que não seja um literal gera um erro de análise sintática.
+
+Nenhum direito de acesso de usuário se aplica, por exemplo, aos dados lidos por:
+
+* um motor de tabela de streaming ([Kafka](/pt-BR/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/pt-BR/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/pt-BR/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/pt-BR/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/pt-BR/reference/engines/table-engines/special/filelog) e similares) quando ele
+  alimenta visões materializadas;
+* a origem de um [dicionário](/pt-BR/reference/statements/create/dictionary) (um arquivo, a
+  resposta de um servidor HTTP, a saída de um comando);
+* uma mutação;
+* uma consulta DDL distribuída que não é executada como seu iniciador (consulte a configuração do servidor
+  `distributed_ddl_use_initial_user_and_roles`);
+* um script de inicialização sem usuário;
+* uma visão ou outro objeto com `SQL SECURITY NONE`.
+
+`clickhouse-client` e `clickhouse-local` interpretam as expressões nos dados cujo parsing
+eles próprios realizam, por exemplo, em um `INSERT ... VALUES` inline.
 
 ### Seleção de dados {#selecting-data}
 

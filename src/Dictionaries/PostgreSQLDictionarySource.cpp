@@ -34,6 +34,7 @@ namespace Setting
     extern const SettingsUInt64 postgresql_connection_pool_retries;
     extern const SettingsUInt64 postgresql_connection_pool_size;
     extern const SettingsUInt64 postgresql_connection_pool_wait_timeout;
+    extern const SettingsBool postgresql_decode_bytea;
 }
 
 namespace ErrorCodes
@@ -78,10 +79,7 @@ namespace
 {
     ExternalQueryBuilder makeExternalQueryBuilder(const DictionaryStructure & dict_struct, const String & schema, const String & table, const String & query, const String & where)
     {
-        QualifiedTableName qualified_name{schema, table};
-
-        if (qualified_name.database.empty() && !qualified_name.table.empty())
-            qualified_name = QualifiedTableName::parseFromString(qualified_name.table);
+        auto qualified_name = makeQualifiedTableName(schema, table);
 
         /// Do not need db because it is already in a connection string.
         return {dict_struct, "", qualified_name.database, qualified_name.table, query, where, IdentifierQuotingStyle::DoubleQuotesPostgreSQL};
@@ -97,7 +95,7 @@ PostgreSQLDictionarySource::PostgreSQLDictionarySource(
     : dict_struct(dict_struct_)
     , configuration(configuration_)
     , pool(std::move(pool_))
-    , sample_block(sample_block_)
+    , sample_block(std::move(sample_block_))
     , log(getLogger("PostgreSQLDictionarySource"))
     , query_builder(makeExternalQueryBuilder(dict_struct, configuration.schema, configuration.table, configuration.query, configuration.where))
     , load_all_query(query_builder.composeLoadAllQuery())
@@ -157,8 +155,19 @@ BlockIO PostgreSQLDictionarySource::loadIds(const VectorWithMemoryTracking<UInt6
 BlockIO PostgreSQLDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     const auto query = query_builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
+
+    /// The types of the key columns are only known once the source is connected.
+    /// The query to describe has no keys, because the bytes of a `bytea` key can make the whole query invalid.
+    PostgreSQLByteaOptions bytea_options;
+    bytea_options.describe_query = load_all_query;
+    bytea_options.rewrite_query = [builder = query_builder, key_columns, requested_rows](const NameSet & bytea_columns) mutable
+    {
+        builder.bytea_key_columns = bytea_columns;
+        return builder.composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::AND_OR_CHAIN);
+    };
+
     BlockIO io;
-    io.pipeline = loadBase(query);
+    io.pipeline = loadBase(query, std::move(bytea_options));
     return io;
 }
 
@@ -182,10 +191,11 @@ String PostgreSQLDictionarySource::getCustomQueryStructureHint() const
 }
 
 
-QueryPipeline PostgreSQLDictionarySource::loadBase(const String & query)
+QueryPipeline PostgreSQLDictionarySource::loadBase(const String & query, PostgreSQLByteaOptions bytea_options)
 {
-    return QueryPipeline(
-        std::make_shared<PostgreSQLSource<>>(pool->get(), query, sample_block, max_block_size, getCustomQueryStructureHint()));
+    bytea_options.decode = configuration.decode_bytea;
+    return QueryPipeline(std::make_shared<PostgreSQLSource<>>(
+        pool->get(), query, sample_block, max_block_size, getCustomQueryStructureHint(), std::move(bytea_options)));
 }
 
 
@@ -207,7 +217,7 @@ std::string PostgreSQLDictionarySource::doInvalidateQuery(const std::string & re
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<PostgreSQLSource<>>(pool->get(), request, std::make_shared<const Block>(std::move(invalidate_sample_block)), 1));
     return readInvalidateQuery(pipeline);
@@ -278,7 +288,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                                  Block & sample_block,
                                  ContextPtr context,
                                  const std::string & /* default_database */,
-                                 [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr
+                                 bool created_from_ddl) -> DictionarySourcePtr
     {
 #if USE_LIBPQXX
         const auto settings_config_prefix = config_prefix + ".postgresql";
@@ -319,6 +329,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
+                .decode_bytea = settings[Setting::postgresql_decode_bytea],
             });
 
             bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false);
@@ -356,6 +367,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = config.getString(fmt::format("{}.update_field", settings_config_prefix), ""),
                 .update_lag = config.getUInt64(fmt::format("{}.update_lag", settings_config_prefix), 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
+                .decode_bytea = settings[Setting::postgresql_decode_bytea],
             });
 
             bg_reconnect = config.getBool(fmt::format("{}.background_reconnect", settings_config_prefix), false);
@@ -415,17 +427,13 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 
         return std::make_unique<PostgreSQLDictionarySource>(dict_struct, dictionary_configuration.value(), pool, std::make_shared<const Block>(sample_block));
 #else
-        (void)dict_struct;
-        (void)config;
-        (void)config_prefix;
-        (void)sample_block;
-        (void)context;
+        UNUSED(dict_struct, config, config_prefix, sample_block, context, created_from_ddl);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `postgresql` is disabled because ClickHouse was built without postgresql support.");
 #endif
     };
 
-    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}}, Documentation{
+    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}, .destination_keys = {"host", "port"}, .data_keys = {"db", "database", "schema", "table", "query", "where"}}, Documentation{
         .description = R"DOCS_MD(
 # PostgreSQL dictionary source
 

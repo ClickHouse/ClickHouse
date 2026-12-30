@@ -226,7 +226,7 @@ std::string TableMetadata::getLocation() const
     if (path.empty())
         return location_without_path;
 
-    return appendObjectStorageKeySegment(location_without_path, path);
+    return location_without_path + "/" + path;
 }
 
 std::string TableMetadata::getLocationWithEndpoint(const std::string & endpoint_, DB::S3UriStyle uri_style) const
@@ -345,6 +345,15 @@ StorageType TableMetadata::getStorageType() const
         return parseStorageTypeFromString(storage_type_str);
     }
     return parseStorageTypeFromLocation(location_without_path);
+}
+
+std::optional<StorageType> TableMetadata::tryGetStorageType() const
+{
+    if (!storage_type_str.empty())
+        return tryParseStorageTypeFromString(storage_type_str);
+    if (!location_without_path.contains("://"))
+        return {};
+    return tryParseStorageTypeFromString(location_without_path);
 }
 
 bool TableMetadata::isS3Location() const

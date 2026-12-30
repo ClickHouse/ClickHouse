@@ -66,10 +66,9 @@ printf '1,Alice\nx,Bob\nEND' | $CLICKHOUSE_LOCAL "${OPTS[@]}" \
     --format_template_row "$ROW" --format_template_resultset "$RESULTSET" \
     --format_template_rows_between_delimiter '' -q 'SELECT count() FROM table' 2>&1 | check
 
-# 3. Default resultset format: its suffix is empty, so the suffix check succeeds and the diagnostics
-#    report the data found after it. The default row delimiter "\n" is then missing in front of
-#    row 1, which stops the diagnostics before the fields.
-echo '--- missing row delimiter'
+# 3. Default resultset format and default row between delimiter "\n": row 1 has no preceding
+#    row, so the diagnostics reach the failing field of row 2.
+echo '--- default resultset and row delimiter'
 printf '1,Alice\n\nx,Bob\n' | $CLICKHOUSE_LOCAL "${OPTS[@]}" \
     --format_template_row "$ROW" -q 'SELECT count() FROM table' 2>&1 | check
 
