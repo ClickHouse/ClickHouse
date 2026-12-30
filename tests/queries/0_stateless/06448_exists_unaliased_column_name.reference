@@ -14,6 +14,8 @@ mv_nested	1	6	1
 mv_nested	2	6	1
 mv_aliased	1	6	2	1
 mv_aliased	2	6	3	1
+mv_folded	1	2	1
+mv_folded	2	3	1
 mv_union	1	6
 mv_union	2	6
 mv_union	11	7
@@ -29,4 +31,4 @@ mv_shifted after refresh	3	6	7	1	0
 rmv_from_src	1	6	1
 rmv_from_src	2	6	1
 rmv_from_src	3	6	1
-mv_dropped	1	5	6
+mv_dropped	1	6	5	9

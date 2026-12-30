@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS rmv_from_src;
 DROP TABLE IF EXISTS mv_by_value;
 DROP TABLE IF EXISTS mv_cte;
 DROP TABLE IF EXISTS mv_union;
+DROP TABLE IF EXISTS mv_folded;
 DROP TABLE IF EXISTS mv_aliased;
 DROP TABLE IF EXISTS mv_nested;
 DROP TABLE IF EXISTS mv_scalar;
@@ -59,6 +60,17 @@ CREATE MATERIALIZED VIEW mv_aliased ENGINE = MergeTree ORDER BY a AS
     WITH (SELECT count() > 0 FROM t2) AS cond, (SELECT a FROM t2) AS many
     SELECT a, if(cond, 6, many), CASE WHEN cond THEN b ELSE many END, EXISTS (SELECT a FROM t2) FROM src;
 
+-- CREATE does not execute the subqueries, so for it `intDiv` divides by zero, and the definition has the names `a` and `b`.
+CREATE MATERIALIZED VIEW mv_folded ENGINE = MergeTree ORDER BY a AS
+    SELECT * FROM
+    (
+        SELECT
+            if(1, a, intDiv(1, (SELECT min(a) FROM t2))),
+            CASE WHEN 1 THEN b ELSE intDiv(1, (SELECT min(a) FROM t2)) END,
+            EXISTS (SELECT a FROM t2)
+        FROM src
+    );
+
 CREATE MATERIALIZED VIEW mv_union ENGINE = MergeTree ORDER BY a AS
     SELECT * FROM
     (
@@ -92,6 +104,7 @@ SELECT 'mv_literal', * FROM mv_literal ORDER BY a;
 SELECT 'mv_scalar', * FROM mv_scalar ORDER BY a;
 SELECT 'mv_nested', * FROM mv_nested ORDER BY a;
 SELECT 'mv_aliased', * FROM mv_aliased ORDER BY a;
+SELECT 'mv_folded', * FROM mv_folded ORDER BY a;
 SELECT 'mv_union', * FROM mv_union ORDER BY a;
 SELECT 'mv_cte', * FROM mv_cte ORDER BY a;
 SELECT 'mv_by_value', *, `in(1, _subquery_1)` FROM dst_by_value ORDER BY a;
@@ -120,7 +133,7 @@ SELECT 'rmv_from_src', * FROM rmv_from_src ORDER BY a;
 -- A table that only the branch that is not taken reads can be dropped.
 CREATE TABLE src_dropped (a Int32) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE dropped (a Int32) ENGINE = MergeTree ORDER BY a;
-CREATE MATERIALIZED VIEW mv_dropped ENGINE = MergeTree ORDER BY a AS
+CREATE MATERIALIZED VIEW mv_dropped (a Int32, x UInt8, `_subquery_1` UInt8, y UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
     SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
 DROP TABLE dropped;
 INSERT INTO src_dropped VALUES (1);
@@ -133,6 +146,7 @@ DROP TABLE rmv_from_src;
 DROP TABLE mv_by_value;
 DROP TABLE mv_cte;
 DROP TABLE mv_union;
+DROP TABLE mv_folded;
 DROP TABLE mv_aliased;
 DROP TABLE mv_nested;
 DROP TABLE mv_scalar;

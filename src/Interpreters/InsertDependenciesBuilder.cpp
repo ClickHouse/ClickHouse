@@ -25,10 +25,8 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <Analyzer/ColumnNode.h>
-#include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
-#include <Analyzer/UnionNode.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -91,6 +89,7 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -563,31 +562,35 @@ static bool hasSubquery(const IAST & ast)
 }
 
 
-/// Whether a result column is an expression and not a column of a table. Subqueries can pass it through.
-static bool isExpression(const QueryTreeNodePtr & source, const String & name)
+/// Whether every table has the same columns wherever the two query trees read it. Then the result columns have the same positions.
+/// A tree can miss a table of the other one, for example if a subquery is folded.
+static bool haveSameTableColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
 {
-    /// The first query gives the names of a union.
-    if (const auto * union_node = source->as<UnionNode>())
-        return isExpression(union_node->getQueries().getNodes().at(0), name);
+    std::map<IQueryTreeNode::Hash, StorageMetadataPtr> tables;
+    bool same_columns = true;
 
-    if (const auto * table_node = source->as<TableNode>())
-        return table_node->isMaterializedCTE() && isExpression(table_node->getMaterializedCTESubquery(), name);
+    auto check_table = [&](const QueryTreeNodePtr & node)
+    {
+        StorageMetadataPtr metadata;
+        if (const auto * table_node = node->as<TableNode>())
+        {
+            /// The columns of a temporary table of a CTE are the result columns of its query.
+            if (table_node->isTemporaryTable())
+                return;
+            metadata = table_node->getStorageSnapshot()->metadata;
+        }
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+            metadata = table_function_node->getStorageSnapshot()->metadata;
+        else
+            return;
 
-    const auto * query_node = source->as<QueryNode>();
-    if (!query_node)
-        return false;
+        const auto it = tables.emplace(node->getTreeHash({.compare_aliases = false}), metadata).first;
+        same_columns = same_columns && it->second->getColumns() == metadata->getColumns();
+    };
 
-    const auto & projection_columns = query_node->getProjectionColumns();
-    const auto it = std::ranges::find(projection_columns, name, &NameAndTypePair::name);
-    if (it == projection_columns.end())
-        return false;
-
-    const auto * column_node = query_node->getProjection().getNodes().at(it - projection_columns.begin())->as<ColumnNode>();
-    if (!column_node)
-        return true;
-
-    const auto column_source = column_node->getColumnSourceOrNull();
-    return column_source && isExpression(column_source, column_node->getColumnName());
+    traverseQueryTree(lhs, Everything{}, check_table);
+    traverseQueryTree(rhs, Everything{}, check_table);
+    return same_columns;
 }
 
 
@@ -695,36 +698,48 @@ private:
         written_columns_recorded = true;
     }
 
-    /// The analyzer can name an expression differently when it executes the subqueries: the number in `_subquery_<N>` can change, a folded
-    /// `EXISTS` is named by its value, and `if` with a constant condition by the branch that is taken. This restores the definition's names.
-    ColumnsWithTypeAndName restoreDefinitionNames(ColumnsWithTypeAndName columns, InterpreterSelectQueryAnalyzer & definition) const
+    /// Whether the query gives a value to every column of the view, except for columns with a `DEFAULT`, and to nothing else.
+    bool hasNamesOfViewColumns(const Block & header) const
     {
-        const auto definition_names = definition.getSampleBlock()->getNames();
-        const auto is_expression = [&](const String & name) { return isExpression(definition.getQueryTree(), name); };
+        size_t found = 0;
+        for (const auto & column : view_metadata->getColumns())
+        {
+            if (column.default_desc.kind != ColumnDefaultKind::Default)
+                continue;
+            if (header.has(column.name))
+                ++found;
+            else if (!column.default_desc.expression)
+                return false;
+        }
+        return found == header.columns();
+    }
 
-        if (std::ranges::all_of(definition_names, [&](const String & name)
-                { return std::ranges::contains(columns, name, &ColumnWithTypeAndName::name) || !is_expression(name); }))
+    /// The analyzer can name an expression differently when it executes the subqueries: the number in `_subquery_<N>` can change, a folded
+    /// `EXISTS` is named by its value, and `if` with a constant condition by the branch that is taken, if the other one fails.
+    /// This restores the names of the definition. They are matched by position.
+    ColumnsWithTypeAndName restoreDefinitionNames(
+        const Block & header, const InterpreterSelectQueryAnalyzer & execution, InterpreterSelectQueryAnalyzer & definition) const
+    {
+        auto columns = header.getColumnsWithTypeAndName();
+        const auto definition_names = definition.getSampleBlock()->getNames();
+        if (header.getNames() == definition_names)
             return columns;
 
-        const auto target_columns = inner_metadata->getColumns().getOrdinary();
-        bool same_columns = columns.size() == definition_names.size();
-        for (size_t i = 0; same_columns && i < columns.size(); ++i)
-        {
-            auto & name = columns[i].name;
-            if (!is_expression(definition_names[i]))
-                same_columns = name == definition_names[i];
-            /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
-            else if (target_columns.contains(definition_names[i]) || !target_columns.contains(name) || std::ranges::contains(definition_names, name))
-                name = definition_names[i];
-        }
-
-        /// The names are matched by position, so a shifted column would be stored as another one.
-        if (!same_columns)
+        if (columns.size() != definition_names.size() || !haveSameTableColumns(execution.getQueryTree(), definition.getQueryTree()))
             throw Exception(
                 ErrorCodes::INCOMPATIBLE_COLUMNS,
                 "The columns of a table that materialized view {} reads were changed during the INSERT. Repeat the INSERT, "
                 "or add aliases to the expressions with subqueries in the view",
                 view_id.getNameForLogs());
+
+        const auto target_columns = inner_metadata->getColumns().getOrdinary();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            auto & name = columns[i].name;
+            /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
+            if (target_columns.contains(definition_names[i]) || std::ranges::contains(definition_names, name))
+                name = definition_names[i];
+        }
 
         return columns;
     }
@@ -755,11 +770,11 @@ private:
             pipeline = interpreter.buildQueryPipeline();
 
             /// The analysis is the one that `CREATE` does. It executes no subqueries.
-            if (has_subquery && pipeline.getHeader().getNames() != view_metadata->getColumns().getOrdinary().getNames())
+            if (has_subquery && !hasNamesOfViewColumns(pipeline.getHeader()))
             {
                 InterpreterSelectQueryAnalyzer definition(
                     select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource());
-                restored_columns = restoreDefinitionNames(pipeline.getHeader().getColumnsWithTypeAndName(), definition);
+                restored_columns = restoreDefinitionNames(pipeline.getHeader(), interpreter, definition);
             }
         }
 
