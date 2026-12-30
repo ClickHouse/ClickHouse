@@ -47,7 +47,6 @@ TABLES=(
     "${TABLE_PREFIX}_nc_azure"
     "${TABLE_PREFIX}_nc_azure_clean"
     "${TABLE_PREFIX}_kv_replay_src"
-    "${TABLE_PREFIX}_kv_replay"
     "${TABLE_PREFIX}_tf_replay"
 )
 
@@ -131,9 +130,10 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${TABLE_PREFIX}_none_mixed"
 #     supplies the engine args inline. The
 #     compression-specific error must be absent (`grep -c` returns 0); the
 #     statement may still fail for an unrelated reason (the path holds no
-#     Iceberg metadata), which does not print that message.
+#     Iceberg metadata), which does not print that message. A server refuses
+#     a full definition in `ATTACH`, so here and below clickhouse-local runs it.
 mkdir -p "${USER_FILES_PATH:?}/${TABLE_PREFIX}_attach_full_def_lzma"
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_LOCAL} --query "
     ATTACH TABLE ${TABLE_PREFIX}_attach_full_def_lzma
     FROM '${USER_FILES_PATH}/${TABLE_PREFIX}_attach_full_def_lzma'
     (c0 Int)
@@ -299,11 +299,11 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "INSERT INTO ${TABLE_PREFIX}_kv_replay_src VALUES (1), (2), (3)"
 KV_REPLAY_UUID=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
-${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting=0 --query "
-    ATTACH TABLE ${TABLE_PREFIX}_kv_replay UUID '${KV_REPLAY_UUID}' (c0 Int)
-    ENGINE = IcebergS3('${KV_REPLAY_URL}', 'clickhouse', 'clickhouse', 'Parquet', compression = 'lzma')
+${CLICKHOUSE_LOCAL} --throw_on_unknown_storage_setting=0 --query "
+    ATTACH TABLE kv_replay UUID '${KV_REPLAY_UUID}' (c0 Int)
+    ENGINE = IcebergS3('${KV_REPLAY_URL}', 'clickhouse', 'clickhouse', 'Parquet', compression = 'lzma');
+    SELECT count(), sum(c0) FROM kv_replay;
 "
-${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(c0) FROM ${TABLE_PREFIX}_kv_replay"
 
 # 22. With the same setting, the same argument is ignored by the plain `s3` engines, which have
 #     no data lake check.
@@ -315,30 +315,33 @@ ${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting=
 #     exemption, for the `compression_method` and the `format` check: by a full-definition `ATTACH`,
 #     by the reload of its database, which takes the server startup path, and by `RESTORE`, also
 #     `ON CLUSTER`, whose initiator parses the table function before the hosts create the table.
+#     The server gets the definitions from a backup made by clickhouse-local.
 TF_REPLAY_DB="${CLICKHOUSE_DATABASE}_tf_replay"
 TF_REPLAY_PATH="${USER_FILES_PATH}/${TABLE_PREFIX}_tf_replay"
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${TF_REPLAY_DB}"
 ${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${TF_REPLAY_DB} ENGINE = Atomic"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TF_REPLAY_DB}.src (c0 Int32) ENGINE = IcebergLocal('${TF_REPLAY_PATH}')"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "INSERT INTO ${TF_REPLAY_DB}.src VALUES (1), (2), (3)"
-${CLICKHOUSE_CLIENT} --send_logs_level=error --query "
-    ATTACH TABLE ${TF_REPLAY_DB}.tf_none UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")' (c0 Int32)
-    AS icebergLocal('${TF_REPLAY_PATH}', 'Parquet', 'c0 Int32', 'none')
-"
-${CLICKHOUSE_CLIENT} --send_logs_level=error --query "
-    ATTACH TABLE ${TF_REPLAY_DB}.tf_csv UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")' (c0 Int32)
-    AS icebergLocal('${TF_REPLAY_PATH}', 'CSV', 'c0 Int32')
-"
+TF_ATTACH_BACKUP="S3('http://localhost:11111/test/${TABLE_PREFIX}_tf_attach_backup', 'clickhouse', 'clickhouse')"
 # Unlike `'none'`, `'lzma'` is rejected by a fresh `CREATE`, so this definition checks the
 # `compression_method` exemption of the replay on its own. It is checked without reading,
 # because the data files are not compressed with `lzma`.
-${CLICKHOUSE_CLIENT} --send_logs_level=error --query "
-    ATTACH TABLE ${TF_REPLAY_DB}.tf_lzma UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")' (c0 Int32)
-    AS icebergLocal('${TF_REPLAY_PATH}', 'Parquet', 'c0 Int32', 'lzma')
+${CLICKHOUSE_LOCAL} --query "
+    CREATE DATABASE d ENGINE = Memory;
+    ATTACH TABLE d.tf_none (c0 Int32) AS icebergLocal('${TF_REPLAY_PATH}', 'Parquet', 'c0 Int32', 'none');
+    ATTACH TABLE d.tf_csv (c0 Int32) AS icebergLocal('${TF_REPLAY_PATH}', 'CSV', 'c0 Int32');
+    ATTACH TABLE d.tf_lzma (c0 Int32) AS icebergLocal('${TF_REPLAY_PATH}', 'Parquet', 'c0 Int32', 'lzma');
+    SELECT 'attach', count(), sum(c0) FROM d.tf_none;
+    SELECT 'attach', count() FROM (SELECT * FROM d.tf_csv LIMIT 0);
+    SELECT 'attach', count() FROM (SELECT * FROM d.tf_lzma LIMIT 0);
+    BACKUP TABLE d.tf_none, TABLE d.tf_csv, TABLE d.tf_lzma TO ${TF_ATTACH_BACKUP} FORMAT Null;
 "
-${CLICKHOUSE_CLIENT} --query "SELECT 'attach', count(), sum(c0) FROM ${TF_REPLAY_DB}.tf_none"
-${CLICKHOUSE_CLIENT} --query "SELECT 'attach', count() FROM (SELECT * FROM ${TF_REPLAY_DB}.tf_csv LIMIT 0)"
-${CLICKHOUSE_CLIENT} --query "SELECT 'attach', count() FROM (SELECT * FROM ${TF_REPLAY_DB}.tf_lzma LIMIT 0)"
+${CLICKHOUSE_CLIENT} --query "
+    RESTORE TABLE d.tf_none AS ${TF_REPLAY_DB}.tf_none,
+            TABLE d.tf_csv AS ${TF_REPLAY_DB}.tf_csv,
+            TABLE d.tf_lzma AS ${TF_REPLAY_DB}.tf_lzma
+    FROM ${TF_ATTACH_BACKUP} FORMAT Null
+"
 ${CLICKHOUSE_CLIENT} --query "DETACH DATABASE ${TF_REPLAY_DB}"
 ${CLICKHOUSE_CLIENT} --query "ATTACH DATABASE ${TF_REPLAY_DB}"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'reload', count(), sum(c0) FROM ${TF_REPLAY_DB}.tf_none"

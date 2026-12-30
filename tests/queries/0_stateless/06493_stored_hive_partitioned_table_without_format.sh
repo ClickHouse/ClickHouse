@@ -67,7 +67,10 @@ hive_error="File format can't be empty for hive style partitioning"
 expect_error "CREATE TABLE t_fresh (x UInt64, k UInt64) ENGINE = S3(${nc_s3}) PARTITION BY k" "$hive_error"
 expect_error "CREATE TABLE t_fresh (x UInt64, k UInt64) ENGINE = AzureBlobStorage(${nc_az}) PARTITION BY k" "$hive_error"
 uuid=$(${client} --query "SELECT generateUUIDv4()")
-expect_error "ATTACH TABLE t_fresh UUID '${uuid}' (x UInt64, k UInt64) ENGINE = S3(${nc_s3}) PARTITION BY k" "$hive_error"
+# A server refuses a full definition in ATTACH, so clickhouse-local runs it.
+client="${CLICKHOUSE_LOCAL} --file_like_engine_default_partition_strategy hive" expect_error "
+    ATTACH TABLE t_fresh UUID '${uuid}' (x UInt64, k UInt64)
+    ENGINE = S3('http://localhost:11111/test/${name}/hive', 'test', 'testtest', 'auto') PARTITION BY k" "$hive_error"
 
 echo "-- The format is explicit again"
 ${client} --query "
