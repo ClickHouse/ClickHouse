@@ -16,6 +16,7 @@
 #include <Parsers/queryNormalization.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Compression/CompressionFactory.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -865,6 +866,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
         ClientInfo refresh_client_info = refresh_context->getClientInfo();
         refresh_client_info.interface = ClientInfo::Interface::BACKGROUND;
         refresh_client_info.client_name = "refreshable materialized view";
+        /// A refresh does not go through `executeQuery`, which sets this flag for other internal queries.
+        refresh_client_info.is_internal = true;
         refresh_context->setClientInfo(refresh_client_info);
     }
     refresh_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
@@ -947,14 +950,30 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// entries. doCreateOrReplaceTable's internal drop inherits these settings via the create context.
         refresh_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
-        /// The temporary table repeats the stored definition of the existing target.
+        /// Repeats the stored definition of the target, so it is not checked as a new one.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_default_expressions_that_always_fail", Field(UInt64{1}));
+        refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
+
+        /// Its codecs were checked when the target was created. The settings that allow codecs also gate the query of the
+        /// view, so they are changed only for the CREATE.
+        Strings codec_setting_names = CompressionCodecFactory::instance().getGateSettingNames();
+        codec_setting_names.emplace_back("allow_suspicious_codecs");
+        SettingsChanges query_codec_settings;
+        for (const auto & name : codec_setting_names)
+        {
+            query_codec_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
+            refresh_context->setSetting(name, Field(UInt64{1}));
+        }
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
         /// Notice that we discard the BlockIO that execute() returns. This means that in case of DatabaseReplicated we don't wait
         /// for other replicas to execute the query, only the current replica. Same in exchangeTargetTable() and dropTempTable().
         create_interpreter.execute();
+
+        for (const auto & change : query_codec_settings)
+            refresh_context->setSetting(change.name, change.value);
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;
@@ -1016,7 +1035,7 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }
 
-void StorageMaterializedView::dropTempTable(StorageID table_id, ContextMutablePtr refresh_context, String & out_exception)
+void StorageMaterializedView::dropTempTable(const StorageID & table_id, ContextMutablePtr refresh_context, String & out_exception)
 {
     /// Don't apply dropped table size limits to tables produced by refreshable materialized views.
     /// Set the settings on refresh_context itself rather than on a copy: createCopy does not preserve
@@ -1227,6 +1246,12 @@ void StorageMaterializedView::checkMutationIsPossible(const MutationCommands & c
 {
     checkStatementCanBeForwarded();
     getTargetTable()->checkMutationIsPossible(commands, settings);
+}
+
+StoragePtr StorageMaterializedView::getStorageForMutations(const ContextPtr &) const
+{
+    checkStatementCanBeForwarded();
+    return getTargetTable();
 }
 
 Pipe StorageMaterializedView::alterPartition(
@@ -1456,7 +1481,7 @@ bool StorageMaterializedView::supportsQuantizedCodec() const
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     /// We backup the target table's data only if it's inner.
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
     {
         if (auto table = tryGetTargetTable())
             table->backupData(backup_entries_collector, data_path_in_backup, partitions);
@@ -1468,7 +1493,7 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
 
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         getTargetTable()->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
 }
 
@@ -1480,7 +1505,7 @@ void StorageMaterializedView::finalizeRestoreFromBackup()
 
 bool StorageMaterializedView::supportsBackupPartition() const
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         return getTargetTable()->supportsBackupPartition();
     return false;
 }
@@ -1674,7 +1699,7 @@ void registerStorageMaterializedView(StorageFactory & factory)
             args.columns, args.mode, args.comment, args.is_restore_from_backup);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = "Stores the result of a `SELECT` query and keeps it up to date. "
             "When data is inserted into the source table referenced in the query, the materialized view applies the query to the new rows "

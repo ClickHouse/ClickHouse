@@ -5,11 +5,15 @@
 #include <Access/Common/AuthenticationType.h>
 #include <Access/Common/HTTPAuthenticationScheme.h>
 #include <Access/Common/OneTimePassword.h>
-#include <Common/Crypto/X509Certificate.h>
 #include <Common/NoDumpAllocator.h>
 #include <Common/SSHWrapper.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/Access/ASTAuthenticationData.h>
+
+/// The parser built to WebAssembly (`utils/wasm-parser`) has no OpenSSL.
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+#include <Common/Crypto/X509Certificate.h>
+#endif
 
 #include <ctime>
 #include <optional>
@@ -65,7 +69,7 @@ public:
     [[nodiscard]] const String & getKerberosRealm() const { return kerberos_realm; }
     void setKerberosRealm(const String & realm) { kerberos_realm = realm; }
 
-#if USE_SSL
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
     [[nodiscard]] const X509Certificate::Subjects & getSSLCertificateSubjects() const { return ssl_certificate_subjects; }
     void setSSLCertificateSubjects(X509Certificate::Subjects && ssl_certificate_subjects_);
     void addSSLCertificateSubject(X509Certificate::Subjects::Type type_, String && subject_);
@@ -127,7 +131,7 @@ private:
     std::optional<OneTimePasswordSecret> otp_secret;
     String ldap_server_name;
     String kerberos_realm;
-#if USE_SSL
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
     X509Certificate::Subjects ssl_certificate_subjects;
 #endif
 

@@ -1,42 +1,40 @@
-with row policies:
+with SELECT and row policies:
 -- copy_url:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.url_src
 -- copy_function:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.function_src
 -- copy_mv:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.mv_src
 -- copy_ts:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.ts_src
 -- copy_ts_target:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.ts_target_src
 -- copy_ts_tags:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.ts_tags_src
 -- copy_key:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.key_src
 -- copy_alias:
-a row policy applies to it
+necessary to have the grant INHERIT TABLE SECRETS ON db.alias_src
 -- copy_local:
 MergeTree
 -- copy_no_password:
 URL
 -- copy_explicit:
 MergeTree
--- copy_open:
+with INHERIT TABLE SECRETS and row policies:
+-- copy_url_granted:
 URL
-without row policies:
--- copy_url_after_drop:
-URL
--- copy_function_after_drop:
+-- copy_function_granted:
 Proxy
--- copy_mv_after_drop:
+-- copy_mv_granted:
 URL
--- copy_ts_after_drop:
+-- copy_ts_granted:
 TimeSeries
--- copy_ts_target_after_drop:
+-- copy_ts_target_granted:
 TimeSeries
--- copy_ts_tags_after_drop:
+-- copy_ts_tags_granted:
 TimeSeries
--- copy_key_after_drop:
+-- copy_key_granted:
 MergeTree
--- copy_alias_after_drop:
+-- copy_alias_granted:
 MergeTree
