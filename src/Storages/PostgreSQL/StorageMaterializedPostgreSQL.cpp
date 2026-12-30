@@ -267,7 +267,6 @@ StorageMaterializedPostgreSQL::~StorageMaterializedPostgreSQL()
 void StorageMaterializedPostgreSQL::startup()
 {
     std::lock_guard lock(replication_handler_mutex);
-    is_started = true;
     if (replication_handler && is_attach)
         replication_handler->startup(/* delayed */ true);
 }
@@ -308,9 +307,8 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
         /// Already reset if an earlier drop of this table failed while it dropped the nested table.
         if (replication_handler)
         {
-            const bool is_failed_create = !is_attach && !is_started;
-            replication_handler->shutdownFinal(is_failed_create);
-            auto nested = is_failed_create && !created_nested_table ? nullptr : tryGetNested();
+            replication_handler->shutdownFinal();
+            auto nested = tryGetNested();
             nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
             replication_handler.reset();
         }
@@ -322,6 +320,20 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (nested_table_to_drop)
         InterpreterDropQuery::executeDropQuery(
             ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, sync, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
+}
+
+
+void StorageMaterializedPostgreSQL::rollbackCreate(ContextPtr local_context)
+{
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        replication_handler->shutdownFinal(/* is_failed_create */ true);
+        replication_handler.reset();
+    }
+
+    if (created_nested_table)
+        InterpreterDropQuery::executeDropQuery(
+            ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), /* sync */ false, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
 }
 
 

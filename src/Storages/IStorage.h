@@ -649,6 +649,10 @@ public:
 
     virtual void dropInnerTableIfAny(bool /* sync */, ContextPtr /* context */) {}
 
+    /// Undoes a CREATE that fails before the database has the table. It must drop only what this CREATE made:
+    /// another session can already have given the name of an inner table to another table.
+    virtual void rollbackCreate(ContextPtr /* context */) { drop(); }
+
     /// Return true if the storage supports TRUNCATE operation.
     /// Storages without their own data (e.g. View) return false.
     virtual bool supportsTruncate() const { return true; }

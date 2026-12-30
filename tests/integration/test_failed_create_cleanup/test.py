@@ -1,5 +1,6 @@
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
 import pytest
@@ -117,6 +118,36 @@ def test_inner_tables_are_dropped(started_cluster, definition, num_inner_tables)
 
     node.query(create_query)
     assert len(get_inner_tables(db)) == num_inner_tables
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_table_exchanged_with_inner_table_is_kept(started_cluster):
+    db = create_database()
+    view_uuid = str(uuid.uuid4())
+    inner_table = f"{db}.`.inner_id.{view_uuid}`"
+    node.query(f"CREATE TABLE {db}.other (x Int32) ENGINE = MergeTree ORDER BY x")
+    node.query(f"INSERT INTO {db}.other VALUES (1), (2), (3)")
+    create_query = (
+        f"CREATE MATERIALIZED VIEW {db}.mv UUID '{view_uuid}' REFRESH EVERY 1 YEAR "
+        "ENGINE = MergeTree ORDER BY x EMPTY AS SELECT 1 AS x"
+    )
+
+    # The CREATE waits here until the pipe has a reader, and then fails, because a pipe cannot be synced.
+    pipe = os.path.join(get_metadata_path(db), "mv.sql.tmp")
+    node.exec_in_container(["mkfifo", "-m", "666", pipe], user="root")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        create = executor.submit(
+            node.query_and_get_error, create_query, settings={"fsync_metadata": 1}
+        )
+        try:
+            assert_eq_with_retry(node, f"EXISTS TABLE {inner_table}", "1")
+            node.query(f"EXCHANGE TABLES {inner_table} AND {db}.other")
+        finally:
+            node.exec_in_container(["timeout", "60", "cat", pipe], user="root")
+        assert "CANNOT_FSYNC" in create.result()
+    node.exec_in_container(["rm", pipe], user="root")
+
+    assert node.query(f"SELECT count() FROM {inner_table}") == "3\n"
     node.query(f"DROP DATABASE {db} SYNC")
 
 

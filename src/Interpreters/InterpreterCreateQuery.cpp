@@ -3677,8 +3677,8 @@ bool canUseExistingData(const IStorage & storage, const ContextPtr & context)
         return inner_table && (context->getSettingsRef()[Setting::create_if_not_exists] || canUseExistingData(*inner_table, context));
     };
 
-    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage); view && view->hasInnerTable())
-        return is_protected(view->tryGetTargetTable());
+    if (const auto * view = typeid_cast<const StorageMaterializedView *>(&storage))
+        return is_protected(view->tryGetCreatedInnerTable());
 
     if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         return std::ranges::any_of(StorageTimeSeries::getTargetKinds(), [&](auto kind)
@@ -3728,8 +3728,7 @@ void rollbackFailedCreate(
         auto drop_context = Context::createCopy(context);
         drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
-        storage.dropInnerTableIfAny(/* sync= */ false, drop_context);
-        storage.drop();
+        storage.rollbackCreate(drop_context);
         /// `drop` leaves the directory to the database, which does not have the table yet.
         if (holdsNoTableData(table_directory))
             fs::remove_all(table_directory);
