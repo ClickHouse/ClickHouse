@@ -2455,7 +2455,7 @@ public:
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;
-        if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
+        if (!traverseAndInsert(column_object, element, current_path, 0, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
         {
             /// If there was an error, restore previous state.
             SerializationObject::restoreColumnObject(column_object, prev_size);
@@ -2537,6 +2537,7 @@ private:
         ColumnObject & column_object,
         const typename JSONParser::Element & element,
         String & current_path,
+        size_t key_start,
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
@@ -2558,8 +2559,10 @@ private:
         }
 
         /// Typed paths are never skipped, so a skipped object is still traversed for the typed paths inside it.
-        const bool skipped = !typed_path_nodes.contains(current_path) && (inside_skipped_object || shouldSkipPath(current_path, insert_settings));
-        if (skipped && !(element.isObject() && hasTypedPathWithPrefix(current_path.empty() ? current_path : current_path + ".")))
+        /// The paths under a typed path still inherit the skip state of its ancestors.
+        const bool skipped = inside_skipped_object || shouldSkipPath(current_path, key_start, insert_settings);
+        if (skipped && !typed_path_nodes.contains(current_path)
+            && !(element.isObject() && hasTypedPathWithPrefix(current_path.empty() ? current_path : current_path + ".")))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
@@ -2573,7 +2576,8 @@ private:
                 for (auto [key, value] : element.getObject())
                 {
                     size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
-                    bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, false, skipped);
+                    size_t child_key_start = is_root ? 0 : parent_size + 1;
+                    bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, false, skipped);
                     current_path.resize(parent_size);
                     if (!ok)
                         return false;
@@ -2673,7 +2677,8 @@ private:
                     && typed_path_nodes.contains(current_path)
                     && !canParseObjectValue(typed_paths_types.at(current_path));
 
-                bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
+                size_t child_key_start = is_root ? 0 : parent_size + 1;
+                bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
                 current_path.resize(parent_size);
                 if (!ok)
                     return false;
@@ -2779,10 +2784,11 @@ private:
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    [[nodiscard]] bool shouldSkipPath(const String & path, size_t key_start, const JSONExtractInsertSettings & insert_settings) const
     {
-        /// The parser descends into objects one by one and checks each of them, so the parents are already checked.
-        return paths_to_skip->shouldSkip(path, insert_settings.use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ false);
+        /// The parser descends into objects one by one and checks each of them, so only the current key is left,
+        /// which is several objects deep if it contains dots.
+        return paths_to_skip->shouldSkipKey(path, key_start, insert_settings.use_partial_match_to_skip_paths_by_regexp);
     }
 
     /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)

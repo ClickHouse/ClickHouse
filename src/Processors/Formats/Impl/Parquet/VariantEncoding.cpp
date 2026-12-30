@@ -253,10 +253,11 @@ public:
     {
     }
 
-    /// Objects are decoded level by level, so each one is checked on its own.
-    [[nodiscard]] bool shouldSkip(const String & path) const
+    /// Objects are decoded level by level, so only the key starting at `key_start` is left to check,
+    /// which is several objects deep if it contains dots.
+    [[nodiscard]] bool shouldSkip(const String & path, size_t key_start) const
     {
-        return type.getPathsToSkip()->shouldSkip(path, use_partial_match, /*check_parents=*/ false);
+        return type.getPathsToSkip()->shouldSkipKey(path, key_start, use_partial_match);
     }
 
     /// Whether an object holds typed paths; the root (an empty path) holds all of them.
@@ -746,7 +747,8 @@ void insertObjectPaths(
         String path = is_root ? std::move(name) : prefix + "." + name;
         /// Typed paths are never skipped, so a skipped object is still decoded for the typed paths inside it.
         const DataTypePtr * typed_type = filter ? filter->findTypedPath(path) : nullptr;
-        const bool skipped = !typed_type && filter && (inside_skipped_object || filter->shouldSkip(path));
+        const size_t key_start = is_root ? 0 : prefix.size() + 1;
+        const bool skipped = !typed_type && filter && (inside_skipped_object || filter->shouldSkip(path, key_start));
         if (skipped && !filter->hasTypedPathsInside(path))
             continue;
 
@@ -817,7 +819,7 @@ void decodeObjectIntoJSON(
 
     VectorWithMemoryTracking<SharedDataValue> shared_data_values;
     /// The parser checks the root object too.
-    const bool root_skipped = filter && filter->shouldSkip("");
+    const bool root_skipped = filter && filter->shouldSkip("", 0);
     insertObjectPaths(data, pos, value_header, context, depth, "", true, column, filter, prev_size, shared_data_values, root_skipped);
 
     /// Paths in shared data must be sorted.

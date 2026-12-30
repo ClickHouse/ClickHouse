@@ -53,10 +53,15 @@ public:
         PathsToSkip(Paths paths_, std::vector<String> regexps_);
         ~PathsToSkip();
 
-        /// `SKIP a` skips `a` and `a.b`, but not `ab`. `partial_match_regexps` is the setting
-        /// `type_json_use_partial_match_to_skip_paths_by_regexp`. With `check_parents` a regexp is also matched against
-        /// the root and each parent object, for readers of flattened paths; a reader that descends checks each object itself.
-        [[nodiscard]] bool shouldSkip(std::string_view path, bool partial_match_regexps, bool check_parents) const;
+        /// A path is skipped when a SKIP path is the path or one of its parent objects (`SKIP a` skips `a` and `a.b`,
+        /// but not `ab`), or when a regexp matches the root, one of the parent objects or the path itself.
+        /// `partial_match_regexps` is the setting `type_json_use_partial_match_to_skip_paths_by_regexp`.
+        [[nodiscard]] bool shouldSkip(std::string_view path, bool partial_match_regexps) const;
+
+        /// The same for a reader that descends into objects one by one and has checked the parents of the current key,
+        /// which starts at `key_start` in `path` and may contain dots: regexps are matched only against the prefixes
+        /// that end inside the key. The empty path is the root.
+        [[nodiscard]] bool shouldSkipKey(std::string_view path, size_t key_start, bool partial_match_regexps) const;
 
         [[nodiscard]] const Paths & getPaths() const { return paths; }
         [[nodiscard]] const std::vector<String> & getRegexps() const { return regexps; }

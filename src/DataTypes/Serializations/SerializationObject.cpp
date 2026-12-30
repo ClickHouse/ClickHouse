@@ -1331,7 +1331,7 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
             it->second->deserializeBinary(object[path], istr, settings);
         }
         /// Full match regardless of the setting, see `deserializeBinary` of a column.
-        else if (!paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false, /*check_parents=*/ true))
+        else if (!paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false))
         {
             dynamic_serialization->deserializeBinary(object[path], istr, settings);
         }
@@ -1443,7 +1443,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             /// often holds values already parsed under the type (aggregate states, `Dynamic`) and is read with
             /// default settings, and full matching never skips a path that parsing under either mode kept.
             if (typed_paths_serializations.contains(path)
-                || !paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false, /*check_parents=*/ true))
+                || !paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false))
             {
                 /// Check if we have this path in typed paths.
                 if (auto typed_it = typed_paths_serializations.find(path); typed_it != typed_paths_serializations.end())

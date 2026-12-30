@@ -88,7 +88,10 @@ DataTypeObject::DataTypeObject(
 {
     for (const auto & [typed_path, type] : typed_paths)
     {
-        if (paths_to_skip->shouldSkip(typed_path, /*partial_match_regexps=*/ false, /*check_parents=*/ false))
+        /// Regexps are matched only against the typed path itself: a typed path inside a skipped object is kept.
+        const size_t last_dot = typed_path.rfind('.');
+        const size_t last_key_start = last_dot == String::npos ? 0 : last_dot + 1;
+        if (paths_to_skip->shouldSkipKey(typed_path, last_key_start, /*partial_match_regexps=*/ false))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and is skipped by the SKIP or SKIP REGEXP clauses", typed_path, type->getName());
     }
 
@@ -142,20 +145,25 @@ bool DataTypeObject::PathsToSkip::matchesRegexp(std::string_view path, bool part
     return false;
 }
 
-bool DataTypeObject::PathsToSkip::shouldSkip(std::string_view path, bool partial_match_regexps, bool check_parents) const
+bool DataTypeObject::PathsToSkip::shouldSkip(std::string_view path, bool partial_match_regexps) const
 {
     if (paths.empty() && compiled_regexps.empty())
         return false;
 
-    if (check_parents && matchesRegexp({}, partial_match_regexps))
-        return true;
+    return matchesRegexp({}, partial_match_regexps) || shouldSkipKey(path, 0, partial_match_regexps);
+}
+
+bool DataTypeObject::PathsToSkip::shouldSkipKey(std::string_view path, size_t key_start, bool partial_match_regexps) const
+{
+    if (paths.empty() && compiled_regexps.empty())
+        return false;
 
     /// The path itself or any object containing it.
     size_t end = path.find('.');
     while (true)
     {
         auto prefix = path.substr(0, end);
-        if (paths.contains(prefix) || ((check_parents || end == std::string_view::npos) && matchesRegexp(prefix, partial_match_regexps)))
+        if (paths.contains(prefix) || ((end == std::string_view::npos || end >= key_start) && matchesRegexp(prefix, partial_match_regexps)))
             return true;
         if (end == std::string_view::npos)
             break;

@@ -950,7 +950,7 @@ private:
         if (object_type.getTypedPaths().contains(path))
             return true;
 
-        return object_type.getPathsToSkip()->shouldSkip(path, /*partial_match_regexps=*/ true, /*check_parents=*/ false);
+        return object_type.getPathsToSkip()->shouldSkip(path, /*partial_match_regexps=*/ true);
     }
 
     [[nodiscard]] bool hasTypedChildren(const String & path) const
