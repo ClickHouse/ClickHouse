@@ -1818,7 +1818,7 @@ struct SystemLogElementInfo
 {
     String (*name)() = nullptr;
     ColumnsDescription (*getColumnsDescription)() = nullptr;
-    NamesAndAliases (*getNamesAndAliases)() = nullptr;
+    void (*addAliases)(ColumnsDescription &) = nullptr;
     /// `LogElement::alias_columns_are_required`: the table cannot be created without the alias columns.
     bool alias_columns_are_required = false;
     /// The element of the `bucketed` schema of `system.metric_log`: its union table has other columns.
