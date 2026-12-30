@@ -14,6 +14,9 @@
 namespace DB
 {
 
+class IndexColumnNameCollisions;
+using IndexColumnNameCollisionsPtr = std::shared_ptr<const IndexColumnNameCollisions>;
+
 class TextIndexTokensCache;
 using TextIndexTokensCachePtr = std::shared_ptr<TextIndexTokensCache>;
 
@@ -181,7 +184,7 @@ public:
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
         JSONIndexArgumentTypes json_argument_types_,
         TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr,
-        NameSet names_computed_by_index_expression_ = {});
+        IndexColumnNameCollisionsPtr index_column_name_collisions_ = nullptr);
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
@@ -392,10 +395,10 @@ private:
     TextIndexAutomatonBudgetPtr automaton_budget;
     /// Whether the index has position data for phrase queries.
     bool has_positions = false;
-    /// Names of the nodes the index expression computes. An atom reading a column with one of these names
-    /// is not analyzed: by name it would look like the index column, e.g. `upper(lower(x))` over a column
-    /// `lower(x)` next to an index on `upper(lower(x))`.
-    NameSet names_computed_by_index_expression;
+    /// An atom reading a column named like a subexpression of the index expression is not analyzed: by name it
+    /// would look like the index column, e.g. `upper(lower(x))` over a column `lower(x)` next to an index on
+    /// `upper(lower(x))`.
+    IndexColumnNameCollisionsPtr index_column_name_collisions;
     /// Cache for tokens and their infos (cardinality, etc.)
     TextIndexTokensCachePtr tokens_cache;
     /// Cache for headers of the text index

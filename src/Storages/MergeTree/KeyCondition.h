@@ -51,19 +51,30 @@ struct ActionsDAGWithInversionPushDown
 };
 
 
-/// A filter names a column by its raw name and a key node by its expression, so a column named `f(x)` and the
-/// key node computing `f(x)` look the same. Returns the names of the nodes `key_expr` computes, except the names
-/// of the columns it reads. A filter input with one of these names is a column that only looks like a key node.
-NameSet getNamesComputedByKeyExpression(const ExpressionActions & key_expr);
+/// A filter names a column by its raw name and a skip index node by its expression, so a column named `f(x)` and the
+/// index node computing `f(x)` look the same. Binding such a filter subexpression to the index column by name would
+/// evaluate the index value instead of the column, e.g. `upper(lower(x))` over a column `lower(x)` next to an index
+/// on `upper(lower(x))`. This class finds the filter columns that can make such a false match.
+class IndexColumnNameCollisions
+{
+public:
+    explicit IndexColumnNameCollisions(const IndexDescription & index);
 
-/// The same for a skip index. Besides the nodes of the optimized index DAG, it also returns the names of all
-/// function subexpressions of the index definition as written: the DAG names carry typed literal suffixes
-/// (`substring(x, 1_UInt8, 1_UInt8)`), folded subexpressions (`lower('Q')`) become constants, and lambda bodies
-/// live in separate DAGs, while a filter names all of them like a stored column would be named.
-NameSet getNamesComputedByIndexExpression(const IndexDescription & index);
+    /// True if a column with this name can look like a subexpression of the index expression.
+    bool isCollidingName(const String & name) const;
+    /// True if the subtree of `root` reads such a column.
+    bool isReadBy(const ActionsDAG::Node & root) const;
+    /// True if the filter reads such a column anywhere.
+    bool isReadByFilter(const ActionsDAG & filter_dag) const;
 
-/// True if the subtree of `root` reads an input whose name is in `names`.
-bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names);
+private:
+    /// The names of the subexpressions the index computes.
+    NameSet computed_names;
+    /// The names of the columns the index reads.
+    NameSet input_names;
+};
+
+using IndexColumnNameCollisionsPtr = std::shared_ptr<const IndexColumnNameCollisions>;
 
 
 struct DeterministicKeyTransformDag

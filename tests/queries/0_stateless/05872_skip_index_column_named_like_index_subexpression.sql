@@ -96,3 +96,80 @@ INSERT INTO t_lambda_name VALUES (1, ['A'], 'R');
 SELECT count() FROM t_lambda_name WHERE arrayMap(v -> lower(`upper(v)`), a) = ['r'];
 SELECT count() FROM t_lambda_name WHERE arrayMap(v -> lower(`upper(v)`), a) = ['r'] SETTINGS use_skip_indexes = 0;
 DROP TABLE t_lambda_name;
+
+-- A column named like a literal of the index expression.
+SELECT 'literal';
+DROP TABLE IF EXISTS t_literal_name;
+CREATE TABLE t_literal_name (k UInt64, x String, `'q'` String, INDEX s concat(x, 'q') TYPE set(0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_literal_name VALUES (1, 'A', 'r');
+SELECT count() FROM t_literal_name WHERE concat(x, `'q'`) = 'Ar';
+DROP TABLE t_literal_name;
+
+DROP TABLE IF EXISTS t_literal_name_tokenbf;
+CREATE TABLE t_literal_name_tokenbf (k UInt64, x String, `'q'` String, INDEX s concat(x, 'q') TYPE tokenbf_v1(512, 2, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_literal_name_tokenbf VALUES (1, 'A', 'r');
+SELECT count() FROM t_literal_name_tokenbf WHERE concat(x, `'q'`) = 'Ar';
+DROP TABLE t_literal_name_tokenbf;
+
+DROP TABLE IF EXISTS t_literal_name_text;
+CREATE TABLE t_literal_name_text (k UInt64, x String, `'q'` String, INDEX s concat(x, 'q') TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_literal_name_text VALUES (1, 'A', 'r');
+SELECT count() FROM t_literal_name_text WHERE hasToken(concat(x, `'q'`), 'Ar') SETTINGS query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM t_literal_name_text WHERE hasToken(concat(x, `'q'`), 'Ar') SETTINGS query_plan_direct_read_from_text_index = 0;
+DROP TABLE t_literal_name_text;
+
+-- The index both reads the column and computes a subexpression with the same name.
+SELECT 'read and computed';
+DROP TABLE IF EXISTS t_read_and_computed;
+CREATE TABLE t_read_and_computed
+(
+    k UInt64, x String, `substring(x, 1, 1)` String,
+    INDEX s concat(substring(x, 1, 1), `substring(x, 1, 1)`) TYPE set(0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_read_and_computed VALUES (1, 'A', 'r');
+SELECT count() FROM t_read_and_computed WHERE concat(`substring(x, 1, 1)`, `substring(x, 1, 1)`) = 'rr';
+SELECT count() FROM t_read_and_computed WHERE concat(substring(x, 1, 1), `substring(x, 1, 1)`) = 'Ar';
+DROP TABLE t_read_and_computed;
+
+-- The hyperrectangle pre-check of a `set` index in the scalar mode, with an atom on another index column.
+SELECT 'set pre-check';
+DROP TABLE IF EXISTS t_set_precheck;
+CREATE TABLE t_set_precheck (k UInt64, x String, `lower('Q')` String, INDEX s (k, concat(x, lower('Q'))) TYPE set(0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_set_precheck VALUES (1, 'A', 'r');
+SELECT count() FROM t_set_precheck WHERE k = 1 AND concat(x, `lower('Q')`) = 'Ar'
+SETTINGS analyze_index_match_key_by_structure = 0, secondary_indexes_enable_bulk_filtering = 0, optimize_move_to_prewhere = 0;
+SELECT count() FROM t_set_precheck WHERE k = 1 AND concat(x, `lower('Q')`) = 'Ar'
+SETTINGS secondary_indexes_enable_bulk_filtering = 0, optimize_move_to_prewhere = 0;
+DROP TABLE t_set_precheck;
+
+-- A `text` index matches the normalized index expression too, where `v != ''` becomes `notEmpty(v)`.
+SELECT 'normalized expression';
+DROP TABLE IF EXISTS t_normalized_name;
+CREATE TABLE t_normalized_name
+(
+    k UInt64, a Array(String), `notEmpty(v)` UInt8,
+    INDEX s arrayMap(v -> if(v != '', v, 'empty'), a) TYPE text(tokenizer = array) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_normalized_name VALUES (1, ['hit'], 0);
+SELECT count() FROM t_normalized_name WHERE has(arrayMap(v -> if(`notEmpty(v)`, v, 'empty'), a), 'empty')
+SETTINGS query_plan_direct_read_from_text_index = 1;
+SELECT count() FROM t_normalized_name WHERE has(arrayMap(v -> if(`notEmpty(v)`, v, 'empty'), a), 'empty')
+SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT count() FROM t_normalized_name WHERE has(arrayMap(v -> if(`notEmpty(v)`, v, 'empty'), a), 'empty')
+SETTINGS use_skip_indexes = 0, query_plan_direct_read_from_text_index = 0;
+DROP TABLE t_normalized_name;
+
+-- An index on a column with such a name is still used for that column.
+SELECT 'index on the column itself';
+DROP TABLE IF EXISTS t_index_on_column;
+CREATE TABLE t_index_on_column (k UInt64, x String, `lower(x)` String, INDEX s `lower(x)` TYPE set(0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_index_on_column VALUES (1, 'B', 'q'), (2, 'A', 'r');
+SELECT x FROM t_index_on_column WHERE `lower(x)` = 'r' SETTINGS force_data_skipping_indices = 's';
+DROP TABLE t_index_on_column;

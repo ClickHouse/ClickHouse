@@ -408,6 +408,7 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     const IndexDescription & index_description)
     : index_name(index_description.name)
     , max_rows(max_rows_)
+    , index_column_name_collisions(index_description)
     , index_data_types(index_description.data_types)
     , condition(buildCondition(index_description, filter_dag, context))
 {
@@ -420,7 +421,8 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     for (const auto & column : index_description.sample_block)
         if (!name_dependent_columns.contains(column.name))
             key_columns.emplace(column.name, column.type);
-    names_computed_by_index_expression = getNamesComputedByIndexExpression(index_description);
+    if (filter_dag.dag && index_column_name_collisions.isReadByFilter(*filter_dag.dag))
+        use_condition = false;
 
     if (!filter_dag.predicate)
         return;
@@ -479,7 +481,7 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranuleP
     if (size == 0 || (max_rows != 0 && size > max_rows))
         return true;
 
-    if (!condition.checkInHyperrectangle(granule.set_hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true)
+    if (use_condition && !condition.checkInHyperrectangle(granule.set_hyperrectangle, index_data_types, {}, update_partial_disjunction_result_fn).can_be_true)
         return false;
 
     Block result = granule.block;
@@ -932,7 +934,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
 
 bool MergeTreeIndexConditionSet::readsColumnNamedLikeIndexExpression(const ActionsDAG::Node & node) const
 {
-    return !names_computed_by_index_expression.empty() && readsInputNamedIn(node, names_computed_by_index_expression);
+    return index_column_name_collisions.isReadBy(node);
 }
 
 
