@@ -225,8 +225,7 @@ private:
     void applyEquivalenceClass(SelectivityEstimate & estimate, size_t class_idx, UInt32 relations) const;
     /// The fewest rows `estimateJoinedRows` may give for a join of two sides with these row estimates that make up `relations`.
     double minJoinedRows(UInt32 relations, std::optional<UInt64> left_rows, std::optional<UInt64> right_rows);
-    /// Computes `selectivity_bound` for the relations. Runs once per set of relations, and so is kept out of `minJoinedRows`,
-    /// which runs for every split and has to be inlined.
+    /// Computes `selectivity_bound`, once per set of relations, while `minJoinedRows` runs for every split.
     NO_INLINE void updateSelectivityBound(UInt32 relations);
 
     QueryGraph & query_graph;

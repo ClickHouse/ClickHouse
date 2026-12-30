@@ -60,8 +60,7 @@ public:
 private:
     using Plan = typename DPTable::DPEntry::Plan;
 
-    /// Whether the split may give a plan that `accept` stores: the cheapest plan of the subset, or its cheapest plan sorted by
-    /// some key. Costs the split as if its join returned the fewest rows it can, so `false` is certain and `true` is not.
+    /// Whether the split may give a plan that `accept` stores. `false` is certain, `true` is not.
     [[nodiscard]] bool mayImprove(UInt result_subset, UInt lhs_subset, UInt rhs_subset);
 
     /// Offers the sort-merge joins of the two sides, one per equivalence class they may be merged on.
