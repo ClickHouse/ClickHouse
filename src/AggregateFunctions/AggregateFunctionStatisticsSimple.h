@@ -178,10 +178,10 @@ public:
             {
                 const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
                 if constexpr (StatFunc::num_args == 2)
-                    data.addManyConditional(
+                    data.template addManyConditional<T1, T2, false>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(),
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
-                        flags, row_begin, row_end, /*add_if_zero=*/false);
+                        flags, row_begin, row_end);
                 else
                     data.template addManyConditional<T1, false>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(), flags, row_begin, row_end);
@@ -224,10 +224,10 @@ public:
                 auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
                 if constexpr (StatFunc::num_args == 2)
-                    data.addManyConditional(
+                    data.template addManyConditional<T1, T2, false>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin,
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data() + row_begin,
-                        final_flags.get(), 0, span, /*add_if_zero=*/false);
+                        final_flags.get(), 0, span);
                 else
                     data.template addManyConditional<T1, false>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin, final_flags.get(), 0, span);
@@ -235,10 +235,10 @@ public:
             else
             {
                 if constexpr (StatFunc::num_args == 2)
-                    data.addManyConditional(
+                    data.template addManyConditional<T1, T2, true>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(),
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
-                        null_map, row_begin, row_end, /*add_if_zero=*/true);
+                        null_map, row_begin, row_end);
                 else
                     data.template addManyConditional<T1, true>(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(), null_map, row_begin, row_end);
