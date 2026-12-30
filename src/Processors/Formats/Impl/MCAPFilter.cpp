@@ -8,6 +8,8 @@
 #include <DataTypes/Utils.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatSettings.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Formats/Impl/MCAPColumns.h>
@@ -22,6 +24,28 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+bool canThrow(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
+        return false;
+
+    /// The logical functions take only numbers, but they do not tell that they cannot throw.
+    const String name = node.function_base->getName();
+    if (name == "and" || name == "or" || name == "not")
+        return false;
+
+    DataTypesWithConstInfo arguments;
+    arguments.reserve(node.children.size());
+    for (const auto * child : node.children)
+        arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+    return node.function_base->canThrow(arguments);
+}
+
 }
 
 MCAPFilter::MCAPFilter(const Block & header, const FormatSettings & format_settings, FormatFilterInfo * filter_info)
@@ -41,11 +65,12 @@ void MCAPFilter::initChannelCondition(const FormatFilterInfo & filter_info)
     if (!context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
 
+    /// A channel can have no messages, and then an exception for its values is not an error of the query. So the parts of the
+    /// condition that can throw are left to the filter of rows.
     Block channel_columns;
     for (const auto & input : filter_info.filter_actions_dag->getRequiredColumns())
     {
         const auto column = tryGetMCAPColumn(input.name);
-        /// A channel can have no messages, and then its value that has no form in another type is not an error of the query.
         if (column && isMCAPChannelColumn(*column) && canBeSafelyCast(getMCAPColumn(*column).type, input.type))
             channel_columns.insert({input.type->createColumn(), input.type, input.name});
     }
@@ -54,8 +79,18 @@ void MCAPFilter::initChannelCondition(const FormatFilterInfo & filter_info)
 
     auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(
         filter_info.filter_actions_dag->getOutputs().front(), &channel_columns, context);
-    if (dag && VirtualColumnUtils::buildSetsForDAG(*dag, context))
-        channel_condition = std::make_shared<const ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context));
+    /// The function `in` needs a built set to tell whether it can throw.
+    if (!dag || !VirtualColumnUtils::buildSetsForDAG(*dag, context))
+        return;
+
+    auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(dag->getOutputs().front());
+    std::erase_if(atoms, [](const auto * atom)
+    {
+        const auto atom_dag = ActionsDAG::cloneSubDAG({atom}, /*remove_aliases=*/ true);
+        return std::ranges::any_of(atom_dag.getNodes(), canThrow);
+    });
+    if (auto safe_dag = ActionsDAG::buildFilterActionsDAG(atoms))
+        channel_condition = std::make_shared<const ExpressionActions>(std::move(*safe_dag), ExpressionActionsSettings(context));
 }
 
 void MCAPFilter::initKeyCondition(const Block & header, FormatFilterInfo & filter_info)

@@ -37,7 +37,7 @@ private:
     /// Empty if all the topics are read.
     const String topic;
     const RequestedTypeCastSettings cast_settings;
-    /// The part of the condition that needs only the columns of a channel. It is null if there is no such part.
+    /// The part of the condition that needs only the columns of a channel and cannot throw. It is null if there is no such part.
     std::shared_ptr<const ExpressionActions> channel_condition;
     /// For each channel, whether its messages can be in the result.
     VectorWithMemoryTracking<UInt8> allowed_channels;

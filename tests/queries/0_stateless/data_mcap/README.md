@@ -31,6 +31,8 @@ writes most of them with the reference Python writer (`pip install mcap zstandar
 - `repeated_channel.mcap` — `unused_schema.mcap` with the Channel record of the
   channel without messages once more, outside of chunks at the end of the data
   section. Its schema is only in the first chunk.
+- `unused_channel_metadata.mcap` — a message of a channel with the metadata
+  `rate = 30`, and a channel without metadata and messages.
 - `padded_message_index.mcap` — a message in a chunk and a message outside of
   it. The message index of the chunk has 16 extra bytes at the end, which a
   reader must ignore, and an entry of a message index has as many bytes.

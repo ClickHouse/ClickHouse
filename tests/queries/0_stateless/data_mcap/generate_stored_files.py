@@ -114,6 +114,15 @@ data_end = struct.pack("<BQI", 0x0F, 4, 0)
 footer = struct.pack("<BQQQI", 0x02, 20, summary_start + len(channel), 0, 0)
 (out / "repeated_channel.mcap").write_bytes(data[: summary_start - 13] + channel + data_end + data[summary_start:-37] + footer + data[-8:])
 
+# A channel with a number in its metadata, and a channel without metadata and messages.
+with open(out / "unused_channel_metadata.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    channel = writer.register_channel("/used", "json", 0, {"rate": "30"})
+    writer.register_channel("/unused", "json", 0)
+    writer.add_message(channel, START, b'{"value": 42}', START, 0)
+    writer.finish()
+
 
 def pack_record(opcode, content):
     return struct.pack("<BQ", opcode, len(content)) + content
