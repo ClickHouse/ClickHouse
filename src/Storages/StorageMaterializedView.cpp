@@ -29,6 +29,7 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/executeQuery.h>
@@ -43,6 +44,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -276,6 +278,29 @@ namespace
             "Use APPEND, or a table engine that stores its own data, for example MergeTree",
             target_engine);
     }
+
+    /// IStorage::copyHasOwnData() of an inner table that is not created yet.
+    bool copyOfInnerTableHasOwnData(const ASTFunction & engine, const ContextPtr & context)
+    {
+        if (engine.name == "Buffer" && engine.arguments && engine.arguments->children.size() > 1)
+        {
+            auto destination_table = evaluateConstantExpressionOrIdentifierAsLiteral(engine.arguments->children[1], context);
+            return checkAndGetLiteralArgument<String>(destination_table, "destination_table").empty();
+        }
+        return StorageFactory::instance().getStorageFeatures(engine.name).copy_has_own_data;
+    }
+
+    void checkRefreshCanReplaceRows(const StoragePtr & target)
+    {
+        if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Refreshable materialized view without APPEND cannot have another refreshable materialized view ({}) as its target: "
+                "the target's own refresh would overwrite the result or add rows to it. Use another target, for example a MergeTree table",
+                target->getStorageID().getNameForLogs());
+
+        if (!target->copyHasOwnData())
+            throwRefreshCannotReplaceRows(target->getName());
+    }
 }
 
 StorageMaterializedView::StorageMaterializedView(
@@ -379,9 +404,6 @@ StorageMaterializedView::StorageMaterializedView(
     auto db_engine = DatabaseCatalog::instance().getDatabase(table_id_.database_name)->getEngineName();
     bool is_replicated_db = db_engine == "Replicated";
 
-    /// A context with a parent table means that a refresh creates this view, as the copy of its target.
-    const bool check_target_keeps_own_rows = is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable();
-
     if (query.refresh_strategy)
     {
         fixed_uuid = query.refresh_strategy->isAppend();
@@ -411,19 +433,23 @@ StorageMaterializedView::StorageMaterializedView(
 
         if (is_fresh_definition && !fixed_uuid)
         {
+            /// A context with a parent table means that a refresh creates this view, as the copy of its target.
+            const bool check_target_keeps_own_rows = !is_restore_from_backup && !local_context->getParentTable();
+
             /// Sanity-check the table engine.
             String inner_engine;
             if (has_inner_table)
             {
                 auto * storage = query.getTargetInnerEngine(ViewTarget::To);
                 if (storage && storage->engine)
+                {
                     inner_engine = storage->engine->name;
 
-                /// Checked before the inner table is created: `DROP` of a `RabbitMQ` table deletes its queue,
-                /// even one that existed before the table.
-                if (check_target_keeps_own_rows && !inner_engine.empty()
-                    && StorageFactory::instance().getStorageFeatures(inner_engine).is_message_queue)
-                    throwRefreshCannotReplaceRows(inner_engine);
+                    /// Checked before the inner table is created, so that a refused `CREATE` has nothing to drop: a concurrent
+                    /// `EXCHANGE TABLES` can give its name to another table, and `DROP` of a `RabbitMQ` table deletes the queue.
+                    if (check_target_keeps_own_rows && !copyOfInnerTableHasOwnData(*storage->engine, local_context))
+                        throwRefreshCannotReplaceRows(inner_engine);
+                }
             }
             else
             {
@@ -435,7 +461,11 @@ StorageMaterializedView::StorageMaterializedView(
 
                 StoragePtr inner_table = DatabaseCatalog::instance().tryGetTable(to_table_id, getContext());
                 if (inner_table)
+                {
                     inner_engine = inner_table->getName();
+                    if (check_target_keeps_own_rows)
+                        checkRefreshCanReplaceRows(unwrapStorageProxy(inner_table));
+                }
             }
             if (!inner_engine.empty())
             {
@@ -561,28 +591,6 @@ StorageMaterializedView::StorageMaterializedView(
             target_table_id = DatabaseCatalog::instance().getTable({db_name, inner_name}, getContext())->getStorageID();
         else
             target_table_id = StorageID(db_name, inner_name);
-    }
-
-    if (!fixed_uuid && check_target_keeps_own_rows)
-    {
-        auto target_table = tryGetTargetTable();
-        auto target = unwrapStorageProxy(target_table);
-
-        if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Refreshable materialized view without APPEND cannot have another refreshable materialized view ({}) as its target: "
-                "the target's own refresh would overwrite the result or add rows to it. Use another target, for example a MergeTree table",
-                target->getStorageID().getNameForLogs());
-
-        if (target && !target->copyHasOwnData())
-        {
-            /// The view is not registered yet, so nothing else would drop the inner table created above.
-            /// `dropInnerTableIfAny` would also drop a table with the name of the temporary table of a refresh.
-            if (has_inner_table && !expectsExistingState(mode))
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table->getStorageID(),
-                                                       /*sync=*/ false, /*ignore_sync_setting=*/ true, /*need_ddl_guard=*/ true);
-            throwRefreshCannotReplaceRows(target->getName());
-        }
     }
 }
 

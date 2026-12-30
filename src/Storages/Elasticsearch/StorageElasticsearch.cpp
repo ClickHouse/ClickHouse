@@ -444,6 +444,7 @@ void registerStorageElasticsearch(StorageFactory & factory)
         {
             .supports_settings = true,
             .supports_schema_inference = true,
+            .copy_has_own_data = false,
             .source_access_type = AccessTypeObjects::Source::ELASTICSEARCH,
             .named_collection_argument = true,
             .has_builtin_setting_fn = ElasticsearchSettings::hasBuiltin,

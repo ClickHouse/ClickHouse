@@ -883,6 +883,7 @@ void registerStorageBigQuery(StorageFactory & factory)
         bigQuerySecretArguments(),
         {
             .supports_schema_inference = true,
+            .copy_has_own_data = false,
             .source_access_type = AccessTypeObjects::Source::BIGQUERY,
             .named_collection_argument = true,
         },

@@ -38,7 +38,7 @@ CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_alias EMPTY AS SELECT a FRO
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_buffer EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_distributed EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 
--- The inner table of a refused view is dropped.
+-- The same engines for an inner table, which is not created then.
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = MySQL('127.0.0.1:1', 'db', 't', 'user', 'password') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = SQLite('06505_no_such_file.sqlite', 't') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = ODBC('DSN=06505', 'db', 't') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
@@ -48,6 +48,17 @@ CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = ArrowFlight(
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = Kafka('127.0.0.1:1', 'topic', '06505', 'JSONEachRow') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = KeeperMap('/' || currentDatabase() || '/06505') PRIMARY KEY a EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Buffer(currentDatabase(), 'base', 1, 100, 100, 100, 100, 100000, 100000) EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = PostgreSQL('127.0.0.1:1', 'db', 't', 'user', 'password') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = MongoDB('127.0.0.1:1', 'db', 't', 'user', 'password') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = MSSQL('127.0.0.1:1', 'db', 't', 'user', 'password') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Oracle('127.0.0.1:1', 'db', 't', 'user', 'password') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Elasticsearch('http://127.0.0.1:1', 't') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = YTsaurus('http://127.0.0.1:1', '//tmp/t', 'token') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = NATS SETTINGS nats_url = '127.0.0.1:1', nats_subjects = 's', nats_format = 'JSONEachRow' EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Pulsar SETTINGS pulsar_service_url = 'pulsar://127.0.0.1:1', pulsar_topic_list = 't', pulsar_format = 'JSONEachRow' EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Merge(currentDatabase(), 'base') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Remote('127.0.0.1', currentDatabase(), 'base') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Distributed(test_shard_localhost, currentDatabase(), 'base') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 SELECT 'inner tables', count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.%inner%';
 
 -- A target that is a view: only a view that is not refreshable and has an inner table with its own rows is accepted.

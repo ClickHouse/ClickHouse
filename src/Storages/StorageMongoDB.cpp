@@ -1129,6 +1129,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     },
     mongoDBSecretArguments(),
     {
+        .copy_has_own_data = false,
         .source_access_type = AccessTypeObjects::Source::MONGO,
         .named_collection_argument = true,
     },

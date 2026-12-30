@@ -586,6 +586,7 @@ SELECT * FROM odbc_t
         },
         xdbcSecretArguments(),
         {
+            .copy_has_own_data = false,
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
             .named_collection_argument = true,
         },

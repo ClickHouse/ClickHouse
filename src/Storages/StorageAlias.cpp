@@ -970,6 +970,7 @@ void registerStorageAlias(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_schema_inference = true,
+        .copy_has_own_data = false,
         .stores_no_table_data = true,
     },
     Documentation{

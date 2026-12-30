@@ -2004,6 +2004,7 @@ void registerStorageKeeperMap(StorageFactory & factory)
         SecretArgumentsSpec{},
         {
             .supports_sort_order = true,
+            .copy_has_own_data = false,
         },
         Documentation{
             .description = R"DOCS_MD(
