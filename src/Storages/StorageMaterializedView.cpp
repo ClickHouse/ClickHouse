@@ -267,6 +267,15 @@ namespace
         table_expr.stream_settings = stream_settings;
         table_expr.children.push_back(stream_settings);
     }
+
+    [[noreturn]] void throwRefreshCannotReplaceRows(const String & target_engine)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
+            "they are kept in another table, in an external database, in a message queue or in Keeper. "
+            "Use APPEND, or a table engine that stores its own data, for example MergeTree",
+            target_engine);
+    }
 }
 
 StorageMaterializedView::StorageMaterializedView(
@@ -370,6 +379,9 @@ StorageMaterializedView::StorageMaterializedView(
     auto db_engine = DatabaseCatalog::instance().getDatabase(table_id_.database_name)->getEngineName();
     bool is_replicated_db = db_engine == "Replicated";
 
+    /// A context with a parent table means that a refresh creates this view, as the copy of its target.
+    const bool check_target_keeps_own_rows = is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable();
+
     if (query.refresh_strategy)
     {
         fixed_uuid = query.refresh_strategy->isAppend();
@@ -406,6 +418,12 @@ StorageMaterializedView::StorageMaterializedView(
                 auto * storage = query.getTargetInnerEngine(ViewTarget::To);
                 if (storage && storage->engine)
                     inner_engine = storage->engine->name;
+
+                /// Checked before the inner table is created: `DROP` of a `RabbitMQ` table deletes its queue,
+                /// even one that existed before the table.
+                if (check_target_keeps_own_rows && !inner_engine.empty()
+                    && StorageFactory::instance().getStorageFeatures(inner_engine).is_message_queue)
+                    throwRefreshCannotReplaceRows(inner_engine);
             }
             else
             {
@@ -545,8 +563,7 @@ StorageMaterializedView::StorageMaterializedView(
             target_table_id = StorageID(db_name, inner_name);
     }
 
-    /// A context with a parent table means that a refresh creates this view, as the copy of its target.
-    if (!fixed_uuid && is_fresh_definition && !is_restore_from_backup && !local_context->getParentTable())
+    if (!fixed_uuid && check_target_keeps_own_rows)
     {
         auto target = unwrapStorageProxy(tryGetTargetTable());
 
@@ -563,11 +580,7 @@ StorageMaterializedView::StorageMaterializedView(
             if (has_inner_table && !expectsExistingState(mode))
                 InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table_id,
                                                        /*sync=*/ false, /*ignore_sync_setting=*/ true);
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
-                "they are kept in another table, in an external database, in a message queue or in Keeper. "
-                "Use APPEND, or a table engine that stores its own data, for example MergeTree",
-                target->getName());
+            throwRefreshCannotReplaceRows(target->getName());
         }
     }
 }

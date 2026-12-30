@@ -1291,6 +1291,7 @@ void registerStoragePulsar(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .parses_background_data_as_definer = true,
+            .is_message_queue = true,
             .source_access_type = AccessTypeObjects::Source::PULSAR,
             .named_collection_argument = true,
             .has_builtin_setting_fn = PulsarSettings::hasBuiltin,

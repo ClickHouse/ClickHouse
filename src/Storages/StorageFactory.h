@@ -108,6 +108,8 @@ public:
         /// The engine consumes data in the background and parses it as the `DEFINER` of the table, see `StreamingSQLSecurity`.
         /// `StorageFactory::get` stores the `SQL SECURITY` clause in the metadata of the table. Implies `supports_sql_security`.
         bool parses_background_data_as_definer = false;
+        /// See also IStorage::isMessageQueue()
+        bool is_message_queue = false;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
         /// The first argument of the engine, if it is an identifier, names a named collection.
         /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
@@ -187,6 +189,7 @@ public:
         .supports_unique_key = false,
         .supports_sql_security = false,
         .parses_background_data_as_definer = false,
+        .is_message_queue = false,
         .source_access_type = std::nullopt,
         .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
