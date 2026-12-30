@@ -1,17 +1,23 @@
 -- Tags: no-parallel, no-parallel-replicas
 -- The cache is server-wide. Check the entry and the rows read on the same server.
 SET use_query_condition_cache = 1, enable_multiple_prewhere_read_steps = 1, optimize_move_to_prewhere = 0,
+    use_top_k_dynamic_filtering = 1, use_query_condition_cache_for_top_k = 1,
     optimize_use_projections = 0, optimize_use_implicit_projections = 0, use_query_cache = 0, use_skip_indexes = 0, max_threads = 1;
 
 DROP TABLE IF EXISTS events;
 CREATE TABLE events (id UInt64, ts UInt64, service String, status UInt16, INDEX idx_ts ts TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 256, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0, auto_statistics_types = '';
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    add_minmax_index_for_numeric_columns = 0, auto_statistics_types = '';
 INSERT INTO events SELECT number, number, if(number < 256, 'web', 'api'), if(number IN (257, 767), 500, 200)
 FROM numbers(1024) SETTINGS min_insert_block_size_rows = 1025, min_insert_block_size_bytes = 0;
 
--- The first granule fails the service check and the last fails the status check. Only the cursor rejects the middle two.
+-- The prefix rejects the first and last granules. Neither the TopK threshold after id 257
+-- nor the narrower cursor below may exclude the granule containing id 767 from a later page.
 SYSTEM DROP QUERY CONDITION CACHE;
+SELECT id FROM events PREWHERE conditionCacheHint(service = 'api' AND status = 500)
+ORDER BY ts, id LIMIT 1 SETTINGS max_block_size = 256;
+SELECT count(), any(substring(matching_marks, 1, 4)) FROM system.query_condition_cache;
 SELECT count() FROM events PREWHERE conditionCacheHint(service = 'api' AND status = 500) AND ts < 256;
 SELECT count(), any(substring(matching_marks, 1, 4)) FROM system.query_condition_cache;
 SELECT groupArraySorted(10)(id) FROM events PREWHERE conditionCacheHint(service = 'api' AND status = 500) AND ts < 768

@@ -4849,8 +4849,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             query_info_.isFinal() || result.sampling.use_sampling || query_info_.row_level_filter
             || data.hasEnabledMaskingPolicies(context_))
             result.condition_cache_hint_rejection = "FINAL, sampling or access policy";
-        else if (top_k_filter_info || vector_search_parameters || projection_parts_exist)
-            result.condition_cache_hint_rejection = "TopK, vector search or projection";
+        else if (vector_search_parameters || projection_parts_exist)
+            result.condition_cache_hint_rejection = "vector search or projection";
         else if (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts())
             result.condition_cache_hint_rejection = "pending mutations or patches";
         else
@@ -7060,7 +7060,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     /// `MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache` for the consult).
     /// `allow_query_condition_cache` is already false here when `use_query_condition_cache_for_top_k`
     /// is off (see `setTopKColumn`), so reaching this point with the cache on means the salt applies.
-    if (top_k_filter_info && allow_top_k_prewhere_query_condition_cache && reader_settings.use_query_condition_cache
+    /// A marked prefix has its own key, independent of the threshold. Do not allow marks
+    /// skipped by the TopK primary-key reader to be attributed to that prefix.
+    if (top_k_filter_info && !reader_settings.condition_cache_hint_hash
+        && allow_top_k_prewhere_query_condition_cache && reader_settings.use_query_condition_cache
         && (!query_info.filter_actions_dag
             || isDeterministicAllowingTopKFilter(query_info.filter_actions_dag->getOutputs().front())))
     {

@@ -74,7 +74,9 @@ The cache stores no separate entries for the cursor or the combined filter.
 Use one hint as the first condition of a `MergeTree` `PREWHERE`, with any remaining conditions joined by `AND`.
 The argument must be deterministic.
 If ClickHouse cannot evaluate the marked condition separately, it skips caching for the scan.
-It also skips caching for scans with a row policy, sampling, `FINAL`, or a dynamic TopK filter.
+It also skips caching for scans with a row policy, sampling, or `FINAL`.
+For `ORDER BY ... LIMIT`, ClickHouse evaluates the marked prefix before the dynamic TopK filter.
+Granules rejected only by the current threshold remain eligible for later pages.
 For a part that lacks a column used in the hint, ClickHouse reads the part without using or populating the cache.
 This keeps the result correct if the column's `DEFAULT` expression changes.
 Use `EXPLAIN actions = 1` to check the `Condition cache hint` entry for the scan.
