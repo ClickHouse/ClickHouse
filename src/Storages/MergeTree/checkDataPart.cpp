@@ -68,6 +68,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char check_data_part_retryable_error[];
+    extern const char check_data_part_s3_access_denied[];
 }
 
 
@@ -91,7 +92,7 @@ bool isRetryableException(std::exception_ptr exception_ptr)
 #if USE_AWS_S3
     catch (const S3Exception & s3_exception)
     {
-        return s3_exception.isRetryableError();
+        return s3_exception.isRetryableError() || s3_exception.isAccessTokenExpiredError();
     }
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -268,6 +269,14 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     {
         throw Poco::TimeoutException("Injected transient error into checkDataPart");
     });
+
+#if USE_AWS_S3
+    /// Test-only: an S3 authentication error, as with an expired or rotated credential.
+    fiu_do_on(FailPoints::check_data_part_s3_access_denied,
+    {
+        throw S3Exception(Aws::S3::S3Errors::ACCESS_DENIED, "Injected S3 access denied error into checkDataPart");
+    });
+#endif
 
     /// `O_DIRECT` is chosen by the read hint, so it has to be the file size. The file is read through the disk,
     /// because the part storage reads the `skp_idx.packed` index through the page cache.
