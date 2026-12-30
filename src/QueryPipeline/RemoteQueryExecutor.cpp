@@ -11,6 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/logger_useful.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
@@ -436,7 +437,7 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 /** If we receive a block with slightly different column types, or with excessive columns,
   *  we will adapt it to expected structure.
   */
-static Block adaptBlockStructure(Block block, const Block & header)
+static Block adaptBlockStructure(Block block, const Block & header, const ContextPtr & context)
 {
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
@@ -457,7 +458,9 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            const size_t occurrence = occurrences[elem.name]++;
+            size_t & num_occurrences = occurrences[elem.name];
+            const size_t occurrence = num_occurrences;
+            ++num_occurrences;
             auto it = block_positions_by_name.find(elem.name);
             if (it == block_positions_by_name.end())
             {
@@ -495,7 +498,7 @@ static Block adaptBlockStructure(Block block, const Block & header)
                     col.column = blob->convertFrom();
                 col.column = col.column->cut(0, 1);
 
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
 
                 if (!isColumnConst(*column))
                     column = ColumnConst::create(column, num_rows);
@@ -512,18 +515,19 @@ static Block adaptBlockStructure(Block block, const Block & header)
                 throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {} in block. There are only columns: {}", elem.name, block.dumpNames());
 
             auto & col = block.getByPosition(*source_position);
-            const bool is_last_use = --remaining_uses[*source_position] == 0;
+            --remaining_uses[*source_position];
+            const bool is_last_use = remaining_uses[*source_position] == 0;
             if (typeid_cast<const ColumnBLOB *>(col.column.get()))
             {
                 /// The block is owned here, so move the column out on its last use to let `IColumn::mutate`
                 /// reuse it without a copy when it is not shared with anyone else.
                 ColumnPtr blob = is_last_use ? std::move(col.column) : col.column;
                 auto mutable_blob = IColumn::mutate(std::move(blob));
-                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type);
+                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type, context);
                 column = std::move(mutable_blob);
             }
             else
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
         }
 
         res.insert({column, elem.type, elem.name});
@@ -544,7 +548,7 @@ Block RemoteQueryExecutor::adaptBlock(Block block) const
     if (!header)
         return block;
 
-    return adaptBlockStructure(std::move(block), *header);
+    return adaptBlockStructure(std::move(block), *header, context);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const
@@ -829,6 +833,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (query_plan)
         connections->sendQueryPlan(*query_plan);
 
+    if (extension && extension->parallel_reading_coordinator)
+        if (const auto statistics = extension->parallel_reading_coordinator->getDataflowStatistics())
+            connections->sendDataflowStatistics(*statistics);
+
     sendExternalTables();
 }
 
@@ -915,7 +923,12 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         /// below runs. `finish()` takes that mutex itself, which is not held at this point.
         fiu_do_on(FailPoints::remote_query_executor_cancel_and_drain_in_receive_window, { finish(); });
 
-        auto packet = connections->receivePacket();
+        Packet packet;
+        {
+            /// Non-CPU wait for the remote side: park the CPU lease while blocked
+            CPULeaseParkGuard cpu_park;
+            packet = connections->receivePacket();
+        }
 
         LockAndBlocker lock(was_cancelled_mutex);
         if (was_cancelled)

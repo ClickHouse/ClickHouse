@@ -380,6 +380,20 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
         settings[QueryPlanSerializationSetting::min_string_column_bytes_for_hash_join_row_store] = min_string_column_bytes_for_hash_join_row_store;
 }
 
+bool isJoinAlgorithmEnabled(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm algorithm)
+{
+    if (std::ranges::contains(join_algorithms, algorithm))
+        return true;
+    /// `default` means `direct,hash`.
+    return (algorithm == JoinAlgorithm::HASH || algorithm == JoinAlgorithm::DIRECT)
+        && std::ranges::contains(join_algorithms, JoinAlgorithm::DEFAULT);
+}
+
+bool JoinSettings::isAlgorithmEnabled(JoinAlgorithm algorithm) const
+{
+    return isJoinAlgorithmEnabled(join_algorithms, algorithm);
+}
+
 bool JoinSettings::canRunGraceHash() const
 {
     const auto global_context = Context::getGlobalContextInstance();
@@ -440,13 +454,13 @@ void JoinOperator::serialize(WriteBuffer & out, const ActionsDAG * actions_dag, 
     if (step_version >= 1)
         serializeJoinSetOperation(set_operation, out);
 
-    if (step_version < 3 && asof_tolerance)
+    if (step_version < 5 && asof_tolerance)
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Serializing an ASOF JOIN with TOLERANCE requires query plan serialization version >= {}",
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE);
 
-    if (step_version >= 3 && strictness == JoinStrictness::Asof)
+    if (step_version >= 5 && strictness == JoinStrictness::Asof)
     {
         writeIntBinary(static_cast<UInt8>(asof_tolerance.has_value()), out);
         if (asof_tolerance)
@@ -461,9 +475,8 @@ static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & 
 
     size_t max_node_id = id_to_node.size();
 
+    /// The count is not checked, so the list grows with the data that was read.
     VectorWithMemoryTracking<JoinActionRef> result;
-    result.reserve(num_nodes);
-
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -484,6 +497,11 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
 
     auto kind = deserializeJoinKind(in);
     auto strictness = deserializeJoinStrictness(in);
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join.
+    const bool has_condition = !isCrossOrComma(kind) && !isPaste(kind);
+    if (strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
+        || (isFull(kind) && strictness == JoinStrictness::Anti))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(kind), toString(strictness));
     auto locality = deserializeJoinLocality(in);
 
     JoinOperator result(kind, strictness, locality);
@@ -494,7 +512,7 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
     if (step_version >= 1)
         result.set_operation = deserializeJoinSetOperation(in);
 
-    if (step_version >= 3 && strictness == JoinStrictness::Asof)
+    if (step_version >= 5 && strictness == JoinStrictness::Asof)
     {
         UInt8 has_tolerance = 0;
         readIntBinary(has_tolerance, in);
