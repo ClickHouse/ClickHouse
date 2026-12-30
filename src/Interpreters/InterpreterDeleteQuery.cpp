@@ -182,8 +182,10 @@ BlockIO InterpreterDeleteQuery::execute()
         /// success; reject it (`ALTER ... DELETE` takes the distributed path).
         if (!delete_query.cluster.empty() && table->isExternalDatabase())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "DELETE ... ON CLUSTER is not supported for the external-database table {}; "
-                "use ALTER TABLE ... ON CLUSTER ... DELETE", table->getStorageID().getFullTableName());
+                "DELETE ... ON CLUSTER is not supported for the external-database table {}. "
+                "If all hosts share one external table, run the DELETE without ON CLUSTER; "
+                "if each host has its own, use ALTER TABLE ... ON CLUSTER ... DELETE, "
+                "which runs the delete once on every host", table->getStorageID().getFullTableName());
 
         /// Convert to MutationCommand
         MutationCommands mutation_commands;
