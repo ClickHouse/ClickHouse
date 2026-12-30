@@ -58,7 +58,7 @@ struct AIAgentHooks
     std::function<AIQueryRunDecision(const String & query)> check_query;
 
     /// The restrictions of the current session, appended to the system prompt so the model knows
-    /// what the session does not allow (an empty string when it allows everything). Evaluated
+    /// what the session does not allow, or that queries run without asking (empty when neither). Evaluated
     /// before every model call: a confirmed `SET readonly = 1` changes it mid-conversation.
     std::function<String()> session_restrictions;
 
