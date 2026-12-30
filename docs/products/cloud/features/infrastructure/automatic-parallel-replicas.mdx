@@ -183,6 +183,8 @@ flowchart TD
 3. **Decision.** If there are statistics, ClickHouse compares the time to read everything on one replica
    with the time to read a share on each replica plus sending the results back, and picks the faster one.
    A query that was estimated to be faster with parallel replicas, but that would also read most of its data on every replica in full, stays on one replica.
+   Parallel replicas can distribute several parts of a query, for example two subqueries of a `JOIN`. ClickHouse then adds up the estimates of all the parts,
+   and runs the query on all replicas only if that is faster for the query as a whole.
 
 <div className="ch-image-lg">
 

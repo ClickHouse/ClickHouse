@@ -73,7 +73,7 @@ RuntimeDataflowStatisticsCacheUpdaterPtr makeStatisticsUpdater()
     /// The cache of the statistics is process-wide, so the test takes keys of its own.
     std::mt19937_64 generator{std::random_device{}()};
     auto block = std::make_shared<RuntimeDataflowStatisticsBlock>(
-        generator() | 1, /*total_rows_to_read_=*/ 100, /*max_counted_ranges_=*/ 0, generator() | 1);
+        generator() | 1, /*total_rows_to_read_=*/ 100, /*max_counted_ranges_=*/ 0);
     return std::make_shared<RuntimeDataflowStatisticsCacheUpdater>(std::move(block));
 }
 
