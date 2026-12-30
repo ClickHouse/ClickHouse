@@ -92,8 +92,8 @@ public:
         {
             chassert(per_offset_flags.size() <= size);
             need_flags = true;
-            // For one disjunct clause case, we don't need to reinit each time we call addBlockToJoin.
-            // and there is no value inserted in this JoinUsedFlags before addBlockToJoin finish.
+            // For one disjunct clause case, we don't need to reinit each time we call addChunk.
+            // and there is no value inserted in this JoinUsedFlags before addChunk finish.
             // So we reinit only when the hash table is rehashed to a larger size.
             if (per_offset_flags.size() < size) [[unlikely]]
                 per_offset_flags = std::vector<UInt8>(size);
