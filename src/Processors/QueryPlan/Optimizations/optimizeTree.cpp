@@ -743,6 +743,8 @@ void optimizeTreeSecondPass(
             /// `optimizeAggregationInOrder` (`aggregation_in_order`) and `optimizeDistinctInOrder`
             /// (`distinct_in_order`). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
+            /// It builds a plan of the whole query, while the local plan is only a part of it.
+            local_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
             if (auto local_context = read_from_local->getContext())
             {
                 const QueryPlanOptimizationSettings subquery_optimization_settings(local_context);
