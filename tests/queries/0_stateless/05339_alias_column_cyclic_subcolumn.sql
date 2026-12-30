@@ -8,6 +8,7 @@ CREATE TABLE t1 (c0 Int32, t Tuple(x UInt64) ALIAS tuple(t.x)) ENGINE = Memory; 
 CREATE TABLE t1 (a Int32, `a.b` Tuple(x Int32) ALIAS tuple(`a.b.x`)) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
 CREATE TABLE t1 (src Array(Tuple(hash String)), x Tuple(foo Tuple(hash String)) ALIAS tuple(tuple(concat(`x.foo`.hash, arrayStringConcat(arrayMap(`x.foo` -> `x.foo`.hash, src)))))) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
 CREATE TABLE t1 (c0 Int32, a Array(Tuple(x UInt64)) ALIAS n, `n.x` Array(UInt64) ALIAS a.x) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
+CREATE TABLE t1 (c0 Int32, a Array(UInt32) ALIAS arrayEnumerate(n), `n.x.y` Array(UInt32) ALIAS a) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }
 
 CREATE TABLE dst (c0 Int32, c5 String) ENGINE = Memory;
 CREATE MATERIALIZED VIEW mv TO dst (c0 Int32, c5 String ALIAS `c5.size`) AS SELECT 1 AS c0, 'a' AS c5; -- { serverError CYCLIC_ALIASES }
@@ -79,4 +80,9 @@ CREATE TABLE t13 (p UInt8, `a.x` Tuple(y UInt64) EPHEMERAL, a Tuple(x Tuple(y UI
 INSERT INTO t13 (p, `a.x`) VALUES (1, tuple(8));
 SELECT m FROM t13;
 
-DROP TABLE dst, t0, t3, t3_type, t4, t4_copy, t5, t6, t7, t8, t9, t10, t11, t12, t13;
+-- `n` is rebuilt from `n.x` only: `n.x.y` has the name of a subcolumn of `n.x`.
+CREATE TABLE t14 (`n.x` Array(Tuple(y UInt64)), `n.x.y` Array(UInt64) ALIAS a.x.y, a Array(Tuple(x Tuple(y UInt64))) ALIAS n) ENGINE = Memory;
+INSERT INTO t14 (`n.x`) VALUES ([tuple(7)]);
+SELECT a, `n.x.y` FROM t14;
+
+DROP TABLE dst, t0, t3, t3_type, t4, t4_copy, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14;

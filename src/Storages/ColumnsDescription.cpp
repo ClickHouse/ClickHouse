@@ -2152,10 +2152,10 @@ NameSet ColumnsDescription::getAliasColumnsReadBy(const String & alias_column) c
         }
         else if (!name.contains('.'))
         {
-            /// A `Nested` prefix: `n` is rebuilt from every `Array` column `n.<suffix>`.
+            /// A `Nested` prefix: `n` is rebuilt from every `Array` column `n.<suffix>` whose name is not also a subcolumn.
             for (const auto & nested_column : columns)
                 if (nested_column.default_desc.kind == ColumnDefaultKind::Alias && nested_column.name.starts_with(name + ".")
-                    && isArray(nested_column.type))
+                    && isArray(nested_column.type) && !subcolumns.get<0>().contains(nested_column.name))
                     dependencies.insert(nested_column.name);
         }
     }
