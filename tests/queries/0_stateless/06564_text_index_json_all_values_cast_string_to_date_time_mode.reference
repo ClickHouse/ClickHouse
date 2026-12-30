@@ -1,0 +1,11 @@
+1	DateTime	None
+2	None	DateTime
+3	DateTime	DateTime
+date_time_input_format = basic
+1
+2
+1
+2
+date_time_input_format = best_effort
+1
+2

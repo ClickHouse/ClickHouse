@@ -81,6 +81,7 @@ namespace Setting
     extern const SettingsUInt64 max_hyperscan_regexp_total_length;
     extern const SettingsBool reject_expensive_hyperscan_regexps;
     extern const SettingsBool use_index_for_in_with_subqueries;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
 TextSearchQuery::TextSearchQuery(
@@ -1319,7 +1320,9 @@ bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & pat
     else
         return false;
 
-    const auto format_settings = getFormatSettings(getContext());
+    auto format_settings = getFormatSettings(getContext());
+    /// `equals` reads date and time constants with this mode, not with `date_time_input_format`, see `ComparisonParams`.
+    format_settings.date_time_input_format = getContext()->getSettingsRef()[Setting::cast_string_to_date_time_mode];
     const DataTypeString string_type;
     const auto needle_tokens = stringToTokens(std::string_view(needle), /*compact=*/ true);
     for (const auto & type : types)
