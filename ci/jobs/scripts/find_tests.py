@@ -288,8 +288,9 @@ class Targeting:
         mention them: the token index also contains SQL identifiers, comments
         and paths of other tables, so a rarer token there is usually an
         unrelated test, while the consumers of the table reference the table
-        directory itself. Return an empty list when no directory is referenced
-        by at most `_MAX_TESTS_PER_FIXTURE_DIRECTORY` tests.
+        directory itself. For the same reason stop at a directory that no test
+        references: the test then constructs the name of the table. Return an
+        empty list when no table directory is found.
         """
         parts = Path(fpath.removeprefix("./")).parts
         test_dir_parts = Path("tests/queries/0_stateless").parts
@@ -300,7 +301,9 @@ class Targeting:
         index = cls._stateless_test_tokens()
         for directory in directories:
             owners = index.get(directory)
-            if owners and len(owners) <= cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
+            if not owners:
+                return []
+            if len(owners) <= cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
                 return sorted(owners)
         return []
 
