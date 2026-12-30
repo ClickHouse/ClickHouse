@@ -672,8 +672,13 @@ public:
     /// The settings decide what matches for the same arguments, see `IFunctionBase::updateHash`.
     void updateHash(SipHash & hash) const override
     {
-        hash.update(equals_unwraps_variant);
         hash.update(skip_null_typed_paths);
+        if (!equals_resolver)
+            return;
+
+        /// The settings that `equals` captures do not depend on the argument types.
+        const ColumnWithTypeAndName argument{nullptr, make_intrusive<DataTypeUInt8>(), ""};
+        equals_resolver->build({argument, argument})->updateHash(hash);
     }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

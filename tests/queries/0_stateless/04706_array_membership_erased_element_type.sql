@@ -818,6 +818,33 @@ FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for
 SELECT id, has([if(id = 0, e, tuple(1::UInt64)::Dynamic)], if(id = 0, n, tuple(1::UInt8)::Dynamic)) AS got
 FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for_comparisons = 0;
 
+-- The settings that a membership call captures are part of its identity: when the filters are merged, the outer call must
+-- not take the result of the inner one, which was built with another value of the setting. Every count is 0.
+SELECT 'filters with different settings';
+DROP TABLE IF EXISTS t_merged_filters;
+CREATE TABLE t_merged_filters
+(
+    id UInt8,
+    a Array(Variant(Bool, UInt64)), n Variant(Bool, UInt64),
+    mk Map(Variant(Bool, UInt64), UInt8), mv Map(UInt8, Variant(Bool, UInt64)),
+    d Array(Dynamic), dn Dynamic
+)
+ENGINE = MergeTree ORDER BY id;
+-- `decimal_check_overflow = 0` lets 2^46 * 10^18 wrap to 0.
+INSERT INTO t_merged_filters SELECT 0, [1::UInt64], true, map(1::UInt64, 1), map(1, 1::UInt64),
+    [toDecimal64(70368744177664, 0)::Dynamic], toDecimal64(0, 18)::Dynamic;
+
+SET query_plan_merge_filters = 1, query_plan_merge_expressions = 1, optimize_functions_to_subcolumns = 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE has(a, n) SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE has(a, n) SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE NOT notHas(a, n) SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE NOT notHas(a, n) SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE indexOf(a, n) = 1 SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE indexOf(a, n) = 1 SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE countEqual(a, n) = 1 SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE countEqual(a, n) = 1 SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE mapContainsKey(mk, n) SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE mapContainsKey(mk, n) SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE mapContainsValue(mv, n) SETTINGS use_variant_default_implementation_for_comparisons = 1) WHERE mapContainsValue(mv, n) SETTINGS use_variant_default_implementation_for_comparisons = 0) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE has(d, dn) SETTINGS decimal_check_overflow = 0) WHERE has(d, dn) SETTINGS decimal_check_overflow = 1) WHERE id >= 0;
+SELECT count() FROM (SELECT * FROM (SELECT * FROM t_merged_filters WHERE NOT notHas(d, dn) SETTINGS decimal_check_overflow = 0) WHERE NOT notHas(d, dn) SETTINGS decimal_check_overflow = 1) WHERE id >= 0;
+DROP TABLE t_merged_filters;
+
 DROP TABLE t_dyn_tuple_var;
 DROP TABLE t_var_native;
 DROP TABLE IF EXISTS t_dyn_num;

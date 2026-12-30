@@ -1,3 +1,5 @@
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/array/has.h>
@@ -31,6 +33,15 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return name; }
+
+    /// The settings that `has` captures do not depend on the argument types.
+    void updateHash(SipHash & hash) const override
+    {
+        const auto element_type = make_intrusive<DataTypeUInt8>();
+        const auto has_function
+            = has_function_resolver->build({{nullptr, make_intrusive<DataTypeArray>(element_type), ""}, {nullptr, element_type, ""}});
+        has_function->updateHash(hash);
+    }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 

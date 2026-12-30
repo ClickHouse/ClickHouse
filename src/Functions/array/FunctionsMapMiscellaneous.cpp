@@ -81,6 +81,9 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
+    /// The settings that `impl` captures decide the result, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override { impl.updateHash(hash); }
+
     static constexpr bool has_low_cardinality_specialization
         = requires(const ColumnsWithTypeAndName & args, const DataTypePtr & type, size_t rows)
         {
