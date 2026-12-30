@@ -1201,7 +1201,6 @@ std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
         return estimate;
 
     const UInt64 rows = *estimate.rows;
-    std::cerr << "ROWS " << rows << std::endl;
     const auto statistics = snapshot->getColumnsNdv();
 
     ConditionSelectivityEstimatorBuilder builder(context);

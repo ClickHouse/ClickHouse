@@ -1437,6 +1437,26 @@ const std::unordered_set<String> & TableSnapshot::getTimestampNtzPaths() const
 TableStatisticsNdv TableSnapshot::getColumnsNdv() const
 {
     std::lock_guard lock(mutex);
+    if (columns_ndv.has_value())
+        return *columns_ndv;
+
+    const auto pre_fingerprint = kernel_state_credentials_fingerprint;
+    try
+    {
+        columns_ndv = getColumnsNdvImpl();
+    }
+    catch (const DB::Exception & e)
+    {
+        if (!tryRefreshAfterStaleTokenError(e, pre_fingerprint, "table statistics read"))
+            throw;
+        kernel_state_credentials_fingerprint = {};
+        columns_ndv = getColumnsNdvImpl();
+    }
+    return *columns_ndv;
+}
+
+TableStatisticsNdv TableSnapshot::getColumnsNdvImpl() const
+{
     const auto state = getKernelSnapshotState();
     const auto query_engine = state->createQueryEngine(*helper);
     auto * engine = query_engine.get() ? query_engine.get() : state->engine.get();
@@ -1445,13 +1465,8 @@ TableStatisticsNdv TableSnapshot::getColumnsNdv() const
     if (!statistics || statistics->snapshot_version != state->snapshot_version)
         return {};
 
-    for (const auto & column : statistics->columns)
-    {
-        std::cerr << "Column: " << column.first << ", NDV: " << column.second.ndv << std::endl;
-    }
     return std::move(*statistics);
 }
-
 
 }
 
