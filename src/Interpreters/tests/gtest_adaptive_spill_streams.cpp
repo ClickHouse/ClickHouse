@@ -78,7 +78,7 @@ TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
         const AdaptiveRangeSpillFilter filter{all, keys, layout, partition};
 
         std::string staged_record(staged.bytesForKey(sizeof(key), 1), '\0');
-        unalignedStore<UInt64>(staged.writeHeader(staged_record.data(), hash, sizeof(key), 1), key);
+        unalignedStore<UInt64>(decltype(staged)::writeHeader(staged_record.data(), hash, sizeof(key), 1), key);
         std::string group_record(group.bytesFor(key, states), '\0');
         group.write(group_record.data(), key, hash, states);
 
