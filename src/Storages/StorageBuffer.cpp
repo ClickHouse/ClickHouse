@@ -1628,7 +1628,7 @@ void StorageBuffer::writeBlockToDestination(
         if (!column.type->equals(*header_column.type))
         {
             LOG_WARNING(log, "Destination table {} have different type of column {} ({} != {}). Block of data is converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column.name), header_column.type->getName(), column.type->getName());
-            column.column = castColumn(column, header_column.type);
+            column.column = castColumn(column, header_column.type, insert_context);
             column.type = header_column.type;
         }
         block_to_push.insert(std::move(column));
