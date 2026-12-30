@@ -417,7 +417,7 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
     /// is the separator, and a component holding literal dots is backquoted (see
     /// composeListedName). More than one unquoted dot does not tell the database and the table
     /// apart, so it is an error rather than a guess.
-    if (name.find('`') != std::string::npos)
+    if (name.contains('`'))
     {
         auto parts = DB::tryParseCompoundIdentifierParts(name);
         if (!parts || parts->size() < 2)
@@ -443,7 +443,7 @@ ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::str
 {
     /// A name that does not parse into `database.table` cannot match any listed name, and the
     /// listing filter must not throw, so the pruning yields the parsed database or nothing.
-    if (name.find('`') != std::string::npos)
+    if (name.contains('`'))
     {
         const auto parts = DB::tryParseCompoundIdentifierParts(name);
         if (!parts || parts->size() != 2 || (*parts)[0].empty())
