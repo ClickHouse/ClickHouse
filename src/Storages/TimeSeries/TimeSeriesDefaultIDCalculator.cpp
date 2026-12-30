@@ -25,7 +25,6 @@ namespace DB
 
 namespace
 {
-    /// A chunk ends after `max_chunk_series` time series, or after the time series that takes it past `max_chunk_bytes`.
     constexpr size_t max_chunk_series = 256;
     constexpr size_t max_chunk_bytes = 64 * 1024;
 

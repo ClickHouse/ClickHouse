@@ -30,11 +30,10 @@ public:
     /// Adds a time series. The tags must be sorted by name, unique, without empty values, and must contain `__name__`.
     void add(std::span<const std::pair<std::string_view, std::string_view>> sorted_tags);
 
-    /// Returns the `id` column with a row for each added time series.
+    /// Returns the `id` column.
     ColumnPtr finish();
 
 private:
-    /// Strings stored one after another, as in a `ColumnString`.
     struct Strings
     {
         PaddedPODArray<UInt8> chars;
@@ -46,15 +45,13 @@ private:
         void clear();
     };
 
-    /// Calculates the identifiers of the time series of the current chunk.
     void flush();
 
     const DataTypePtr id_type;
 
-    /// The current chunk. `name_indexes` contains for each tag the index of its name in `names`: consecutive time series mostly
-    /// have the same names, and such a name is stored and hashed once.
     Strings names;
     Strings values;
+    /// For each tag, the index of its name in `names`. A name that repeats from the previous time series is stored once.
     PaddedPODArray<UInt32> name_indexes;
     PaddedPODArray<UInt64> tags_offsets;
 

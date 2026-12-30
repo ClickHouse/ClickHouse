@@ -149,7 +149,6 @@ namespace
     }
 
     /// Fills tag columns for the "tags" table by iterating over the columns metric_name and tags.
-    /// If `id_calculator` is not null, each time series is also added to it.
     void fillTagsColumns(
         PaddedSpan<const UInt8> filter,
         const IColumn & metric_name_column,
