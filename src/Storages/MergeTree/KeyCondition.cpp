@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeTime64.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <unordered_set>
@@ -1946,7 +1947,9 @@ static ActionsDAG cloneDAGWithInversionPushDown(const ActionsDAG::Node * predica
 
 [[clang::no_destroy]] const std::unordered_map<String, KeyCondition::SpaceFillingCurveType> KeyCondition::space_filling_curve_name_to_type {
         {"mortonEncode", SpaceFillingCurveType::Morton},
-        {"hilbertEncode", SpaceFillingCurveType::Hilbert}
+        {"hilbertEncode", SpaceFillingCurveType::Hilbert},
+        {"mortonEncode128", SpaceFillingCurveType::Morton},
+        {"hilbertEncode128", SpaceFillingCurveType::Hilbert}
 };
 
 static bool mayExistOnBloomFilter(const KeyCondition::BloomFilterData & condition_bloom_filter_data,
@@ -2095,47 +2098,50 @@ static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & nam
 
 void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
 {
-    /// So far the only supported function is mortonEncode and hilbertEncode (Morton and Hilbert curves).
-
     for (const auto & action : info.key_expr->getActions())
     {
-        if (action.node->type == ActionsDAG::ActionType::FUNCTION
-            && action.node->children.size() >= 2
-            && space_filling_curve_name_to_type.contains(action.node->function_base->getName()))
+        const auto & node = *action.node;
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2)
+            continue;
+
+        const auto curve_type = space_filling_curve_name_to_type.find(node.function_base->getName());
+        if (curve_type == space_filling_curve_name_to_type.end())
+            continue;
+
+        /// Only a key column has an indexed range. An intermediate result of the key expression has none.
+        const auto key_column = key_columns.find(node.result_name);
+        if (key_column == key_columns.end())
+            continue;
+
+        /// A 64-bit curve has 32 bits per coordinate. A range mask is a `Tuple` and cannot be a coordinate.
+        const bool is_128_bit = WhichDataType(removeLowCardinalityAndNullable(node.result_type)).isUInt128();
+        auto is_coordinate = [is_128_bit](const ActionsDAG::Node * child)
         {
-            /// A curve is only usable here through its key column position, so a curve that is
-            /// an intermediate value of the key expression rather than a key column is skipped.
-            auto it = key_columns.find(action.node->result_name);
-            if (it == key_columns.end())
-                continue;
+            if (child->type != ActionsDAG::ActionType::INPUT && child->type != ActionsDAG::ActionType::FUNCTION)
+                return false;
 
-            SpaceFillingCurveDescription curve;
-            curve.function_name = action.node->function_base->getName();
-            curve.type = space_filling_curve_name_to_type.at(curve.function_name);
-            curve.key_column_pos = it->second;
-            for (const auto & child : action.node->children)
-            {
-                /// All arguments should be regular input columns.
-                if (child->type == ActionsDAG::ActionType::INPUT)
-                {
-                    std::optional<size_t> structural_class;
-                    if (info.key_structure)
-                        structural_class = info.key_structure->classes->tryGetClass(child);
-                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
-                }
-                else
-                {
-                    curve.arguments.clear();
-                    break;
-                }
-            }
+            const auto type = removeLowCardinalityAndNullable(child->result_type);
+            if (is_128_bit)
+                return isSpaceFillingCurve128Argument(*type);
+            const WhichDataType which(type);
+            return which.isUInt8() || which.isUInt16() || which.isUInt32();
+        };
+        if (!std::ranges::all_of(node.children, is_coordinate))
+            continue;
 
-            /// So far we only support the case of two arguments.
-            if (2 == curve.arguments.size()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[0].type))).isUInt64()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[1].type))).isUInt64())
-                key_space_filling_curves.push_back(std::move(curve));
+        SpaceFillingCurveDescription curve;
+        curve.type = curve_type->second;
+        curve.key_column_pos = key_column->second;
+        curve.is_128_bit = is_128_bit;
+        for (const auto * child : node.children)
+        {
+            /// Match a column or an expression such as `toUnixTimestamp(t)` by structure when available.
+            std::optional<size_t> structural_class;
+            if (info.key_structure)
+                structural_class = info.key_structure->classes->tryGetClass(child);
+            curve.arguments.push_back({child->result_name, child->result_type, structural_class});
         }
+        key_space_filling_curves.push_back(std::move(curve));
     }
 }
 
@@ -5522,7 +5528,9 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     const auto & sample_block = info.key_expr->getSampleBlock();
 
-    String name = findKeyColumnName(node, info);
+    /// In name-based analysis a curve argument can be an intermediate node such as `intDiv(x, 2)`.
+    /// Resolve its index name to the DAG name, which can include the type of the constant.
+    const String name = info.key_structure ? findKeyColumnName(node, info) : findKeyName(info, node.getColumnName());
 
     auto it = name.empty() ? key_columns.end() : key_columns.find(name);
     if (key_columns.end() != it)
@@ -5544,11 +5552,10 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
-        /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
         auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
         {
             if (!info.key_structure)
-                return argument.name == node.getColumnName();
+                return !name.empty() && argument.name == name;
             return argument.structural_class
                 && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
         };
@@ -7702,34 +7709,26 @@ void KeyCondition::findHyperrectanglesForArgumentsOfSpaceFillingCurves()
     RPN new_rpn;
     new_rpn.reserve(rpn.size());
 
-    auto num_arguments_of_a_curve = [&](size_t key_column_pos)
-    {
-        for (const auto & curve : key_space_filling_curves)
-            if (curve.key_column_pos == key_column_pos)
-                return curve.arguments.size();
-        return 0uz;
-    };
-
     auto is_range_of_curve_argument = [](const RPNElement & elem)
     {
         return elem.function == RPNElement::FUNCTION_IN_RANGE && elem.argument_num_of_space_filling_curve.has_value();
     };
 
-    /// A range of an argument of a space-filling curve
     auto collapse_range_of_curve_argument = [&](const RPNElement & elem)
     {
-        size_t arg_num = *elem.argument_num_of_space_filling_curve;
-        size_t curve_total_args = num_arguments_of_a_curve(elem.getKeyColumn());
-
-        /// If we didn't find a space-filling curve - replace the condition to unknown.
-        if (!curve_total_args)
+        const auto curve = std::ranges::find(key_space_filling_curves, elem.getKeyColumn(), &SpaceFillingCurveDescription::key_column_pos);
+        if (curve == key_space_filling_curves.end())
             return RPNElement();
 
-        chassert(arg_num < curve_total_args);
+        const size_t arg_num = *elem.argument_num_of_space_filling_curve;
+        chassert(arg_num < curve->arguments.size());
 
-        /// Replace the condition to a hyperrectangle
+        /// A comparison can cast an argument to a common type. The curve uses the original units,
+        /// so a range in seconds cannot constrain a `Date` measured in days. Integer casts keep the value.
+        if (!elem.monotonic_functions_chain.empty() && !isNativeInteger(removeLowCardinalityAndNullable(curve->arguments[arg_num].type)))
+            return RPNElement();
 
-        Hyperrectangle hyperrectangle(curve_total_args, Range::createWholeUniverseWithoutNull());
+        Hyperrectangle hyperrectangle(curve->arguments.size(), Range::createWholeUniverseWithoutNull());
         hyperrectangle[arg_num] = elem.range;
 
         RPNElement collapsed_elem;
@@ -9557,6 +9556,125 @@ bool KeyCondition::fieldHasNullInside(const Field & field)
     }
 }
 
+namespace
+{
+
+/// Converts the 64-bit coordinate of a curve argument to the value of the argument.
+struct CurveCoordinateToField
+{
+    explicit CurveCoordinateToField(const IDataType & type)
+        : is_signed(isSignedSpaceFillingCurve128Argument(type))
+    {
+        if (const auto * type_datetime64 = typeid_cast<const DataTypeDateTime64 *>(&type))
+            datetime64_scale = type_datetime64->getScale();
+    }
+
+    Field operator()(UInt64 coordinate) const
+    {
+        if (!is_signed)
+            return coordinate;
+        const auto value = static_cast<Int64>(coordinate ^ SPACE_FILLING_CURVE_128_SIGN_BIT);
+        if (datetime64_scale)
+            return DecimalField<DateTime64>(value, *datetime64_scale);
+        return value;
+    }
+
+    bool is_signed;
+    std::optional<UInt32> datetime64_scale;
+};
+
+}
+
+/// A granule covers an interval of curve codes. Invert the interval into rectangles and check
+/// each one against the rectangle of the query predicates. For example, `mortonEncode(x, y)` in
+/// [500, 600] covers [30, 31] × [12, 13], [28, 31] × [14, 15], [0, 7] × [16, 23], [8, 11] × [16, 19],
+/// [12, 15] × [16, 17] and the point (12, 18). Only one rectangle needs to intersect for a possible match.
+std::optional<BoolMask> KeyCondition::checkCurveInKeyRange(
+    size_t key_column, const Range & key_range, const Hyperrectangle & args_hyperrectangle) const
+{
+    const SpaceFillingCurveDescription * curve = nullptr;
+    for (const auto & candidate : key_space_filling_curves)
+        if (candidate.key_column_pos == key_column)
+            curve = &candidate;
+    if (!curve)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no space-filling curve in key column {}. It is a bug.", key_column);
+
+    /// Both interval decoders below produce two-dimensional rectangles.
+    if (args_hyperrectangle.size() != 2)
+        return std::nullopt;
+
+    /// An unbounded endpoint has no curve code.
+    const auto curve_value_type = curve->is_128_bit ? Field::Types::UInt128 : Field::Types::UInt64;
+    if (key_range.left.getType() != curve_value_type || key_range.right.getType() != curve_value_type)
+        return std::nullopt;
+
+    const std::array<CurveCoordinateToField, 2> coordinate_to_field{
+        CurveCoordinateToField(*removeLowCardinalityAndNullable(curve->arguments[0].type)),
+        CurveCoordinateToField(*removeLowCardinalityAndNullable(curve->arguments[1].type))};
+
+    BoolMask mask(false, true);
+    auto hyperrectangle_intersection_callback = [&](std::array<std::pair<UInt64, UInt64>, 2> curve_hyperrectangle)
+    {
+        BoolMask current_intersection(true, false);
+        for (size_t dim = 0; dim < 2; ++dim)
+        {
+            const Range & condition_arg_range = args_hyperrectangle[dim];
+
+            const Range curve_arg_range(
+                coordinate_to_field[dim](curve_hyperrectangle[dim].first), true,
+                coordinate_to_field[dim](curve_hyperrectangle[dim].second), true);
+
+            bool intersects = condition_arg_range.intersectsRange(curve_arg_range);
+            bool contains = condition_arg_range.containsRange(curve_arg_range);
+
+            current_intersection = current_intersection & BoolMask(intersects, !contains);
+        }
+
+        mask = BoolMask::combine(mask, current_intersection);
+    };
+
+    auto check = [&]<typename T>()
+    {
+        T left = key_range.left.safeGet<T>();
+        T right = key_range.right.safeGet<T>();
+
+        /// An empty range, such as `(5, 6)`, contains no values, so the condition cannot be true in it, which is the
+        /// initial value of `mask`.
+        if ((!key_range.left_included && left == std::numeric_limits<T>::max()) || (!key_range.right_included && right == 0))
+            return;
+        if (!key_range.left_included)
+            ++left;
+        if (!key_range.right_included)
+            --right;
+        if (left > right)
+            return;
+
+        switch (curve->type)
+        {
+            case SpaceFillingCurveType::Hilbert:
+            {
+                hilbertIntervalToHyperrectangles2D<T>(left, right, hyperrectangle_intersection_callback);
+                break;
+            }
+            case SpaceFillingCurveType::Morton:
+            {
+                mortonIntervalToHyperrectangles<2, T>(left, right, hyperrectangle_intersection_callback);
+                break;
+            }
+            case SpaceFillingCurveType::Unknown:
+            {
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "curve_type is `Unknown`. It is a bug.");
+            }
+        }
+    };
+
+    if (curve->is_128_bit)
+        check.template operator()<UInt128>();
+    else
+        check.template operator()<UInt64>();
+    return mask;
+}
+
 BoolMask KeyCondition::checkInHyperrectangle(
     const Hyperrectangle & hyperrectangle,
     const DataTypes & data_types,
@@ -9565,14 +9683,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
     InlinedVectorWithMemoryTracking<BoolMask, 16> rpn_stack;
-
-    auto curve_type = [&](size_t key_column_pos)
-    {
-        for (const auto & curve : key_space_filling_curves)
-            if (curve.key_column_pos == key_column_pos)
-                return curve.type;
-        return SpaceFillingCurveType::Unknown;
-    };
 
     /// Pushes the mask of an atom or a constant onto `rpn_stack`, or applies a logical operator to it.
     /// Returns false when the element cannot be evaluated on the hyperrectangle. The pushed mask
@@ -9704,34 +9814,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
         }
         else if (element.function == RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE)
         {
-            /** The case of space-filling curves.
-              * We unpack the range of a space filling curve into hyperrectangles of their arguments,
-              * and then check the intersection of them with the given hyperrectangle from the key condition.
-              *
-              * Note: you might find this code hard to understand,
-              * because there are three different hyperrectangles involved:
-              *
-              * 1. A hyperrectangle derived from the range of the table's sparse index (marks granule): `hyperrectangle`
-              *    We analyze its dimension `key_range`, corresponding to the `key_column`.
-              *    For example, the table's key is a single column `mortonEncode(x, y)`,
-              *    the current granule is [500, 600], and it means that
-              *    mortonEncode(x, y) in [500, 600]
-              *
-              * 2. A hyperrectangle derived from the key condition, e.g.
-              *    `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30` defines: (x, y) in [10, 20] × [20, 30]
-              *
-              * 3. A set of hyperrectangles that we obtain by inverting the space-filling curve on the range:
-              *    From mortonEncode(x, y) in [500, 600]
-              *    We get (x, y) in [30, 31] × [12, 13]
-              *        or (x, y) in [28, 31] × [14, 15];
-              *        or (x, y) in [0, 7] × [16, 23];
-              *        or (x, y) in [8, 11] × [16, 19];
-              *        or (x, y) in [12, 15] × [16, 17];
-              *        or (x, y) in [12, 12] × [18, 18];
-              *
-              *  And we analyze the intersection of (2) and (3).
-              */
-
             size_t key_column = element.getKeyColumn();
             if (key_column >= hyperrectangle.size())
             {
@@ -9739,94 +9821,15 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 return false;
             }
 
-            Range key_range = hyperrectangle[key_column];
-
-            /// The only possible result type of a space filling curve is UInt64.
-            /// We also only check bounded ranges.
-            if (key_range.left.getType() == Field::Types::UInt64
-                && key_range.right.getType() == Field::Types::UInt64)
+            if (auto mask = checkCurveInKeyRange(key_column, hyperrectangle[key_column], element.space_filling_curve_args_hyperrectangle))
             {
-                key_range.shrinkToIncludedIfPossible();
-
-                size_t num_dimensions = element.space_filling_curve_args_hyperrectangle.size();
-
-                /// Let's support only the case of 2d, because I'm not confident in other cases.
-                if (num_dimensions == 2)
-                {
-                    UInt64 left = key_range.left.safeGet<UInt64>();
-                    UInt64 right = key_range.right.safeGet<UInt64>();
-
-                    BoolMask mask(false, true);
-                    auto hyperrectangle_intersection_callback = [&](std::array<std::pair<UInt64, UInt64>, 2> curve_hyperrectangle)
-                    {
-                        BoolMask current_intersection(true, false);
-                        for (size_t dim = 0; dim < num_dimensions; ++dim)
-                        {
-                            const Range & condition_arg_range = element.space_filling_curve_args_hyperrectangle[dim];
-
-                            const Range curve_arg_range(
-                                curve_hyperrectangle[dim].first, true,
-                                curve_hyperrectangle[dim].second, true);
-
-                            bool intersects = condition_arg_range.intersectsRange(curve_arg_range);
-                            bool contains = condition_arg_range.containsRange(curve_arg_range);
-
-                            current_intersection = current_intersection & BoolMask(intersects, !contains);
-                        }
-
-                        mask = BoolMask::combine(mask, current_intersection);
-                    };
-
-                    /// After `shrinkToIncludedIfPossible`, an empty range, such as `(5, 6)`, has `left > right`.
-                    /// It contains no values, so the condition cannot be true in it, which is the initial value of `mask`.
-                    if (left <= right)
-                    {
-                        switch (curve_type(key_column))
-                        {
-                            case SpaceFillingCurveType::Hilbert:
-                            {
-                                hilbertIntervalToHyperrectangles2D(left, right, hyperrectangle_intersection_callback);
-                                break;
-                            }
-                            case SpaceFillingCurveType::Morton:
-                            {
-                                mortonIntervalToHyperrectangles<2>(left, right, hyperrectangle_intersection_callback);
-                                break;
-                            }
-                            case SpaceFillingCurveType::Unknown:
-                            {
-                                throw Exception(ErrorCodes::LOGICAL_ERROR, "curve_type is `Unknown`. It is a bug.");
-                            }
-                        }
-                    }
-
-                    rpn_stack.emplace_back(mask);
-                }
-                else
-                {
-                    rpn_stack.emplace_back(true, true);
-                    return false;
-                }
+                rpn_stack.emplace_back(*mask);
             }
             else
             {
                 rpn_stack.emplace_back(true, true);
                 return false;
             }
-
-            /** Note: we can consider implementing a simpler solution, based on "hidden keys".
-              * It means, when we have a table's key like (a, b, mortonCurve(x, y))
-              * we extract the arguments from the curves, and append them to the key,
-              * imagining that we have the key (a, b, mortonCurve(x, y), x, y)
-              *
-              * Then while we analyze the granule's range between (a, b, mortonCurve(x, y))
-              * and decompose it to the series of hyperrectangles,
-              * we can construct a series of hyperrectangles of the extended key (a, b, mortonCurve(x, y), x, y),
-              * and then do everything as usual.
-              *
-              * This approach is generalizable to any functions, that have preimage of interval
-              * represented by a set of hyperrectangles.
-              */
         }
         else if (element.function == RPNElement::FUNCTION_POINT_IN_POLYGON)
         {
@@ -10092,14 +10095,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
         return {is_key_col_present, sparse_pos};
     };
 
-    auto curve_type = [&](size_t key_column_pos)
-    {
-        for (const auto & curve : key_space_filling_curves)
-            if (curve.key_column_pos == key_column_pos)
-                return curve.type;
-        return SpaceFillingCurveType::Unknown;
-    };
-
     /// Pushes the mask of an atom or a constant onto `rpn_stack`, or applies a logical operator to it.
     const auto apply_element = [&](const RPNElement & element)
     {
@@ -10198,34 +10193,6 @@ BoolMask KeyCondition::checkInHyperrectangle(
         }
         else if (element.function == RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE)
         {
-            /** The case of space-filling curves.
-              * We unpack the range of a space filling curve into hyperrectangles of their arguments,
-              * and then check the intersection of them with the given hyperrectangle from the key condition.
-              *
-              * Note: you might find this code hard to understand,
-              * because there are three different hyperrectangles involved:
-              *
-              * 1. A hyperrectangle derived from the range of the table's sparse index (marks granule): `hyperrectangle`
-              *    We analyze its dimension `key_range`, corresponding to the `key_column`.
-              *    For example, the table's key is a single column `mortonEncode(x, y)`,
-              *    the current granule is [500, 600], and it means that
-              *    mortonEncode(x, y) in [500, 600]
-              *
-              * 2. A hyperrectangle derived from the key condition, e.g.
-              *    `x >= 10 AND x <= 20 AND y >= 20 AND y <= 30` defines: (x, y) in [10, 20] × [20, 30]
-              *
-              * 3. A set of hyperrectangles that we obtain by inverting the space-filling curve on the range:
-              *    From mortonEncode(x, y) in [500, 600]
-              *    We get (x, y) in [30, 31] × [12, 13]
-              *        or (x, y) in [28, 31] × [14, 15];
-              *        or (x, y) in [0, 7] × [16, 23];
-              *        or (x, y) in [8, 11] × [16, 19];
-              *        or (x, y) in [12, 15] × [16, 17];
-              *        or (x, y) in [12, 12] × [18, 18];
-              *
-              *  And we analyze the intersection of (2) and (3).
-              */
-
             size_t key_column = element.getKeyColumn();
             auto [is_key_col_present, sparse_pos] = get_sparse_info(key_column);
 
@@ -10235,93 +10202,11 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
             else
             {
-                Range key_range = sparse_hyperrectangle[sparse_pos];
-
-                /// The only possible result type of a space filling curve is UInt64.
-                /// We also only check bounded ranges.
-                if (key_range.left.getType() == Field::Types::UInt64
-                    && key_range.right.getType() == Field::Types::UInt64)
-                {
-                    key_range.shrinkToIncludedIfPossible();
-
-                    size_t num_dimensions = element.space_filling_curve_args_hyperrectangle.size();
-
-                    /// Let's support only the case of 2d, because I'm not confident in other cases.
-                    if (num_dimensions == 2)
-                    {
-                        UInt64 left = key_range.left.safeGet<UInt64>();
-                        UInt64 right = key_range.right.safeGet<UInt64>();
-
-                        BoolMask mask(false, true);
-                        auto hyperrectangle_intersection_callback = [&](std::array<std::pair<UInt64, UInt64>, 2> curve_hyperrectangle)
-                        {
-                            BoolMask current_intersection(true, false);
-                            for (size_t dim = 0; dim < num_dimensions; ++dim)
-                            {
-                                const Range & condition_arg_range = element.space_filling_curve_args_hyperrectangle[dim];
-
-                                const Range curve_arg_range(
-                                    curve_hyperrectangle[dim].first, true,
-                                    curve_hyperrectangle[dim].second, true);
-
-                                bool intersects = condition_arg_range.intersectsRange(curve_arg_range);
-                                bool contains = condition_arg_range.containsRange(curve_arg_range);
-
-                                current_intersection = current_intersection & BoolMask(intersects, !contains);
-                            }
-
-                            mask = BoolMask::combine(mask, current_intersection);
-                        };
-
-                        /// After `shrinkToIncludedIfPossible`, an empty range, such as `(5, 6)`, has `left > right`.
-                        /// It contains no values, so the condition cannot be true in it, which is the initial value of `mask`.
-                        if (left <= right)
-                        {
-                            switch (curve_type(key_column))
-                            {
-                                case SpaceFillingCurveType::Hilbert:
-                                {
-                                    hilbertIntervalToHyperrectangles2D(left, right, hyperrectangle_intersection_callback);
-                                    break;
-                                }
-                                case SpaceFillingCurveType::Morton:
-                                {
-                                    mortonIntervalToHyperrectangles<2>(left, right, hyperrectangle_intersection_callback);
-                                    break;
-                                }
-                                case SpaceFillingCurveType::Unknown:
-                                {
-                                    throw Exception(ErrorCodes::LOGICAL_ERROR, "curve_type is `Unknown`. It is a bug.");
-                                }
-                            }
-                        }
-
-                        rpn_stack.emplace_back(mask);
-                    }
-                    else
-                    {
-                        rpn_stack.emplace_back(true, true);
-                    }
-                }
+                if (auto mask = checkCurveInKeyRange(key_column, sparse_hyperrectangle[sparse_pos], element.space_filling_curve_args_hyperrectangle))
+                    rpn_stack.emplace_back(*mask);
                 else
-                {
                     rpn_stack.emplace_back(true, true);
-                }
             }
-
-            /** Note: we can consider implementing a simpler solution, based on "hidden keys".
-              * It means, when we have a table's key like (a, b, mortonCurve(x, y))
-              * we extract the arguments from the curves, and append them to the key,
-              * imagining that we have the key (a, b, mortonCurve(x, y), x, y)
-              *
-              * Then while we analyze the granule's range between (a, b, mortonCurve(x, y))
-              * and decompose it to the series of hyperrectangles,
-              * we can construct a series of hyperrectangles of the extended key (a, b, mortonCurve(x, y), x, y),
-              * and then do everything as usual.
-              *
-              * This approach is generalizable to any functions, that have preimage of interval
-              * represented by a set of hyperrectangles.
-              */
         }
         else if (element.function == RPNElement::FUNCTION_POINT_IN_POLYGON)
         {
