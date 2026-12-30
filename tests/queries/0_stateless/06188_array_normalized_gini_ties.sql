@@ -52,3 +52,9 @@ SELECT round(gini.1 / 1e99, 9), round(gini.2 / 1e99, 9), round(gini.3, 9);
 -- Tiny labels must not underflow when the weighted terms are formed.
 SELECT arrayNormalizedGini([0, 1], [0., 1e-323]);
 SELECT arrayNormalizedGini([0, 1], [0., 1e-300]);
+
+-- Weighted terms of signed labels that cancel must not be rounded before they are summed.
+WITH 18014398509481984. AS a
+SELECT arrayNormalizedGini([0, 1, 2, 3, 4], [a, -3 * a, 3 * a, -a, 1.]);
+WITH 18014398509481984. AS a
+SELECT arrayNormalizedGini(materialize([0, 1, 2, 3, 4]), materialize([a, -3 * a, 3 * a, -a, 1.]));

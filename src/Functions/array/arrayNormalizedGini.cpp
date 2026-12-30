@@ -160,7 +160,10 @@ private:
                 const Float64 high = value + partial;
                 const Float64 low = partial - (high - value);
                 if (low != 0)
-                    partials[count++] = low;
+                {
+                    partials[count] = low;
+                    ++count;
+                }
                 value = high;
             }
             partials.resize(count);
@@ -176,12 +179,14 @@ private:
             if (count == 0)
                 return 0;
 
-            Float64 high = partials[--count];
+            --count;
+            Float64 high = partials[count];
             Float64 low = 0;
             while (count > 0)
             {
                 const Float64 value = high;
-                const Float64 partial = partials[--count];
+                --count;
+                const Float64 partial = partials[count];
                 high = value + partial;
                 low = partial - (high - value);
                 if (low != 0)
@@ -211,7 +216,9 @@ private:
     /// `sum((w_mean - w_j) * label_j) / (n T)` with `w_mean = (n + 1) / 2`, and `w_mean - w_j` is `(begin + end - n) / 2`
     /// for a group of records `[begin, end)` in the sort order. Every term of this sum is bounded by the label itself,
     /// and the sum is divided by `T` only once, so large signed labels that cancel each other in `T` or in a cumulative
-    /// gain do not overflow intermediate values. Exact summation keeps small terms that remain after cancellation.
+    /// gain do not overflow intermediate values. The products `(begin + end - n) * label_j` are split into their rounded
+    /// value and exact error, and both are summed exactly, so small terms that remain after cancellation are kept, and
+    /// the sum is divided by `2 n` only once at the end.
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
         PaddedSpan<const T1> array1, size_t offset,
@@ -232,11 +239,13 @@ private:
             max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
 
         /// Scaling all labels by the same power of two preserves the result. Large labels are scaled down to leave room for
-        /// the sums of the labels, and small labels are scaled up, so that dividing them by `2 n` below does not underflow.
+        /// the weighted sums of the labels (up to `n` terms, each up to `n` times the label), and small labels are scaled up,
+        /// so that the error terms of the products and the final division by `2 n` do not underflow.
+        static constexpr int max_array_size_log2 = std::countr_zero(MAX_ARRAY_SIZE);
         int label_shift = 0;
-        if (max_abs_label > std::numeric_limits<Float64>::max() * (0.5 / MAX_ARRAY_SIZE))
+        if (max_abs_label > std::ldexp(std::numeric_limits<Float64>::max(), -2 * max_array_size_log2 - 1))
         {
-            label_shift = -std::countr_zero(MAX_ARRAY_SIZE) - 1;
+            label_shift = -2 * max_array_size_log2 - 1;
         }
         else if (max_abs_label > 0 && max_abs_label < 1)
         {
@@ -245,6 +254,16 @@ private:
             label_shift = -exponent;
         }
         const auto label_at = [&](size_t index) { return std::ldexp(static_cast<Float64>(array2[index]), label_shift); };
+
+        /// Adds `label * weight` exactly: the weight is an integer and the product of finite values does not overflow
+        /// after the scaling above.
+        const auto add_product = [](ExactSum & sum, Float64 label, Float64 weight)
+        {
+            const Float64 product = label * weight;
+            sum.add(product);
+            if (std::isfinite(product))
+                sum.add(std::fma(label, weight, -product));
+        };
 
         const auto n = static_cast<Float64>(array_size);
         const auto signed_size = static_cast<ssize_t>(array_size);
@@ -261,7 +280,7 @@ private:
 
                 const auto weight = static_cast<Float64>(static_cast<ssize_t>(begin + end) - signed_size);
                 for (size_t i = begin; i < end; ++i)
-                    pred_weighted_sum.add(label_at(sort_idx[i]) * weight / (2 * n));
+                    add_product(pred_weighted_sum, label_at(sort_idx[i]), weight);
                 begin = end;
             }
         }
@@ -276,14 +295,14 @@ private:
         {
             total.add(label_at(i));
             const auto weight = static_cast<Float64>(2 * static_cast<ssize_t>(i) + 1 - signed_size);
-            labels_weighted_sum.add(label_at(i) * weight / (2 * n));
+            add_product(labels_weighted_sum, label_at(i), weight);
         }
         const Float64 total_sum = total.get();
 
         /// Avoid a negative zero for a negative sum of the labels.
         const auto finalize = [&](const ExactSum & weighted_sum)
         {
-            const Float64 gini = weighted_sum.get() / total_sum;
+            const Float64 gini = weighted_sum.get() / (2 * n) / total_sum;
             return gini == 0 ? 0.0 : gini;
         };
 
