@@ -1,14 +1,10 @@
 #pragma once
 
-#include "config.h"
-
 #include <Common/Socket.h>
 
 namespace Poco::Net { class StreamSocket; }
 
-#if USE_SSL
 struct ssl_st;
-#endif
 
 namespace DB
 {
@@ -52,12 +48,10 @@ SocketState getSocketState(Socket socket);
 /// application data.
 SocketState getSocketState(const Poco::Net::StreamSocket & socket);
 
-#if USE_SSL
 /// TLS-aware core of the check, exposed for testing. The socket underlying `ssl` MUST be in
 /// non-blocking mode (the caller guarantees this) so that `SSL_peek` cannot block. The Silk TLS
 /// BIO is always non-blocking.
 SocketState getSSLSocketState(ssl_st * ssl);
-#endif
 
 /// How `isSocketPeerClosed` treats a FIN that arrived behind unread bytes.
 enum class PeerHalfClose
@@ -83,9 +77,7 @@ bool isSocketPeerClosed(Socket socket, PeerHalfClose half_close = PeerHalfClose:
 /// Same as above for a Poco socket (TLS-aware, see `getSocketState`).
 bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket, PeerHalfClose half_close = PeerHalfClose::Disconnected);
 
-#if USE_SSL
 /// Same as above for an OpenSSL connection (see `getSSLSocketState`).
 bool isSSLPeerClosed(ssl_st * ssl);
-#endif
 
 }

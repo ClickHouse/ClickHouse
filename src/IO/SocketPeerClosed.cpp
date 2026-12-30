@@ -12,11 +12,9 @@
 #include <cerrno>
 #endif
 
-#if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
-#endif
 
 namespace DB
 {
@@ -80,8 +78,6 @@ SocketState getSocketState(Socket socket)
         return SocketState::Idle;           /// Nothing to read and no FIN: a healthy idle connection.
     return SocketState::Closed;             /// Any other error (e.g. ECONNRESET): treat as closed/broken.
 }
-
-#if USE_SSL
 
 namespace
 {
@@ -151,11 +147,8 @@ SocketState getSSLSocketState(ssl_st * ssl)
     return getSSLSocketStateImpl(ssl).state;
 }
 
-#endif
-
 SocketState getSocketState(const Poco::Net::StreamSocket & socket)
 {
-#if USE_SSL
     if (auto * secure = dynamic_cast<Poco::Net::SecureStreamSocketImpl *>(socket.impl()))
     {
         /// Another thread may use the same connection at the same time (e.g. the HTTP progress
@@ -176,7 +169,6 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
             return result.state;
         }
     }
-#endif
     return getSocketState(Socket(socket.impl()->sockfd()));
 }
 
@@ -203,13 +195,9 @@ bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket, PeerHalfClose ha
     return isClosedState(getSocketState(socket), Socket(socket.impl()->sockfd()), half_close);
 }
 
-#if USE_SSL
-
 bool isSSLPeerClosed(ssl_st * ssl)
 {
     return isClosedState(getSSLSocketState(ssl), Socket(static_cast<Socket::Handle>(SSL_get_fd(ssl))), PeerHalfClose::Disconnected);
 }
-
-#endif
 
 }
