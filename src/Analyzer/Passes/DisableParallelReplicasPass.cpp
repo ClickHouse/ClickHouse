@@ -15,7 +15,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMemory.h>
-#include <Storages/StorageView.h>
+#include <Storages/StorageProxy.h>
 
 namespace DB
 {
@@ -69,15 +69,16 @@ public:
             return;
 
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        const auto nested_storage = unwrapStorageProxy(storage);
         if (isTemporaryTableNotSentToReplicas(*storage))
         {
             reads_temporary_table = true;
         }
         else if (
-            typeid_cast<const StorageView *>(storage.get())
+            nested_storage->isView() || nested_storage->readsFromOtherTables()
             || (table_function_node && !table_function_node->getUnresolvedArgumentIndexes().empty()))
         {
-            /// The tree does not show what a view or an unresolved argument reads, it may be any temporary table of the session.
+            /// The tree does not show what such a storage or an unresolved argument reads, it may be any temporary table of the session.
             for (const auto & [_, external_table] : getContext()->getExternalTables())
                 reads_temporary_table |= isTemporaryTableNotSentToReplicas(*external_table);
         }
