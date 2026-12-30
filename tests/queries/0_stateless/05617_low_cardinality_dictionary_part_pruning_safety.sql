@@ -135,6 +135,9 @@ SYSTEM STOP MERGES t_lc_cache_modes;
 INSERT INTO t_lc_cache_modes SELECT number, 'a' FROM numbers(200);
 INSERT INTO t_lc_cache_modes VALUES (1000, 'a');
 SET use_low_cardinality_dictionaries_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 64, optimize_use_implicit_projections = 0;
+-- The read compares the threshold with the marks of each read task, so parallel replicas and the randomized splitting of
+-- the ranges, which divide a part into smaller tasks, would keep it from being excluded.
+SET enable_parallel_replicas = 0, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SELECT 'cache modes, on read', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 1;
 SELECT 'cache modes, analysis', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_skip_indexes_on_data_read = 0;
 SELECT 'cache modes, on read after analysis', count() FROM t_lc_cache_modes WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_skip_indexes_on_data_read = 1;
