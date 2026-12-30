@@ -18,6 +18,7 @@
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -401,6 +402,12 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
             has_prewhere_actions_steps ? prewhere_actions.dumpConditions() : std::string("<nullptr>"),
             prewhere_info ? prewhere_info->prewhere_actions.dumpDAG() : std::string("<nullptr>"),
             has_prewhere_actions_steps ? prewhere_actions.dump() : std::string("<nullptr>"));
+}
+
+bool MergeTreeSelectProcessor::readsCountedRows() const
+{
+    /// After a main read from a projection, the granules of the parent part are read here for the first time.
+    return lazy_materializing_rows && !lazy_materializing_rows->projection_parts_by_parent_part_offsets;
 }
 
 String MergeTreeSelectProcessor::getName() const

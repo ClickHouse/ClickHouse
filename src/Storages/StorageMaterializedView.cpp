@@ -865,6 +865,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
         ClientInfo refresh_client_info = refresh_context->getClientInfo();
         refresh_client_info.interface = ClientInfo::Interface::BACKGROUND;
         refresh_client_info.client_name = "refreshable materialized view";
+        /// A refresh does not go through `executeQuery`, which sets this flag for other internal queries.
+        refresh_client_info.is_internal = true;
         refresh_context->setClientInfo(refresh_client_info);
     }
     refresh_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
@@ -947,8 +949,9 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// entries. doCreateOrReplaceTable's internal drop inherits these settings via the create context.
         refresh_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
-        /// The temporary table repeats the stored definition of the existing target.
+        /// Repeats the stored definition of the target, so it is not checked as a new one.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_default_expressions_that_always_fail", Field(UInt64{1}));
         refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
@@ -1463,7 +1466,7 @@ bool StorageMaterializedView::supportsQuantizedCodec() const
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     /// We backup the target table's data only if it's inner.
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
     {
         if (auto table = tryGetTargetTable())
             table->backupData(backup_entries_collector, data_path_in_backup, partitions);
@@ -1475,7 +1478,7 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
 
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         getTargetTable()->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
 }
 
@@ -1487,7 +1490,7 @@ void StorageMaterializedView::finalizeRestoreFromBackup()
 
 bool StorageMaterializedView::supportsBackupPartition() const
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         return getTargetTable()->supportsBackupPartition();
     return false;
 }
@@ -1681,7 +1684,7 @@ void registerStorageMaterializedView(StorageFactory & factory)
             args.columns, args.mode, args.comment, args.is_restore_from_backup);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = "Stores the result of a `SELECT` query and keeps it up to date. "
             "When data is inserted into the source table referenced in the query, the materialized view applies the query to the new rows "
