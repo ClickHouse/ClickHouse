@@ -384,7 +384,7 @@ bool GlueCatalog::existsTable(const std::string & database_name, const std::stri
     return tryGetTableMetadata(database_name, table_name, metadata);
 }
 
-GlueCatalog::TableProbeResult GlueCatalog::probeTable(const std::string & database_name, const std::string & table_name) const
+GlueCatalog::ProbeResult GlueCatalog::probeTable(const std::string & database_name, const std::string & table_name) const
 {
     Aws::Glue::Model::GetTableRequest request;
     request.SetDatabaseName(database_name);
@@ -392,21 +392,42 @@ GlueCatalog::TableProbeResult GlueCatalog::probeTable(const std::string & databa
 
     auto outcome = glue_client->GetTable(request);
     if (outcome.IsSuccess())
-        return TableProbeResult::EXISTS;
+        return ProbeResult::EXISTS;
 
     const auto error_type = outcome.GetError().GetErrorType();
     /// GetTable reports a missing database the same way as a missing table.
     if (error_type == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
-        return TableProbeResult::NOT_FOUND;
+        return ProbeResult::NOT_FOUND;
     /// An IAM role may be scoped to individual databases and tables, and AWS denies a request
     /// for a resource outside the scope without revealing whether the resource exists.
     if (error_type == Aws::Glue::GlueErrors::ACCESS_DENIED)
-        return TableProbeResult::DENIED;
+        return ProbeResult::DENIED;
 
     throw DB::Exception(
         DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
         "Exception calling GetTable for table {}: {}",
         database_name + "." + table_name, outcome.GetError().GetMessage());
+}
+
+GlueCatalog::ProbeResult GlueCatalog::probeDatabase(const std::string & database_name) const
+{
+    Aws::Glue::Model::GetDatabaseRequest request;
+    request.SetName(database_name);
+
+    auto outcome = glue_client->GetDatabase(request);
+    if (outcome.IsSuccess())
+        return ProbeResult::EXISTS;
+
+    const auto error_type = outcome.GetError().GetErrorType();
+    if (error_type == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
+        return ProbeResult::NOT_FOUND;
+    if (error_type == Aws::Glue::GlueErrors::ACCESS_DENIED)
+        return ProbeResult::DENIED;
+
+    throw DB::Exception(
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        "Exception calling GetDatabase for namespace {}: {}",
+        database_name, outcome.GetError().GetMessage());
 }
 
 std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableName(const std::string & name) const
@@ -439,25 +460,30 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
         return fits(candidate.first) && fits(candidate.second);
     };
 
-    std::optional<std::pair<std::string, std::string>> first_possible;
-    std::vector<std::pair<std::string, std::string>> existing;
-    std::vector<std::pair<std::string, std::string>> denied;
+    std::vector<std::pair<std::string, std::string>> possible;
     for (const auto pos : dots)
     {
         auto candidate = split_at(pos);
-        if (!is_possible(candidate))
-            continue;
-        if (!first_possible)
-            first_possible = candidate;
+        if (is_possible(candidate))
+            possible.push_back(std::move(candidate));
+    }
+
+    if (possible.empty())
+        return split_at(dots[0]);
+
+    std::vector<std::pair<std::string, std::string>> existing;
+    std::vector<std::pair<std::string, std::string>> denied;
+    for (const auto & candidate : possible)
+    {
         switch (probeTable(candidate.first, candidate.second))
         {
-            case TableProbeResult::EXISTS:
-                existing.push_back(std::move(candidate));
+            case ProbeResult::EXISTS:
+                existing.push_back(candidate);
                 break;
-            case TableProbeResult::DENIED:
-                denied.push_back(std::move(candidate));
+            case ProbeResult::DENIED:
+                denied.push_back(candidate);
                 break;
-            case TableProbeResult::NOT_FOUND:
+            case ProbeResult::NOT_FOUND:
                 break;
         }
     }
@@ -484,18 +510,53 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
             name, describe(existing));
 
     /// No interpretation is visible. A denial must not be reported as absence, so the name
-    /// resolves only when every candidate is known to not exist; then it splits at the first
-    /// possible dot (the convention of dotted table names) and the caller reports or creates
-    /// that table.
+    /// resolves only when every candidate is known to not exist.
     if (!denied.empty())
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Cannot resolve table name `{}` in the Glue catalog: access denied for {}",
             name, describe(denied));
 
-    if (first_possible)
-        return first_possible;
-    return split_at(dots[0]);
+    /// Every candidate is known to not name an existing table, so the name belongs to a table
+    /// that is to be created or reported as missing, and the existing database decides where:
+    /// a new table in an existing dotted database must not land in another database. The earlier
+    /// GetTable probes cannot tell an absent database from an absent table, so the databases are
+    /// probed on their own.
+    std::vector<std::pair<std::string, std::string>> database_existing;
+    std::vector<std::pair<std::string, std::string>> database_denied;
+    for (const auto & candidate : possible)
+    {
+        switch (probeDatabase(candidate.first))
+        {
+            case ProbeResult::EXISTS:
+                database_existing.push_back(candidate);
+                break;
+            case ProbeResult::DENIED:
+                database_denied.push_back(candidate);
+                break;
+            case ProbeResult::NOT_FOUND:
+                break;
+        }
+    }
+
+    if (database_existing.size() == 1)
+        return database_existing[0];
+
+    if (database_existing.size() > 1)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Table name `{}` is ambiguous in the Glue catalog: no candidate table exists, and it can be created as: {}",
+            name, describe(database_existing));
+
+    if (!database_denied.empty())
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot resolve table name `{}` in the Glue catalog: access denied for {}",
+            name, describe(database_denied));
+
+    /// No candidate database exists either; split at the first possible dot (the convention of
+    /// dotted table names) and let the caller report or create that table.
+    return possible.front();
 }
 
 ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::string & name) const

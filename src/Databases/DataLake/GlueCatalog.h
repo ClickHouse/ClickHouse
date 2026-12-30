@@ -119,17 +119,19 @@ public:
     static Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata_object);
 
 private:
-    enum class TableProbeResult
+    enum class ProbeResult
     {
         EXISTS,
         NOT_FOUND,
-        /// The current role is not allowed to see the table; AWS does not reveal whether it exists.
+        /// The current role is not allowed to see the resource; AWS does not reveal whether it exists.
         DENIED,
     };
 
-    /// A light GetTable that only classifies the outcome; used to resolve ambiguous composite
-    /// names (see tryParseTableName) without requiring permissions on speculative candidates.
-    [[nodiscard]] TableProbeResult probeTable(const std::string & database_name, const std::string & table_name) const;
+    /// Light GetTable/GetDatabase calls that only classify the outcome; used to resolve ambiguous
+    /// composite names (see tryParseTableName) without requiring permissions on speculative
+    /// candidates.
+    [[nodiscard]] ProbeResult probeTable(const std::string & database_name, const std::string & table_name) const;
+    [[nodiscard]] ProbeResult probeDatabase(const std::string & database_name) const;
 
     /// Updates `metadata_location` and columns while preserving the rest of the Glue table `existing`.
     /// Columns are rebuilt from `new_schema` if given, otherwise from the current schema of `new_metadata`.

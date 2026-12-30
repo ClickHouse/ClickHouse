@@ -3009,10 +3009,15 @@ def test_database_name_with_dots(started_cluster):
     dotted_db = f"{outer_db}.inner"
 
     catalog = load_catalog_impl(started_cluster)
+    glue_client = boto3.client(
+        "glue", region_name="us-east-1", endpoint_url=get_glue_local_url(started_cluster)
+    )
 
     # A Glue database name may contain a dot too. While the composite name has a single
     # interpretation, it must keep resolving to the dotted database.
-    catalog.create_namespace((dotted_db,))
+    glue_client.create_database(
+        DatabaseInput={"Name": dotted_db, "LocationUri": f"s3://warehouse-glue/{test_ref}"}
+    )
     table = catalog.create_table(
         identifier=(dotted_db, "orders"),
         schema=DEFAULT_SCHEMA,
@@ -3029,6 +3034,22 @@ def test_database_name_with_dots(started_cluster):
         f"SHOW CREATE TABLE {CATALOG_NAME}.`{full_name}`"
     )
 
+    # A new table created through ClickHouse registers in the existing dotted database — with an
+    # explicit location and with the default location of the database alike — and must not create
+    # a database named after the first name component.
+    create_clickhouse_glue_table(started_cluster, node, dotted_db, "fresh", "(x String)")
+    node.query(
+        f"CREATE TABLE {CATALOG_NAME}.`{dotted_db}.fresh_default` (x String)",
+        settings={
+            "allow_experimental_database_glue_catalog": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+        },
+    )
+    registered = {t["Name"] for t in glue_client.get_tables(DatabaseName=dotted_db)["TableList"]}
+    assert {"fresh", "fresh_default"} <= registered, registered
+    with pytest.raises(Exception):
+        glue_client.get_database(Name=outer_db)
+
     # The same composite name can also mean table `inner.orders` in database `<outer_db>`.
     # Once both tables exist, the name must not silently pick either one.
     catalog.create_namespace((outer_db,))
@@ -3042,6 +3063,16 @@ def test_database_name_with_dots(started_cluster):
     other.append(generate_arrow_data(5))
 
     error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
+    assert "ambiguous" in error, error
+
+    # Creating a new table is just as ambiguous once both candidate databases exist.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {CATALOG_NAME}.`{dotted_db}.absent` (x String)",
+        settings={
+            "allow_experimental_database_glue_catalog": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+        },
+    )
     assert "ambiguous" in error, error
 
 
