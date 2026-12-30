@@ -17673,6 +17673,11 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         {
             if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
                 return column->getNameInStorage();
+            /// The description does not have the subcolumns of an ALIAS column.
+            for (auto dot = column_name.find('.'); dot != String::npos; dot = column_name.find('.', dot + 1))
+                if (auto column = columns.tryGetColumn(GetColumnsOptions::Aliases, column_name.substr(0, dot));
+                    column && column->type->hasSubcolumn(column_name.substr(dot + 1)))
+                    return column->name;
             return std::nullopt;
         };
 

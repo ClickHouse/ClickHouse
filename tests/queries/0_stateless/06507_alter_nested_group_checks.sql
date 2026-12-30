@@ -67,6 +67,12 @@ ALTER TABLE t DELETE WHERE empty(t.n) SETTINGS mutations_sync = 0, alter_sync = 
 ALTER TABLE t CLEAR COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t;
+CREATE TABLE t (x UInt8, `n.a` Array(UInt8), c UInt8, `n.b` Array(Tuple(q UInt8)) ALIAS [tuple(x)]) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t VALUES (1, [1], 2);
+SYSTEM STOP MERGES t;
+ALTER TABLE t DELETE WHERE empty(n.b.q) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+DROP TABLE t;
 CREATE TABLE t (x UInt8, n Nested(a UInt8, b UInt8), `n.s` UInt8, c UInt8) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t VALUES (1, [1], [2], 3, 4);
 SYSTEM STOP MERGES t;
@@ -162,6 +168,13 @@ DROP TABLE t;
 CREATE TABLE t (id UInt8, n UInt8, `n.x` Array(UInt8)) ENGINE = MergeTree ORDER BY id;
 CREATE ROW POLICY policy_06507 ON t USING n = 0 TO ALL;
 ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
+CREATE TABLE t (id UInt8, `n.a` Array(UInt8), other UInt8, `n.b` Array(Tuple(q UInt8)) ALIAS [tuple(id)]) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [1], 2);
+CREATE ROW POLICY policy_06507 ON t USING notEmpty(n.b.q) TO ALL;
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t;
 DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
 

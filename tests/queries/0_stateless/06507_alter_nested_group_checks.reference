@@ -28,6 +28,7 @@ row policies
 1	[1]
 0
 1	0
+1	[1]	2
 a row policy reads all arrays `n.*` as `n`
 2	[]	3
 2	[]

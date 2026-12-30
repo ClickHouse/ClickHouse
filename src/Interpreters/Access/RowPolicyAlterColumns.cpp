@@ -70,6 +70,10 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
 {
     if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name))
         return {column->getNameInStorage()};
+    /// the description does not have the subcolumns of an ALIAS column
+    for (auto dot = name.find('.'); dot != String::npos; dot = name.find('.', dot + 1))
+        if (auto column = columns.tryGetColumn(GetColumnsOptions::Aliases, name.substr(0, dot)); column && column->type->hasSubcolumn(name.substr(dot + 1)))
+            return {column->name};
     if (name.contains('.'))
         return {};
     Names arrays;
