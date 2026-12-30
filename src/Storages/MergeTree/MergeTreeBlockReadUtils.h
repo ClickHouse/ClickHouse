@@ -27,8 +27,10 @@ NameSet injectRequiredColumns(
 NameSet getSortingKeyColumnsInStorage(const StorageInMemoryMetadata & metadata);
 
 /// The columns a `DEFAULT` expression may read: every identifier in it but the formals of its lambdas and their fields
-/// (e.g. `x` in `arrayMap(x -> x + 1, [1])`). A name that is also an alias in the expression is kept: an alias declared
-/// inside a lambda does not hide a column read outside of it (`a` in `arraySum(arrayMap(v -> (v + 1 AS a), [1])) + a`).
+/// (e.g. `x` in `arrayMap(x -> x + 1, [1])`), and the references to aliases. An alias hides a column only in the scope
+/// it is declared in: an alias declared inside a lambda does not hide a column read outside of it (`a` in
+/// `arraySum(arrayMap(v -> (v + 1 AS a), [1])) + a`), but hides it in the body of the lambda (`x` in
+/// `arrayMap(v -> tuple(v + 1 AS x, x + 1).2, [1])`). The expression of an alias does not refer to the alias (`toString(x) AS x`).
 NameSet getColumnsReadByDefaultExpression(const ASTPtr & expression);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
