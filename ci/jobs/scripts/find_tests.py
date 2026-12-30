@@ -247,6 +247,11 @@ class Targeting:
     # selecting all of them would rerun unrelated tests.
     _MAX_TESTS_PER_FIXTURE_DIRECTORY = 10
 
+    # Other tokens by which a test names a top-level data directory. The content
+    # of `data_minio` is read from the S3 server, through the named collection
+    # `s3_conn` or by the URL `http://localhost:11111/test/...`.
+    _DATA_DIRECTORY_ALIASES = {"data_minio": ("s3_conn", "11111")}
+
     @classmethod
     def _stateless_test_tokens(cls):
         """Map every path-like token (`[\\w.-]+` and `[\\w-]+` runs) of the
@@ -289,22 +294,27 @@ class Targeting:
         and paths of other tables, so a rarer token there is usually an
         unrelated test, while the consumers of the table reference the table
         directory itself. For the same reason stop at a directory that no test
-        references: the test then constructs the name of the table. Return an
-        empty list when no table directory is found.
+        references: the test then constructs the name of the table. Keep only
+        the tests that also name the top-level data directory: a name such as
+        `big_endian` (`data_arrow/big_endian`) also occurs in tests that do not
+        read the fixture. Return an empty list when no table directory is found.
         """
         parts = Path(fpath.removeprefix("./")).parts
         test_dir_parts = Path("tests/queries/0_stateless").parts
         if parts[: len(test_dir_parts)] != test_dir_parts:
             return []
-        # Skip the top-level data directory (`data_minio`) and the file name.
+        data_directory = parts[len(test_dir_parts)]
         directories = parts[len(test_dir_parts) + 1 : -1]
         index = cls._stateless_test_tokens()
+        users = set(index.get(data_directory, ()))
+        for alias in cls._DATA_DIRECTORY_ALIASES.get(data_directory, ()):
+            users.update(index.get(alias, ()))
         for directory in directories:
             owners = index.get(directory)
             if not owners:
                 return []
             if len(owners) <= cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
-                return sorted(owners)
+                return sorted(owners & users)
         return []
 
     # Submodules with test data, the same as `test_data_submodules` in `ci/defs/job_configs.py`.
