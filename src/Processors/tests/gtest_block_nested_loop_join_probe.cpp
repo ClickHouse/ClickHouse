@@ -110,7 +110,7 @@ private:
 
 /// The whole `ON` condition as the operator sees it: `probe <op> build` over the two input headers.
 /// With a counter, the condition is a counting `less` instead of the named function.
-BlockNestedLoopPredicate makePredicate(const String & function_name, bool nullable, const PairCounter & counter = nullptr)
+BoundJoinPredicate makePredicate(const String & function_name, bool nullable, const PairCounter & counter = nullptr)
 {
     tryRegisterFunctions();
 
@@ -123,9 +123,9 @@ BlockNestedLoopPredicate makePredicate(const String & function_name, bool nullab
     const auto & condition = dag.addFunction(function, {dag.getInputs()[0], dag.getInputs()[1]}, "condition");
     dag.getOutputs() = {&condition};
 
-    BlockNestedLoopPredicate predicate;
+    BoundJoinPredicate predicate;
     predicate.actions = std::make_shared<ExpressionActions>(std::move(dag));
-    predicate.inputs = {{.side = 0, .position = 0}, {.side = 1, .position = 0}};
+    predicate.inputs = {{.side = JoinTableSide::Left, .position = 0}, {.side = JoinTableSide::Right, .position = 0}};
     return predicate;
 }
 

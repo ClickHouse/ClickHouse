@@ -1,4 +1,5 @@
 #include <Common/assert_cast.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Processors/Formats/Impl/CustomSeparatedRowInputFormat.h>
 #include <Processors/Formats/Impl/TemplateRowInputFormat.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -142,6 +143,7 @@ void CustomSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
     buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
+    format_reader->resetState();
 }
 
 void CustomSeparatedRowInputFormat::resetReadBuffer()
@@ -443,7 +445,7 @@ void CustomSeparatedFormatReader::setDataTypes(const DataTypes & types)
 {
     null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t column_index)
@@ -534,6 +536,10 @@ void CustomSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
+}
+
+void CustomSeparatedFormatReader::resetState()
+{
     columns = 0;
     format_settings.csv.delimiter = default_csv_delimiter;
     format_settings.csv.custom_delimiter.clear();
