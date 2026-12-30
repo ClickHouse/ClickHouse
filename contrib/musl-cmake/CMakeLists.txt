@@ -242,6 +242,7 @@ set(MUSL_SOURCES_BASE_COMMON
     "${MUSL_SOURCE_DIR}/src/internal/floatscan.c"
     "${MUSL_SOURCE_DIR}/src/internal/intscan.c"
     "${MUSL_SOURCE_DIR}/src/internal/libc.c"
+    "${MUSL_SOURCE_DIR}/src/internal/fdmap.c"
     "${MUSL_SOURCE_DIR}/src/internal/procfdname.c"
     "${MUSL_SOURCE_DIR}/src/internal/shgetc.c"
     "${MUSL_SOURCE_DIR}/src/internal/syscall_ret.c"
@@ -1565,8 +1566,6 @@ target_include_directories(musl SYSTEM PUBLIC
 
 target_compile_options(musl PRIVATE
     -std=c99
-    -ffreestanding
-    -fno-builtin
     -fomit-frame-pointer
 
     # Never instrument libc: its early-init code (__init_libc, CRT) runs before
@@ -1640,6 +1639,16 @@ target_compile_definitions(musl PRIVATE
     -D_XOPEN_SOURCE=700
 )
 
+# File descriptors visible to the program are a pseudorandom encoding of the kernel ones, so that
+# a descriptor used after `close` gets EBADF instead of reaching an unrelated file (see
+# `src/internal/fdmap.h`). This does not work with the sanitizer runtimes: they create pipes
+# through libc and use them with raw syscalls, e.g. to talk to the external symbolizer. Also,
+# ThreadSanitizer tracks synchronization through descriptors in a table indexed by the
+# descriptor and ignores large ones, which would lead to false positives.
+if (SANITIZE OR ENABLE_CFI_DIAGNOSTICS)
+    target_compile_definitions(musl PRIVATE FD_RANDOMIZATION=0)
+endif ()
+
 # The rest of libc is compiled with the global -fstack-protector-strong, but the objects below
 # must not be: they run before the canary exists, or they are what installs it. This is upstream
 # musl's own NOSSP_OBJS list (Makefile), minus the objects this build compiles from assembly.
@@ -1647,6 +1656,8 @@ target_compile_definitions(musl PRIVATE
 # again on return would see two different values; __init_tls and __set_thread_area set up the
 # thread pointer the canary is read through; memcpy and memset are called from that path.
 set_source_files_properties(
+    # File descriptor translation in syscalls, reached from __init_tls (mmap).
+    "${MUSL_SOURCE_DIR}/src/internal/fdmap.c"
     "${MUSL_SOURCE_DIR}/src/env/__init_tls.c"
     "${MUSL_SOURCE_DIR}/src/env/__libc_start_main.c"
     "${MUSL_SOURCE_DIR}/src/env/__stack_chk_fail.c"
@@ -1662,6 +1673,21 @@ set_source_files_properties(
 target_compile_definitions(musl PUBLIC
     -D__MUSL__=1
 )
+
+# libc is compiled freestanding, as upstream musl does. libm (`src/math`) is compiled with the builtins that become
+# instructions, but not with those that the backend lowers back to library calls.
+set(MUSL_FREESTANDING_SOURCES ${MUSL_C_SOURCES})
+list(FILTER MUSL_FREESTANDING_SOURCES EXCLUDE REGEX "/src/math/")
+set_property(SOURCE ${MUSL_FREESTANDING_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -ffreestanding)
+
+set(MUSL_MATH_SOURCES ${MUSL_C_SOURCES})
+list(FILTER MUSL_MATH_SOURCES INCLUDE REGEX "/src/math/")
+set(MUSL_MATH_NO_BUILTINS floorl ceill truncl roundl rintl nearbyintl sqrtl fmal fminl fmaxl lroundl llroundl lrintl llrintl)
+foreach (name exp exp2 exp10 log log2 log10 pow sin cos tan asin acos atan atan2 sinh cosh tanh modf frexp ldexp fmod)
+    list(APPEND MUSL_MATH_NO_BUILTINS ${name} ${name}f ${name}l)
+endforeach ()
+list(TRANSFORM MUSL_MATH_NO_BUILTINS PREPEND -fno-builtin-)
+set_property(SOURCE ${MUSL_MATH_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${MUSL_MATH_NO_BUILTINS})
 
 # CRT objects (startup/shutdown code), linked into every executable in the canonical
 # order rcrt1.o, crti.o, [program objects and libraries], crtn.o: crti/crtn provide the

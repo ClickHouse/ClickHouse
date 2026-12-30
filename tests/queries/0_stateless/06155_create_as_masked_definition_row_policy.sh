@@ -3,8 +3,9 @@
 # no-fasttest: the fast test does not build the encryption functions
 
 # CREATE TABLE x AS y copies the credentials in the definition of y, which SHOW CREATE TABLE masks.
-# The copy reads through them without the row policies of y, so a user to whom a row policy applies on y,
-# or on a table that a read of y goes through, cannot copy them.
+# The copy reads through them without the row policies of y, so SELECT on y is not enough to copy them.
+# The copy needs INHERIT TABLE SECRETS on y. With it, a row policy on y, or on a table that a read of y
+# goes through, does not prevent the copy.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -26,7 +27,6 @@ client -q "
     CREATE TABLE ${db}.local_src (id UInt64) ENGINE = MergeTree ORDER BY id;
     CREATE TABLE ${db}.url_src (id UInt64) ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.url_src_no_password (id UInt64) ENGINE = URL('http://127.0.0.1:1/', 'CSV');
-    CREATE TABLE ${db}.url_src_open (id UInt64) ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE TABLE ${db}.function_src (id UInt64) AS url('http://user:password@127.0.0.1:1/', 'CSV');
     CREATE MATERIALIZED VIEW ${db}.mv_src ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV') AS SELECT id FROM ${db}.local_src;
     CREATE TABLE ${db}.ts_src ENGINE = TimeSeries
@@ -54,19 +54,18 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE ROW POLICY p ON ${db}.ts_src, ${db}.ts_tags_src FOR SELECT USING metric_name = 'visible' TO ${user};
     CREATE ROW POLICY p ON ${db}.\`${ts_inner}\` FOR SELECT USING metric_family = 'visible' TO ${user};
     CREATE ROW POLICY p ON ${db}.key_src, ${db}.alias_target FOR SELECT USING s = 'a' TO ${user};
-    CREATE ROW POLICY p ON ${db}.url_src_open FOR SELECT USING 1 TO ${user};
 "
 
-# prints why the copy is refused, or the engine of the copy. the third argument goes to the query
+# prints the missing privilege, or the engine of the copy. the third argument goes to the query
 function try_copy()
 {
     echo "-- ${1}:"
     client --user "${user}" -q "CREATE TABLE ${db}.${1} AS ${db}.${2} ${3:-}" 2>&1 \
-        | grep -oE "a row policy applies to it|necessary to have the grant [A-Z ]+ ON ${db}\.[a-z_]+" | head -n 1 | sed "s/${db}/db/"
+        | grep -oE "necessary to have the grant [A-Z ]+ ON ${db}\.[a-z_]+" | head -n 1 | sed "s/${db}/db/"
     ${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.tables WHERE database = '${db}' AND name = '${1}'"
 }
 
-function try_refused_copies()
+function try_masked_copies()
 {
     try_copy "copy_url${1}" url_src
     try_copy "copy_function${1}" function_src
@@ -81,17 +80,16 @@ function try_refused_copies()
     try_copy "copy_alias${1}" alias_src "ENGINE = MergeTree ORDER BY s"
 }
 
-echo "with row policies:"
-try_refused_copies
-# these copy nothing masked, or the policy hides no rows
+echo "with SELECT and row policies:"
+try_masked_copies
+# these copy nothing masked
 try_copy copy_local local_src
 try_copy copy_no_password url_src_no_password
 try_copy copy_explicit url_src "ENGINE = MergeTree ORDER BY id"
-try_copy copy_open url_src_open
 
-echo "without row policies:"
+echo "with INHERIT TABLE SECRETS and row policies:"
+${CLICKHOUSE_CLIENT} -q "GRANT INHERIT TABLE SECRETS ON ${db}.* TO ${user}"
+try_masked_copies _granted
+
 ${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY p ON ${policies}"
-try_refused_copies _after_drop
-
-${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY p ON ${db}.url_src_open"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"

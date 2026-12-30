@@ -42,6 +42,9 @@ using ConnectionPoolWithFailoverPtr = std::shared_ptr<ConnectionPoolWithFailover
 
 class IStorageCluster;
 
+/// `parallel_distributed_insert_select = 2`: the shards read from and insert into the underlying tables.
+inline constexpr UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
+
 /// The sharding key of a `Distributed` table analyzed for some columns.
 struct DistributedShardingKey
 {
@@ -219,22 +222,15 @@ private:
     /// Used by StorageSystemDistributionQueue
     std::vector<DistributedAsyncInsertDirectoryQueue::Status> getDirectoryQueueStatuses() const;
 
-    static IColumn::Selector createSelector(ClusterPtr cluster, const ColumnWithTypeAndName & result);
+    static IColumn::Selector createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result);
     /// Apply the following settings:
     /// - optimize_skip_unused_shards
     /// - force_optimize_skip_unused_shards
     ClusterPtr getOptimizedCluster(
-        ContextPtr local_context,
-        const StorageSnapshotPtr & storage_snapshot,
-        const SelectQueryInfo & query_info,
-        const DistributedShardingKeyPtr & analyzed) const;
+        ContextPtr local_context, const SelectQueryInfo & query_info, const DistributedShardingKeyPtr & analyzed) const;
 
     ClusterPtr skipUnusedShardsWithAnalyzer(
-        ClusterPtr cluster,
-        const SelectQueryInfo & query_info,
-        const StorageSnapshotPtr & storage_snapshot,
-        ContextPtr context,
-        const DistributedShardingKey & analyzed) const;
+        ClusterPtr cluster, const SelectQueryInfo & query_info, ContextPtr context, const DistributedShardingKey & analyzed) const;
 
     /// This method returns optimal query processing stage.
     ///

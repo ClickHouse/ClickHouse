@@ -53,11 +53,17 @@ count_through_reader() { # $1 = label
         SYSTEM RESTART DISK ${reader_disk}; SELECT '$1', count() FROM reader"
 }
 
+# Replaces the file as the disk does, by renaming a new file over it. A reader skips a file whose mtime, inode and
+# size did not change, and after a rewrite in place with the same size only mtime differs, if its resolution allows.
+replace_snapshot() { # stdin = the new contents
+    cat > "${snapshot}.new"
+    mv "${snapshot}.new" "$snapshot"
+}
+
 # `clickhouse-compressor --codec ZSTD` writes exactly the framing the reader accepts: checksummed
 # blocks with the ZSTD method byte and at most 1 MiB of data each. `\x01` is the format version.
 reject() { # $1 = label, $2 = the records of the directories, with the escapes of printf
-    printf '\x01' > "$snapshot"
-    printf '%b' "$2" | ${CLICKHOUSE_COMPRESSOR} --codec ZSTD >> "$snapshot"
+    { printf '\x01'; printf '%b' "$2" | ${CLICKHOUSE_COMPRESSOR} --codec ZSTD; } | replace_snapshot
     count_through_reader "$1"
 }
 
@@ -84,8 +90,7 @@ SELECT 'stale but well-formed', count() FROM reader"
 # A format version that this server does not know, in front of the records of the stale file, which are
 # the ones the reader accepted above: only the version check can reject this file, and if it did not,
 # the reader would report the 10 rows of the first commit instead of falling back to listing.
-printf '\x02' > "$snapshot"
-tail -c +2 "$stale" >> "$snapshot"
+{ printf '\x02'; tail -c +2 "$stale"; } | replace_snapshot
 count_through_reader 'unknown format version'
 
 # The flag of the explicit file list is neither 0 nor 1. The rest of the record is well-formed and the

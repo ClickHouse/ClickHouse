@@ -21,10 +21,18 @@ public:
 
 protected:
     void updateDiagnosticInfo();
+    /// The same as if `updateDiagnosticInfo` was called at the start of every row of a batch of rows
+    /// that have been read from the buffer without refilling it. The offsets are from the start of the buffer.
+    void updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row);
     bool deserializeFieldAndPrintDiagnosticInfo(const String & col_name, const DataTypePtr & type, IColumn & column,
                                                 WriteBuffer & out, size_t file_column);
 
-    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out) = 0;
+    /// Print diagnostics for the row at the current position; `row_number` is its 1-based number
+    /// (during diagnostics `getRowNum` already counts the failed row).
+    /// `is_errors_record` is true when diagnostics are collected to record the error to the errors file.
+    /// That replay moves the read position and does not restore it, so the delimiter handling before the replay
+    /// must stay unchanged until it does (https://github.com/ClickHouse/ClickHouse/issues/147846).
+    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number, bool is_errors_record) = 0;
     virtual void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) = 0;
     virtual bool isGarbageAfterField(size_t after_input_pos_idx, ReadBuffer::Position pos) = 0;
 

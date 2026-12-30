@@ -30,7 +30,7 @@ ${CLICKHOUSE_CLIENT} -q "
 
     GRANT SHOW COLUMNS ON ${db}.url_src TO ${user};
     GRANT SHOW COLUMNS ON ${db}.plain_src TO ${user};
-    GRANT SELECT ON ${db}.url_src TO ${no_url};
+    GRANT SHOW COLUMNS, INHERIT TABLE SECRETS ON ${db}.url_src TO ${no_url};
 "
 
 current=(--user "${user}" --distributed_ddl_output_mode throw)
@@ -50,16 +50,16 @@ echo "with SHOW COLUMNS only:"
 try_copy copy "${db}.url_src" "${current[@]}"
 # the server checks and reads a source without a database name in the database of this query
 try_copy copy_unqualified url_src "${current[@]}"
-# this one holds nothing masked, so the copy needs no SELECT
+# this one holds nothing masked, so the copy needs no INHERIT TABLE SECRETS
 try_copy copy_plain "${db}.plain_src" "${current[@]}"
 
-echo "after GRANT SELECT:"
-${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.url_src TO ${user}"
+echo "after GRANT INHERIT TABLE SECRETS:"
+${CLICKHOUSE_CLIENT} -q "GRANT INHERIT TABLE SECRETS ON ${db}.url_src TO ${user}"
 try_copy copy "${db}.url_src" "${current[@]}"
 try_copy copy_unqualified url_src "${current[@]}"
 
 # the engine comes with the source, so the copy needs the grant for the engine too
-echo "with SELECT but without the grant for the engine:"
+echo "with INHERIT TABLE SECRETS but without the grant for the engine:"
 try_copy copy_no_url "${db}.url_src" --user "${no_url}" --distributed_ddl_output_mode throw
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}, ${no_url}"

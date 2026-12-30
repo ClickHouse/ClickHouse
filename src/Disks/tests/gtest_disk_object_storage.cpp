@@ -233,7 +233,7 @@ public:
         std::string prefix = "storage_configuration.disks." + name;
         auto disk = factory.create(
             name,
-            getContext().context->getConfigRef(),
+            getContext().context->getConfigRefSlow(),
             prefix,
             getContext().context,
             initialized_disks,
@@ -1185,7 +1185,6 @@ catch (...)
 }
 
 
-#if USE_SSL
 TEST_F(DiskObjectStorageTest, ReadPipelineEncrypted)
 try
 {
@@ -1235,4 +1234,3 @@ catch (...)
 {
     FAIL() << DB::getCurrentExceptionMessage(true);
 }
-#endif

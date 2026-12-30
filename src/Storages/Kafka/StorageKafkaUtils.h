@@ -1,13 +1,15 @@
 #pragma once
 
 #include <chrono>
+#include <Columns/IColumn_fwd.h>
 #include <Common/Logger_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/types.h>
 #include <boost/circular_buffer.hpp>
 #include <Common/SettingsChanges.h>
@@ -23,11 +25,15 @@ namespace Util
 namespace DB
 {
 
+namespace Kafka
+{
+struct RecordHeader;
+}
+
+class ColumnIndex;
 class VirtualColumnsDescription;
 class RemoteHostFilter;
 struct KafkaSettings;
-class AlterCommands;
-class ASTSQLSecurity;
 struct StorageInMemoryMetadata;
 
 namespace StorageKafkaUtils
@@ -54,6 +60,7 @@ struct ConsumerStatistics // system.kafka_consumers data
     Assignments assignments;
     UInt64 last_poll_time;
     UInt64 num_messages_read;
+    UInt64 num_messages_skipped;
     UInt64 last_commit_timestamp;
     UInt64 last_rebalance_timestamp;
     UInt64 num_commits;
@@ -87,6 +94,13 @@ bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
 
+/// Adds one row to `_headers.name` and `_headers.value`, and its position to `headers_indexes` for each of the `rows` (at least one).
+void insertHeaders(
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns, ColumnIndex & headers_indexes);
+
+/// The block of the virtual columns after `insertHeaders` for all messages.
+Block makeVirtualBlock(const Block & virtual_header, MutableColumns && virtual_columns, ColumnIndex && headers_indexes);
+
 /// Given the full write header and the Kafka virtual column mapping setting, splits columns into
 /// those that should appear in the produced message payload and their positions in the original
 /// header. When `map_virtual_columns_on_write` is `false`, the whole header is used as-is.
@@ -96,20 +110,6 @@ struct PayloadSplit
     std::vector<size_t> format_column_indices;
 };
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
-
-/// `SQL SECURITY NONE` is not supported. A definer runs the schema query, which `ALTER NAMED COLLECTION` must not
-/// change: when the schema in use comes from the table's named collection, a definer is refused.
-void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name);
-
-void checkAlterIsPossible(
-    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name);
-
-void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id);
-
-/// The format settings of the background consumer: with `SQL SECURITY DEFINER` the schema query of
-/// `format_schema_source = 'query'` runs as the definer. `nullopt` means the defaults of `consumer_context`.
-std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
-    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection);
 
 /// Deadline for every offset commit of both engines. Far above
 /// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
