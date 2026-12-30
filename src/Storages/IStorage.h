@@ -66,6 +66,7 @@ class IStoragePolicy;
 using StoragePolicyPtr = std::shared_ptr<const IStoragePolicy>;
 
 struct StreamLocalLimits;
+struct StreamSettings;
 class EnabledQuota;
 struct SelectQueryInfo;
 
@@ -170,8 +171,8 @@ public:
     /// Returns true if the storage supports queries with the FINAL section.
     virtual bool supportsFinal() const { return false; }
 
-    /// Returns true if the storage supports `SELECT ... FROM t STREAM` continuous reads.
-    virtual bool supportsStreaming() const { return false; }
+    /// Returns true if the storage can be read as a stream with these settings.
+    virtual bool supportsStreaming(const StreamSettings & /*stream_settings*/) const { return false; }
 
     /// Returns true if the storage supports insert queries with the PARTITION BY section.
     virtual bool supportsPartitionBy() const { return false; }

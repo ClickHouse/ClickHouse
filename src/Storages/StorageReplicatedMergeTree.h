@@ -152,7 +152,7 @@ public:
 
     bool supportsReplication() const override { return true; }
     bool supportsDeduplication() const override { return true; }
-    bool supportsStreaming() const override { return true; }
+    bool supportsStreaming(const StreamSettings & /*stream_settings*/) const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
 

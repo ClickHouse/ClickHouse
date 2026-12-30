@@ -68,6 +68,7 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -97,6 +98,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_STREAM;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -409,9 +411,7 @@ ContextMutablePtr getViewContext(
             view_settings[Setting::allow_experimental_parallel_reading_from_replicas] = Field{0};
     }
 
-    view_settings[Setting::max_result_rows] = 0;
-    view_settings[Setting::max_result_bytes] = 0;
-    view_settings[Setting::extremes] = false;
+    StorageView::disableResultSettings(view_settings);
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
@@ -1092,6 +1092,15 @@ void StorageView::readImpl(
         InterpreterSelectQueryAnalyzer interpreter(
             current_inner_query, view_context, options, query_column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
         interpreter.addStorageLimits(*query_info.storage_limits);
+
+        const bool reads_unbounded_stream = isUnboundedStream(interpreter.getQueryTree());
+        if (reads_unbounded_stream && !query_info.isStream())
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "View {} reads an unbounded stream: read it with STREAM", getStorageID().getNameForLogs());
+        if (!reads_unbounded_stream && query_info.isStream())
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "View {} does not read an unbounded stream: it cannot be read with STREAM", getStorageID().getNameForLogs());
+
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
         query_plan.addInterpreterContext(view_context);
@@ -1178,6 +1187,18 @@ void StorageView::readImpl(
         query_plan.setMaxThreads(max_threads);
         query_plan.setConcurrencyControl(concurrency_control);
     }
+}
+
+bool StorageView::supportsStreaming(const StreamSettings & stream_settings) const
+{
+    return stream_settings == StreamSettings{};
+}
+
+void StorageView::disableResultSettings(Settings & settings)
+{
+    settings[Setting::max_result_rows] = 0;
+    settings[Setting::max_result_bytes] = 0;
+    settings[Setting::extremes] = false;
 }
 
 void StorageView::drop()
@@ -1341,9 +1362,7 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
     Settings view_settings = view_context->getSettingsCopy();
-    view_settings[Setting::max_result_rows] = 0;
-    view_settings[Setting::max_result_bytes] = 0;
-    view_settings[Setting::extremes] = false;
+    disableResultSettings(view_settings);
     view_context->setSettings(view_settings);
     /// The inlined view body is the inner query of the view, just like in `getViewContext`:
     /// e.g. it must read the table itself, not the inserted block of a materialized view.

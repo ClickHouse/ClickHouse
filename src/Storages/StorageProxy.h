@@ -34,7 +34,7 @@ public:
     bool supportsTruncate() const override { return getNested()->supportsTruncate(); }
     bool supportsSampling() const override { return getNested()->supportsSampling(); }
     bool supportsFinal() const override { return getNested()->supportsFinal(); }
-    bool supportsStreaming() const override { return getNested()->supportsStreaming(); }
+    bool supportsStreaming(const StreamSettings & stream_settings) const override { return getNested()->supportsStreaming(stream_settings); }
     bool supportsPrewhere() const override { return getNested()->supportsPrewhere(); }
     bool canMoveConditionsToPrewhere() const override { return getNested()->canMoveConditionsToPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getNested()->supportedPrewhereColumns(); }

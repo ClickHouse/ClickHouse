@@ -33,6 +33,7 @@ public:
     /// It is passed inside the query and solved at its level.
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
+    bool supportsStreaming(const StreamSettings & stream_settings) const override;
     bool supportsSubcolumns() const override { return true; }
     /// `readImpl` forwards the requested column NAMES into the inner query, whose column types may
     /// differ from the view's declared ones, so a rewritten `arr.size0` may not resolve there.
@@ -93,6 +94,9 @@ public:
     static ASTPtr restoreViewName(ASTSelectQuery & select_query, const ASTPtr & view_name);
 
     static ContextPtr getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot);
+
+    /// Switches off the settings of a result that do not apply to the query of a view: extremes, max_result_rows, max_result_bytes.
+    static void disableResultSettings(Settings & settings);
 
     /// Whether the query of the view contains a table function with credentials that `SHOW CREATE` hides.
     static bool readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata);

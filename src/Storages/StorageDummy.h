@@ -24,7 +24,7 @@ public:
     bool supportsSampling() const override { return true; }
     bool supportsFinal() const override { return true; }
     bool supportsPrewhere() const override { return true; }
-    bool supportsStreaming() const override;
+    bool supportsStreaming(const StreamSettings & stream_settings) const override;
 
     std::optional<NameSet> supportedPrewhereColumns() const override
     {

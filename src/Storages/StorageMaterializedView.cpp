@@ -48,6 +48,7 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Core/Streaming/Settings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -232,7 +233,10 @@ namespace
             return;
 
         /// The source engine must support STREAM, otherwise every refresh would re-scan and re-append the whole source.
-        if (!source->supportsStreaming())
+        StreamSettings refresh_stream_settings;
+        refresh_stream_settings.subscribe_for_updates = false;
+        refresh_stream_settings.unordered = true;
+        if (!source->supportsStreaming(refresh_stream_settings))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());

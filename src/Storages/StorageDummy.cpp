@@ -51,9 +51,9 @@ StorageDummy::StorageDummy(
     setInMemoryMetadata(storage_metadata);
 }
 
-bool StorageDummy::supportsStreaming() const
+bool StorageDummy::supportsStreaming(const StreamSettings & stream_settings) const
 {
-    return original_storage_snapshot && original_storage_snapshot->storage.supportsStreaming();
+    return original_storage_snapshot && original_storage_snapshot->storage.supportsStreaming(stream_settings);
 }
 
 QueryProcessingStage::Enum StorageDummy::getQueryProcessingStage(
