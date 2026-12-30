@@ -452,8 +452,14 @@ struct HierarchicalCentroids
         VectorWithMemoryTracking<size_t> cluster_cursor(cluster_begin.begin(), cluster_begin.end() - 1);
         VectorWithMemoryTracking<UInt32> cluster_rows(num_rows * COARSE_PROBES);
         for (size_t row = 0; row < num_rows; ++row)
+        {
             for (size_t probe = 0; probe < COARSE_PROBES; ++probe)
-                cluster_rows[cluster_cursor[probes[row * COARSE_PROBES + probe]]++] = static_cast<UInt32>(row);
+            {
+                size_t & cursor = cluster_cursor[probes[row * COARSE_PROBES + probe]];
+                cluster_rows[cursor] = static_cast<UInt32>(row);
+                ++cursor;
+            }
+        }
 
         VectorWithMemoryTracking<Float32> gathered_vecs(max_count * dim);
         VectorWithMemoryTracking<Float32> gathered_best(max_count);

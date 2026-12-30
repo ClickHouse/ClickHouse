@@ -628,7 +628,7 @@ By default, a user account or a role has no privileges.
 
 If a user or a role has no privileges, it is displayed as [NONE](#none) privilege.
 
-Some queries by their implementation require a set of privileges. For example, to execute the [RENAME](/reference/statements/optimize) query you need the following privileges: `SELECT`, `CREATE TABLE`, `INSERT` and `DROP TABLE`.
+Some queries by their implementation require a set of privileges. For example, to execute the [RENAME](/reference/statements/rename) query you need the following privileges: `SELECT`, `CREATE TABLE`, `INSERT` and `DROP TABLE`. Renaming or exchanging a dictionary also requires `DROP DICTIONARY` on its old name and `CREATE DICTIONARY` on its new name.
 
 ### SELECT {#select}
 
@@ -1101,7 +1101,8 @@ are turned on for the query.
 
 The privilege is checked only if the
 [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
-server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+server setting is turned on, which is the default since version 27.1.
+Otherwise such a query requires `SELECT` on the source table and no row policies on it.
 
 - `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
