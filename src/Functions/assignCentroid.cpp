@@ -832,21 +832,26 @@ public:
 
     explicit AssignCentroidOverloadResolver(const ContextPtr & context)
         : FunctionToOverloadResolverAdaptor(std::make_shared<FunctionAssignCentroid>(context, /*reads_dictionary=*/ true))
-        , matrix_form(std::make_shared<FunctionAssignCentroid>(context, /*reads_dictionary=*/ false))
+        , matrix_form(std::make_shared<FunctionToOverloadResolverAdaptor>(
+              std::make_shared<FunctionAssignCentroid>(context, /*reads_dictionary=*/ false)))
     {
     }
 
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<AssignCentroidOverloadResolver>(context); }
 
-    FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    /// For a `Dynamic` or `Variant` vector the base `build` returns an adaptor without calling `buildImpl`, so the form is chosen here.
+    FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
-        if (isArray(arguments[1].type))
-            return matrix_form.buildImpl(arguments, result_type);
-        return FunctionToOverloadResolverAdaptor::buildImpl(arguments, result_type);
+        if (arguments.size() != 2 || !isArray(arguments[1].type))
+            return FunctionToOverloadResolverAdaptor::build(arguments);
+
+        auto function = matrix_form->build(arguments);
+        function->setFactoryHandle(getFactoryHandle());
+        return function;
     }
 
 private:
-    FunctionToOverloadResolverAdaptor matrix_form;
+    std::shared_ptr<const FunctionToOverloadResolverAdaptor> matrix_form;
 };
 
 }

@@ -48,5 +48,7 @@ greater	0
 joinGet	1
 = the same condition in HAVING without an aggregate function =
 1
+1
+1
 = a comma join cannot use them as a join condition =
 5

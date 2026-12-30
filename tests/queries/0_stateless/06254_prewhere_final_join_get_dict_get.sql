@@ -110,7 +110,10 @@ ORDER BY lookup;
 
 SELECT '= the same condition in HAVING without an aggregate function =';
 SELECT count() FROM numbers(2) HAVING assignCentroid([toUInt8(number)], [[0], [1]]) = 0 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1;
+SELECT count() FROM numbers(2) HAVING assignCentroid(CAST([toUInt8(number)], 'Dynamic'), [[0], [1]]) = 0 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1;
+SELECT count() FROM numbers(2) HAVING assignCentroid(CAST([toUInt8(number)], 'Variant(Array(UInt8), String)'), [[0], [1]]) = 0 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1;
 SELECT count() FROM numbers(2) HAVING assignCentroid([toFloat32(number), toFloat32(number)], 'c_prewhere_final_lookup') = 1 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1; -- { serverError NOT_AN_AGGREGATE }
+SELECT count() FROM numbers(2) HAVING assignCentroid(CAST([toFloat32(number), toFloat32(number)], 'Dynamic'), 'c_prewhere_final_lookup') = 1 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1; -- { serverError NOT_AN_AGGREGATE }
 SELECT count() FROM numbers(2) HAVING joinGet('j_prewhere_final_lookup', 'f', number) = 1 SETTINGS analyzer_compatibility_allow_non_aggregate_in_having = 1; -- { serverError NOT_AN_AGGREGATE }
 
 SELECT '= a comma join cannot use them as a join condition =';
