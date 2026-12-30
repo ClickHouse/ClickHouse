@@ -11,6 +11,8 @@
 #include <Parsers/FieldFromAST.h>
 #include <Parsers/isDiskFunction.h>
 
+#include <algorithm>
+
 
 namespace DB
 {
@@ -83,7 +85,24 @@ bool checkMergeTreeDiskSettings(const SettingsChanges & changes, ContextPtr cont
 CustomDiskRegistrationPtr MergeTreeSettings::resolveDiskSetting(
     SettingsChanges & changes, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database, bool stored_definition)
 {
-    /// Only the `disk` and `storage_policy` settings yield a registration, and a setting occurs at most once.
+    /// A setting may be repeated, and its last occurrence wins. Only the last `disk` and the last `storage_policy` are
+    /// kept: the disks of the earlier ones would not stay registered, so they could not be looked up after this.
+    for (const auto * name : {"disk", "storage_policy"})
+    {
+        size_t occurrences = std::ranges::count_if(changes, [&](const SettingChange & change) { return change.name == name; });
+        for (size_t i = 0; occurrences > 1; )
+        {
+            if (changes[i].name == name)
+            {
+                changes.erase(changes.begin() + i);
+                --occurrences;
+            }
+            else
+                ++i;
+        }
+    }
+
+    /// Only the `disk` and `storage_policy` settings yield a registration, and each of them occurs at most once now.
     CustomDiskRegistrationPtr registration;
     for (auto & change : changes)
     {
