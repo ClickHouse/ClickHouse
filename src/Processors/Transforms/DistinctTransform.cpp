@@ -35,7 +35,7 @@ DistinctTransform::DistinctTransform(
     SharedHeader header_,
     const SizeLimits & set_size_limits_,
     const UInt64 limit_hint_,
-    const Names & columns_,
+    const ColumnNumbers & columns_,
     bool allow_abandoning_,
     bool skip_null_keys_,
     const UInt64 max_bytes_before_pass_through_,

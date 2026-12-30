@@ -52,7 +52,7 @@ jobs:
   sync_clickstack_schemas:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Sync ClickStack schemas"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
