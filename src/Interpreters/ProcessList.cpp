@@ -16,6 +16,7 @@
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ServerOwnedMemory.h>
@@ -370,6 +371,9 @@ ProcessList::EntryPtr ProcessList::insert(
             processes.end(),
             query);
 
+        /// Only the entry removes the query from `processes`, so nothing may throw until it is registered.
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
         res = std::make_shared<Entry>(*this, process_it, false);
 
         (*process_it)->setUserProcessList(&user_process_list);
@@ -377,26 +381,6 @@ ProcessList::EntryPtr ProcessList::insert(
 
         user_process_list.queries.emplace(client_info.current_query_id, res->getQueryStatus());
         queries_to_user.emplace(client_info.current_query_id, client_info.current_user);
-
-        if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
-        {
-            total_network_throttler = std::make_shared<Throttler>(
-                settings[Setting::max_network_bandwidth_for_all_users],
-                ProfileEvents::AllUsersThrottlerBytes,
-                ProfileEvents::AllUsersThrottlerSleepMicroseconds);
-        }
-
-        if (!user_process_list.user_throttler)
-        {
-            if (settings[Setting::max_network_bandwidth_for_user])
-                user_process_list.user_throttler = std::make_shared<Throttler>(
-                    settings[Setting::max_network_bandwidth_for_user],
-                    total_network_throttler,
-                    ProfileEvents::UserThrottlerBytes,
-                    ProfileEvents::UserThrottlerSleepMicroseconds);
-            else if (settings[Setting::max_network_bandwidth_for_all_users])
-                user_process_list.user_throttler = total_network_throttler;
-        }
     }
 
     if (!is_unlimited_query)
@@ -479,6 +463,9 @@ ProcessList::EntryPtr ProcessList::insert(
             settings[Setting::priority],
             saturatedMilliseconds(settings[Setting::low_priority_query_wait_time_ms].totalMilliseconds()));
 
+        /// The entry takes back what is counted here, so nothing may throw halfway.
+        std::optional<LockMemoryExceptionInThread> lock_memory_exception(std::in_place, VariableContext::Global);
+
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
         {
@@ -491,6 +478,27 @@ ProcessList::EntryPtr ProcessList::insert(
 
         res->registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(
             query, settings[Setting::max_execution_time].totalMicroseconds(), settings[Setting::timeout_overflow_mode]);
+        lock_memory_exception.reset();
+
+        if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
+        {
+            total_network_throttler = std::make_shared<Throttler>(
+                settings[Setting::max_network_bandwidth_for_all_users],
+                ProfileEvents::AllUsersThrottlerBytes,
+                ProfileEvents::AllUsersThrottlerSleepMicroseconds);
+        }
+
+        if (!user_process_list.user_throttler)
+        {
+            if (settings[Setting::max_network_bandwidth_for_user])
+                user_process_list.user_throttler = std::make_shared<Throttler>(
+                    settings[Setting::max_network_bandwidth_for_user],
+                    total_network_throttler,
+                    ProfileEvents::UserThrottlerBytes,
+                    ProfileEvents::UserThrottlerSleepMicroseconds);
+            else if (settings[Setting::max_network_bandwidth_for_all_users])
+                user_process_list.user_throttler = total_network_throttler;
+        }
     }
 
     return res;
@@ -585,6 +593,9 @@ void ProcessList::admit(const QueryStatusPtr & query_ptr, ContextMutablePtr quer
 
 ProcessListEntry::~ProcessListEntry()
 {
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     if (registered_in_cancellation_checker)
     {
         /// We need to block the overcommit tracker here to avoid lock inversion because OvercommitTracker takes a lock on the ProcessList::mutex.
@@ -703,6 +714,9 @@ void QueryStatus::markAdmitted()
 
 void QueryStatus::setKilled(const std::exception_ptr & exception)
 {
+    /// The wait must be stopped as well once the query is marked as killed.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     is_killed = true;
     if (admission_cancellation.isCancelled())
         return;
