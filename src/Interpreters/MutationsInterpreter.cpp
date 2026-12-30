@@ -1726,9 +1726,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 /// Skipped only while executing, so an already-queued mutation drains instead of
                 /// retrying forever. Validation still reaches the throw below.
-                if (!dry_run && columns_desc.has(stat_column_name) && !columns_desc.hasPhysical(stat_column_name))
+                if (!dry_run && (!columns_desc.hasPhysical(stat_column_name) || columns_desc.get(stat_column_name).statistics.empty()))
                 {
-                    LOG_WARNING(logger, "Column {} is not physically stored, skipping statistics materialization", stat_column_name);
+                    LOG_WARNING(logger, "Column {} does not exist, is not physically stored or has no statistics, skipping statistics materialization", stat_column_name);
                     continue;
                 }
 
@@ -3452,7 +3452,7 @@ QueryPipelineBuilder MutationsInterpreter::execute()
         {
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<CheckSortedTransform>(header, *sort_desc);
+                return std::make_shared<CheckSortedTransform>(header, bindSortDescription(*sort_desc, *header));
             });
         }
     }

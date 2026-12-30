@@ -53,6 +53,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -64,6 +65,7 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
     extern const CoordinationSettingsUInt64 snapshot_load_threads;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
+    extern const CoordinationSettingsUInt64 snapshot_zstd_window_log;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
@@ -870,22 +872,115 @@ TEST(KeeperSnapshotCompressionLevel, ConfiguredLevelIsUsedForMemoryAndDiskSnapsh
             return writer.getBuffer();
         };
 
-        auto expected_level_1 = serialize_at_level(1);
-        auto expected_level_3 = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
-        ASSERT_FALSE(nuraftBuffersEqual(expected_level_1, expected_level_3));
+        auto expected_default = serialize_at_level(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL);
+        auto expected_level_3 = serialize_at_level(3);
+        ASSERT_FALSE(nuraftBuffersEqual(expected_default, expected_level_3));
 
-        DB::KeeperSnapshotManager manager(3, keeper_context, true, 1);
+        /// A level other than the default reaches both the in-memory and the on-disk snapshot.
+        DB::KeeperSnapshotManager manager(3, keeper_context, true, 3);
         DB::KeeperStorageSnapshot memory_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
         auto memory_buffer = manager.serializeSnapshotToBuffer(memory_snapshot);
-        EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_1)) << nodes_per_chunk;
+        EXPECT_TRUE(nuraftBuffersEqual(memory_buffer, expected_level_3)) << nodes_per_chunk;
 
         DB::KeeperStorageSnapshot disk_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
         auto file_info = manager.serializeSnapshotToDisk(disk_snapshot);
         auto disk_reader = snapshot_disk->readFile(file_info->path, {});
         std::string disk_contents;
         DB::readStringUntilEOF(disk_contents, *disk_reader);
-        ASSERT_EQ(disk_contents.size(), expected_level_1->size()) << nodes_per_chunk;
-        EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_1->data_begin(), disk_contents.size()), 0) << nodes_per_chunk;
+        ASSERT_EQ(disk_contents.size(), expected_level_3->size()) << nodes_per_chunk;
+        EXPECT_EQ(std::memcmp(disk_contents.data(), expected_level_3->data_begin(), disk_contents.size()), 0) << nodes_per_chunk;
+
+        /// Without a level, the manager compresses at the default level.
+        DB::KeeperSnapshotManager default_manager(3, keeper_context, true);
+        DB::KeeperStorageSnapshot default_snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        EXPECT_TRUE(nuraftBuffersEqual(default_manager.serializeSnapshotToBuffer(default_snapshot), expected_default)) << nodes_per_chunk;
+    }
+}
+
+/// Level 1 is the default. A level-1 snapshot loads back to the same tree, in one frame and in chunks.
+TEST(KeeperSnapshotCompressionLevel, DefaultLevelIsOneAndRoundTrips)
+{
+    static_assert(DB::DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL == 1);
+
+    for (const uint64_t nodes_per_chunk : {0, 1000})
+    {
+        ChangelogDirTest snapshots("./snapshots_zstd_default_level");
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = nodes_per_chunk;
+        auto keeper_context = makeKeeperContext(false, settings);
+        keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_default_level"));
+
+        /// 2500 nodes: three frames for the chunked writer.
+        auto storage = DB::KeeperStorage::create(500, "", keeper_context);
+        for (size_t i = 0; i < 2500; ++i)
+            addNode(*storage, fmt::format("/node_{:04}", i), fmt::format("data-{}-{}", i, std::string(i % 97, 'x')));
+
+        DB::KeeperSnapshotManager manager(3, keeper_context, true);
+        DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        auto file_info = manager.serializeSnapshotToDisk(snapshot);
+        ASSERT_NE(file_info, nullptr);
+
+        auto debuf = manager.deserializeSnapshotBufferFromDisk(10);
+        auto restored = DB::KeeperStorage::create(500, "", keeper_context, /*initialize_system_nodes=*/false);
+        manager.deserializeSnapshotFromBuffer(debuf, *restored);
+
+        EXPECT_EQ(restored->getStorageStats().nodes_count, storage->getStorageStats().nodes_count) << nodes_per_chunk;
+        for (size_t i : {size_t{0}, size_t{999}, size_t{1000}, size_t{2499}})
+            EXPECT_EQ(committedNodeData(*restored, fmt::format("/node_{:04}", i)), fmt::format("data-{}-{}", i, std::string(i % 97, 'x')))
+                << nodes_per_chunk << " " << i;
+    }
+}
+
+/// By default, the chunked writer finds repeated values that are further apart than the window of level 1 (512 KiB)
+/// and of level 3 (2 MiB). `snapshot_zstd_window_log` sets how far it looks, and each allowed value loads back.
+TEST(KeeperSnapshotCompressionLevel, WindowLogFindsDistantRepeats)
+{
+    constexpr size_t value_size = 256 * 1024;
+    constexpr size_t distinct_values = 12;
+
+    /// Incompressible values, each in two nodes that are 3 MiB apart in creation order.
+    pcg64 rng(42);
+    std::vector<std::string> values(distinct_values, std::string(value_size, '\0'));
+    for (auto & value : values)
+        for (auto & c : value)
+            c = static_cast<char>(rng());
+
+    struct Case
+    {
+        int level;
+        std::optional<uint64_t> window_log;
+        bool finds_repeats;
+    };
+    const std::vector<Case> cases{
+        {-5, {}, true}, {1, {}, true}, {3, {}, true}, {1, 23, true}, {1, 27, true}, {1, 21, false}, {1, 10, false}, {1, 0, false}, {3, 0, false},
+        {9, 10, true}}; /// The window of level 9 (4 MiB) is wider than the configured one.
+    for (const auto & [level, window_log, finds_repeats] : cases)
+    {
+        SCOPED_TRACE(fmt::format("level {}, window_log {}", level, window_log ? std::to_string(*window_log) : "default"));
+
+        ChangelogDirTest snapshots("./snapshots_zstd_window");
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = 1000;
+        if (window_log)
+            (*settings)[DB::CoordinationSetting::snapshot_zstd_window_log] = *window_log;
+        auto keeper_context = makeKeeperContext(false, settings);
+        keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_zstd_window"));
+
+        auto storage = DB::KeeperStorage::create(500, "", keeper_context);
+        for (size_t i = 0; i < 2 * distinct_values; ++i)
+            addNode(*storage, fmt::format("/node_{:02}", i), values[i % distinct_values]);
+
+        DB::KeeperSnapshotManager manager(3, keeper_context, true, level);
+        DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, keeper_context->getWriteSnapshotVersion());
+        auto buffer = manager.serializeSnapshotToBuffer(snapshot);
+        const size_t expected_values = finds_repeats ? distinct_values : 2 * distinct_values;
+        EXPECT_GT(buffer->size(), expected_values * value_size);
+        EXPECT_LT(buffer->size(), expected_values * value_size * 11 / 10);
+
+        auto restored = DB::KeeperStorage::create(500, "", keeper_context, /*initialize_system_nodes=*/false);
+        manager.deserializeSnapshotFromBuffer(buffer, *restored);
+        for (size_t i = 0; i < 2 * distinct_values; ++i)
+            EXPECT_EQ(committedNodeData(*restored, fmt::format("/node_{:02}", i)), values[i % distinct_values]) << i;
     }
 }
 
@@ -3117,9 +3212,9 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
 
     /// The snapshot is not compressed, so its bytes can be changed. Its format does not depend on the storage
     /// implementation: write it from the in-memory one, and load it into the tested one.
-    const auto serialize_storage = [&](DB::KeeperStorage & storage)
+    const auto serialize_storage = [&](DB::KeeperStorage & storage, DB::SnapshotVersion version = DB::SnapshotVersion::V9)
     {
-        const DB::KeeperStorageSnapshot snapshot(&storage, 0, nullptr, DB::SnapshotVersion::V9);
+        const DB::KeeperStorageSnapshot snapshot(&storage, 0, nullptr, version);
         DB::WriteBufferFromOwnString out;
         DB::KeeperStorageSnapshot::serialize(snapshot, out, this->keeper_context);
         return out.str();
@@ -3277,6 +3372,153 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
     Stats root_stats;
     ASSERT_TRUE(storage->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
     EXPECT_EQ(root_stats.getNumChildren(), 0);
+
+    const auto fixed = [](auto value) { return std::string(reinterpret_cast<const char *>(&value), sizeof(value)); };
+    const auto var_uint = [](UInt64 value)
+    {
+        DB::WriteBufferFromOwnString out;
+        DB::writeVarUInt(value, out);
+        return out.str();
+    };
+    static constexpr UInt64 max_size = std::numeric_limits<int32_t>::max();
+    const std::string valid_snapshot = write_snapshot([&](auto & nodes) { add_node(nodes, "/node"); });
+
+    /// Keeper writes `/keeper` without data and with default stats, and does not write its children.
+    /// The size of the data follows the path, then the ACL id, `czxid` and `mzxid`.
+    const std::string system_node = "\x07/keeper" + var_uint(0);
+    expect_corrupted(
+        replace_bytes(valid_snapshot, system_node, "\x07/keeper" + var_uint(2) + "ab"),
+        "Snapshot contains system root node /keeper with unexpected data (2 bytes) or stats (mzxid=0)");
+    const std::string acl_id_and_czxid = fixed(DB::ACLId{0}) + fixed(int64_t{0});
+    expect_corrupted(
+        replace_bytes(valid_snapshot, system_node + acl_id_and_czxid + fixed(int64_t{0}), system_node + acl_id_and_czxid + fixed(int64_t{1})),
+        "Snapshot contains system root node /keeper with unexpected data (0 bytes) or stats (mzxid=1)");
+    expect_corrupted(snapshot_with_path({"/keeperZa"}, "\x09/keeperZa", "\x09/keeper/a"), "Snapshot contains system node: /keeper/a");
+
+    expect_corrupted(
+        replace_bytes(valid_snapshot, "\x05/node" + var_uint(0), "\x05/node" + var_uint(max_size + 1)),
+        fmt::format("Node data size in snapshot is too big: {}", max_size + 1));
+    for (UInt64 size : {max_size + 1, std::numeric_limits<UInt64>::max()})
+        expect_corrupted(
+            replace_bytes(valid_snapshot, "\x05/node", var_uint(size) + "/node"),
+            fmt::format("Node path size in snapshot is too big: {}", size));
+
+    /// The number of nodes is before the first node, the root.
+    for (UInt64 node_count : {(1ULL << 57) + 2, (1ULL << 62) + 2})
+        expect_corrupted(
+            replace_bytes(valid_snapshot, fixed(UInt64{3}) + "\x01/", fixed(node_count) + "\x01/"),
+            fmt::format("Node count in snapshot is too big: {}", node_count));
+
+    /// `size + 16` of the allocation of the buffer wraps around. The size of the metadata follows the version of the
+    /// snapshot, and an optional cluster config is at the end.
+    static constexpr UInt64 wrapping_size = std::numeric_limits<UInt64>::max() - 7;
+    expect_corrupted(
+        std::string(valid_snapshot).replace(1, 1, var_uint(wrapping_size)), fmt::format("Snapshot metadata size is too big: {}", wrapping_size));
+    expect_corrupted(
+        valid_snapshot + var_uint(wrapping_size) + std::string(64, 'a'),
+        fmt::format("Cluster config size in snapshot is too big: {}", wrapping_size));
+
+    /// Snapshots before V7 have 8 bytes for an ACL id.
+    const auto snapshot_with_acl_ids = [&](uint64_t id_in_map, uint64_t id_in_node)
+    {
+        const auto written_storage = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+        Stats stats;
+        stats.acl_id = written_storage->acl_map.convertACLs({{Coordination::ACL::All, "world", "anyone"}});
+        add_node(*written_storage->nodes_storage, "/node", stats);
+        const uint64_t written_id = stats.acl_id;
+        const std::string acl = fixed(uint64_t{1}) + fixed(int32_t{Coordination::ACL::All}) + "\x05world";
+        const std::string node = "\x05/node" + var_uint(0);
+        return replace_bytes(
+            replace_bytes(serialize_storage(*written_storage, DB::SnapshotVersion::V6), fixed(written_id) + acl, fixed(id_in_map) + acl),
+            node + fixed(written_id),
+            node + fixed(id_in_node));
+    };
+    static constexpr uint64_t max_acl_id = std::numeric_limits<DB::ACLId>::max();
+    EXPECT_TRUE(load_snapshot(snapshot_with_acl_ids(max_acl_id, max_acl_id)));
+    expect_corrupted(snapshot_with_acl_ids(max_acl_id + 1, 0), fmt::format("ACL ID in snapshot is too large: {}", max_acl_id + 1));
+    expect_corrupted(snapshot_with_acl_ids(1, max_acl_id + 1), fmt::format("ACL ID in snapshot is too large: {}", max_acl_id + 1));
+    /// From a ZooKeeper snapshot, it means no ACL.
+    EXPECT_TRUE(load_snapshot(snapshot_with_acl_ids(1, std::numeric_limits<uint64_t>::max())));
+
+    /// A release build can write a wrong number of children, so it only logs it. The in-memory storage reserves memory for
+    /// the children, but not for more of them than the snapshot has nodes.
+#ifdef NDEBUG
+    static constexpr bool num_children_is_checked = false;
+#else
+    static constexpr bool num_children_is_checked = true;
+#endif
+    static constexpr int32_t max_num_children = std::numeric_limits<int32_t>::max() / 2;
+    for (int32_t num_children : {1, max_num_children})
+    {
+        const std::string snapshot = write_snapshot([&](auto & nodes)
+        {
+            Stats stats;
+            stats.num_children = num_children;
+            add_node(nodes, "/node", stats);
+        });
+        if (num_children_is_checked && !use_lsmt_storage)
+            expect_corrupted(
+                snapshot,
+                fmt::format("Children counter in stat.numChildren {} is different from actual children size 0 for node /node", num_children));
+        else
+        {
+            const auto loaded = load_snapshot(snapshot);
+            if (!use_lsmt_storage)
+            {
+                const auto & container = dynamic_cast<const DB::KeeperMemNodesStorage &>(*loaded->nodes_storage).container;
+                EXPECT_LT(container.getValue("/node").getChildren().heapSizeInBytes(), 1024);
+            }
+        }
+    }
+
+    if (!num_children_is_checked && !use_lsmt_storage)
+    {
+        static constexpr size_t num_nodes = 100;
+        const auto loaded = load_snapshot(write_snapshot([&](auto & nodes)
+        {
+            Stats stats;
+            stats.num_children = max_num_children;
+            for (size_t i = 0; i < num_nodes; ++i)
+                add_node(nodes, fmt::format("/node{}", i), stats);
+        }));
+        const auto & container = dynamic_cast<const DB::KeeperMemNodesStorage &>(*loaded->nodes_storage).container;
+        size_t reserved_bytes = 0;
+        for (size_t i = 0; i < num_nodes; ++i)
+            reserved_bytes += container.getValue(fmt::format("/node{}", i)).getChildren().heapSizeInBytes();
+        EXPECT_LT(reserved_bytes, 8192);
+    }
+
+    /// Without `/keeper` in the snapshot, the loader adds it to the children of the root.
+    const auto snapshot_with_root_children = [&](int32_t num_children)
+    {
+        return write_snapshot([&](auto & nodes)
+        {
+            nodes.removeCommittedNode(DB::keeper_system_path);
+            Stats stats;
+            stats.num_children = num_children;
+            nodes.updateCommittedNode("/", &stats, /*new_data=*/std::nullopt, /*out_digest=*/nullptr);
+        });
+    };
+    static constexpr int32_t min_num_children = std::numeric_limits<int32_t>::min() / 2;
+    for (int32_t num_children : {min_num_children, max_num_children})
+    {
+        ASSERT_TRUE(load_snapshot(snapshot_with_root_children(num_children))
+                        ->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
+        EXPECT_EQ(root_stats.getNumChildren(), num_children + 1);
+    }
+    for (int32_t num_children : {std::numeric_limits<int32_t>::min(), min_num_children - 1, max_num_children + 1, std::numeric_limits<int32_t>::max()})
+        expect_corrupted(
+            snapshot_with_root_children(num_children), fmt::format("Node / of the snapshot has an impossible number of children: {}", num_children));
+
+    static constexpr int64_t max_session_timeout_ms = std::numeric_limits<int64_t>::max() / 1000;
+    const auto storage_with_session = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
+    storage_with_session->addSessionID(/*session_id=*/7, max_session_timeout_ms);
+    const std::string snapshot_with_session = serialize_storage(*storage_with_session);
+    EXPECT_TRUE(load_snapshot(snapshot_with_session));
+    for (int64_t timeout_ms : {max_session_timeout_ms + 1, std::numeric_limits<int64_t>::max()})
+        expect_corrupted(
+            replace_bytes(snapshot_with_session, fixed(int64_t{7}) + fixed(max_session_timeout_ms), fixed(int64_t{7}) + fixed(timeout_ms)),
+            fmt::format("Session 7 of the snapshot has timeout {} ms, which is too big", timeout_ms));
 }
 
 /// Test that ephemeral tracking is cleaned up when orphaned ephemeral nodes are removed.
