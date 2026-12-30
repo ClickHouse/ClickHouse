@@ -26,6 +26,6 @@ SELECT '(1), /* c */(20) -- c\n, (3)' SETTINGS engine_file_truncate_on_insert = 
 SELECT * FROM file(currentDatabase() || '_values_comments.txt', 'Values', 'x UInt64')
 SETTINGS max_read_buffer_size = 6, storage_file_read_method = 'pread';
 SELECT count() FROM file(currentDatabase() || '_values_comments.txt', 'Values', 'x UInt64')
-SETTINGS max_read_buffer_size = 6, storage_file_read_method = 'pread', use_cache_for_count_from_files = 0, optimize_count_from_files = 1;
+SETTINGS max_read_buffer_size = 6, storage_file_read_method = 'pread', use_cache_for_count_from_files = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1;
 
 DROP TABLE t;
