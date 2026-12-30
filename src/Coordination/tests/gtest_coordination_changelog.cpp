@@ -61,6 +61,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CORRUPTED_DATA;
     extern const int RAFT_ERROR;
+    extern const int UNKNOWN_FORMAT_VERSION;
 }
 
 namespace CoordinationSetting
@@ -6407,6 +6408,53 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadOutOfScopeCompressionDoesNotFor
 }
 
 
+namespace
+{
+
+/// Appends raw bytes to a changelog file. For a compressed log, they are appended to the decompressed stream, as the
+/// writer appends records.
+void appendToChangelogFile(const std::string & path, bool compressed, const std::function<void(DB::WriteBuffer &)> & write)
+{
+    auto file_buf = std::make_unique<DB::WriteBufferFromFile>(path, DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_WRONLY);
+    std::unique_ptr<DB::WriteBuffer> out_buf;
+    if (compressed)
+        out_buf = std::make_unique<DB::ZstdDeflatingAppendableWriteBuffer>(
+            std::move(file_buf),
+            /* compression level = */ 3,
+            /* append_to_existing_file_ = */ true,
+            [path] { return std::make_unique<DB::ReadBufferFromFile>(path); });
+    else
+        out_buf = std::move(file_buf);
+
+    write(*out_buf);
+    /// `ZstdDeflatingAppendableWriteBuffer::finalize` drops the data that was not passed to the nested buffer yet.
+    out_buf->next();
+    out_buf->finalize();
+}
+
+/// The sorted names of the changelog files of the directory
+std::vector<std::string> listChangelogFiles(const std::string & directory)
+{
+    std::vector<std::string> result;
+    for (const auto & entry : fs::directory_iterator(directory))
+        if (entry.path().filename().string().starts_with("changelog_"))
+            result.push_back(entry.path().filename().string());
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+void writeRecordHeader(DB::WriteBuffer & buf, uint64_t checksum, uint8_t version, uint64_t index, uint64_t term, int32_t value_type, uint64_t blob_size)
+{
+    DB::writeIntBinary(checksum, buf);
+    DB::writeIntBinary(version, buf);
+    DB::writeIntBinary(index, buf);
+    DB::writeIntBinary(term, buf);
+    DB::writeIntBinary(value_type, buf);
+    DB::writeIntBinary(blob_size, buf);
+}
+
+}
+
 // A torn or garbage trailing record (e.g. zero-filled blocks decrypted by `DiskEncrypted`) has an arbitrary
 // version byte and `blob_size`. It must be treated as a broken log tail and truncated on every startup
 // dispatch path, not reported as an unsupported changelog version or trigger a huge allocation.
@@ -6425,6 +6473,8 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
         {"unknown_version_huge_blob", 255, 1ULL << 62, 64},
         {"current_version_huge_blob", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), 1ULL << 62, 64},
         {"current_version_bad_checksum", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), 16, 16},
+        /// A blob larger than the threshold of an upfront allocation, but fitting into the rest of the file.
+        {"current_version_large_blob_bad_checksum", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), 3 * 1024 * 1024, 3 * 1024 * 1024},
         /// The allocator of `nuraft::buffer` adds its bookkeeping to the size without an overflow check.
         {"unknown_version_overflowing_blob", 200, std::numeric_limits<uint64_t>::max() - 15, 65536},
         {"current_version_overflowing_blob", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), std::numeric_limits<uint64_t>::max() - 15, 65536},
@@ -6451,34 +6501,19 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
 
             const std::string last_log_path = "./logs/changelog_21_30.bin" + this->extension;
             ASSERT_TRUE(fs::exists(last_log_path));
+            const auto last_log_size = fs::file_size(last_log_path);
 
-            {
-                /// For a compressed log, the garbage is appended to the decompressed stream, as the writer appends records.
-                std::unique_ptr<DB::WriteBuffer> out_buf;
-                auto file_buf = std::make_unique<DB::WriteBufferFromFile>(last_log_path, DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_WRONLY);
-                if (this->enable_compression)
-                    out_buf = std::make_unique<DB::ZstdDeflatingAppendableWriteBuffer>(
-                        std::move(file_buf),
-                        /* compression level = */ 3,
-                        /* append_to_existing_file_ = */ true,
-                        [last_log_path] { return std::make_unique<DB::ReadBufferFromFile>(last_log_path); });
-                else
-                    out_buf = std::move(file_buf);
-                DB::WriteBuffer & plain_buf = *out_buf;
-                const uint64_t checksum = 0xDEADBEEFCAFEBABEULL;
-                const uint64_t index = 26;
-                const uint64_t term = 0x1234567890ABCDEFULL;
-                const int32_t value_type = 1;
-                DB::writeIntBinary(checksum, plain_buf);
-                DB::writeIntBinary(tail.version, plain_buf);
-                DB::writeIntBinary(index, plain_buf);
-                DB::writeIntBinary(term, plain_buf);
-                DB::writeIntBinary(value_type, plain_buf);
-                DB::writeIntBinary(tail.blob_size, plain_buf);
-                for (size_t i = 0; i < tail.payload_size; ++i)
-                    DB::writeIntBinary(static_cast<uint8_t>(i * 37 + 11), plain_buf);
-                out_buf->finalize();
-            }
+            appendToChangelogFile(
+                last_log_path,
+                this->enable_compression,
+                [&](DB::WriteBuffer & buf)
+                {
+                    writeRecordHeader(buf, 0xDEADBEEFCAFEBABEULL, tail.version, 26, 0x1234567890ABCDEFULL, 1, tail.blob_size);
+                    for (size_t i = 0; i < tail.payload_size; ++i)
+                        DB::writeIntBinary(static_cast<uint8_t>(i * 37 + 11), buf);
+                });
+            /// Make sure that the garbage is actually there.
+            ASSERT_GT(fs::file_size(last_log_path), last_log_size);
 
             DB::Changelog reader(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
             reader.setForceSerialStartupReadForTesting(force_serial);
@@ -6496,6 +6531,76 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
             EXPECT_EQ(reader2.size(), 26);
             EXPECT_EQ(reader2.termAt(26), 26);
         }
+    }
+}
+
+// A record with a valid checksum and a version above `CURRENT_CHANGELOG_VERSION` was written by a newer Keeper.
+// Unlike a garbage tail, it must stop the startup with `UNKNOWN_FORMAT_VERSION` and leave the logs untouched.
+TYPED_TEST(CoordinationChangelogTest, StartupReadNewerVersionRecordIsRejected)
+{
+    for (bool force_serial : {true, false})
+    {
+        SCOPED_TRACE(force_serial ? "serial" : "parallel");
+
+        ChangelogDirTest test("./logs");
+        this->setLogDirectory("./logs");
+
+        const DB::LogFileSettings settings{.force_sync = false, .compress_logs = this->enable_compression, .rotate_interval = 10};
+
+        {
+            DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+            writer.readChangelogAndInitWriter(0, 0);
+            for (uint64_t i = 1; i <= 25; ++i)
+                writer.appendEntry(i, getLogEntry("entry_" + std::to_string(i), i));
+            writer.flush();
+        }
+
+        const std::string last_log_path = "./logs/changelog_21_30.bin" + this->extension;
+        ASSERT_TRUE(fs::exists(last_log_path));
+
+        DB::ChangelogRecord record;
+        record.header.version = static_cast<DB::ChangelogVersion>(200);
+        record.header.index = 26;
+        record.header.term = 26;
+        record.header.value_type = nuraft::app_log;
+        record.header.blob_size = 16;
+        record.blob = nuraft::buffer::alloc(record.header.blob_size);
+        memset(record.blob->data_begin(), 'x', record.header.blob_size);
+
+        appendToChangelogFile(
+            last_log_path,
+            this->enable_compression,
+            [&](DB::WriteBuffer & buf)
+            {
+                writeRecordHeader(
+                    buf,
+                    DB::computeRecordChecksum(record),
+                    static_cast<uint8_t>(record.header.version),
+                    record.header.index,
+                    record.header.term,
+                    record.header.value_type,
+                    record.header.blob_size);
+                buf.write(reinterpret_cast<const char *>(record.blob->data_begin()), record.header.blob_size);
+            });
+
+        const auto files_before = listChangelogFiles("./logs");
+        ASSERT_EQ(files_before.size(), 3);
+        const auto last_log_size = fs::file_size(last_log_path);
+
+        DB::Changelog reader(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        reader.setForceSerialStartupReadForTesting(force_serial);
+        try
+        {
+            reader.readChangelogAndInitWriter(0, 0);
+            FAIL() << "Expected UNKNOWN_FORMAT_VERSION";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::UNKNOWN_FORMAT_VERSION) << e.message();
+        }
+
+        EXPECT_EQ(listChangelogFiles("./logs"), files_before);
+        EXPECT_EQ(fs::file_size(last_log_path), last_log_size);
     }
 }
 
