@@ -53,6 +53,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
 }
 
 namespace ErrorCodes
@@ -71,17 +72,17 @@ using NullMap = PaddedPODArray<UInt8>;
 /// each of which may be Nullable. Stops at Array/Map on purpose: equality for identical Array/Map
 /// types is itself compareAt-based, so descending there could not change the answer. forEachChild
 /// cannot express that barrier.
-inline bool hasTypeErasingElement(const IDataType & type)
+inline bool hasTypeErasingElement(const IDataType & type, bool only_variant = false)
 {
     checkStackSize();
 
-    if (isDynamic(type) || isVariant(type))
+    if (isVariant(type) || (isDynamic(type) && !only_variant))
         return true;
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(removeNullable(type.getPtr()).get()))
     {
         for (const auto & element : tuple_type->getElements())
-            if (hasTypeErasingElement(*element))
+            if (hasTypeErasingElement(*element, only_variant))
                 return true;
     }
 
@@ -659,6 +660,7 @@ public:
     explicit FunctionArrayIndex(ContextPtr context)
         : equals_resolver(FunctionFactory::instance().get("equals", context))
         , context_for_unchecked_equals(context)
+        , equals_unwraps_variant(!context || context->getSettingsRef()[Setting::use_variant_default_implementation_for_comparisons])
         , skip_null_typed_paths(context && context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
     {
     }
@@ -666,8 +668,12 @@ public:
     /// Get function name.
     [[nodiscard]] String getName() const override { return name; }
 
-    /// The setting decides which paths count for the same arguments, see `IFunctionBase::updateHash`.
-    void updateHash(SipHash & hash) const override { hash.update(skip_null_typed_paths); }
+    /// The settings decide what matches for the same arguments, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(equals_unwraps_variant);
+        hash.update(skip_null_typed_paths);
+    }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
@@ -1977,6 +1983,11 @@ private:
         const auto & array_type = assert_cast<const DataTypeArray &>(*arguments[0].type);
         auto element_type = array_type.getNestedType();
         const auto & needle_type = arguments[1].type;
+
+        /// `equals` then tells apart equal values of different `Variant` alternatives, as the existing dispatch does.
+        if (!equals_unwraps_variant
+            && (hasTypeErasingElement(*element_type, /*only_variant=*/ true) || hasTypeErasingElement(*needle_type, /*only_variant=*/ true)))
+            return nullptr;
 
         const auto * col_array_const = checkAndGetColumnConstData<ColumnArray>(arguments[0].column.get());
         const auto * col_array = col_array_const ? col_array_const : checkAndGetColumn<ColumnArray>(arguments[0].column.get());
@@ -3792,6 +3803,9 @@ private:
 
     /// To compare without the `Decimal` overflow check, see `evaluateEqualityOverflowingAsNoMatch`.
     ContextWeakPtr context_for_unchecked_equals;
+
+    /// Whether `equals` compares the values that `Variant` operands hold, and not the `Variant` values themselves.
+    bool equals_unwraps_variant = true;
 
     bool skip_null_typed_paths = false;
 };

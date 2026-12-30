@@ -790,6 +790,17 @@ SELECT arrayExists(x -> x = toFixedString('V0', 3), a) AS rewritten_got
 FROM t_rewritten
 SETTINGS optimize_rewrite_array_exists_to_has = 1;
 
+SELECT '-- without the default implementation for Variant, equals tells its alternatives apart, and so does has';
+DROP TABLE IF EXISTS t_var_native;
+CREATE TABLE t_var_native (a Array(Variant(UInt8, UInt64)), n Variant(UInt8, UInt64), t Array(Tuple(Variant(UInt8, UInt64)))) ENGINE = Memory;
+INSERT INTO t_var_native SELECT [1::UInt64::Variant(UInt8, UInt64)], 1::UInt8::Variant(UInt8, UInt64), [tuple(1::UInt64::Variant(UInt8, UInt64))];
+
+SELECT has(a, n) AS got, arrayExists(x -> x = n, a) AS oracle, has(t, tuple(n)) AS got_tuple, arrayExists(x -> x = tuple(n), t) AS oracle_tuple
+FROM t_var_native SETTINGS use_variant_default_implementation_for_comparisons = 0;
+SELECT has(a, n) AS got, arrayExists(x -> x = n, a) AS oracle, has(t, tuple(n)) AS got_tuple, arrayExists(x -> x = tuple(n), t) AS oracle_tuple
+FROM t_var_native SETTINGS use_variant_default_implementation_for_comparisons = 1;
+
+DROP TABLE t_var_native;
 DROP TABLE IF EXISTS t_dyn_num;
 DROP TABLE IF EXISTS t_lc_dyn;
 DROP TABLE IF EXISTS t_lc_sparse;

@@ -171,3 +171,6 @@ mixed needles row alone	300	150	150
 1	0
 -- arrayExists over erased elements is not rewritten into has, and still compares by equality
 1
+-- without the default implementation for Variant, equals tells its alternatives apart, and so does has
+0	0	0	0
+1	1	1	1
