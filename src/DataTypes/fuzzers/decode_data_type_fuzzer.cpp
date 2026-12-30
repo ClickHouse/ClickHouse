@@ -46,7 +46,7 @@ static void checkTypeMatchesItsName(const IDataType & type)
     }
     catch (...)
     {
-        /// Some types, such as `Set` and `Function`, cannot be created from a name.
+        /// Ok: some types, such as `Set` and `Function`, cannot be created from a name.
         return;
     }
 
