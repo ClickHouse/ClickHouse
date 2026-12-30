@@ -106,7 +106,6 @@ PartitionKeyOfNullRows::PartitionKeyOfNullRows(const KeyDescription & partition_
     elements.resize(key_nodes.size());
     num_key_columns = key_columns.size();
 
-    /// The name of the only column that the elements reading a value under NULL depend on.
     std::optional<String> single_column;
     bool is_single = true;
 
