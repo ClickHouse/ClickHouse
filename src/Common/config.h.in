@@ -5,7 +5,6 @@
 #cmakedefine01 USE_ARROWFLIGHT
 #cmakedefine01 CLICKHOUSE_CLOUD
 #cmakedefine01 USE_GPU
-#cmakedefine01 USE_SSL
 #cmakedefine01 USE_OPENSSL_FIPS
 #cmakedefine01 USE_SSH
 #cmakedefine01 USE_HDFS
@@ -64,7 +63,6 @@
 #cmakedefine01 USE_SIMSIMD
 #cmakedefine01 USE_USEARCH
 #cmakedefine01 USE_FASTPFOR
-#cmakedefine01 USE_PRQL
 #cmakedefine01 USE_POLYGLOT
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
@@ -82,7 +80,6 @@
 #cmakedefine01 USE_DELTA_KERNEL_RS
 #cmakedefine01 USE_CHDIG
 #cmakedefine01 USE_XRAY
-#cmakedefine01 USE_YTSAURUS
 #cmakedefine01 USE_CLIENT_AI
 #cmakedefine01 USE_WASMTIME
 #cmakedefine01 USE_OPENSSL_FIPS
