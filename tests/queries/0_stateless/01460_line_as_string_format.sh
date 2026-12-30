@@ -41,7 +41,6 @@ $CLICKHOUSE_CLIENT --query="SELECT count(*) FROM line_as_string3";
 $CLICKHOUSE_CLIENT --query="DROP TABLE line_as_string3"
 
 $CLICKHOUSE_CLIENT --query="CREATE TABLE line_as_string4(field String) ENGINE = Memory";
-# Random bytes can start with a UTF-16 byte order mark.
-$CLICKHOUSE_CLIENT --query="SELECT randomString(50000) FROM numbers(1000)" | $CLICKHOUSE_CLIENT --input_format_detect_utf_bom 0 --query="INSERT INTO line_as_string4 FORMAT LineAsString"
+$CLICKHOUSE_CLIENT --query="SELECT randomString(50000) FROM numbers(1000)" | $CLICKHOUSE_CLIENT --query="INSERT INTO line_as_string4 FORMAT LineAsString"
 $CLICKHOUSE_CLIENT --query="SELECT count(*) FROM line_as_string4";
 $CLICKHOUSE_CLIENT --query="DROP TABLE line_as_string4"

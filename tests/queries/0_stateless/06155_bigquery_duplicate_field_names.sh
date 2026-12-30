@@ -65,7 +65,7 @@ fi
 BASE_URL="http://127.0.0.1:$(cat "$TEST_DIR/port")"
 
 # The tables are read through `tabledata.list`, the way of reading that has positional values.
-$CLICKHOUSE_CLIENT --bigquery_use_storage_read_api 0 -m <<EOS
+$CLICKHOUSE_CLIENT -m <<EOS
 SELECT 'Unique names';
 SELECT * FROM bigquery('project', 'dataset', 'unique', 'token', base_url = '$BASE_URL') ORDER BY b;
 CREATE TABLE t_unique (b Int64) ENGINE = BigQuery('project', 'dataset', 'unique', 'token', base_url = '$BASE_URL');

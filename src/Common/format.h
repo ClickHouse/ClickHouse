@@ -106,7 +106,7 @@ namespace Format
             }
             else if (pattern[i] == '}')
             {
-                if (!is_open_curly && i + 1 < pattern.size() && pattern[i + 1] == '}')
+                if (pattern[i + 1] == '}')
                 {
                     ++i;
                     continue;
@@ -124,8 +124,7 @@ namespace Format
                     is_plain_numbering = true;
                     if (index_if_plain >= argument_number)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Not enough arguments to fill the placeholders in the format string");
-                    index_positions.back() = index_if_plain;
-                    ++index_if_plain;
+                    index_positions.back() = index_if_plain++;
                 }
                 else
                 {

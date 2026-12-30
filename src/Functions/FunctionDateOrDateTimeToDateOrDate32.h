@@ -32,51 +32,27 @@ public:
     {
     }
 
-    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// The result, a date, cannot be the argument of a call with a time zone. Without extended results, a value outside of the range
-        /// of `Date` is clamped to its limit, which can be in the middle of the period.
-        const WhichDataType which(removeLowCardinalityAndNullable(sample_columns[0].type));
-        return sample_columns.size() == 1 && (which.isDate() || which.isDateTime() || enable_extended_results_for_datetime_functions);
-    }
+        this->checkArguments(arguments, /*is_result_type_date_or_date32*/ true);
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        /// `checkArguments(..., is_result_type_date_or_date32=true)` originally disallowed a
-        /// timezone arg when the 1st argument was Date or Date32; only DateTime/DateTime64
-        /// inputs accept the optional 2nd argument. The return type doesn't carry the timezone
-        /// (Date and Date32 have no tz field), so `[const tz String]` is enough.
-        ///
-        /// When extended results are enabled, Date32 and DateTime64 inputs return Date32
-        /// instead of Date.
-        if (enable_extended_results_for_datetime_functions)
-        {
-            return
-                "(Date) -> Date"
-                " OR (DateTime, [const tz String]) -> Date"
-                " OR (Date32) -> Date32"
-                " OR (DateTime64, [const tz String]) -> Date32";
-        }
-        return
-            "(Date | Date32) -> Date"
-            " OR (DateTime | DateTime64, [const tz String]) -> Date";
-    }
+        const IDataType * from_type = arguments[0].type.get();
+        WhichDataType which(from_type);
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        /// Preserve the legacy rejection of an explicitly provided empty timezone for the
-        /// DateTime/DateTime64 inputs that accept the optional 2nd argument.
-        /// The check runs after the signature has accepted the arguments, so a 2nd argument of a
-        /// wrong type is reported by the signature, not by the timezone extractor.
-        auto result = IFunction::getReturnTypeImpl(arguments);
-        if (arguments.size() == 2 && extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false).empty())
+        /// If the time zone is specified but empty, throw an exception.
+        /// only validate the time_zone part if the number of arguments is 2.
+        if ((which.isDateTime() || which.isDateTime64()) && arguments.size() == 2
+            && extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, false).empty())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Function {} supports a 2nd argument (optional) that must be a valid time zone",
                 this->getName());
-        return result;
+
+        if ((which.isDate32() || which.isDateTime64()) && enable_extended_results_for_datetime_functions)
+            return std::make_shared<DataTypeDate32>();
+        return std::make_shared<DataTypeDate>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         WhichDataType which(from_type);

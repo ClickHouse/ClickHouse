@@ -1,13 +1,2 @@
-Files "prompb/remote.proto", "prompb/types.proto" and "prompb/io/prometheus/write/v2/types.proto" were downloaded
-from the Prometheus repository:
+Files "prompb/remote.proto" and "prompb/types.proto" were downloaded from the Prometheus repository:
 https://github.com/prometheus/prometheus/tree/main/prompb
-
-All three are the files of the tag v3.17.0 with these differences:
-"prompb/types.proto" has `bytes` text fields instead of `string`: protobuf rejects a whole message
-if a `string` field isn't valid UTF-8, while Prometheus accepts such text.
-"prompb/io/prometheus/write/v2/types.proto" has the same difference in its field `symbols`.
-"prompb/remote.proto" has another import path of "prompb/types.proto".
-
-After updating the files, regenerate the Python stubs used by the integration tests:
-tests/integration/test_prometheus_protocols/generate_pb2.py
-Generate them from the upstream text fields (`string`): it's the same on the wire, and the tests set them to `str` values.

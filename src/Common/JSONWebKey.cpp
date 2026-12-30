@@ -1,5 +1,7 @@
 #include <Common/JSONWebKey.h>
 
+#if USE_SSL
+
 #include <fmt/format.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
@@ -39,3 +41,4 @@ JSONWebKey JSONWebKey::fromRSAKey(const KeyPair & key)
 }
 
 }
+#endif

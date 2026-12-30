@@ -42,7 +42,7 @@ static GraphiteRollupSortedAlgorithm::ColumnsDefinition defineColumns(
 GraphiteRollupSortedAlgorithm::GraphiteRollupSortedAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    PositionalSortDescription description_,
+    SortDescription description_,
     size_t max_block_size_rows_,
     size_t max_block_size_bytes_,
     std::optional<size_t> max_dynamic_subcolumns_,
@@ -126,7 +126,7 @@ IMergingAlgorithm::Status GraphiteRollupSortedAlgorithm::merge()
 
     while (queue.isValid())
     {
-        SortCursor current = *queue.current().first;
+        SortCursor current = queue.current();
 
         if (current->isLast() && skipLastRowFor(current->order))
         {
@@ -212,7 +212,7 @@ IMergingAlgorithm::Status GraphiteRollupSortedAlgorithm::merge()
 
         if (!current->isLast())
         {
-            queue.next(1);
+            queue.next();
         }
         else
         {

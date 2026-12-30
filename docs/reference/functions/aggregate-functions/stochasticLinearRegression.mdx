@@ -2,6 +2,7 @@
 description: 'This function implements stochastic linear regression. It supports custom
   parameters for learning rate, L2 regularization coefficient, mini-batch size, and
   has a few methods for updating weights (Adam, simple SGD, Momentum, Nesterov.)'
+slug: /sql-reference/aggregate-functions/reference/stochasticlinearregression
 title: 'stochasticLinearRegression'
 doc_type: 'reference'
 ---
@@ -40,8 +41,6 @@ CREATE TABLE IF NOT EXISTS train_data
 ) ENGINE = Memory;
 
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
@@ -96,39 +95,6 @@ FROM train_data
 A query like this will fit the model and return its weights - first are weights, which correspond to the parameters of the model, the last one is bias.
 So in the example above the query will return a column with 3 values.
 
-**Getting a good model**
-
-Training makes one pass over the rows and does not check whether the model has converged.
-A bad model is returned without an error, so always test the model on rows that were not used for training.
-
-- Leave out constant features before you standardize. Their `stddevPop` is `0`, and the division makes all weights `nan`. In `train_data` above, `x2` is such a feature.
-- Standardize the other features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
-- Before you predict, standardize the new rows with the average and `stddevPop` of the training data. Pass the features in the same order as in training. Otherwise the predictions are wrong, and no error is reported.
-- Set `learning_rate` and `l2_regularization_coef` explicitly, and compare several values. The defaults often give a poor model.
-- Read the rows in random order. A table sorted by the target gives a biased model.
-- Use many more rows than `mini_batch_size`. If no thread reads at least `mini_batch_size` rows, all weights stay zero.
-- For a small table, make several passes: `FROM numbers(100) AS n CROSS JOIN train_data`.
-
-The result can depend on `max_threads`: each thread trains on a part of the rows, and then the weights are averaged.
-
-**When to train outside of ClickHouse**
-
-These functions work best for many rows with a small number of features.
-Training in another tool, such as scikit-learn, is often more practical in these cases:
-
-- The features are a long vector, such as an embedding. Every feature is a separate argument, and arrays are not accepted. A query with thousands of features can exceed `max_ast_elements`.
-- The data set is small. A solver that runs until it converges is faster than many passes, and has no learning rate to tune.
-- You need more than two classes, or class weights.
-
-You can still predict in ClickHouse with a linear model or a binary logistic model. Pass the trained weights to [`dotProduct`](/reference/functions/regular-functions/tuple-functions#dotProduct):
-
-```sql
-WITH [0.5, -1.2] AS weights, 0.3 AS bias
-SELECT dotProduct([x1, x2], weights) + bias FROM test_data
-```
-
-For logistic regression, apply `sigmoid` to the result to get the probability.
-
 **Syntax**
 
 ```sql
@@ -153,12 +119,8 @@ Returns the trained linear regression model weights. First values correspond to 
 **Training a model**
 
 ```sql title=Query
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = Memory
@@ -176,20 +138,14 @@ SELECT count() FROM your_model
 **Making predictions**
 
 ```sql title=Query
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
-
-DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model
 ENGINE = Memory
 AS SELECT
 stochasticLinearRegressionState(0.1, 0.0, 5, 'SGD')(target, x1, x2)
 AS state FROM train_data;
-
-DROP TABLE IF EXISTS test_data;
 
 CREATE TABLE test_data (x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO test_data VALUES (10, 0), (20, 0);
@@ -206,8 +162,6 @@ evalMLMethod(model, x1, x2) > 0 FROM test_data
 **Getting model weights**
 
 ```sql title=Query
-DROP TABLE IF EXISTS train_data;
-
 CREATE TABLE train_data (target Float64, x1 Float64, x2 Float64) ENGINE = Memory;
 INSERT INTO train_data VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0), (4, 4, 0), (5, 5, 0), (6, 6, 0);
 

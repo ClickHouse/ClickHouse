@@ -30,10 +30,8 @@ public:
             visitSetQuery(*set_query);
         else
         {
-            /// Row policy filters and masking policy expressions are the children of these queries,
-            /// see `ASTCreateRowPolicyQuery::filters`.
-            if (!include_deferred_expressions && (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>()))
-                return;
+            if (include_deferred_expressions)
+                visitDeferredExpressions(*ast);
 
             for (const auto & child : ast->children)
                 visit(child);
@@ -43,6 +41,26 @@ public:
 private:
     NameToNameMap & query_parameters;
     const bool include_deferred_expressions;
+
+    /// Row policy filters and masking policy expressions are not children, see ASTCreateRowPolicyQuery::filters.
+    void visitDeferredExpressions(const IAST & ast)
+    {
+        if (const auto * create_row_policy_query = ast.as<ASTCreateRowPolicyQuery>())
+        {
+            for (const auto & [_, filter] : create_row_policy_query->filters)
+            {
+                if (filter)
+                    visit(filter);
+            }
+        }
+        else if (const auto * create_masking_policy_query = ast.as<ASTCreateMaskingPolicyQuery>())
+        {
+            if (create_masking_policy_query->update_assignments)
+                visit(create_masking_policy_query->update_assignments);
+            if (create_masking_policy_query->where_condition)
+                visit(create_masking_policy_query->where_condition);
+        }
+    }
 
     void visitQueryParameter(const ASTQueryParameter & query_parameter)
     {

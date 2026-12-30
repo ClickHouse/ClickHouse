@@ -1,4 +1,3 @@
-from ._utils import aws_client
 import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
@@ -69,8 +68,10 @@ class DedicatedHost:
                     f"Either availability_zones must be set or all_availability_zones=True for DedicatedHost '{self.name}'"
                 )
 
+            import boto3
+
             region = self._resolved_region()
-            ec2 = aws_client("ec2", region, self.name)
+            ec2 = boto3.client("ec2", region_name=region)
             resp = ec2.describe_availability_zones(
                 Filters=[{"Name": "region-name", "Values": [region]}]
             )
@@ -107,7 +108,11 @@ class DedicatedHost:
             return filters
 
         def fetch(self):
-            ec2 = aws_client("ec2", self._resolved_region(), self.name)
+            import boto3
+
+            ec2 = boto3.client("ec2", region_name=self._resolved_region())
+
+            # self._ensure_host_resource_group()
 
             azs = self._resolved_availability_zones()
             hosts_by_az: Dict[str, List[str]] = {}
@@ -140,6 +145,8 @@ class DedicatedHost:
             return self
 
         def _ensure_host_resource_group(self):
+            import boto3
+
             group_name = self.host_resource_group_name or self.name
             self.host_resource_group_name = group_name
 
@@ -161,7 +168,7 @@ class DedicatedHost:
                 "Query": json.dumps(query_obj),
             }
 
-            rg = aws_client("resource-groups", self._resolved_region(), self.name)
+            rg = boto3.client("resource-groups", region_name=self._resolved_region())
 
             exists = False
             try:
@@ -199,10 +206,8 @@ class DedicatedHost:
             return self
 
         def deploy(self):
-            # Cleared here and set below if any AZ fails to reach its desired host
-            # count; the deploy manifest skips recording an incomplete pool so the
-            # next deploy retries (capacity errors are commonly transient).
-            self.ext.pop("deploy_incomplete", None)
+            import boto3
+
             if not self.instance_type:
                 raise ValueError(
                     f"instance_type must be set for DedicatedHost '{self.name}' (e.g. mac2-m2.metal)"
@@ -222,7 +227,7 @@ class DedicatedHost:
                     f"placed on these dedicated hosts. Currently set to: '{self.auto_placement}'"
                 )
 
-            ec2 = aws_client("ec2", self._resolved_region(), self.name)
+            ec2 = boto3.client("ec2", region_name=self._resolved_region())
 
             azs = self._resolved_availability_zones()
 
@@ -232,9 +237,7 @@ class DedicatedHost:
 
             allocated_by_az: Dict[str, List[str]] = {}
 
-            # "Name" gives the host a human-readable label in the console;
-            # "praktika_rn" is the stable identity used for discovery/counting.
-            merged_tags = {"Name": self.name, "praktika_rn": self.name}
+            merged_tags = {"praktika_rn": self.name}
             # Add resource tag if specified
             if self.praktika_resource_tag:
                 merged_tags["praktika_resource_tag"] = self.praktika_resource_tag
@@ -263,7 +266,6 @@ class DedicatedHost:
                         print(
                             f"Warning: Failed to set AutoPlacement={self.auto_placement} for existing hosts in {az}: {e}"
                         )
-                        self.ext["deploy_incomplete"] = True
 
                 missing = self.quantity_per_az - len(existing)
                 if missing <= 0:
@@ -314,7 +316,6 @@ class DedicatedHost:
                             f"Try again later or contact AWS support."
                         )
                         allocated_by_az[az] = []
-                        self.ext["deploy_incomplete"] = True
                     elif error_code == "HostLimitExceeded":
                         # Likely caused by existing hosts that are not tagged with
                         # the expected praktika tags and therefore not found by fetch().
@@ -349,7 +350,6 @@ class DedicatedHost:
                             f" in {az} for pool '{self.name}'.{hint}"
                         )
                         allocated_by_az[az] = []
-                        self.ext["deploy_incomplete"] = True
                     elif error_code == "UnsupportedHostConfiguration":
                         print(
                             f"Warning: Instance type '{self.instance_type}' is not supported in {az} - skipping this AZ. "
@@ -357,7 +357,6 @@ class DedicatedHost:
                             f"Update your configuration to use supported AZs only."
                         )
                         allocated_by_az[az] = []
-                        self.ext["deploy_incomplete"] = True
                     else:
                         raise
 
@@ -371,9 +370,11 @@ class DedicatedHost:
             Args:
                 force: Not used for DedicatedHost (kept for API consistency with EC2Instance).
             """
+            import boto3
+
             _ = force  # Unused, kept for API consistency
 
-            ec2 = aws_client("ec2", self._resolved_region(), self.name)
+            ec2 = boto3.client("ec2", region_name=self._resolved_region())
 
             # Fetch existing hosts
             self.fetch()

@@ -25,6 +25,7 @@
 #include <Interpreters/RewriteSumFunctionWithSumAndCountVisitor.h>
 #include <Interpreters/OptimizeDateOrDateTimeConverterWithPreimageVisitor.h>
 
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -34,8 +35,10 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 
-#include <Functions/IFunction.h>
-#include <Functions/UserDefined/getOrdinaryFunction.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Storages/IStorage.h>
 
 
@@ -67,7 +70,7 @@ namespace ErrorCodes
 namespace
 {
 
-[[clang::no_destroy]] const std::unordered_set<String> possibly_injective_function_names
+const std::unordered_set<String> possibly_injective_function_names
 {
         "dictGet",
         "dictGetString",
@@ -100,6 +103,8 @@ void appendUnusedGroupByColumn(ASTSelectQuery * select_query)
 /// Eliminates injective function calls and constant expressions from group by statement.
 void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & source_columns, ContextPtr context)
 {
+    const FunctionFactory & function_factory = FunctionFactory::instance();
+
     if (!select_query->groupBy())
         return;
 
@@ -181,7 +186,17 @@ void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & so
             }
             else
             {
-                auto function_builder = getOrdinaryFunction(function->name, context);
+                FunctionOverloadResolverPtr function_builder = UserDefinedExecutableFunctionFactory::instance().tryGet(function->name, context); /// NOLINT(readability-static-accessed-through-instance)
+
+                if (!function_builder)
+                {
+                    auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+                    if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
+                        function_builder = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function->name, context);
+                }
+
+                if (!function_builder)
+                    function_builder = function_factory.get(function->name, context);
 
                 /// The claim can depend on the arguments, so resolve as many of them as the AST
                 /// allows. An argument that stays unresolved leaves the function unclaimed.
@@ -545,10 +560,10 @@ void optimizeUsing(const ASTSelectQuery * select_query)
         expression_list = uniq_expressions_list;
 }
 
-void optimizeAggregationFunctions(ASTPtr & query, const std::vector<TableWithColumnNamesAndTypes> & tables_with_columns)
+void optimizeAggregationFunctions(ASTPtr & query)
 {
     /// Move arithmetic operations out of aggregation functions
-    ArithmeticOperationsInAgrFuncVisitor::Data data{tables_with_columns};
+    ArithmeticOperationsInAgrFuncVisitor::Data data;
     ArithmeticOperationsInAgrFuncVisitor(data).visit(query);
 }
 
@@ -668,7 +683,7 @@ void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
 
     /// Move arithmetic operations out of aggregation functions
     if (settings[Setting::optimize_arithmetic_operations_in_aggregate_functions])
-        optimizeAggregationFunctions(query, tables_with_columns);
+        optimizeAggregationFunctions(query);
 
     bool converted_to_cnf = false;
     if (settings[Setting::convert_query_to_cnf])

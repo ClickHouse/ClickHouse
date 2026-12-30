@@ -35,64 +35,23 @@ class _Environment(MetaClasses.Serializable):
     USER_LOGIN: str
     FORK_NAME: str
     COMMIT_MESSAGE: str = ""
-    # Attempt number of this run, 1-based (1 = first attempt, 2 = first re-run,
-    # …). Unified across engines: on GitHub Actions it is GITHUB_RUN_ATTEMPT; on
-    # the native orchestrator it is the per-job re-run count + 1. Job code reads
-    # it via Info().run_attempt.
-    RUN_ATTEMPT: int = 1
-    # Wall-clock start of the current attempt (Unix ts), set by the native
-    # orchestrator when it re-runs a job so test selection can pin its CIDB
-    # cutoff to the re-run. 0 on the first attempt and on GitHub Actions, which
-    # exposes the attempt's start via the REST API instead.
-    RUN_ATTEMPT_STARTED_AT: float = 0.0
     EVENT_ACTION: str = ""
-    # Unix timestamp resolved once by the config job (see
-    # native_jobs._config_workflow) and inherited by every other job with this
-    # environment, so all of them agree on when the run started.
-    WORKFLOW_START_TIME: float = 0.0
     # merged PR for "push" or "merge_group" workflow
     LINKED_PR_NUMBER: int = 0
-    # "push" workflow: the branch head before the push (the event's `before`)
-    PUSH_BEFORE_SHA: str = ""
     LOCAL_RUN: bool = False
-    PR_IS_DRAFT: bool = False
     PR_LABELS: List[str] = dataclasses.field(default_factory=list)
     REPORT_MESSAGES: List[Dict[str, str]] = dataclasses.field(default_factory=list)
     JOB_CONFIG: Optional[Job.Config] = None
     TRACEBACKS: List[str] = dataclasses.field(default_factory=list)
     WORKFLOW_JOB_DATA: Dict[str, Any] = dataclasses.field(default_factory=dict)
     JOB_KV_DATA: Dict[str, Any] = dataclasses.field(default_factory=dict)
-    # Keys inherited from the initial job so downstream jobs can emit only
-    # their own additions in `data=` outputs.
+    # Keys present in JOB_KV_DATA when the job started, i.e. inherited from the
+    # initial (config) job. Used in Runner._post_run to emit only the KV data a
+    # job itself added as the job's `data` output, instead of re-emitting the
+    # whole inherited bucket into every job's output (toJson(needs)).
     JOB_KV_DATA_BASE_KEYS: List[str] = dataclasses.field(default_factory=list)
     COMMIT_AUTHORS: List[str] = dataclasses.field(default_factory=list)
     WORKFLOW_CONFIG: Optional[Dict[str, Any]] = None
-    # True when this run is driven by the native orchestrator, which is the SOLE
-    # writer of the workflow report summary. Job-side report writers
-    # (push_pending_ci_report / configure / pre_run / post_run's summary merge /
-    # Finish Workflow's NOT_FINALIZED loop) skip when this is set — see
-    # orchestrator/REPORT_OWNERSHIP.md. False for local runs and GitHub Actions,
-    # which keep the per-job writers.
-    ORCHESTRATOR_OWNS_REPORT: bool = False
-    # Repo-snapshot mode: the run's single commit and the S3 key of the snapshot
-    # the controller published for it (the ephemeral PR merge, or the plain head).
-    # Set from the job_task so a job can verify it is running the pinned tree
-    # (see native_jobs._prepare_repo_snapshot). Empty when snapshots are disabled.
-    SNAPSHOT_SHA: str = ""
-    REPO_SNAPSHOT_KEY: str = ""
-    # Out-of-repo CI config ({slug}-ci-config in SSM), resolved ONCE by the
-    # controller at run start and threaded through the job task so every job of
-    # the run reads the same frozen values instead of re-reading SSM (which could
-    # change mid-run). Empty when no config parameter is set. Job code reads it via
-    # Info().ci_config. See praktika/docs/ci-config.md.
-    CI_CONFIG: Dict[str, Any] = dataclasses.field(default_factory=dict)
-    # Base-branch commit SHAs from the PR merge-base back (newest first), capped at
-    # merge.BASE_GIT_HISTORY_DEPTH; for a push/dispatch run, the history from HEAD.
-    # Resolved ONCE by the controller from its real git history (every job restores
-    # a history-free snapshot, so it cannot derive this itself) and threaded through
-    # the job task. Empty when it could not be computed. Read via
-    # Info().base_git_history().
-    BASE_GIT_HISTORY: List[str] = dataclasses.field(default_factory=list)
     name = "environment"
 
     @classmethod
@@ -124,9 +83,7 @@ class _Environment(MetaClasses.Serializable):
         PR_BODY = ""
         PR_TITLE = ""
         PR_LABELS = []
-        PR_IS_DRAFT = False
         LINKED_PR_NUMBER = 0
-        PUSH_BEFORE_SHA = ""
         EVENT_TIME = ""
         EVENT_ACTION = ""
         COMMIT_MESSAGE = ""
@@ -137,8 +94,6 @@ class _Environment(MetaClasses.Serializable):
             with open(EVENT_FILE_PATH, "r", encoding="utf-8") as f:
                 github_event = json.load(f)
             EVENT_ACTION = github_event.get("action", "")
-            # The triggering actor, present on every event; the pull_request branch overrides it with the PR author.
-            USER_LOGIN = github_event.get("sender", {}).get("login", "")
             if "pull_request" in github_event:
                 FORK_NAME = github_event["pull_request"]["head"]["repo"]["full_name"]
                 EVENT_TYPE = Workflow.Event.PULL_REQUEST
@@ -151,7 +106,6 @@ class _Environment(MetaClasses.Serializable):
                 PR_LABELS = [
                     label["name"] for label in github_event["pull_request"]["labels"]
                 ]
-                PR_IS_DRAFT = bool(github_event["pull_request"].get("draft", False))
                 USER_LOGIN = github_event["pull_request"]["user"]["login"]
                 EVENT_TIME = github_event.get("pull_request", {}).get(
                     "updated_at", None
@@ -159,7 +113,6 @@ class _Environment(MetaClasses.Serializable):
             elif "commits" in github_event:
                 EVENT_TYPE = Workflow.Event.PUSH
                 SHA = github_event["after"]
-                PUSH_BEFORE_SHA = github_event.get("before", "")
                 CHANGE_URL = github_event["head_commit"]["url"]  # commit url
                 PR_NUMBER = 0
                 COMMIT_URL = CHANGE_URL
@@ -217,7 +170,7 @@ class _Environment(MetaClasses.Serializable):
                         if LINKED_PR_NUMBER
                         else ""
                     )
-                except Exception:
+                except:
                     LINKED_PR_NUMBER = 0
                     CHANGE_URL = ""
 
@@ -268,7 +221,6 @@ class _Environment(MetaClasses.Serializable):
             EVENT_TIME=EVENT_TIME,
             PR_NUMBER=PR_NUMBER,
             RUN_ID=RUN_ID,
-            RUN_ATTEMPT=int(os.getenv("GITHUB_RUN_ATTEMPT", "1")),
             CHANGE_URL=CHANGE_URL,
             COMMIT_URL=COMMIT_URL,
             RUN_URL=RUN_URL,
@@ -282,11 +234,9 @@ class _Environment(MetaClasses.Serializable):
             FORK_NAME=FORK_NAME,
             COMMIT_MESSAGE=COMMIT_MESSAGE,
             PR_LABELS=PR_LABELS,
-            PR_IS_DRAFT=PR_IS_DRAFT,
             INSTANCE_LIFE_CYCLE=INSTANCE_LIFE_CYCLE,
             REPORT_MESSAGES=[],
             LINKED_PR_NUMBER=LINKED_PR_NUMBER,
-            PUSH_BEFORE_SHA=PUSH_BEFORE_SHA,
             # TODO: Find a better way to store and pass commit authors data through workflow
             JOB_KV_DATA={
                 "commit_authors": COMMIT_AUTHORS,
@@ -305,17 +255,8 @@ class _Environment(MetaClasses.Serializable):
 
     @classmethod
     def from_dict(cls: Type[T], obj: Dict[str, Any]) -> T:
-        # Prefer the env var (GHA sets it), but fall back to the stored path so
-        # CI engine environments serialised by `_build_ci_environment` are not wiped.
-        JOB_OUTPUT_STREAM = os.getenv("GITHUB_OUTPUT", "") or obj.get("JOB_OUTPUT_STREAM", "")
+        JOB_OUTPUT_STREAM = os.getenv("GITHUB_OUTPUT", "")
         obj["JOB_OUTPUT_STREAM"] = JOB_OUTPUT_STREAM
-        # A failed-job rerun reuses the Config job's serialized environment, which
-        # carries the attempt from when Config last ran (Config is not re-run by
-        # "Re-run failed jobs"). GitHub exports the live attempt via GITHUB_RUN_ATTEMPT
-        # on every rerun, so prefer it when present; fall back to the stored value so
-        # non-GitHub (native-engine) environments keep their serialized attempt.
-        if "GITHUB_RUN_ATTEMPT" in os.environ:
-            obj["RUN_ATTEMPT"] = int(os.environ["GITHUB_RUN_ATTEMPT"])
         if "PARAMETER" in obj:
             obj["PARAMETER"] = _to_object(obj["PARAMETER"])
         # Filter out unexpected arguments - only keep fields defined in the dataclass
@@ -332,6 +273,9 @@ class _Environment(MetaClasses.Serializable):
         normalized_job_name = Utils.normalize_string(Settings.CI_CONFIG_JOB_NAME)
         config_job_data = workflow_status_data.get(normalized_job_name, {})
         data_str = config_job_data.get("outputs", {}).get("data", "")
+        # A suppressed output may surface either as a missing key or as a blank
+        # string - do not let json.loads choke on the latter before the
+        # explicit error below
         if isinstance(data_str, str):
             env_dict = json.loads(data_str) if data_str.strip() else None
         else:
@@ -339,15 +283,25 @@ class _Environment(MetaClasses.Serializable):
         if not env_dict or "SHA" not in env_dict:
             raise RuntimeError(
                 f"Job output [data] of the [{Settings.CI_CONFIG_JOB_NAME}] job is empty or missing. "
-                "The runner likely suppressed it because it matched a secret pattern."
+                "If that job itself succeeded, the runner has likely suppressed the output: "
+                "it refuses to export a job output that matches a secret pattern "
+                "(look for a [##[warning]Skip output 'data' since it may contain secret] line "
+                f"at the very end of the [{Settings.CI_CONFIG_JOB_NAME}] job log)"
             )
 
+        # JOB_KV_DATA is stored as opaque base64 in the initial job's output
+        # (see Runner.run) to keep user-authored strings such as changed file
+        # paths from matching a secret pattern and suppressing the output -
+        # decode it back into a dict here
         kv_data = env_dict.get("JOB_KV_DATA")
         if isinstance(kv_data, str):
             env_dict["JOB_KV_DATA"] = (
                 json.loads(Utils.from_base64(kv_data)) if kv_data else {}
             )
 
+        # User-authored free text is stripped from the initial job's output
+        # (see Runner.run: the runner drops outputs matching secret patterns) -
+        # restore it from the local event payload
         event_file_path = os.getenv("GITHUB_EVENT_PATH", "")
         if event_file_path and Path(event_file_path).is_file():
             with open(event_file_path, "r", encoding="utf-8") as f:
@@ -393,7 +347,7 @@ class _Environment(MetaClasses.Serializable):
         Messages are collected during job execution and later written to both
         the job and workflow ``Result.ext`` as ``{"message": str, "from": str}``
         entries.  Grouping of duplicate messages is done at the rendering level
-        in ``praktika.html``.
+        in ``json.html``.
         Prefer the typed wrappers ``add_workflow_warning/error/note``.
         """
         self.REPORT_MESSAGES.append(
@@ -464,16 +418,11 @@ class _Environment(MetaClasses.Serializable):
             raise RuntimeError()
 
     def get_s3_prefix(self, latest=False):
-        return self.get_s3_prefix_static(
-            self.PR_NUMBER, self.BRANCH, self.SHA, self.WORKFLOW_NAME, latest
-        )
+        return self.get_s3_prefix_static(self.PR_NUMBER, self.BRANCH, self.SHA, latest)
 
     @classmethod
-    def get_s3_prefix_static(cls, pr_number, branch, sha, workflow_name, latest=False):
-        from .utils import Utils
-
+    def get_s3_prefix_static(cls, pr_number, branch, sha, latest=False):
         assert pr_number > 0 or branch
-        assert workflow_name
         if pr_number:
             prefix = f"PRs/{pr_number}"
         else:
@@ -483,7 +432,6 @@ class _Environment(MetaClasses.Serializable):
             prefix += "/latest"
         elif sha:
             prefix += f"/{sha}"
-        prefix += f"/{Utils.normalize_string(workflow_name)}"
         return prefix
 
     def is_local_run(self):

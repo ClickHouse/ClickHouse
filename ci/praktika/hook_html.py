@@ -32,6 +32,7 @@ class GitCommit:
                 GitCommit(
                     message=commit["message"],
                     sha=commit["sha"],
+                    # date=commit["committedDate"],
                 )
                 for commit in json_data
             ]
@@ -73,11 +74,6 @@ class GitCommit:
         else:
             assert env.BRANCH
             s3suffix = f"REFs/{env.BRANCH}"
-        # Scope the commits list by workflow so that branch-sharing workflows
-        # (push vs. cron vs. dispatch on main/master) each keep their own sha
-        # selector, instead of clobbering a single per-branch commits.json.
-        assert env.WORKFLOW_NAME
-        s3suffix += f"/{Utils.normalize_string(env.WORKFLOW_NAME)}"
         return f"{Settings.S3_REPORT_BUCKET}/{s3suffix}"
 
     @classmethod
@@ -104,22 +100,24 @@ class GitCommit:
     def file_name(cls):
         return f"{Settings.TEMP_DIR}/commits.json"
 
+    # def _get_pr_commits(pr_number):
+    #     res = []
+    #     if not pr_number:
+    #         return res
+    #     output = Shell.get_output(f"gh pr view {pr_number}  --json commits")
+    #     if output:
+    #         res = GitCommit.from_json(output)
+    #     return res
+
 
 class HtmlRunnerHooks:
     @classmethod
-    def _build_pending_summary(cls, _workflow, config_job_running):
-        """Build the initial workflow report summary: every job PENDING, the
-        summary RUNNING with a fresh start_time and the standard header ext keys.
-        Returns ``(summary_result, report_url)``.
-
-        ``config_job_running`` reads the Config job's live Result from fs — true
-        when this runs *inside* the Config job (GitHub Actions). The orchestrator
-        creates the summary before the Config job runs and passes False, so the
-        Config job is seeded PENDING like every other job."""
+    def push_pending_ci_report(cls, _workflow):
+        # generate pending Results for all jobs in the workflow
         env = _Environment.get()
         results = []
         for job in _workflow.jobs:
-            if config_job_running and job.name == Settings.CI_CONFIG_JOB_NAME:
+            if job.name == Settings.CI_CONFIG_JOB_NAME:
                 # fetch running status with start_time for current job
                 result = Result.from_fs(job.name)
             else:
@@ -127,83 +125,25 @@ class HtmlRunnerHooks:
             results.append(result)
         summary_result = Result.create_new(_workflow.name, Result.Status.RUNNING, results=results)
         summary_result.start_time = Utils.timestamp()
-        # Job dependency graph (job name -> list of jobs it needs to finish),
-        # kept on the summary ext so the report timeline can show it on hover.
-        # Lives on the summary (not per-job rows, which get replaced as jobs
-        # complete), so it survives every subsequent report update. Use the
-        # parsed workflow `needs` (resolved to job names) rather than the raw
-        # `requires`, which lists artifact names — those would never match a
-        # timeline row.
-        parsed_jobs = WorkflowConfigParser(_workflow).parse().workflow_yaml_config.job_to_config
-        job_requires = {
-            job.name: list(parsed_jobs[job.name].needs)
-            for job in _workflow.jobs
-            if job.name in parsed_jobs
-        }
-        summary_result.add_ext_key_value("job_requires", job_requires)
-        # Job chains (jobs colocated on one runner, run back-to-back in
-        # order). Each entry is an ordered [head, m2, ..., tail] job-name list.
-        # Kept on the summary ext — like job_requires — so the report timeline
-        # can highlight a whole chain when any member is hovered. Empty list
-        # when the workflow declares no job chains (native engine only).
-        job_chains = _workflow.get_job_chains()
-        summary_result.add_ext_key_value("job_chains", job_chains)
         info = Info()
         report_url_current_sha = info.get_report_url(latest=False)
         summary_result.add_ext_key_value("pr_title", info.pr_title).add_ext_key_value("git_branch", info.git_branch).add_ext_key_value("report_url", report_url_current_sha).add_ext_key_value(
             "commit_sha", env.SHA
         ).add_ext_key_value("commit_message", env.COMMIT_MESSAGE).add_ext_key_value("repo_name", env.REPOSITORY).add_ext_key_value("pr_number", env.PR_NUMBER).add_ext_key_value(
             "run_url", env.RUN_URL
-        ).add_ext_key_value("change_url", env.CHANGE_URL).add_ext_key_value("commit_url", env.COMMIT_URL).add_ext_key_value("workflow_name", env.WORKFLOW_NAME).add_ext_key_value("base_branch", env.BASE_BRANCH)
-        return summary_result, report_url_current_sha
+        ).add_ext_key_value("change_url", env.CHANGE_URL).add_ext_key_value("workflow_name", env.WORKFLOW_NAME).add_ext_key_value("base_branch", env.BASE_BRANCH)
 
-    @classmethod
-    def _write_summary_to_s3(cls, summary_result, report_url_current_sha):
         summary_result.dump()
-        # version=0 is a destructive create/reset; only a single exclusive writer
-        # may issue it. GitHub Actions: the Config job, once at workflow start.
-        # Native: the orchestrator, once at fresh-run start (see
-        # WorkflowState.create_initial_report / orchestrator/REPORT_OWNERSHIP.md).
+        # Use version 0 for initial workflow report creation (destructive reset)
+        # This is safe here as it runs once at workflow start before any concurrent updates
         assert _ResultS3.copy_result_to_s3_with_version(summary_result, version=0)
         print(f"CI Status page url [{report_url_current_sha}]")
+
         GitCommit.update_s3_data()
 
     @classmethod
-    def push_pending_ci_report(cls, _workflow):
-        # Native path: the orchestrator OWNS the workflow report end to end — it
-        # creates the initial summary (WorkflowState.create_initial_report) and
-        # re-asserts every finished job's row each loop. The Config job must not
-        # touch the summary, or its version=0 write would race/wipe the
-        # orchestrator's rows. GitHub Actions has no orchestrator, so there the
-        # Config job stays the sole creator. See orchestrator/REPORT_OWNERSHIP.md.
-        env = _Environment.get()
-        if env.ORCHESTRATOR_OWNS_REPORT:
-            print("Skip pending CI report push — orchestrator owns the report")
-            return
-        summary_result, url = cls._build_pending_summary(
-            _workflow, config_job_running=True
-        )
-        cls._write_summary_to_s3(summary_result, url)
-
-    @classmethod
-    def create_initial_report(cls, _workflow):
-        """Orchestrator-owned creation of the initial report summary (native
-        path). Mirrors push_pending_ci_report but seeds the Config job PENDING
-        (it has not run yet); called once by the orchestrator at fresh-run start,
-        after which publish_report re-asserts each job row every loop."""
-        summary_result, url = cls._build_pending_summary(
-            _workflow, config_job_running=False
-        )
-        cls._write_summary_to_s3(summary_result, url)
-
-    @classmethod
     def configure(cls, _workflow):
-        # Generate initial Results for all jobs in the workflow
-        # Native path: Orchestrator is the single report writer
-        if _Environment.get().ORCHESTRATOR_OWNS_REPORT:
-            print("Skip configure SKIPPED-row write — orchestrator owns the report")
-            return
-        # GH Actions path:
+        # generate pending Results for all jobs in the workflow
         if _workflow.enable_cache:
             workflow_config = RunConfig.from_fs(_workflow.name)
             skipped_jobs = workflow_config.cache_success
@@ -239,13 +179,6 @@ class HtmlRunnerHooks:
 
     @classmethod
     def pre_run(cls, _workflow, _job):
-        if _Environment.get().ORCHESTRATOR_OWNS_REPORT:
-            # Native path: the orchestrator owns the workflow summary. It emits
-            # this job's RUNNING row and clears a re-run job's stale workflow-level
-            # messages itself (see WorkflowState.publish_report), so the runner
-            # must not write the summary here — doing so would race the
-            # orchestrator's version-CAS.
-            return
         result = Result.from_fs(_job.name)
         # Clear stale workflow-level report messages from this job's previous
         # run so that resolved warnings/errors don't persist after a rerun.
@@ -264,7 +197,10 @@ class HtmlRunnerHooks:
         result = Result.from_fs(_job.name)
         env = _Environment.get()
         if env.WORKFLOW_JOB_DATA:
-            result.add_ext_key_value("run_url", Info().get_job_url())
+            result.add_ext_key_value(
+                "run_url",
+                f"{env.RUN_URL}/job/{env.WORKFLOW_JOB_DATA['check_run_id']}",
+            )
         _ResultS3.upload_result_files_to_s3(result).dump()
         storage_usage = None
         if StorageUsage.exist():
@@ -283,19 +219,6 @@ class HtmlRunnerHooks:
         _ResultS3.append_report_messages(result, report_messages)
         _ResultS3.copy_result_to_s3(result)
 
-        if env.ORCHESTRATOR_OWNS_REPORT:
-            # Native path: the orchestrator is the sole writer of the workflow
-            # summary — each drive loop it re-asserts every job row, the
-            # dependee-DROPPED cascade, usage, and the workflow-level report
-            # messages (read from this job's final.json, which carries the ext
-            # warnings/errors/notes appended just above). The runner contributes
-            # nothing to the summary and does not read it: the report-derived side
-            # effects (GH summary comment, CIDB workflow-usage, automerge, Slack)
-            # run in the orchestrator after the DAG is terminal (see
-            # WorkflowState.run_native_finalizers), so nothing on the runner needs
-            # a finalized local summary.
-            return None
-
         new_sub_results = [result]
 
         if not result.is_ok() and not result.do_not_block_pipeline_on_failure():
@@ -306,10 +229,13 @@ class HtmlRunnerHooks:
 
             def add_dependees(job_name):
                 for dependee_job in workflow_config_parsed.workflow_yaml_config.jobs:
-                    # GitHub still starts this job after a failed dependency, so
-                    # marking it DROPPED would overwrite a result it is about to
-                    # produce.
-                    if dependee_job.always_run:
+                    # Both flags mean the same thing here: GitHub still starts
+                    # this job after a failed dependency, so marking it DROPPED
+                    # would overwrite a result it is about to produce.
+                    if (
+                        dependee_job.run_unless_cancelled
+                        or dependee_job.run_on_upstream_failure
+                    ):
                         continue
                     if job_name in dependee_job.needs and dependee_job.name not in dependees:
                         dependees.add(dependee_job.name)
@@ -328,16 +254,15 @@ class HtmlRunnerHooks:
                 dropped_result.add_note(ResultInfo.DROPPED_DUE_TO_PREVIOUS_FAILURE + f" [{_job.name}]")
                 new_sub_results.append(dropped_result)
 
-        compute_usage = ComputeUsage().set_usage(
-            runner_str="_".join(_job.runs_on),
-            duration=result.duration,
-            job_name=_job.name,
-        )
         updated_status = _ResultS3.update_workflow_results(
             new_sub_results=new_sub_results,
             workflow_name=_workflow.name,
             storage_usage=storage_usage,
-            compute_usage=compute_usage,
+            compute_usage=ComputeUsage().set_usage(
+                runner_str="_".join(_job.runs_on),
+                duration=result.duration,
+                job_name=_job.name,
+            ),
             pipeline_utilization=pipeline_utilization,
             report_messages=report_messages,
         )

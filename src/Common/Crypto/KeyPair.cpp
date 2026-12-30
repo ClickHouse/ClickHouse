@@ -1,5 +1,7 @@
 #include <Common/Crypto/KeyPair.h>
 
+#if USE_SSL
+
 #include <base/scope_guard.h>
 #include <openssl/core_names.h>
 
@@ -223,3 +225,4 @@ std::string KeyPair::privateKey() const
 }
 
 }
+#endif

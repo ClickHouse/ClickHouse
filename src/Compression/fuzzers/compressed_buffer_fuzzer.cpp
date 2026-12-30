@@ -8,7 +8,7 @@
 #include <Interpreters/Context.h>
 
 using namespace DB;
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);

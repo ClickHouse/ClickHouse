@@ -25,7 +25,7 @@ function dict_get_thread()
     done
 }
 
-TIMEOUT=5
+TIMEOUT=10
 
 dict_get_thread 2> /dev/null &
 dict_get_thread 2> /dev/null &

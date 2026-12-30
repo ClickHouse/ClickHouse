@@ -32,12 +32,9 @@ class HostMetricsCollector:
 
     Spike handling. Inputs are read at a fine cadence
     (``HOST_METRICS_FINE_INTERVAL_SEC``) but the timeline emits one aggregated
-    point per reporting window carrying both the window average and its peak, so
-    a short CPU burst or a transient RAM allocation shows up as the window's peak
-    instead of being averaged away. The window is not fixed: it starts short
-    (~1s) and grows with elapsed time toward ``HOST_METRICS_SAMPLE_INTERVAL_SEC``,
-    so a short job renders a curve from ~1s rather than a single point at the
-    first full window, while long jobs still settle to full-interval windows.
+    point per reporting window (``HOST_METRICS_SAMPLE_INTERVAL_SEC``) carrying
+    both the window average and its peak, so a short CPU burst or a transient
+    RAM allocation shows up as the window's peak instead of being averaged away.
     Two signals are peak-exact and independent of the sampling rate:
 
     * ``peaks`` - the maximum CPU%/iowait%/RAM%/disk% seen across every fine
@@ -62,13 +59,9 @@ class HostMetricsCollector:
     _PSI_CPU = "/proc/pressure/cpu"
     _PSI_MEM = "/proc/pressure/memory"
     _PSI_IO = "/proc/pressure/io"
-    _VMSTAT = "/proc/vmstat"
 
     # Utilization label thresholds (see classify). Percentages unless noted.
-    _UNDER_MEM_PCT = 30.0  # peak RAM below this -> RAM over-provisioned
-    _UNDER_MEM_MIN_GB_PER_CPU = 2.0  # only flag under-utilized RAM on RAM-heavy
-    # VMs (more than this many GB per vCPU, i.e. cpu:mem steeper than 1:2) - a
-    # balanced/CPU-heavy VM can't shed RAM without also shedding cores
+    _UNDER_MEM_PCT = 40.0  # peak RAM below this -> RAM over-provisioned
     _UNDER_CPU_PCT = 20.0  # average CPU below this -> CPU over-provisioned
     _RAM_PRESSURE_PCT = 95.0  # peak RAM at/above this -> RAM under-provisioned
     _MEM_STALL_RATIO = 0.02  # mem full-stall / duration above this -> RAM pressure
@@ -117,16 +110,6 @@ class HostMetricsCollector:
         self._n_fine = 0
         self._psi_start: Optional[Dict[str, int]] = None
         self._psi_end: Optional[Dict[str, int]] = None
-        # Kernel OOM-kill counter (/proc/vmstat oom_kill) sampled at start/stop;
-        # the delta tells whether the OOM killer fired during this job even
-        # though the freed memory is gone from a post-run /proc snapshot. None
-        # when /proc/vmstat has no oom_kill field (older kernels).
-        self._oom_kill_start: Optional[int] = None
-        self._oom_kill_end: Optional[int] = None
-        # Realtime epoch captured when the counter baseline is taken (job start),
-        # used to scope the kernel-log OOM lookup to THIS job's run so a prior
-        # job's OOM still in the journal isn't mis-attributed. None until start().
-        self._oom_kill_since_ts: Optional[float] = None
         # Monotonic start reference and the true elapsed span, used as the job
         # duration so stall% is normalized by real wall time (not by the last
         # sample timestamp, which lags when the sampler is starved under load).
@@ -164,10 +147,6 @@ class HostMetricsCollector:
             self._disk_available = False
         self._t0 = time.monotonic()
         self._psi_start = self._read_psi()
-        self._oom_kill_start = self._read_oom_kill()
-        # Boundary for the end-of-job kernel-log OOM scan (see runner
-        # _attach_oom_evidence): realtime epoch, matches journald's clock.
-        self._oom_kill_since_ts = time.time()
         self._thread = threading.Thread(target=self._run, name="host-metrics", daemon=True)
         self._thread.start()
         print(
@@ -190,21 +169,9 @@ class HostMetricsCollector:
         if self._psi_end is None:
             self._psi_end = self._read_psi()
             self._elapsed_s = time.monotonic() - self._t0
-        self._oom_kill_end = self._read_oom_kill()
         if not self._samples:
             return None
         return self._compact(self._samples)
-
-    @staticmethod
-    def _next_window_target(elapsed, first_window, report_interval):
-        """Size of the next reporting window, given how long the run has gone.
-
-        Grows with elapsed time (a quarter of it) so the timeline is dense early
-        (~``first_window`` windows for the first several seconds, giving short
-        jobs a curve from ~1s) and settles to full ``report_interval`` windows on
-        long runs so the point count stays bounded.
-        """
-        return min(report_interval, max(first_window, elapsed * 0.25))
 
     def _run(self):
         # The first /proc/stat read only establishes a baseline; CPU% needs a
@@ -212,14 +179,6 @@ class HostMetricsCollector:
         prev_cpu = self._read_cpu_times()
         start = self._t0
         window_start = start
-        # Densify the timeline early. Instead of a fixed report_interval window
-        # (which makes a ~5s job show a single point at t≈5s), emit a short first
-        # window (~1s) and then grow the window toward the full report_interval as
-        # the run gets longer. Short jobs render a curve starting at ~1s; long
-        # jobs still settle to report_interval-sized windows so the point count
-        # stays bounded.
-        first_window = min(self._report_interval, max(self._fine_interval, 1.0))
-        window_target = first_window
         last_time = start
         # Each entry is (value, dt) so the window average can be time-weighted:
         # the forced tail sample after stop() may cover only a few ms and must
@@ -307,12 +266,9 @@ class HostMetricsCollector:
                     self._disk_peak = max(self._disk_peak, disk_pct)
                     self._disk_area += disk_pct * dt
                     self._disk_dt_total += dt
-            if now - window_start >= window_target:
+            if now - window_start >= self._report_interval:
                 flush_window(now)
                 window_start = now
-                window_target = self._next_window_target(
-                    now - start, first_window, self._report_interval
-                )
             if stopped:
                 break
 
@@ -459,26 +415,6 @@ class HostMetricsCollector:
             "io_full_s": secs("io_full"),
         }
 
-    def _read_oom_kill(self) -> Optional[int]:
-        """Cumulative kernel OOM-kill count from ``/proc/vmstat`` (``oom_kill``),
-        or None when the field is absent (older kernels) or unreadable."""
-        try:
-            with open(self._VMSTAT, "r", encoding="utf8") as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) == 2 and parts[0] == "oom_kill":
-                        return int(parts[1])
-        except (OSError, ValueError):
-            return None
-        return None
-
-    def _oom_kill_delta(self) -> Optional[int]:
-        """OOM kills observed during the run, or None if the counter was
-        unavailable at either endpoint."""
-        if self._oom_kill_start is None or self._oom_kill_end is None:
-            return None
-        return max(0, self._oom_kill_end - self._oom_kill_start)
-
     def _compact(self, samples: List[Dict[str, float]]) -> Dict:
         mem_total_gb = round(self._mem_total_kb / 1024.0 / 1024.0, 2)
         peaks = {
@@ -524,17 +460,6 @@ class HostMetricsCollector:
         psi = self._psi_delta()
         if psi:
             result["psi"] = psi
-        oom_kill = self._oom_kill_delta()
-        if oom_kill:
-            # The kernel OOM killer fired during this job. The freed memory is
-            # already gone from any post-run snapshot, so this counter is the
-            # durable signal; the runner surfaces it (and the kernel evidence) on
-            # the Result.
-            result["oom_kill"] = oom_kill
-            # Job-start boundary so the runner's kernel-log scan only considers
-            # OOM lines from this job's run, not a predecessor's still in the ring.
-            if self._oom_kill_since_ts is not None:
-                result["oom_kill_since_ts"] = self._oom_kill_since_ts
         return result
 
     @staticmethod
@@ -605,7 +530,6 @@ class HostMetricsCollector:
 
         duration = metrics.get("duration") or 0
         mem_gb = metrics.get("mem_total_gb") or 0
-        cpu_count = metrics.get("cpu_count") or 0
         peaks = metrics.get("peaks", {})
         averages = metrics.get("averages", {})
         psi = metrics.get("psi", {})
@@ -629,17 +553,11 @@ class HostMetricsCollector:
                     f"Peak RAM {mem_peak}% of {mem_gb}GB, memory stalled {mem_full_s}s ({round(100 * mem_full_ratio)}% of runtime) - consider more RAM",
                 )
             )
-        elif (
-            mem_peak is not None
-            and mem_peak < cls._UNDER_MEM_PCT
-            and cpu_count
-            and mem_gb / cpu_count > cls._UNDER_MEM_MIN_GB_PER_CPU
-        ):
+        elif mem_peak is not None and mem_peak < cls._UNDER_MEM_PCT:
             labels.append(
                 (
                     "under-utilized RAM",
-                    f"Peak RAM only {mem_peak}% of {mem_gb}GB "
-                    f"({round(mem_gb / cpu_count, 1)}GB/vCPU) - consider a smaller runner",
+                    f"Peak RAM only {mem_peak}% of {mem_gb}GB - consider a smaller runner",
                 )
             )
 

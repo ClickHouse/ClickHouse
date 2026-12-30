@@ -3,13 +3,14 @@
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/Context_fwd.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/IStorage_fwd.h>
 
 namespace DB
 {
 
 class ASTSelectQuery;
+class TableJoin;
 struct SelectQueryOptions;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -22,19 +23,22 @@ class JoinedTables
 public:
     JoinedTables(ContextPtr context, const ASTSelectQuery & select_query_, bool include_all_columns_ = false, bool is_create_parameterized_view_ = false);
 
+    void reset(const ASTSelectQuery & select_query);
+
     StoragePtr getLeftTableStorage();
     bool resolveTables();
 
     /// Make fake tables_with_columns[0] in case we have predefined input in InterpreterSelectQuery
     void makeFakeTable(StoragePtr storage, const StorageMetadataPtr & metadata_snapshot, const Block & source_header);
+    std::shared_ptr<TableJoin> makeTableJoin(const ASTSelectQuery & select_query);
 
-    [[nodiscard]] const TablesWithColumns & tablesWithColumns() const { return tables_with_columns; }
+    const TablesWithColumns & tablesWithColumns() const { return tables_with_columns; }
 
-    [[nodiscard]] bool isLeftTableSubquery() const;
-    [[nodiscard]] bool isLeftTableFunction() const;
-    [[nodiscard]] size_t tablesCount() const { return table_expressions.size(); }
+    bool isLeftTableSubquery() const;
+    bool isLeftTableFunction() const;
+    size_t tablesCount() const { return table_expressions.size(); }
 
-    void rewriteDistributedIn(ASTPtr & query);
+    void rewriteDistributedInAndJoins(ASTPtr & query);
 
     std::unique_ptr<InterpreterSelectWithUnionQuery> makeLeftTableSubquery(const SelectQueryOptions & select_options);
 

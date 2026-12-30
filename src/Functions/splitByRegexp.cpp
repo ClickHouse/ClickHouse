@@ -42,7 +42,6 @@ private:
 
 public:
     static constexpr auto name = "splitByRegexp";
-    static constexpr auto signature = "(const String, String, [const NativeInteger]) -> Array(String)";
 
     static bool isVariadic() { return true; }
     static size_t getNumberOfArguments() { return 0; }
@@ -65,7 +64,7 @@ public:
                             "Must be constant string.", arguments[0].column->getName(), name);
 
         if (!col->getValue<String>().empty())
-            re = std::make_shared<OptimizedRegularExpression>(Regexps::createRegexp<false, false, false, false>(col->getValue<String>()));
+            re = std::make_shared<OptimizedRegularExpression>(Regexps::createRegexp<false, false, false>(col->getValue<String>()));
 
         max_substrings_includes_remaining_string = max_substrings_includes_remaining_string_;
         max_splits = extractMaxSplits(arguments, 2);
@@ -79,10 +78,6 @@ public:
         end = end_;
         splits = 0;
     }
-
-    /// The bytes after the last separator that its search may have read: a regexp search can read to the end of
-    /// the value before it settles on a match. `FunctionTokens` charges them to the cancellation budget.
-    [[nodiscard]] size_t bytesAfterLastSearch() const { return re && pos && pos < end ? end - pos : 0; }
 
     /// Get the next token, if any, or return false.
     bool get(Pos & token_begin, Pos & token_end)
@@ -191,8 +186,6 @@ public:
         return split_by_regexp->getReturnTypeImpl(arguments);
     }
 
-    String getSignatureString() const override { return split_by_regexp->getSignatureString(); }
-
 private:
     bool patternIsTrivialChar(const ColumnsWithTypeAndName & arguments) const
     {
@@ -205,7 +198,7 @@ private:
         String pattern = col->getValue<String>();
         if (pattern.size() == 1)
         {
-            OptimizedRegularExpression re = Regexps::createRegexp<false, false, false, false>(pattern);
+            OptimizedRegularExpression re = Regexps::createRegexp<false, false, false>(pattern);
 
             std::string required_substring;
             bool is_trivial = false;
@@ -231,11 +224,11 @@ If no match is found for the regular expression, the string won't be split.
 Empty substrings may be selected when:
 - a non-empty regular expression match occurs at the beginning or end of the string
 - there are multiple consecutive non-empty regular expression matches
-- the original string is empty while the regular expression is not empty.
+- the original string string is empty while the regular expression is not empty.
 
-<Note>
+:::note
 Setting [`splitby_max_substrings_includes_remaining_string`](/reference/settings/session-settings/other#splitby_max_substrings_includes_remaining_string) (default: `0`) controls if the remaining string is included in the last element of the result array when argument `max_substrings > 0`.
-</Note>
+:::
 )";
     FunctionDocumentation::Syntax syntax = "splitByRegexp(regexp, s[, max_substrings])";
     FunctionDocumentation::Arguments arguments = {
@@ -249,9 +242,9 @@ Setting [`splitby_max_substrings_includes_remaining_string`](/reference/settings
         "Usage example",
         "SELECT splitByRegexp('\\\\d+', 'a12bc23de345f');",
         R"(
-┌─splitByRegexp('\\d+', 'a12bc23de345f')─┐
-│ ['a','bc','de','f']                    │
-└────────────────────────────────────────┘
+┌─splitByRegex⋯c23de345f')─┐
+│ ['a12bc23de345f']        │
+└──────────────────────────┘
         )"
     },
     {

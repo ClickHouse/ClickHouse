@@ -21,7 +21,7 @@ AggregatingSortedAlgorithm::ColumnsDefinition::ColumnsDefinition(ColumnsDefiniti
 AggregatingSortedAlgorithm::ColumnsDefinition::~ColumnsDefinition() = default;
 
 static AggregatingSortedAlgorithm::ColumnsDefinition defineColumns(
-    const Block & header, const PositionalSortDescription & description, bool allow_tuple_element_aggregation)
+    const Block & header, const SortDescription & description, bool allow_tuple_element_aggregation)
 {
     AggregatingSortedAlgorithm::ColumnsDefinition def = {};
     def.allow_tuple_element_aggregation = allow_tuple_element_aggregation;
@@ -29,7 +29,6 @@ static AggregatingSortedAlgorithm::ColumnsDefinition defineColumns(
         ? Nested::flattenTupleRecursive(header)
         : header;
     size_t num_columns = header_flatten.columns();
-    const NameSet sorting_key = getSortColumnNames(description, header);
 
     /// Fill in the column numbers that need to be aggregated.
     for (size_t i = 0; i < num_columns; ++i)
@@ -45,7 +44,12 @@ static AggregatingSortedAlgorithm::ColumnsDefinition defineColumns(
         }
 
         /// Included into PK?
-        if (sorting_key.contains(column.name))
+        auto it = description.begin();
+        for (; it != description.end(); ++it)
+            if (it->column_name == column.name)
+                break;
+
+        if (it != description.end())
         {
             def.column_numbers_not_to_aggregate.push_back(i);
             continue;
@@ -161,13 +165,7 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::initialize(const DB::Blo
         /// Remove LowCardinality from columns if needed. It's important to use columns initialized in
         /// MergedData::initialize to keep correct dynamic structure of some columns (like JSON/Dynamic).
         if (desc.nested_type)
-        {
-            /// See `SummingSortedAlgorithm::SummingMergedData::initialize` for why the two-step form is
-            /// needed: the argument's implicit `MutableColumnPtr -> ColumnPtr` temporary must die
-            /// before `assumeMutable` checks `use_count() == 1`.
-            ColumnPtr column_without_lc = recursiveRemoveLowCardinality(std::move(columns[desc.column_number]));
-            columns[desc.column_number] = column_without_lc->assumeMutable();
-        }
+            columns[desc.column_number] = recursiveRemoveLowCardinality(std::move(columns[desc.column_number]))->assumeMutable();
     }
 
     initAggregateDescription();
@@ -267,7 +265,7 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::initAggregateDescription
 AggregatingSortedAlgorithm::AggregatingSortedAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    PositionalSortDescription description_,
+    SortDescription description_,
     size_t max_block_size_rows_,
     size_t max_block_size_bytes_,
     std::optional<size_t> max_dynamic_subcolumns_,
@@ -277,21 +275,17 @@ AggregatingSortedAlgorithm::AggregatingSortedAlgorithm(
     , merged_data(max_block_size_rows_, max_block_size_bytes_, max_dynamic_subcolumns_, columns_definition)
 {
     columns_definition.origin_header = header_;
-    columns_definition.origin_description = description;
 }
 
 void AggregatingSortedAlgorithm::initialize(Inputs inputs)
 {
-    /// Always use origin_description (the positions in the un-flattened header) for removeReplicatedFromSortingColumns,
+    /// Always use origin_header (the un-flattened header) for removeReplicatedFromSortingColumns,
     /// because `header` may be flattened below when allow_tuple_element_aggregation is enabled.
     /// This eliminates the implicit dependency on call order and keeps it consistent with consume().
-    removeReplicatedFromSortingColumns(inputs, columns_definition.origin_description);
+    removeReplicatedFromSortingColumns(columns_definition.origin_header, inputs, description);
     removeConstAndSparse(inputs);
     if (columns_definition.allow_tuple_element_aggregation)
-    {
         header = std::make_shared<Block>(Nested::flattenTupleRecursive(*header));
-        description = bindSortDescription(getNamedSortDescription(description, *columns_definition.origin_header), *header);
-    }
 
     /// Preprocess chunks before initializing merged data to ensure
     /// that the flattened header and input columns have matching structure.
@@ -305,9 +299,9 @@ void AggregatingSortedAlgorithm::initialize(Inputs inputs)
 
 void AggregatingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
-    /// Always use origin_description (the positions in the un-flattened header),
+    /// Always use origin_header (the un-flattened header) for column position lookup,
     /// since `header` may have been flattened in initialize() and column positions would differ.
-    removeReplicatedFromSortingColumns(input, columns_definition.origin_description);
+    removeReplicatedFromSortingColumns(columns_definition.origin_header, input, description);
     removeConstAndSparse(input);
     preprocessChunk(input.chunk, columns_definition);
     updateCursor(input, source_num);
@@ -319,7 +313,7 @@ IMergingAlgorithm::Status AggregatingSortedAlgorithm::merge()
     while (queue.isValid())
     {
         bool key_differs = false;
-        SortCursor current = *queue.current().first;
+        SortCursor current = queue.current();
 
         if (current->isLast() && skipLastRowFor(current->order))
         {
@@ -359,7 +353,7 @@ IMergingAlgorithm::Status AggregatingSortedAlgorithm::merge()
 
         if (!current->isLast())
         {
-            queue.next(1);
+            queue.next();
         }
         else
         {

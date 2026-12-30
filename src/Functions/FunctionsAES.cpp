@@ -2,6 +2,8 @@
 #include <Interpreters/Context.h>
 #include <Common/OpenSSLHelpers.h>
 
+#if USE_SSL
+
 #include <openssl/evp.h>
 #include <openssl/err.h>
 
@@ -70,3 +72,5 @@ std::string_view ecbEquivalentCipherName(std::string_view mode)
 }
 
 }
+
+#endif

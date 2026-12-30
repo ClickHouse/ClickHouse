@@ -1,8 +1,6 @@
 #pragma once
 
-#include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <Core/Defines.h>
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -51,18 +49,6 @@ private:
     /// The first two elements are not used, but are intended to simplify arithmetic.
     Block * free_lists[16] {};
 
-    /// Blocks larger than `max_fixed_block_size` bypass `pool`, so they are owned here to be freed with the arena.
-    struct LargeBlockDeleter
-    {
-        size_t size;
-        void operator()(char * ptr) const { Allocator<false>().free(ptr, size); }
-    };
-
-    std::unordered_map<char *, std::unique_ptr<char, LargeBlockDeleter>> large_blocks;
-
-    /// Total size of `large_blocks` in bytes.
-    size_t large_blocks_bytes = 0;
-
 public:
     explicit ArenaWithFreeLists(
         const size_t initial_size = 4096, const size_t growth_factor = 2,
@@ -74,13 +60,7 @@ public:
     char * alloc(const size_t size)
     {
         if (size > max_fixed_block_size)
-        {
-            std::unique_ptr<char, LargeBlockDeleter> block(static_cast<char *>(Allocator<false>::alloc(size)), LargeBlockDeleter{size});
-            char * res = block.get();
-            large_blocks.emplace(res, std::move(block));
-            large_blocks_bytes += size;
-            return res;
-        }
+            return static_cast<char *>(Allocator<false>::alloc(size));
 
         /// find list of required size
         const auto list_idx = findFreeListIndex(size);
@@ -108,8 +88,7 @@ public:
     {
         if (size > max_fixed_block_size)
         {
-            large_blocks.erase(ptr);
-            large_blocks_bytes -= size;
+            Allocator<false>::free(ptr, size);
             return;
         }
 
@@ -131,8 +110,8 @@ public:
         ASAN_POISON_MEMORY_REGION(ptr, 1ULL << (list_idx + 1));
     }
 
-    /// Size of the allocated memory in bytes: the pool and the large blocks
-    [[nodiscard]] size_t allocatedBytes() const { return pool.allocatedBytes() + large_blocks_bytes; }
+    /// Size of the allocated pool in bytes
+    size_t allocatedBytes() const { return pool.allocatedBytes(); }
 };
 
 class SynchronizedArenaWithFreeLists : private ArenaWithFreeLists
@@ -156,7 +135,7 @@ public:
         ArenaWithFreeLists::free(ptr, size);
     }
 
-    /// Size of the allocated memory in bytes: the pool and the large blocks
+    /// Size of the allocated pool in bytes
     size_t allocatedBytes() const
     {
         std::lock_guard lock{mutex};

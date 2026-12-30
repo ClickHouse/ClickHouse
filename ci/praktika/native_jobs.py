@@ -3,17 +3,19 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import sys
 import traceback
 from pathlib import Path
-from typing import Optional
 
 from . import Job, Workflow
 from ._environment import _Environment
+from .cidb import CIDB
 from .digest import Digest
 from .docker import Docker
 from .gh import GH
 from .gh_auth import GHAuth
+from .git import Git
 from .hook_cache import CacheRunnerHooks
 from .hook_html import HtmlRunnerHooks
 from .info import Info
@@ -24,17 +26,20 @@ from .s3 import S3
 from .settings import Settings
 from .utils import Shell, Utils
 
-# Expose repo-local ci.* modules after Praktika itself has resolved from the
-# selected runtime venv, not from the cloned worktree.
-if "." not in sys.path:
-    sys.path.append(".")
-
 assert Settings.CI_CONFIG_RUNS_ON
 
 
 _workflow_config_job = Job.Config(
     name=Settings.CI_CONFIG_JOB_NAME,
     runs_on=Settings.CI_CONFIG_RUNS_ON,
+    job_requirements=(
+        Job.Requirements(
+            python=Settings.INSTALL_PYTHON_FOR_NATIVE_JOBS,
+            python_requirements_txt=Settings.INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS,
+        )
+        if Settings.INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS
+        else None
+    ),
     command=f"{Settings.PYTHON_INTERPRETER} -m praktika.native_jobs '{Settings.CI_CONFIG_JOB_NAME}'",
     # On a submodule-cache miss this job does a full shallow clone of all
     # submodules (see _prepare_submodule_cache), which can take well over 10
@@ -46,6 +51,10 @@ _workflow_config_job = Job.Config(
 _docker_build_manifest_job = Job.Config(
     name=Settings.DOCKER_BUILD_MANIFEST_JOB_NAME,
     runs_on=Settings.DOCKER_MERGE_RUNS_ON,
+    job_requirements=Job.Requirements(
+        python=Settings.INSTALL_PYTHON_FOR_NATIVE_JOBS,
+        python_requirements_txt="",
+    ),
     timeout=int(5.5 * 3600),
     command=f"{Settings.PYTHON_INTERPRETER} -m praktika.native_jobs '{Settings.DOCKER_BUILD_MANIFEST_JOB_NAME}'",
 )
@@ -53,6 +62,10 @@ _docker_build_manifest_job = Job.Config(
 _docker_build_amd_linux_job = Job.Config(
     name=Settings.DOCKER_BUILD_AMD_LINUX_JOB_NAME,
     runs_on=Settings.DOCKER_BUILD_AMD_RUNS_ON,
+    job_requirements=Job.Requirements(
+        python=Settings.INSTALL_PYTHON_FOR_NATIVE_JOBS,
+        python_requirements_txt="",
+    ),
     timeout=int(5.5 * 3600),
     command=f"{Settings.PYTHON_INTERPRETER} -m praktika.native_jobs '{Settings.DOCKER_BUILD_AMD_LINUX_JOB_NAME}'",
 )
@@ -60,6 +73,10 @@ _docker_build_amd_linux_job = Job.Config(
 _docker_build_arm_linux_job = Job.Config(
     name=Settings.DOCKER_BUILD_ARM_LINUX_JOB_NAME,
     runs_on=Settings.DOCKER_BUILD_ARM_RUNS_ON,
+    job_requirements=Job.Requirements(
+        python=Settings.INSTALL_PYTHON_FOR_NATIVE_JOBS,
+        python_requirements_txt="",
+    ),
     timeout=int(5.5 * 3600),
     command=f"{Settings.PYTHON_INTERPRETER} -m praktika.native_jobs '{Settings.DOCKER_BUILD_ARM_LINUX_JOB_NAME}'",
 )
@@ -67,24 +84,13 @@ _docker_build_arm_linux_job = Job.Config(
 _final_job = Job.Config(
     name=Settings.FINISH_WORKFLOW_JOB_NAME,
     runs_on=Settings.CI_CONFIG_RUNS_ON,
+    job_requirements=Job.Requirements(
+        python=Settings.INSTALL_PYTHON_FOR_NATIVE_JOBS,
+        python_requirements_txt="",
+    ),
     command=f"{Settings.PYTHON_INTERPRETER} -m praktika.native_jobs '{Settings.FINISH_WORKFLOW_JOB_NAME}'",
-    always_run=True,
+    run_unless_cancelled=True,
 )
-
-
-def _native_job_names():
-    """Names of the Praktika-injected jobs. These are added during mangle and are
-    not present in a workflow's authored `jobs` list, so the validator (which runs
-    on the un-mangled workflow) treats them as valid attach_to()/job chain targets
-    even though it can't see them yet."""
-    return {
-        Settings.CI_CONFIG_JOB_NAME,
-        Settings.DOCKER_BUILD_MANIFEST_JOB_NAME,
-        Settings.DOCKER_BUILD_ARM_LINUX_JOB_NAME,
-        Settings.DOCKER_BUILD_AMD_LINUX_JOB_NAME,
-        Settings.DOCKER_BUILD_AMD_LINUX_AND_MERGE_JOB_NAME,
-        Settings.FINISH_WORKFLOW_JOB_NAME,
-    }
 
 
 def _is_praktika_job(job_name):
@@ -139,19 +145,12 @@ def _build_dockers(workflow, job_name):
             job_info = "Failed to install docker buildx driver"
 
     if job_status == Result.Status.OK:
-        if not Info().is_local_run:
-            try:
-                creds = json.loads(
-                    workflow.get_secret(Settings.SECRET_DOCKER_REGISTRY).get_value()
-                )
-            except Exception as e:
-                job_status = Result.Status.FAIL
-                job_info = f"Failed to get DockerHub secret [{Settings.SECRET_DOCKER_REGISTRY}]: {e}"
-            if job_status == Result.Status.OK and not Docker.login(
-                creds["username"], user_password=creds["password"]
-            ):
-                job_status = Result.Status.FAIL
-                job_info = "Failed to login to dockerhub"
+        if not Info().is_local_run and not Docker.login(
+            Settings.DOCKERHUB_USERNAME,
+            user_password=workflow.get_secret(Settings.DOCKERHUB_SECRET).get_value(),
+        ):
+            job_status = Result.Status.FAIL
+            job_info = "Failed to login to dockerhub"
 
     if (
         job_status == Result.Status.OK
@@ -204,8 +203,6 @@ def _build_dockers(workflow, job_name):
                     add_latest=workflow.set_latest_for_docker_merged_manifest,
                 )
             )
-            if not results[-1].is_ok():
-                break
 
     return Result.create_from(results=results, info=job_info)
 
@@ -237,25 +234,22 @@ def _submodule_auth_env(workflow) -> dict:
     return env
 
 
-def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[Result]:
+def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Result:
     """Compute a content-addressed hash of submodule SHAs and ensure a cache
     archive exists in S3.  Stores the hash in workflow_config so that downstream
-    jobs with needs_submodules=True can restore it.
-
-    The hash covers only the submodules affecting these jobs, so that a bump of a
-    submodule that none of them uses (e.g. test data excluded from their digests)
-    does not invalidate the cache. Such a submodule is still archived at whatever
-    commit it had when the archive was created; a job checking out another commit
-    of it fetches that commit from the remote."""
+    jobs with needs_submodules=True can restore it."""
     stop_watch = Utils.Stopwatch()
     info = ""
     try:
-        submodule_shas = Digest.get_submodule_shas_for_jobs(
-            [job for job in workflow.jobs if job.needs_submodules]
-        )
+        submodule_shas = Digest.get_submodule_shas()
         if not submodule_shas:
             print("WARNING: No submodules found, skipping submodule cache")
-            return None
+            return Result.create_from(
+                name="Submodule Cache",
+                status=Result.Status.OK,
+                stopwatch=stop_watch,
+                info="No submodules",
+            )
 
         cache_hash = hashlib.sha256(submodule_shas.encode()).hexdigest()[:16]
         s3_path = f"{Settings.CACHE_S3_PATH}/submodules/{cache_hash}.tar.zst"
@@ -267,19 +261,10 @@ def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[R
             info = f"cache hit: {cache_hash}"
         else:
             print(f"Submodule cache miss, creating: {s3_path}")
-            # Remove stale .git/modules state left over from a previous run on
-            # the same work directory; config.lock files in there cause
-            # git submodule init to fail with exit 128.
-            Shell.check("rm -rf .git/modules", verbose=True)
             Shell.check("git submodule sync", verbose=True, strict=True)
             Shell.check("git submodule init", verbose=True, strict=True)
-            # `--jobs` parallelizes only the clones; the fetch of each pinned commit
-            # and its checkout run one submodule at a time, so fan out per submodule.
-            paths = [path for _, path in Digest._get_submodules()]
             Shell.check(
-                "xargs --max-procs=8 --null --max-args=1 "
-                "git submodule update --depth=1 --single-branch --",
-                stdin_str="\0".join(paths) + "\0",
+                "git submodule update --depth=1 --single-branch --jobs 64",
                 verbose=True,
                 strict=True,
                 retries=3,
@@ -317,10 +302,10 @@ def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[R
         workflow_config.dump()
         status = Result.Status.OK
     except Exception as e:
-        print(f"ERROR: Submodule cache failed: {e}")
+        print(f"WARNING: Submodule cache failed: {e}")
         traceback.print_exc()
         info = f"{e}\n{traceback.format_exc()}"
-        status = Result.Status.FAIL
+        status = Result.Status.OK  # non-fatal, jobs fall back to GitHub clone
 
     return Result.create_from(
         name="Submodule Cache",
@@ -328,98 +313,6 @@ def _prepare_submodule_cache(workflow, workflow_config: RunConfig) -> Optional[R
         stopwatch=stop_watch,
         info=info,
     )
-
-
-def _prepare_repo_snapshot(workflow, workflow_config: RunConfig) -> Result:
-    """Fail-closed verify that this job is running the controller's pinned tree.
-
-    S3 repo snapshot (Settings.ENABLE_S3_REPO_SNAPSHOT). The ephemeral PR merge
-    (Settings.ENABLE_PR_EPHEMERAL_MERGE_COMMIT) and the snapshot build/publish no
-    longer happen here — they moved UP into the baked praktika-controller, which
-    is the only layer that runs before praktika is reinstalled from the checkout
-    and before any PR-influenced code executes. The controller establishes the
-    run's single commit (the merge of PR head into the target-branch tip, or the
-    plain head on push), publishes the history-free snapshot to
-    {PRs,REFs}/repo-snapshot/v1/<sha256>.tar.zst, and pins snapshot_sha /
-    repo_snapshot_key into the run. The orchestrator seeds it before dispatching
-    any job (see orchestrator.state.seed_repo_snapshot), so EVERY job — this
-    Config Workflow included — restores that exact tree; the controller's
-    restore_repo_snapshot already asserts HEAD == snapshot_sha before the job runs.
-
-    This step is the in-job, fail-closed re-check of that invariant: the working
-    tree HEAD must equal the pinned snapshot commit, and the snapshot key must be
-    present. Anything else means the run is not anchored to one commit — refuse to
-    proceed rather than build/test a tree that does not match the DAG the
-    orchestrator planned. The heavy, untrusted post-merge work (docker digests,
-    filter hooks, changed-file filtering, cache lookup, submodule cache) stays on
-    this sacrificial runner, unchanged, after this verify.
-    """
-    stop_watch = Utils.Stopwatch()
-    env = _Environment.get()
-    try:
-        expected_sha = (getattr(env, "SNAPSHOT_SHA", "") or "").strip()
-        repo_snapshot_key = (getattr(env, "REPO_SNAPSHOT_KEY", "") or "").strip()
-        if not expected_sha or not repo_snapshot_key:
-            info = (
-                "Repo snapshot is enabled but the controller did not establish one "
-                "(snapshot_sha / repo_snapshot_key missing from the job task). The "
-                "run is not anchored to a single commit — refusing to proceed. This "
-                "usually means an outdated praktika-controller that predates the "
-                "controller-side merge."
-            )
-            print(f"ERROR: {info}")
-            return Result.create_from(
-                name="Repo Snapshot",
-                status=Result.Status.FAIL,
-                stopwatch=stop_watch,
-                info=info,
-            )
-
-        head_sha = Shell.get_output("git rev-parse HEAD", verbose=True).strip()
-        if head_sha != expected_sha:
-            info = (
-                f"Working tree HEAD {head_sha[:12]} != pinned snapshot commit "
-                f"{expected_sha[:12]}; the restored tree does not match the run's "
-                "pinned commit — refusing to proceed."
-            )
-            print(f"ERROR: {info}")
-            return Result.create_from(
-                name="Repo Snapshot",
-                status=Result.Status.FAIL,
-                stopwatch=stop_watch,
-                info=info,
-            )
-
-        # Record the pinned identity on workflow_config for downstream reporting.
-        # The orchestrator already pinned it from the controller (see
-        # seed_repo_snapshot) and ignores a differing later report, so this is
-        # informational continuity, not the source of truth. base_sha is no longer
-        # computed here — the controller owns the merge.
-        workflow_config.snapshot_sha = expected_sha
-        workflow_config.repo_snapshot_key = repo_snapshot_key
-        workflow_config.dump()
-
-        is_pr = bool(env.PR_NUMBER) and env.EVENT_TYPE == Workflow.Event.PULL_REQUEST
-        info = (
-            f"verified merge snapshot {expected_sha[:12]}"
-            if is_pr
-            else f"verified head snapshot {expected_sha[:12]}"
-        )
-        return Result.create_from(
-            name="Repo Snapshot",
-            status=Result.Status.OK,
-            stopwatch=stop_watch,
-            info=info,
-        )
-    except Exception as e:
-        print(f"ERROR: Repo snapshot verification failed: {e}")
-        traceback.print_exc()
-        return Result.create_from(
-            name="Repo Snapshot",
-            status=Result.Status.FAIL,
-            stopwatch=stop_watch,
-            info=f"{e}\n{traceback.format_exc()}",
-        )
 
 
 def _filter_unaffected_jobs(jobs, workflow_config, changed_files, affected_dockers=()):
@@ -504,100 +397,206 @@ def _filter_unaffected_jobs(jobs, workflow_config, changed_files, affected_docke
             )
 
 
-def _resolve_workflow_start_time(env):
-    if env.WORKFLOW_START_TIME:
-        return env.WORKFLOW_START_TIME
-
-    return Utils.timestamp()
-
-
-def _store_change_diff(env):
-    """Publish the diff of the pull request under test for `Info.get_change_diff`.
-
-    A failure is a workflow warning: GitHub refuses to generate a very large diff,
-    and each job that reads the diff decides what to do without it."""
-    try:
-        if env.PR_NUMBER > 0:
-            change_diff = GH.get_change_diff(env.PR_NUMBER, head_sha=env.SHA)
-        else:
-            # The merge-group commit is the PR merged onto the queue base (`master`
-            # with the entries ahead), its first parent. Diff it against that parent,
-            # not the PR against its own merge base: the merge base of a PR that has
-            # not merged `master` for weeks is far behind, so the old-file line
-            # numbers of its diff do not match the coverage of current `master`, and
-            # the targeted selection looks up the wrong lines. E.g. the queue entry of
-            # https://github.com/ClickHouse/ClickHouse/pull/125411 (based on a
-            # `master` two months older) looked 23 lines off its change, found no
-            # coverage, and missed `05628_aggregate_function_explicit_state_version_0`,
-            # which then failed on `master`.
-            queue_base = GH.get_output_with_retries(
-                f"gh api repos/{env.REPOSITORY}/commits/{env.SHA} --jq '.parents[0].sha'",
-                strict=True,
-            ).strip()
-            change_diff = GH.get_change_diff(
-                env.LINKED_PR_NUMBER, head_sha=env.SHA, base_sha=queue_base
-            )
-        info = Info()
-        info.store_change_diff(change_diff)
-        # Cache the change diff hash here, once, so the jobs that read it (the review
-        # gate) do not fetch the diff from S3 and re-hash it on every call.
-        info.store_kv_data(
-            Info.CHANGE_DIFF_HASH_KV_KEY, Info.hash_change_diff(change_diff)
-        )
-        print(
-            f"NOTE: Stored the change diff [{change_diff['merge_base_sha']}...{change_diff['head_sha']}]"
-        )
-    except Exception as e:
-        message = f"Failed to store the change diff: {e}"
-        print(f"WARNING: {message}")
-        env.add_workflow_warning(message)
-
-
 def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
-    stop_watch = Utils.Stopwatch()
     # debug info
     GH.print_log_in_group("GITHUB envs", Shell.get_output("env | grep GITHUB"))
 
     def _check_yaml_up_to_date():
+        # Workflow YAML files under .github/workflows are generated from the
+        # Python definitions in ci/workflows by `praktika yaml`. They must never
+        # be edited by hand. Here we regenerate them and check whether the result
+        # differs from what is committed. A difference means the source definitions
+        # (or the generator itself) changed without the generated YAML being
+        # updated - or the YAML was edited manually.
+        #
+        # When that happens on a pull request, the robot commits the regenerated
+        # files and pushes them back to the PR head branch. That push starts a fresh
+        # CI run which picks up the new workflows, so the current (now stale) run is
+        # stopped by reporting this check as failed. This works for internal PRs and
+        # for fork PRs whose author allowed edits from maintainers; when the push is
+        # not permitted we fall back to failing the check and asking the contributor
+        # to regenerate and commit the files themselves.
         print("Check workflows are up to date")
-        commands = [
-            f"{Settings.PYTHON_INTERPRETER} -m praktika yaml",
-            f'sh -c \'changed=$(git diff-index --name-only HEAD -- {Settings.WORKFLOW_PATH_PREFIX}); if [ -n "$changed" ]; then echo "ERROR: workflows are outdated. Changed files:"; printf "%s\\n" "$changed"; exit 1; fi\'',
-        ]
+        stop_watch = Utils.Stopwatch()
 
-        return Result.from_commands_run(
-            name="Check Workflows",
-            command=commands,
-            fail_fast=True,
+        Shell.check(
+            f"{Settings.PYTHON_INTERPRETER} -m praktika yaml",
+            verbose=True,
+            strict=True,
         )
 
+        changed = Shell.get_output(
+            f"git diff-index --name-only HEAD -- {Settings.WORKFLOW_PATH_PREFIX}",
+            verbose=True,
+        ).strip()
+
+        def _result(status, info):
+            return Result(
+                name="Check Workflows",
+                status=status,
+                start_time=stop_watch.start_time,
+                duration=stop_watch.duration,
+                info=info,
+            )
+
+        if not changed:
+            return _result(Result.Status.OK, "")
+
+        print("Workflows are outdated. Changed files:")
+        print(changed)
+
+        info = Info()
+        is_pr = info.pr_number and info.pr_number > 0
+        is_fork = info.repo_name != info.fork_name
+        branch = info.git_branch
+
+        if not (is_pr and branch):
+            # Not a pull request - nothing to push back to.
+            return _result(
+                Result.Status.FAIL,
+                f"Workflows are outdated - regenerate ('{Settings.PYTHON_INTERPRETER} -m praktika yaml'), "
+                f"commit and push the following files:\n{changed}",
+            )
+
+        if is_fork:
+            # We can only push to a fork's branch if its author allowed edits from
+            # maintainers; otherwise the contributor has to regenerate themselves.
+            maintainer_can_modify = (
+                Shell.get_output(
+                    f"gh pr view {info.pr_number} --json maintainerCanModify --jq .maintainerCanModify",
+                    verbose=True,
+                ).strip()
+                == "true"
+            )
+            if not maintainer_can_modify:
+                return _result(
+                    Result.Status.FAIL,
+                    f"Workflows are outdated and the fork does not allow edits from maintainers - "
+                    f"regenerate ('{Settings.PYTHON_INTERPRETER} -m praktika yaml'), commit and push "
+                    f"the following files:\n{changed}",
+                )
+
+        # The branch name comes from the PR event and is attacker-controlled for fork
+        # PRs. Git accepts ref names such as `foo$(id)`, so interpolating it into the
+        # push command below - where the GitHub App token is in scope - would allow a
+        # fork PR to execute arbitrary shell. Validate it as a real ref before use, and
+        # additionally quote it (and the repository) as data in the command itself.
+        if not Shell.check(
+            f"git check-ref-format {shlex.quote('refs/heads/' + branch)}",
+            verbose=True,
+        ):
+            return _result(
+                Result.Status.FAIL,
+                f"Workflows are outdated and the branch name is not a valid git ref - "
+                f"regenerate ('{Settings.PYTHON_INTERPRETER} -m praktika yaml'), commit "
+                f"and push the following files:\n{changed}",
+            )
+
+        head_sha = info.sha
+        # The head branch lives in the head repository, which is the fork for fork PRs
+        # and the base repository (== fork_name here) for internal PRs.
+        repo = info.fork_name
+        temp_index = f"{Settings.TEMP_DIR}/regenerate_workflows.index"
+        commit_message = "Automatically regenerate workflow YAML files"
+
+        # Assemble the fixup commit on top of the real PR head SHA (env.SHA) through a
+        # temporary index, so neither HEAD nor the working tree of this job is disturbed
+        # and the ephemeral PR merge commit (the checked-out ref by default) is never
+        # pushed to the branch. Only the regenerated workflow files are taken from the
+        # working tree; everything else comes from the head tree.
+        build_commit = [
+            "git config user.name 'robot-clickhouse'",
+            "git config user.email 'robot-clickhouse@users.noreply.github.com'",
+            f"git fetch --no-recurse-submodules origin {head_sha} ||:",
+            f"rm -f {temp_index}",
+            f"GIT_INDEX_FILE={temp_index} git read-tree {head_sha}",
+            f"GIT_INDEX_FILE={temp_index} git add -A {Settings.WORKFLOW_PATH_PREFIX}",
+        ]
+        new_commit = ""
+        if Shell.check(" && ".join(build_commit), verbose=True):
+            new_tree = Shell.get_output(
+                f"GIT_INDEX_FILE={temp_index} git write-tree", verbose=True
+            ).strip()
+            if new_tree:
+                new_commit = Shell.get_output(
+                    f"git commit-tree {new_tree} -p {head_sha} -m '{commit_message}'",
+                    verbose=True,
+                ).strip()
+        Shell.check(f"rm -f {temp_index}", verbose=True)
+
+        pushed = False
+        if new_commit:
+            # Push with the GitHub App token rather than the default GITHUB_TOKEN
+            # the checkout action persists: only a push authenticated as the App
+            # (or a PAT) re-triggers workflows, so the regenerated YAML is picked
+            # up by a fresh CI run. `repo`/`branch` are attacker-controlled on fork
+            # PRs, so Git.push passes them shell-quoted.
+            pushed = Git.push(repo, f"{new_commit}:refs/heads/{branch}")
+
+        if pushed:
+            return _result(
+                Result.Status.FAIL,
+                f"Workflows were outdated. Regenerated them and pushed a commit to branch "
+                f"'{branch}'. A new CI run will start on that commit. Changed files:\n{changed}",
+            )
+
+        return _result(
+            Result.Status.FAIL,
+            f"Workflows are outdated and could not be pushed automatically to branch "
+            f"'{branch}' - regenerate ('{Settings.PYTHON_INTERPRETER} -m praktika yaml'), "
+            f"commit and push the following files:\n{changed}",
+        )
+
+    def _check_secrets(secrets):
+        print("Check Secrets")
+        stop_watch = Utils.Stopwatch()
+        infos = []
+        for secret_config in secrets:
+            value = secret_config.get_value()
+            if not value:
+                info = f"ERROR: Failed to read secret [{secret_config.name}]"
+                infos.append(info)
+                print(info)
+
+        info = "\n".join(infos)
+        return Result(
+            name="Check Secrets",
+            status=(Result.Status.FAIL if infos else Result.Status.OK),
+            start_time=stop_watch.start_time,
+            duration=stop_watch.duration,
+            info=info,
+        )
+
+    def _check_db(workflow):
+        stop_watch = Utils.Stopwatch()
+        res, info = CIDB(
+            workflow.get_secret(Settings.SECRET_CI_DB_URL).get_value(),
+            workflow.get_secret(Settings.SECRET_CI_DB_USER).get_value(),
+            workflow.get_secret(Settings.SECRET_CI_DB_PASSWORD).get_value(),
+        ).check()
+        return Result(
+            name="Check CI DB",
+            status=(Result.Status.FAIL if not res else Result.Status.OK),
+            start_time=stop_watch.start_time,
+            duration=stop_watch.duration,
+            info=info,
+        )
 
     print(f"Start [{job_name}], workflow [{workflow.name}]")
     files = []
     env = _Environment.get()
 
-    # ClickHouse always needs full git history (all PR authors, and the original
-    # commit messages before GitHub's ephemeral merge commit), so force it on
-    # regardless of the per-workflow Workflow.Config.ext["enable_git_history"].
-    workflow.ext["enable_git_history"] = True
-
-    # Ensure the local repository has full history (not a shallow clone). Needed
-    # by features that require complete git metadata, such as:
+    # Ensure the local repository has full history (not a shallow clone).
+    # Some Praktika features require complete git metadata, such as:
     # - all authors who contributed to the PR
     # - the original commit messages before GitHub's ephemeral merge commit
-    if workflow.ext.get("enable_git_history"):
-        commands = [
-            "git rev-parse --is-shallow-repository | grep -q true && git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin HEAD ||:",
-        ]
-        if env.BASE_BRANCH and env.PR_NUMBER:
-            commands.append(
-                f"git fetch --prune --no-recurse-submodules --filter=tree:0 origin {env.BASE_BRANCH} ||:"
-            )
-    else:
-        # No fetch, but keep a result so the downstream results[-1].is_ok()
-        # short-circuit guards always have a prior step to read.
-        print("Skip repo unshallow / base-branch fetch (ext.enable_git_history not set)")
-        commands = []
+    commands = [
+        "git rev-parse --is-shallow-repository | grep -q true && git fetch --unshallow --prune --no-recurse-submodules --filter=tree:0 origin HEAD ||:",
+    ]
+    if env.BASE_BRANCH and env.PR_NUMBER:
+        commands.append(
+            f"git fetch --prune --no-recurse-submodules --filter=tree:0 origin {env.BASE_BRANCH} ||:"
+        )
     results = [
         Result.from_commands_run(
             name="repo unshallow",
@@ -611,33 +610,14 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         )
         env.dump()
 
-    try:
-        GHAuth.auth(workflow, force=True)
-    except Exception as e:
-        message = f"Failed to auth with GH: [{e}]"
-        print(f"ERROR: {message}")
-        env.add_workflow_error(message)
-        return Result.create_from(
-            name=job_name,
-            status=Result.Status.ERROR,
-            stopwatch=stop_watch,
-            info=message,
-        )
-
-    workflow_start_time = _resolve_workflow_start_time(env)
-    if workflow_start_time != env.WORKFLOW_START_TIME:
-        # Resolved here, in the first job of the run, so that every job
-        # inherits one value with this environment.
-        env.WORKFLOW_START_TIME = workflow_start_time
-        print(f"NOTE: Workflow run started at [{env.WORKFLOW_START_TIME}]")
-        env.dump()
+    if not GHAuth.auth(workflow, force=True, no_strict=True):
+        print("WARNING: Failed to auth with GH")
 
     # refresh PR data
     if env.PR_NUMBER > 0:
-        title, body, labels, is_draft = GH.get_pr_title_body_labels()
+        title, body, labels = GH.get_pr_title_body_labels()
         print(f"NOTE: PR title: {title}")
         print(f"NOTE: PR labels: {labels}")
-        print(f"NOTE: PR draft: {is_draft}")
         if title:
             if title != env.PR_TITLE:
                 print("PR title has been changed")
@@ -648,16 +628,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
             if env.PR_LABELS != labels:
                 print("PR labels have been changed")
                 env.PR_LABELS = labels
-            if env.PR_IS_DRAFT != is_draft:
-                print("PR draft state has been changed")
-                env.PR_IS_DRAFT = is_draft
             env.dump()
-
-    if workflow.ext.get("enable_change_diff") and (
-        env.PR_NUMBER > 0
-        or (env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE and env.LINKED_PR_NUMBER > 0)
-    ):
-        _store_change_diff(env)
 
     if workflow.enable_report:
         print("Push pending CI report")
@@ -666,35 +637,26 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         info = Info()
         report_url_latest_sha = info.get_report_url(latest=True)
         report_url_current_sha = info.get_report_url(latest=False)
-        body = f"Workflow [{workflow.name}]({report_url_latest_sha}) · commit `{env.SHA[:8]}`"
-        if os.environ.get("PRAKTIKA_LOCAL_RUN") != "1":
-            res2 = not bool(env.PR_NUMBER) or GH.post_updateable_comment(
-                comment_tags_and_bodies={
-                    "report": body,
-                    "param_1": "",
-                    "summary": "",
-                    # None: reserve the section but keep it, so the `Code Review` job's
-                    # review survives a config re-run instead of being wiped each time.
-                    "review": None,
-                    "coverage": "",
-                },
+        body = f"Workflow [[{workflow.name}]({report_url_latest_sha})], commit [{env.SHA[:8]}]"
+        res2 = not bool(env.PR_NUMBER) or GH.post_updateable_comment(
+            comment_tags_and_bodies={
+                "report": body,
+                "param_1": "",
+                "summary": "",
+                "review": "",
+                "coverage": "",
+            },
+        )
+        res1 = GH.post_commit_status(
+            name=workflow.name,
+            status=Result.Status.PENDING,
+            description="",
+            url=report_url_current_sha,
+        )
+        if not (res1 or res2):
+            Utils.raise_with_error(
+                "Failed to set both GH commit status and PR comment with Workflow Status, cannot proceed"
             )
-            if workflow.engine == Workflow.Engine.GH_ACTIONS:
-                res1 = GH.post_commit_status(
-                    name=workflow.name,
-                    status=Result.Status.PENDING,
-                    description="",
-                    url=report_url_current_sha,
-                )
-            else:
-                # standalone engine uses its own checks; extra commit status is redundant.
-                res1 = True
-            if not (res1 or res2):
-                Utils.raise_with_error(
-                    "Failed to set both GH commit status and PR comment with Workflow Status, cannot proceed"
-                )
-        else:
-            print("NOTE: Skipping GH status/comment posting (PRAKTIKA_LOCAL_RUN=1)")
 
     _ = RunConfig(
         name=workflow.name,
@@ -732,31 +694,32 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         env = _Environment.get()
 
     # checks:
-    if results[-1].is_ok():
-        if os.environ.get("PRAKTIKA_TEST_ACTIVE") != "1":
-            result_ = _check_yaml_up_to_date()
-            if result_.status != Result.Status.OK:
-                print("ERROR: yaml files are outdated - regenerate, commit and push")
-            results.append(result_)
-        else:
-            print("NOTE: Skipping yaml-up-to-date check (PRAKTIKA_TEST_ACTIVE=1)")
+    if not results or results[-1].is_ok():
+        result_ = _check_yaml_up_to_date()
+        if result_.status != Result.Status.OK:
+            print(
+                "ERROR: yaml files are outdated - the robot regenerates and pushes "
+                "them on internal PRs; on fork PRs regenerate, commit and push manually"
+            )
+        results.append(result_)
+
+    # TODO: commented out to decrease risk of throttling:
+    #       An error occurred (ThrottlingException) when calling the GetParameter operation (reached max retries: 2): Rate exceeded
+    # if results[-1].is_ok() and workflow.secrets:
+    #     result_ = _check_secrets(workflow.secrets)
+    #     if result_.status != Result.Status.OK:
+    #         print(f"ERROR: Invalid secrets in workflow [{workflow.name}]")
+    #     results.append(result_)
+
+    if results[-1].is_ok() and workflow.enable_cidb:
+        result_ = _check_db(workflow)
+        results.append(result_)
+
+    if workflow.enable_merge_commit:
+        assert False, "NOT implemented"
 
     # read object from fs after .pre_hooks as some users's custom data may be added there
     workflow_config = RunConfig.from_fs(workflow.name)
-
-    # S3 repo snapshot: the controller already built the repo state (the ephemeral
-    # PR merge when Settings.ENABLE_PR_EPHEMERAL_MERGE_COMMIT, otherwise the plain
-    # head), published it, and this job restored that exact tree. Verify HEAD is
-    # the pinned snapshot commit before the steps below (docker digests,
-    # changed-file filtering, cache lookup) run against it. On mismatch this
-    # appends a FAIL result, which short-circuits the remaining steps via the
-    # results[-1].is_ok() guards and fails early.
-    if (
-        getattr(Settings, "ENABLE_S3_REPO_SNAPSHOT", False)
-        and Workflow.Engine.is_native(workflow.engine)
-        and results[-1].is_ok()
-    ):
-        results.append(_prepare_repo_snapshot(workflow, workflow_config))
 
     if results[-1].is_ok() and workflow.dockers:
         sw_ = Utils.Stopwatch()
@@ -856,6 +819,11 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         try:
             pr_labels = Info().pr_labels
             skip_lookup = Settings.CI_FORCE_ALL_LABEL in pr_labels
+            if not skip_lookup:
+                # Fail loud on missing S3 read access. Otherwise CacheRunnerHooks
+                # silently treats every fetch as a cache miss, hiding the real
+                # cause (e.g. AccessDenied from a misconfigured runner fleet).
+                S3.assert_read_access(f"{Settings.CACHE_S3_PATH}/_read_probe")
             workflow_config = CacheRunnerHooks.configure(workflow, skip_lookup=skip_lookup)
             files.append(RunConfig.file_name_static(workflow.name))
             res = True
@@ -876,20 +844,61 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
 
     if results[-1].is_ok() and workflow.enable_cache and Settings.ENABLE_SUBMODULE_CACHE:
         result = _prepare_submodule_cache(workflow, workflow_config)
-        if result is not None:
-            results.append(result)
+        results.append(result)
 
-    # commit_authors for the Slack feed. On the native engine the controller has
-    # already resolved these from the repo's real git history and threaded them
-    # onto the run (see merge.compute_run_git_metadata) — recomputing here is
-    # redundant and, with the history-free repo snapshot, would fail or diverge.
-    # Only the GH Actions engine, which has no controller, computes them here.
-    if workflow.enable_slack_feed and not Workflow.Engine.is_native(workflow.engine):
+    if workflow.enable_slack_feed:
         if env.PR_NUMBER:
             commit_authors = set()
             try:
+                # Find the first merge commit (going backwards from SHA) that has no parent from BASE_BRANCH
+                # This indicates a merge from outside the base branch, where we should stop (support complex git scenarious with forks syncronization)
+                stop_commit = ""
+                merge_commits = Shell.get_output(
+                    f"git rev-list --merges origin/{env.BASE_BRANCH}..{env.SHA}",
+                    verbose=True,
+                ).strip()
+
+                if merge_commits:
+                    for merge_commit in reversed(merge_commits.split("\n")):
+                        if not merge_commit:
+                            continue
+                        # Get parents of this merge commit
+                        parents = Shell.get_output(
+                            f"git rev-parse {merge_commit}^@", verbose=False
+                        ).strip()
+
+                        # Check if any parent is reachable from BASE_BRANCH
+                        has_base_parent = False
+                        for parent in parents.split("\n"):
+                            if not parent:
+                                continue
+                            # Check if parent is ancestor of BASE_BRANCH or BASE_BRANCH is ancestor of parent
+                            try:
+                                Shell.check(
+                                    f"git merge-base --is-ancestor {parent} origin/{env.BASE_BRANCH}",
+                                    verbose=False,
+                                )
+                                has_base_parent = True
+                                break
+                            except:
+                                pass
+
+                        if not has_base_parent:
+                            # Found a merge with no parent from BASE_BRANCH - stop here
+                            stop_commit = merge_commit
+                            print(
+                                f"Found merge commit without BASE_BRANCH parent: {merge_commit[:8]}"
+                            )
+                            break
+
+                # Get commit author emails, excluding merge commits, up to stop point
+                if stop_commit:
+                    end_ref = f"{stop_commit}^"
+                else:
+                    end_ref = env.SHA
+
                 commits_emails = Shell.get_output(
-                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{env.SHA}",
+                    f"git log --format='%ae' --no-merges origin/{env.BASE_BRANCH}..{end_ref}",
                     verbose=True,
                 ).strip()
 
@@ -946,6 +955,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                 duration=stop_watch.duration,
             )
         )
+        files.append(Result.file_name_static(workflow.name))
 
     return Result.create_from(name=job_name, results=results, files=files)
 
@@ -1000,9 +1010,8 @@ def _finish_workflow(workflow, job_name):
             f"ERROR: failed to read workflow status file [{Settings.WORKFLOW_STATUS_FILE}]: {e}"
         )
 
-    if os.getenv("GITHUB_ACTIONS"):
-        print("Check Actions statuses")
-        print(env.get_needs_statuses())
+    print("Check Actions statuses")
+    print(env.get_needs_statuses())
 
     print("Check Workflow results")
     version = _ResultS3.copy_result_from_s3_with_version(
@@ -1081,13 +1090,11 @@ def _finish_workflow(workflow, job_name):
             normalized_name = Utils.normalize_string(result.name)
             gh_job = workflow_job_data.get(normalized_name, {})
             gh_job_result = (gh_job.get("result") or "").lower()
-            # `abandoned` is GitHub's undocumented verdict for a job it queued and never assigned a runner.
-            if gh_job_result in ("cancelled", "canceled", "abandoned"):
+            if gh_job_result in ("cancelled", "canceled"):
                 print(
                     f"NOTE: not finished job [{result.name}] in the workflow but GitHub status is [{gh_job_result}] - set status to dropped"
                 )
                 result.status = Result.Status.DROPPED
-                result.add_note(f"{ResultInfo.JOB_DID_NOT_FINISH} [{gh_job_result}]")
                 workflow_result.dump()
                 workflow_result.ext["is_cancelled"] = True
                 update_final_report = True
@@ -1103,8 +1110,7 @@ def _finish_workflow(workflow, job_name):
                 continue
             else:
                 print(
-                    f"ERROR: not finished job [{result.name}] in the workflow, "
-                    f"GitHub verdict [{gh_job_result or 'none'}] - set status to error"
+                    f"ERROR: not finished job [{result.name}] in the workflow - set status to error"
                 )
                 result.status = Result.Status.ERROR
                 result.add_error(ResultInfo.NOT_FINALIZED)
@@ -1133,6 +1139,18 @@ def _finish_workflow(workflow, job_name):
         if dropped_results:
             ready_for_merge_description += f", Dropped: {len(dropped_results)}"
 
+    # Revert PRs should be easy to merge - only Fast test is required
+    if "Reverts ClickHouse/" in env.PR_BODY:
+        fast_test_failed = any(
+            "Fast test" in name for name in failed_results
+        )
+        if not fast_test_failed and ready_for_merge_status != Result.Status.OK:
+            print(
+                "NOTE: Revert PR detected - setting merge status to success despite failures"
+            )
+            ready_for_merge_status = Result.Status.OK
+            ready_for_merge_description = "Revert PR"
+
     if workflow.enable_merge_ready_status:
         if not GH.post_commit_status(
             name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
@@ -1144,18 +1162,7 @@ def _finish_workflow(workflow, job_name):
             print("ERROR: failed to set ReadyForMerge status")
             env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
 
-    if update_final_report and not env.ORCHESTRATOR_OWNS_REPORT:
-        # Native path: the orchestrator is the sole writer of the workflow
-        # summary — it re-asserts every row each drive loop (including this job's
-        # own result, with any Post Hooks nested in it, carried out via
-        # final.json) and owns is_cancelled. The NOT_FINALIZED / DROPPED / OK
-        # stamping above is a GitHub-Actions fallback for still-PENDING jobs; on
-        # the native path the orchestrator already drove every job to a terminal
-        # state, so there is nothing left to stamp here. Writing the summary from
-        # this runner would be the last concurrent writer and force the
-        # orchestrator to keep re-downloading it, so skip it off-GHA. The
-        # merge-ready status and open-issues check above are GH API calls (not
-        # summary writes) and still run.
+    if update_final_report:
         _ResultS3.copy_result_to_s3_with_version(workflow_result, version + 1)
 
     if results:

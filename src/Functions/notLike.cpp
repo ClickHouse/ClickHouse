@@ -25,7 +25,7 @@ notLike(haystack, pattern[, escape_character])
 -- haystack NOT LIKE pattern [ESCAPE 'escape_character']
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"haystack", "Value to match against the pattern. Converted to `String` as in [`like`](#like).", {"Any"}},
+        {"haystack", "String in which the search is performed.", {"String", "FixedString"}},
         {"pattern", "LIKE pattern to match against.", {"String"}},
         {"escape_character", "Optional single-character string to use as the escape character instead of `\\`. Default: `\\`.", {"String"}}
     };
@@ -35,18 +35,18 @@ notLike(haystack, pattern[, escape_character])
         "Usage example",
         "SELECT notLike('ClickHouse', '%House%');",
         R"(
-┌─notLike('ClickHouse', '%House%')─┐
-│                                0 │
-└──────────────────────────────────┘
+┌─notLike('Cli⋯ '%House%')─┐
+│                        0 │
+└──────────────────────────┘
         )"
     },
     {
         "Non-matching pattern",
         "SELECT notLike('ClickHouse', '%SQL%');",
         R"(
-┌─notLike('ClickHouse', '%SQL%')─┐
-│                              1 │
-└────────────────────────────────┘
+┌─notLike('Cli⋯', '%SQL%')─┐
+│                        1 │
+└──────────────────────────┘
         )"
     }
     };

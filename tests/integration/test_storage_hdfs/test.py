@@ -19,7 +19,6 @@ node1 = cluster.add_instance(
         "configs/macro.xml",
         "configs/schema_cache.xml",
         "configs/cluster.xml",
-        "configs/filesystem_caches.xml",
     ],
     with_hdfs=True,
 )
@@ -32,99 +31,6 @@ def started_cluster():
         yield cluster
     finally:
         cluster.shutdown()
-
-
-@pytest.mark.parametrize(
-    "source, file_format", [("hdfs", "Parquet"), ("HDFS", "TSV"), ("hdfsCluster", "Parquet")]
-)
-def test_filesystem_cache(started_cluster, source, file_format):
-    test_id = uuid.uuid4().hex
-    table_name = f"hdfs_fs_cache_{test_id}"
-    # Not under `/file*`: `test_virtual_columns` reads that glob as TSV.
-    paths = [f"/hdfs_fs_cache_{test_id}_{i}" for i in range(2)]
-    for i, path in enumerate(paths):
-        node1.query(
-            f"INSERT INTO FUNCTION hdfs('hdfs://hdfs1:9000{path}', '{file_format}', 'x UInt64') "
-            f"SELECT number + {i * 1000} AS x FROM numbers(1000)"
-        )
-        if source == "HDFS":
-            node1.query(
-                f"CREATE TABLE {table_name}_{i} (x UInt64) "
-                f"ENGINE = HDFS('hdfs://hdfs1:9000{path}', '{file_format}')"
-            )
-
-    def read(path, expected, enabled=1, cache_name="hdfs_cache"):
-        arguments = f"'hdfs://hdfs1:9000{path}', '{file_format}', 'x UInt64'"
-        if source == "HDFS":
-            from_expression = f"{table_name}_{paths.index(path)}"
-        elif source == "hdfsCluster":
-            from_expression = f"hdfsCluster('test_cluster_two_shards', {arguments})"
-        else:
-            from_expression = f"hdfs({arguments})"
-
-        query_id = uuid.uuid4().hex
-        assert node1.query(
-            f"SELECT sum(x) FROM {from_expression} SETTINGS "
-            f"filesystem_cache_name = '{cache_name}', enable_filesystem_cache = {enabled}, "
-            "use_query_cache = 0, use_page_cache_for_object_storage = 0",
-            query_id=query_id,
-        ) == f"{expected}\n"
-        node1.query("SYSTEM FLUSH LOGS")
-        # `hdfsCluster` reads in secondary queries, whose profile events are not in the initial one.
-        events = node1.query(
-            "SELECT sum(ProfileEvents['CachedReadBufferCacheWriteBytes']), "
-            "sum(ProfileEvents['CachedReadBufferReadFromCacheBytes']), "
-            "sum(ProfileEvents['CachedReadBufferReadFromSourceBytes']) "
-            f"FROM system.query_log WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish'"
-        )
-        return tuple(map(int, events.strip().split("\t")))
-
-    try:
-        for i, path in enumerate(paths):
-            expected = 499500 + i * 1000000
-            written, _, remote = read(path, expected)
-            assert written > 0
-            assert remote > 0
-            written, cached, remote = read(path, expected)
-            assert written == 0
-            assert cached > 0
-            assert remote == 0
-
-        assert read(paths[0], 499500, enabled=0)[:2] == (0, 0)
-        assert read(paths[0], 499500, cache_name="")[:2] == (0, 0)
-    finally:
-        if source == "HDFS":
-            for i in range(len(paths)):
-                node1.query(f"DROP TABLE IF EXISTS {table_name}_{i} SYNC")
-        fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
-        for path in paths:
-            fs.delete(path)
-
-
-def test_filesystem_cache_read_permission(started_cluster):
-    path = f"/hdfs_fs_cache_permission_{uuid.uuid4().hex}"
-    started_cluster.hdfs_api.write_data(path, "42\n")
-    fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
-    fs.set_permission(path, permission="444")
-    query = (
-        f"SELECT * FROM hdfs('hdfs://cache_reader@hdfs1:9000{path}', 'TSV', 'x UInt64') "
-        "SETTINGS filesystem_cache_name = 'hdfs_cache', enable_filesystem_cache = 1, "
-        "use_query_cache = 0, use_page_cache_for_object_storage = 0"
-    )
-    try:
-        assert node1.query(query) == "42\n"
-        query_id = uuid.uuid4().hex
-        assert node1.query(query, query_id=query_id) == "42\n"
-        node1.query("SYSTEM FLUSH LOGS")
-        assert node1.query(
-            "SELECT ProfileEvents['CachedReadBufferReadFromCacheBytes'] > 0, "
-            "ProfileEvents['CachedReadBufferReadFromSourceBytes'] "
-            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
-        ) == "1\t0\n"
-        fs.set_permission(path, permission="000")
-        assert "Permission denied" in node1.query_and_get_error(query)
-    finally:
-        fs.delete(path)
 
 
 def test_read_write_storage(started_cluster):
@@ -297,7 +203,7 @@ def test_bad_hdfs_uri(started_cluster):
         "create table BadStorage3 (id UInt32, name String, weight Float64) ENGINE = HDFS('hdfs://hdfs1:9000/<>', 'TSV')"
     )
     error = node1.query_and_get_error("select * from BadStorage3")
-    assert "/<> does not exist" in error
+    assert "Unable to open HDFS file" in error or "FileNotFoundException" in error
     node1.query("drop table BadStorage3")
 
 
@@ -456,7 +362,7 @@ def test_virtual_columns(started_cluster):
     hdfs_api.write_data("/file1", "1\n")
     hdfs_api.write_data("/file2", "2\n")
     hdfs_api.write_data("/file3", "3\n")
-    expected = "1\tfile1\t/file1\n2\tfile2\t/file2\n3\tfile3\t/file3\n"
+    expected = "1\tfile1\tfile1\n2\tfile2\tfile2\n3\tfile3\tfile3\n"
     assert (
         node1.query(
             "select id, _file as file_name, _path as file_path from virtual_cols order by id"
@@ -464,40 +370,6 @@ def test_virtual_columns(started_cluster):
         == expected
     )
     node1.query("drop table virtual_cols")
-
-
-def test_path_filter_pushdown(started_cluster):
-    hdfs_api = started_cluster.hdfs_api
-
-    hdfs_api.write_data("/pushdown1", "1\n")
-    hdfs_api.write_data("/pushdown2", "2\n")
-
-    # A `_path` equality over a glob is answered by turning the value back into a storage key,
-    # so the predicate has to read the same paths the column reports. HDFS has no namespace,
-    # and an inverse that assumes one is present yields an empty key and drops every row.
-    assert (
-        node1.query(
-            "select id from hdfs('hdfs://hdfs1:9000/pushdown*', 'TSV', 'id UInt32') "
-            "where _path = '/pushdown2' settings s3_path_filter_limit = 10"
-        )
-        == "2\n"
-    )
-
-    # A value of the filter is read as a file only if a listing of the glob can give it: a wildcard matches
-    # `..` and `.` as text, while HDFS resolves them, and `..` leads out of the directory of the glob.
-    hdfs_api.write_data("/pushdown_dir/inside", "3\n")
-    query = (
-        "select id from hdfs('hdfs://hdfs1:9000/pushdown_dir/**', 'TSV', 'id UInt32') "
-        "where _path {} settings s3_path_filter_limit = 10"
-    )
-    assert node1.query(query.format("= '/pushdown_dir/inside'")) == "3\n"
-    assert node1.query(query.format("= '/pushdown_dir/../pushdown2'")) == ""
-    assert (
-        node1.query(
-            query.format("in ('/pushdown_dir/./inside', '/pushdown_dir/inside')")
-        )
-        == "3\n"
-    )
 
 
 def test_read_files_with_spaces(started_cluster):
@@ -561,7 +433,8 @@ def test_truncate_table_keeps_user_directories(started_cluster):
     # The `HDFS` table engine constructs the object storage with the URL stripped down
     # to the NameNode, so its storage root is `/` and the files live in user-managed
     # directories. Removing a file (e.g. on TRUNCATE) must not prune the emptied ancestor
-    # directories.
+    # directories - that cleanup is only for the nested prefix directories the `hdfs` disk
+    # generates under its own data directory.
     fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
     fs.mkdirs("/user_dirs/a/b")
     node1.query(
@@ -745,13 +618,13 @@ def test_hdfsCluster(started_cluster):
     actual = node1.query(
         "select id, _file as file_name, _path as file_path from hdfs('hdfs://hdfs1:9000/test_hdfsCluster/file*', 'TSV', 'id UInt32') order by id"
     )
-    expected = "1\tfile1\t/test_hdfsCluster/file1\n2\tfile2\t/test_hdfsCluster/file2\n3\tfile3\t/test_hdfsCluster/file3\n"
+    expected = "1\tfile1\ttest_hdfsCluster/file1\n2\tfile2\ttest_hdfsCluster/file2\n3\tfile3\ttest_hdfsCluster/file3\n"
     assert actual == expected
 
     actual = node1.query(
         "select id, _file as file_name, _path as file_path from hdfsCluster('test_cluster_two_shards', 'hdfs://hdfs1:9000/test_hdfsCluster/file*', 'TSV', 'id UInt32') order by id"
     )
-    expected = "1\tfile1\t/test_hdfsCluster/file1\n2\tfile2\t/test_hdfsCluster/file2\n3\tfile3\t/test_hdfsCluster/file3\n"
+    expected = "1\tfile1\ttest_hdfsCluster/file1\n2\tfile2\ttest_hdfsCluster/file2\n3\tfile3\ttest_hdfsCluster/file3\n"
     assert actual == expected
     fs.delete(dir, recursive=True)
 
@@ -949,7 +822,7 @@ def test_virtual_columns_2(started_cluster):
     node1.query(f"insert into table function {table_function} SELECT 1, 'kek'")
 
     result = node1.query(f"SELECT _path FROM {table_function}")
-    assert result.strip() == "/parquet_2"
+    assert result.strip() == "parquet_2"
 
     table_function = (
         "hdfs('hdfs://hdfs1:9000/parquet_3', 'Parquet', 'a Int32, _path String')"
@@ -1267,25 +1140,25 @@ def test_read_subcolumns(started_cluster):
         "select a.b.d, _path, a.b, _file, a.e from hdfs('hdfs://hdfs1:9000/test_subcolumns.tsv', auto, 'a Tuple(b Tuple(c UInt32, d UInt32), e UInt32)')"
     )
 
-    assert res == "2\t/test_subcolumns.tsv\t(1,2)\ttest_subcolumns.tsv\t3\n"
+    assert res == "2\ttest_subcolumns.tsv\t(1,2)\ttest_subcolumns.tsv\t3\n"
 
     res = node.query(
         "select a.b.d, _path, a.b, _file, a.e from hdfs('hdfs://hdfs1:9000/test_subcolumns.jsonl', auto, 'a Tuple(b Tuple(c UInt32, d UInt32), e UInt32)')"
     )
 
-    assert res == "2\t/test_subcolumns.jsonl\t(1,2)\ttest_subcolumns.jsonl\t3\n"
+    assert res == "2\ttest_subcolumns.jsonl\t(1,2)\ttest_subcolumns.jsonl\t3\n"
 
     res = node.query(
         "select x.b.d, _path, x.b, _file, x.e from hdfs('hdfs://hdfs1:9000/test_subcolumns.jsonl', auto, 'x Tuple(b Tuple(c UInt32, d UInt32), e UInt32)')"
     )
 
-    assert res == "0\t/test_subcolumns.jsonl\t(0,0)\ttest_subcolumns.jsonl\t0\n"
+    assert res == "0\ttest_subcolumns.jsonl\t(0,0)\ttest_subcolumns.jsonl\t0\n"
 
     res = node.query(
         "select x.b.d, _path, x.b, _file, x.e from hdfs('hdfs://hdfs1:9000/test_subcolumns.jsonl', auto, 'x Tuple(b Tuple(c UInt32, d UInt32), e UInt32) default ((42, 42), 42)')"
     )
 
-    assert res == "42\t/test_subcolumns.jsonl\t(42,42)\ttest_subcolumns.jsonl\t42\n"
+    assert res == "42\ttest_subcolumns.jsonl\t(42,42)\ttest_subcolumns.jsonl\t42\n"
 
 
 def test_read_subcolumn_time(started_cluster):
@@ -1539,7 +1412,7 @@ def test_hive_partitioning_without_setting(started_cluster):
         == "Elizabeth\tGordon\n"
     )
     pattern = re.compile(
-        r"DB::Exception: Unknown expression identifier .*In scope.*", re.DOTALL
+        r"DB::Exception: Unknown expression identifier `.*` in scope.*", re.DOTALL
     )
 
     with pytest.raises(QueryRuntimeException, match=pattern):

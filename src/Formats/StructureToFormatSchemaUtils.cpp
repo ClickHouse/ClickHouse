@@ -1,6 +1,5 @@
 #include <Formats/StructureToFormatSchemaUtils.h>
 #include <IO/WriteHelpers.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
 namespace DB
@@ -88,7 +87,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
     checkStackSize();
 
     NamesAndTypesList result;
-    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> nested;
+    std::unordered_map<String, NamesAndTypesList> nested;
     for (const auto & [name, type] : names_and_types)
     {
         auto [field_name, nested_name] = splitName(name, allow_split_by_underscore);
@@ -106,7 +105,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
         elements = collectNested(elements, allow_split_by_underscore, format_name);
 
     for (const auto & [field_name, elements]: nested)
-        result.emplace_back(field_name, make_intrusive<DataTypeTuple>(elements.getTypes(), elements.getNames()));
+        result.emplace_back(field_name, std::make_shared<DataTypeTuple>(elements.getTypes(), elements.getNames()));
 
     return result;
 }

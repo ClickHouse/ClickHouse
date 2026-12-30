@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/Sources/ReadFromCommonBufferSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -10,17 +9,15 @@ namespace DB
 
 ReadFromCommonBufferStep::ReadFromCommonBufferStep(
     const SharedHeader & header_,
-    UUID buffer_id_,
+    ChunkBufferPtr chunk_buffer_,
     size_t max_streams_)
     : ISourceStep(header_)
-    , buffer_id(buffer_id_)
+    , chunk_buffer(std::move(chunk_buffer_))
     , max_streams(max_streams_)
 {}
 
-void ReadFromCommonBufferStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+void ReadFromCommonBufferStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    auto chunk_buffer = settings.common_buffer_lookup->getOrCreate(buffer_id);
-
     Pipes pipes;
     pipes.reserve(max_streams);
 

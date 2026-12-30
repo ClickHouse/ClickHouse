@@ -1,6 +1,4 @@
-#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/LimitStep.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -10,11 +8,7 @@
 #include <Processors/Port.h>
 #include <Core/Defines.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Common/JSONBuilder.h>
-#include <unordered_set>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -39,66 +33,16 @@ LimitStep::LimitStep(
     size_t limit_, size_t offset_,
     bool always_read_till_end_,
     bool with_ties_,
-    const SortDescription & description_)
+    SortDescription description_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , limit(limit_), offset(offset_)
     , always_read_till_end(always_read_till_end_)
-    , with_ties(with_ties_), description(bindSortDescription(description_, *input_header_))
+    , with_ties(with_ties_), description(std::move(description_))
 {
-}
-
-IQueryPlanStep::UnneededInputPositions LimitStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
-{
-    auto unneeded = unneeded_output_positions;
-    if (with_ties)
-    {
-        UnorderedSetWithMemoryTracking<size_t> compared_positions;
-        for (const auto & column : description)
-            compared_positions.insert(column.column_number);
-
-        std::erase_if(unneeded, [&](size_t position) { return compared_positions.contains(position); });
-    }
-
-    return {std::move(unneeded)};
-}
-
-IQueryPlanStep::RemoveUnusedColumnsResult
-LimitStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
-{
-    const auto & pruned = inputs.at(0);
-
-    RemoveUnusedColumnsResult result;
-    result.dropped_output_positions = pruned.dropped_positions;
-    result.step_changed = !blocksHaveEqualStructure(*input_headers.front(), *pruned.header);
-
-    if (result.step_changed)
-        updateInputHeader(pruned.header, 0);
-
-    return result;
-}
-
-VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> LimitStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
-{
-    auto needed_of_input = needed;
-    std::erase_if(needed_of_input, [&](const auto & column)
-    {
-        return std::ranges::contains(description, column.first, &PositionalSortColumnDescription::column_number);
-    });
-    return {needed_of_input};
-}
-
-void LimitStep::updateOutputHeader()
-{
-    /// The output header is still the previous input header here.
-    description = rebindSortDescription(description, *output_header, *input_headers.front());
-    output_header = input_headers.front();
 }
 
 void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    if (!description.empty())
-        checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before LimitStep");
-
     /// WITH TIES compares adjacent rows under `description`, so it needs a single ordered
     /// stream. The input may arrive as several already-sorted streams (e.g. an in-order read
     /// over multiple parts) with no merge above, so merge them here first.
@@ -176,7 +120,7 @@ void LimitStep::serialize(Serialization & ctx) const
     writeVarUInt(offset, ctx.out);
 
     if (with_ties)
-        serializeSortDescription(getNamedSortDescription(description, *input_headers.front()), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(description, ctx.out);
 }
 
 QueryPlanStepPtr LimitStep::deserialize(Deserialization & ctx)
@@ -195,9 +139,9 @@ QueryPlanStepPtr LimitStep::deserialize(Deserialization & ctx)
 
     SortDescription description;
     if (with_ties)
-        deserializeSortDescription(description, ctx.in, ctx.max_type_complexity);
+        deserializeSortDescription(description, ctx.in);
 
-    return std::make_unique<LimitStep>(ctx.input_headers.front(), limit, offset, always_read_till_end, with_ties, description);
+    return std::make_unique<LimitStep>(ctx.input_headers.front(), limit, offset, always_read_till_end, with_ties, std::move(description));
 }
 
 QueryPlanStepPtr LimitStep::clone() const

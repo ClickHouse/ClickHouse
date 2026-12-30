@@ -8,10 +8,7 @@ namespace DB
 REGISTER_FUNCTION(Like)
 {
     FunctionDocumentation::Description description = R"(
-Returns whether `haystack` matches the `LIKE` expression `pattern`.
-
-By default, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` cast non-string values to `String` before matching.
-Set `allow_implicit_string_conversion_in_like = 0` to accept only `String`, `FixedString`, and `Enum` values.
+Returns whether string `haystack` matches the `LIKE` expression `pattern`.
 
 A `LIKE` expression can contain normal characters and the following metasymbols:
 
@@ -28,12 +25,14 @@ No automatic Unicode normalization is performed, you can use the `normalizeUTF8*
 To match against literal `%`, `_` and `\` (which are `LIKE` metacharacters), prepend them with a backslash: `\%`, `\_` and `\\`.
 The backslash loses its special meaning (i.e. is interpreted literally) if it prepends a character different than `%`, `_` or `\`.
 
-<Note>
+:::note
 ClickHouse requires backslashes in strings [to be quoted as well](/reference/syntax#string), so you would actually need to write `\\%`, `\\_` and `\\\\`.
-</Note>
+:::
 
 For `LIKE` expressions of the form `%needle%`, the function is as fast as the `position` function.
 All other LIKE expressions are internally converted to a regular expression and executed with a performance similar to function `match`.
+
+## ESCAPE clause
 
 The optional `ESCAPE` clause specifies a custom escape character (must be a single ASCII character).
 When provided, the custom escape character replaces the default backslash for escaping `%` and `_` metacharacters.
@@ -45,7 +44,7 @@ like(haystack, pattern[, escape_character])
 -- haystack LIKE pattern [ESCAPE 'escape_character']
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"haystack", "Value to match against the pattern.", {"Any"}},
+        {"haystack", "String in which the search is performed.", {"String", "FixedString"}},
         {"pattern", "`LIKE` pattern to match against. Can contain `%` (matches any number of characters), `_` (matches single character), and `\\` for escaping.", {"String"}},
         {"escape_character", "Optional single-character string to use as the escape character instead of `\\`. Default: `\\`.", {"String"}}
     };
@@ -65,9 +64,9 @@ like(haystack, pattern[, escape_character])
         "Single character wildcard",
         "SELECT like('ClickHouse', 'Click_ouse');",
         R"(
-┌─like('ClickHouse', 'Click_ouse')─┐
-│                                1 │
-└──────────────────────────────────┘
+┌─like('ClickH⋯lick_ouse')─┐
+│                        1 │
+└──────────────────────────┘
         )"
     },
     {

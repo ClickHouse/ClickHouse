@@ -1,15 +1,22 @@
 #pragma once
 
-#include <IO/BufferWithOwnMemory.h>
-#include <IO/Bzip2/Bzip2.h>
 #include <IO/WriteBuffer.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferDecorator.h>
 
+#include "config.h"
+
+#if USE_BZIP2
+#    include <bzlib.h>
 
 namespace DB
 {
 
-/// Compresses the data to the bzip2 format (see `IO/Bzip2/Bzip2.h`) and writes it to out_ WriteBuffer.
+namespace ErrorCodes
+{
+    extern const int BZIP2_STREAM_ENCODER_FAILED;
+}
+
 class Bzip2WriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -24,28 +31,29 @@ public:
     : WriteBufferWithOwnMemoryDecorator(std::move(out_), buf_size, existing_memory, alignment) /// NOLINT(bugprone-move-forwarding-reference)
     , compress_empty(compress_empty_)
     {
-        initialize(compression_level);
+        memset(&stream, 0, sizeof(stream));
+
+        int ret = BZ2_bzCompressInit(&stream, compression_level, 0, 0);
+
+        if (ret != BZ_OK)
+            throw Exception(
+                ErrorCodes::BZIP2_STREAM_ENCODER_FAILED,
+                "bzip2 stream encoder init failed: error code: {}",
+                ret);
     }
 
     ~Bzip2WriteBuffer() override;
 
 private:
-    void initialize(int compression_level);
-
-    /// Runs the encoder once, writing to the nested buffer. Returns true when the stream is finished.
-    bool encode(const UInt8 *& input_pos, const UInt8 * input_end, Bzip2::Action action);
-
     void nextImpl() override;
 
     void finalFlushBefore() override;
-    void finalFlushAfter() override;
 
-    std::unique_ptr<Bzip2::Encoder> encoder;
-    /// Whether the last call of the encoder has filled the nested buffer completely.
-    bool output_is_full = false;
-
+    bz_stream stream{};
     bool compress_empty = true;
     UInt64 total_in = 0;
 };
 
 }
+
+#endif

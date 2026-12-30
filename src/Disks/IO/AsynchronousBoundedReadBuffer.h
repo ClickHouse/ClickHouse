@@ -50,9 +50,6 @@ public:
 
     void setReadUntilEnd() override { setReadUntilPosition(getFileSize()); }
 
-    /// Its prefetches stay below the read-until position, so within the bounds.
-    void setReadBounds(size_t left, size_t right) override { impl->setReadBounds(left, right); }
-
     size_t getFileOffsetOfBufferEnd() const override  { return file_offset_of_buffer_end; }
 
     off_t getPosition() override { return file_offset_of_buffer_end - available() + bytes_to_ignore; }
@@ -64,7 +61,6 @@ public:
     /// (when supported). An in-flight prefetch is consumed first (readBigAt must not run against impl
     /// concurrently with it) and its data is retained: readBigAt calls serve from it when covered.
     bool supportsReadAt() override { return impl->supportsReadAt(); }
-    bool readsThroughPageCache() const override { return impl->readsThroughPageCache(); }
 
     /// Reads into `memory` (or prefetch_buffer), not into the pointer set via `ReadBuffer::set`.
     /// Same reasoning as `AsynchronousReadBufferFromFileDescriptor::supportsExternalBufferMode`.

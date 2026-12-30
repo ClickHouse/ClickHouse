@@ -1,13 +1,10 @@
 #include <Planner/ActionsChain.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <boost/algorithm/string/join.hpp>
 
 #include <Columns/ColumnConst.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
-
-#include <Interpreters/ExpressionActions.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
@@ -70,12 +67,10 @@ bool sameConstantValue(const Field & lhs, const Field & rhs)
 
 ActionsChainStep::ActionsChainStep(ActionsAndProjectInputsFlagPtr actions_,
     bool use_actions_nodes_as_output_columns_,
-    ColumnsWithTypeAndName additional_output_columns_,
-    NameSet additional_input_columns_)
+    ColumnsWithTypeAndName additional_output_columns_)
     : actions(std::move(actions_))
     , use_actions_nodes_as_output_columns(use_actions_nodes_as_output_columns_)
     , additional_output_columns(std::move(additional_output_columns_))
-    , additional_input_columns(std::move(additional_input_columns_))
 {
     initialize();
 }
@@ -158,7 +153,7 @@ void ActionsChainStep::finalizeInputAndOutputColumns(const NameSet & child_input
     /// Keep source-constant INPUTs (named in source_const_inputs) that folding would re-create as
     /// free-standing COLUMN outputs and orphan: they must keep flowing as required inputs so the
     /// column stays in the stream. Literals/aliases are excluded, so they stay foldable.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> used_inputs;
+    std::unordered_set<const ActionsDAG::Node *> used_inputs;
     if (!source_const_inputs.empty())
         for (const auto * input : actions->dag.getInputs())
             if (input->column && source_const_inputs.contains(input->result_name))
@@ -196,17 +191,10 @@ String ActionsChainStep::dump() const
     return buffer.str();
 }
 
-void ActionsChainStep::setActionsSettings(const ExpressionActionsSettings & actions_settings_)
-{
-    actions_settings = actions_settings_;
-    initialize();
-}
-
 void ActionsChainStep::initialize()
 {
     auto required_columns_names = actions->dag.getRequiredColumnsNames();
     input_columns_names = NameSet(required_columns_names.begin(), required_columns_names.end());
-    input_columns_names.insert(additional_input_columns.begin(), additional_input_columns.end());
 
     available_output_columns.clear();
 
@@ -222,14 +210,8 @@ void ActionsChainStep::initialize()
             available_output_columns.emplace_back(output_node->column, output_node->result_type, output_node->result_name);
         }
 
-        auto lazy_executed_nodes = ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(actions->dag, actions_settings);
-
         for (const auto & node : actions->dag.getNodes())
         {
-            /// A lambda column cannot be a column of a step header, so the next step builds its own lambda.
-            if (lazy_executed_nodes.contains(&node) || WhichDataType(node.result_type).isFunction())
-                continue;
-
             if (!available_output_columns_names.insert(node.result_name).second)
                 continue;
 
@@ -247,7 +229,7 @@ void ActionsChain::finalize(const NameSet & source_const_inputs)
 
     /// For last chain step there are no columns required in child nodes
     NameSet empty_child_input_columns;
-    steps.back()->finalizeInputAndOutputColumns(empty_child_input_columns, source_const_inputs);
+    steps.back().get()->finalizeInputAndOutputColumns(empty_child_input_columns, source_const_inputs);
 
     Int64 steps_last_index = steps.size() - 1;
     for (Int64 i = steps_last_index; i >= 1; --i)

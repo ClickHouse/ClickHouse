@@ -13,10 +13,9 @@
 
 #include <DataTypes/DataTypesNumber.h>
 
-#include <IO/WriteHelpers.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/TableJoin.h>
 
-#include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
+#include <Processors/Executors/PipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sinks/NullSink.h>
 #include <Processors/Sources/SourceFromChunks.h>
@@ -25,8 +24,6 @@
 
 
 #include <QueryPipeline/QueryPipeline.h>
-#include <base/clickhouseGetEnv.h>
-#include <base/sanitizer_defs.h>
 
 using namespace DB;
 
@@ -58,14 +55,17 @@ QueryPipeline buildJoinPipeline(
         }
     }
 
-    JoinClauseSpec clause;
+    TableJoin::JoinOnClause on_clause;
     for (size_t i = 0; i < key_length; ++i)
-        clause.keys.push_back({.left = i, .right = i, .null_safe = false});
+    {
+        on_clause.key_names_left.emplace_back(inputs[0]->getByPosition(i).name);
+        on_clause.key_names_right.emplace_back(inputs[1]->getByPosition(i).name);
+    }
 
     auto joining = std::make_shared<MergeJoinTransform>(
         kind,
         strictness,
-        clause,
+        on_clause,
         inputs, std::make_shared<const Block>(out_header), /* max_block_size = */ 0);
 
     if (asof_inequality != ASOFJoinInequality::None)
@@ -91,8 +91,8 @@ QueryPipeline buildJoinPipeline(
 std::shared_ptr<ISource> oneColumnSource(const std::vector<std::vector<UInt64>> & values)
 {
     Block header = {
-        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "idx"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "idx"),
     };
 
     UInt64 idx = 0;
@@ -288,16 +288,16 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
-        if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
+        if (const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
             Poco::Logger::root().setLevel(test_log_level);
         else
             Poco::Logger::root().setLevel("none");
 
 
         UInt64 seed = randomSeed();
-        if (const char * random_seed = clickhouseGetEnv("TEST_RANDOM_SEED"))
+        if (const char * random_seed = std::getenv("TEST_RANDOM_SEED")) // NOLINT(concurrency-mt-unsafe)
             seed = std::stoull(random_seed);
         std::cout << "TEST_RANDOM_SEED=" << seed << std::endl;
         rng = pcg64(seed);
@@ -392,15 +392,15 @@ try
     JoinKind kind = getRandomFrom(rng, {JoinKind::Inner, JoinKind::Left, JoinKind::Right});
 
     SourceChunksBuilder left_source({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeString>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeString>(), "attr"},
     });
 
     SourceChunksBuilder right_source({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeString>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeString>(), "attr"},
     });
 
     left_source.setBreakProbability(rng);
@@ -476,8 +476,8 @@ TEST_F(FullSortingJoinTest, AsofSimple)
 try
 {
     SourceChunksBuilder left_source({
-        {DB::make_intrusive<DataTypeString>(), "key"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeString>(), "key"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
     });
     left_source.addRow({"AMZN", 3});
     left_source.addRow({"AMZN", 4});
@@ -485,9 +485,9 @@ try
     left_source.addRow({"SBUX", 10});
 
     SourceChunksBuilder right_source({
-        {DB::make_intrusive<DataTypeString>(), "key"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeUInt64>(), "value"},
+        {std::make_shared<DataTypeString>(), "key"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeUInt64>(), "value"},
     });
     right_source.addRow({"AAPL", 1, 97});
     right_source.addChunk();
@@ -543,8 +543,8 @@ try
     auto left_source = oneColumnSource({ {3}, {3, 3, 3}, {3, 5, 5, 6}, {9, 9}, {10, 20} });
 
     SourceChunksBuilder right_source_builder({
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeUInt64>(), "value"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeUInt64>(), "value"},
     });
 
     right_source_builder.setBreakProbability(rng);
@@ -594,17 +594,17 @@ try
 
     /// Key is complex, `k1, k2` for equality and `t` for asof
     SourceChunksBuilder left_source_builder({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeInt64>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeInt64>(), "attr"},
     });
 
     SourceChunksBuilder right_source_builder({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeInt64>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeInt64>(), "attr"},
     });
 
     /// How small generated block should be
@@ -682,12 +682,6 @@ catch (Exception & e)
     throw;
 }
 
-/// The attribute column carries the two's complement of `-10 * t`; the wrap is the encoding.
-static UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW negativeAttribute(UInt64 t)
-{
-    return -10 * t;
-}
-
 TEST_F(FullSortingJoinTest, AsofGreaterGeneratedTestData)
 try
 {
@@ -700,17 +694,17 @@ try
     SCOPED_TRACE(fmt::format("{} {}", join_kind, asof_inequality));
 
     SourceChunksBuilder left_source_builder({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeInt64>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeInt64>(), "attr"},
     });
 
     SourceChunksBuilder right_source_builder({
-        {DB::make_intrusive<DataTypeUInt64>(), "k1"},
-        {DB::make_intrusive<DataTypeString>(), "k2"},
-        {DB::make_intrusive<DataTypeUInt64>(), "t"},
-        {DB::make_intrusive<DataTypeInt64>(), "attr"},
+        {std::make_shared<DataTypeUInt64>(), "k1"},
+        {std::make_shared<DataTypeString>(), "k2"},
+        {std::make_shared<DataTypeUInt64>(), "t"},
+        {std::make_shared<DataTypeInt64>(), "attr"},
     });
 
     left_source_builder.setBreakProbability(rng);
@@ -733,10 +727,10 @@ try
         for (size_t i = 0; i < num_left_rows; ++i)
         {
             left_t += std::uniform_int_distribution<>(1, 10)(rng);
-            left_source_builder.addRow({k1, k2, left_t, negativeAttribute(left_t)});
+            left_source_builder.addRow({k1, k2, left_t, -10 * left_t});
 
             if (join_kind == JoinKind::Left)
-                expected.push_back(negativeAttribute(left_t));
+                expected.push_back(-10 * left_t);
         }
 
         if (std::bernoulli_distribution(0.1)(rng))

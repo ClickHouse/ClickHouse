@@ -15,9 +15,9 @@ static const size_t MYSQL_ERRMSG_SIZE = 512;
 
 void SSLRequest::readPayloadImpl(ReadBuffer & buf)
 {
-    readBinaryLittleEndian(capability_flags, buf);
-    readBinaryLittleEndian(max_packet_size, buf);
-    readBinary(character_set, buf);
+    buf.readStrict(reinterpret_cast<char *>(&capability_flags), 4);
+    buf.readStrict(reinterpret_cast<char *>(&max_packet_size), 4);
+    buf.readStrict(reinterpret_cast<char *>(&character_set), 1);
 }
 
 OKPacket::OKPacket(uint32_t capabilities_)
@@ -29,15 +29,13 @@ OKPacket::OKPacket(
     uint8_t header_, uint32_t capabilities_, uint64_t affected_rows_, uint32_t status_flags_, int16_t warnings_,
     String session_state_changes_, String info_)
     : header(header_), capabilities(capabilities_), affected_rows(affected_rows_), last_insert_id(0), warnings(warnings_),
-      status_flags(static_cast<UInt16>(status_flags_)), session_state_changes(std::move(session_state_changes_)), info(std::move(info_))
+      status_flags(status_flags_), session_state_changes(std::move(session_state_changes_)), info(std::move(info_))
 {
 }
 
 size_t OKPacket::getPayloadSize() const
 {
-    /// The header is one byte, and both `affected_rows` and `last_insert_id` are length-encoded,
-    /// so the size of `last_insert_id` must be accounted for as well; it is not always one byte.
-    size_t result = 1 + getLengthEncodedNumberSize(affected_rows) + getLengthEncodedNumberSize(last_insert_id);
+    size_t result = 2 + getLengthEncodedNumberSize(affected_rows);
 
     if (capabilities & CLIENT_PROTOCOL_41)
     {
@@ -63,25 +61,22 @@ size_t OKPacket::getPayloadSize() const
 void OKPacket::readPayloadImpl(ReadBuffer & payload)
 
 {
-    readBinary(header, payload);
+    payload.readStrict(reinterpret_cast<char *>(&header), 1);
     affected_rows = readLengthEncodedNumber(payload);
     last_insert_id = readLengthEncodedNumber(payload);
 
     if (capabilities & CLIENT_PROTOCOL_41)
     {
-        readBinaryLittleEndian(status_flags, payload);
-        readBinaryLittleEndian(warnings, payload);
+        payload.readStrict(reinterpret_cast<char *>(&status_flags), 2);
+        payload.readStrict(reinterpret_cast<char *>(&warnings), 2);
     }
     else if (capabilities & CLIENT_TRANSACTIONS)
     {
-        readBinaryLittleEndian(status_flags, payload);
+        payload.readStrict(reinterpret_cast<char *>(&status_flags), 2);
     }
 
-    /// Some servers omit the `info` field completely when there is nothing to report, so only read
-    /// it when bytes remain in the packet.
-    if (!payload.eof())
-        readLengthEncodedString(info, payload);
-    if ((capabilities & CLIENT_SESSION_TRACK) && (status_flags & SERVER_SESSION_STATE_CHANGED) && !payload.eof())
+    readLengthEncodedString(info, payload);
+    if ((capabilities & CLIENT_SESSION_TRACK) && (status_flags & SERVER_SESSION_STATE_CHANGED))
         readLengthEncodedString(session_state_changes, payload);
 }
 
@@ -94,12 +89,12 @@ void OKPacket::writePayloadImpl(WriteBuffer & buffer) const
 
     if (capabilities & CLIENT_PROTOCOL_41)
     {
-        writeBinaryLittleEndian(status_flags, buffer);
-        writeBinaryLittleEndian(warnings, buffer);
+        buffer.write(reinterpret_cast<const char *>(&status_flags), 2);
+        buffer.write(reinterpret_cast<const char *>(&warnings), 2);
     }
     else if (capabilities & CLIENT_TRANSACTIONS)
     {
-        writeBinaryLittleEndian(status_flags, buffer);
+        buffer.write(reinterpret_cast<const char *>(&status_flags), 2);
     }
 
     writeLengthEncodedString(info, buffer);
@@ -112,7 +107,7 @@ EOFPacket::EOFPacket() : warnings(0x00), status_flags(0x00)
 }
 
 EOFPacket::EOFPacket(int warnings_, int status_flags_)
-    : warnings(static_cast<UInt16>(warnings_)), status_flags(static_cast<UInt16>(status_flags_))
+    : warnings(warnings_), status_flags(status_flags_)
 {
 }
 
@@ -123,22 +118,22 @@ size_t EOFPacket::getPayloadSize() const
 
 void EOFPacket::readPayloadImpl(ReadBuffer & payload)
 {
-    readBinary(header, payload);
+    payload.readStrict(reinterpret_cast<char *>(&header), 1);
     chassert(header == 0xfe);
-    readBinaryLittleEndian(warnings, payload);
-    readBinaryLittleEndian(status_flags, payload);
+    payload.readStrict(reinterpret_cast<char *>(&warnings), 2);
+    payload.readStrict(reinterpret_cast<char *>(&status_flags), 2);
 }
 
 void EOFPacket::writePayloadImpl(WriteBuffer & buffer) const
 {
     buffer.write(header); // EOF header
-    writeBinaryLittleEndian(warnings, buffer);
-    writeBinaryLittleEndian(status_flags, buffer);
+    buffer.write(reinterpret_cast<const char *>(&warnings), 2);
+    buffer.write(reinterpret_cast<const char *>(&status_flags), 2);
 }
 
 void AuthSwitchPacket::readPayloadImpl(ReadBuffer & payload)
 {
-    readBinary(header, payload);
+    payload.readStrict(reinterpret_cast<char *>(&header), 1);
     chassert(header == 0xfe);
     readStringUntilEOF(plugin_name, payload);
 }
@@ -148,7 +143,7 @@ ERRPacket::ERRPacket() : error_code(0x00)
 }
 
 ERRPacket::ERRPacket(int error_code_, String sql_state_, String error_message_)
-    : error_code(static_cast<UInt16>(error_code_)), sql_state(std::move(sql_state_)), error_message(std::move(error_message_))
+    : error_code(error_code_), sql_state(std::move(sql_state_)), error_message(std::move(error_message_))
 {
 }
 
@@ -159,10 +154,10 @@ size_t ERRPacket::getPayloadSize() const
 
 void ERRPacket::readPayloadImpl(ReadBuffer & payload)
 {
-    readBinary(header, payload);
+    payload.readStrict(reinterpret_cast<char *>(&header), 1);
     chassert(header == 0xff);
 
-    readBinaryLittleEndian(error_code, payload);
+    payload.readStrict(reinterpret_cast<char *>(&error_code), 2);
 
     /// SQL State [optional: # + 5bytes string]
     UInt8 sharp = static_cast<unsigned char>(*payload.position());
@@ -178,7 +173,7 @@ void ERRPacket::readPayloadImpl(ReadBuffer & payload)
 void ERRPacket::writePayloadImpl(WriteBuffer & buffer) const
 {
     buffer.write(header);
-    writeBinaryLittleEndian(error_code, buffer);
+    buffer.write(reinterpret_cast<const char *>(&error_code), 2);
     buffer.write('#');
     buffer.write(sql_state.data(), sql_state.length());
     buffer.write(error_message.data(), std::min(error_message.length(), MYSQL_ERRMSG_SIZE));

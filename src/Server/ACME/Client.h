@@ -1,5 +1,8 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SSL
 #include <boost/core/noncopyable.hpp>
 
 #include <Common/Crypto/KeyPair.h>
@@ -89,3 +92,4 @@ private:
 
 }
 }
+#endif

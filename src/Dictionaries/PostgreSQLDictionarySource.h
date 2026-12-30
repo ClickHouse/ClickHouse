@@ -10,7 +10,6 @@
 #include <Core/Block.h>
 #include <Common/LocalDateTime.h>
 #include <Core/PostgreSQL/PoolWithFailover.h>
-#include <Processors/Sources/PostgreSQLSource.h>
 
 
 namespace DB
@@ -32,8 +31,6 @@ public:
         const UInt64 update_lag;
         /// See `shouldCheckExternalDictionaryQueries`.
         const bool check_queries_are_select;
-        /// See the setting `postgresql_decode_bytea`.
-        const bool decode_bytea;
     };
 
     PostgreSQLDictionarySource(
@@ -61,9 +58,7 @@ public:
 private:
     String getUpdateFieldAndDate();
     String doInvalidateQuery(const std::string & request) const;
-    /// Empty unless the source has a custom QUERY, whose columns are mapped by position.
-    String getCustomQueryStructureHint() const;
-    QueryPipeline loadBase(const String & query, PostgreSQLByteaOptions bytea_options = {});
+    QueryPipeline loadBase(const String & query);
 
     const DictionaryStructure dict_struct;
     const Configuration configuration;

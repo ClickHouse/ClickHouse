@@ -17,7 +17,6 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <filesystem>
 
@@ -46,9 +45,7 @@ namespace
     VectorWithMemoryTracking<UserDefinedExecutableFunctionParameter> extractParametersFromCommand(String & command_value)
     {
         VectorWithMemoryTracking<UserDefinedExecutableFunctionParameter> parameters;
-        /// The keys own the names: a view into `parameters` would dangle when the vector grows,
-        /// because moving a short string moves its characters out of the small-string buffer.
-        UnorderedMapWithMemoryTracking<std::string, DataTypePtr> parameter_name_to_type;
+        UnorderedMapWithMemoryTracking<std::string_view, DataTypePtr> parameter_name_to_type;
 
         size_t previous_parameter_match_position = 0;
         while (true)
@@ -189,9 +186,6 @@ ExternalLoader::LoadableMutablePtr ExternalUserDefinedExecutableFunctionsLoader:
 
     if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", name);
-
-    if (WindowFunctionFactory::instance().hasNameOrAlias(name))
-        throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", name);
 
     String type = config.getString(key_in_config + ".type");
 

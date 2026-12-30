@@ -89,8 +89,7 @@ BackupConcurrencyCheck::~BackupConcurrencyCheck()
             auto it = counters.on_cluster_restores.find(zookeeper_path);
             if (it != counters.on_cluster_restores.end())
             {
-                --it->second;
-                if (!it->second)
+                if (!--it->second)
                     counters.on_cluster_restores.erase(it);
             }
         }
@@ -99,8 +98,7 @@ BackupConcurrencyCheck::~BackupConcurrencyCheck()
             auto it = counters.on_cluster_backups.find(zookeeper_path);
             if (it != counters.on_cluster_backups.end())
             {
-                --it->second;
-                if (!it->second)
+                if (!--it->second)
                     counters.on_cluster_backups.erase(it);
             }
         }
@@ -119,7 +117,7 @@ void BackupConcurrencyCheck::throwConcurrentOperationNotAllowed(bool is_restore)
 {
     throw Exception(
         ErrorCodes::CONCURRENT_ACCESS_NOT_SUPPORTED,
-        "Concurrent {} are not allowed, turn on the server setting 'backups.{}'",
+        "Concurrent {} are not allowed, turn on setting '{}'",
         is_restore ? "restores" : "backups",
         is_restore ? "allow_concurrent_restores" : "allow_concurrent_backups");
 }

@@ -8,9 +8,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Lazy materialization on a hive-partitioned table, and its interaction with `DEFAULT` columns.
 #
-# Hive partition columns are parsed from the file path. A `DEFAULT` expression that reads one is
-# evaluated with the value from the path, and the planner keeps such defaulted columns on the main
-# branch, so the result is the same with and without the optimization.
+# Hive partition columns are parsed from the file path and appended to the chunk after the
+# per-file reader pipeline, where `AddingDefaultsTransform` runs - so a `DEFAULT` expression never
+# sees the real value of a hive partition column, on any plan: a query that has to evaluate such
+# a default fails with `UNKNOWN_IDENTIFIER` with and without the optimization (a pre-existing
+# limitation of hive partitioning, not introduced by lazy materialization; the same happens with
+# the `File` engine). The planner keeps such defaulted columns on the main branch, which preserves
+# exactly the single-pass behavior.
 #
 # A defaulted column whose expression only consumes columns read from the file is unaffected by
 # hive partitioning: it is still deferred to the lazy branch together with the inputs of its
@@ -52,6 +56,8 @@ SELECT '-- the defaulted column and the inputs of its expression are deferred; t
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT a, b, s, p FROM lazy_mat_hive_default ORDER BY k DESC LIMIT 3) WHERE explain LIKE '%Lazily read columns%';
 "
 
+# `enable_analyzer` is pinned because lazy materialization requires the analyzer
+# (see `QueryPlanOptimizationSettings`), and some CI configurations run with the old analyzer.
 # `s3_validate_etag_on_read` is pinned because for plain (non-data-lake) object storage the lazy
 # reread is only generation-safe on `S3` with the ETag-pinned GET.
 # `query_plan_max_limit_for_lazy_materialization` is pinned because the CI settings randomizer may
@@ -59,6 +65,7 @@ SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT a, b, s, p FROM lazy_mat_h
 for enabled in 1 0; do
     echo "-- query_plan_optimize_lazy_materialization_for_object_storage = $enabled"
     ${CLICKHOUSE_CLIENT} \
+        --enable_analyzer=1 \
         --use_hive_partitioning=1 \
         --s3_validate_etag_on_read=1 \
         --query_plan_optimize_lazy_materialization=1 \
@@ -66,14 +73,16 @@ for enabled in 1 0; do
         --query_plan_optimize_lazy_materialization_for_object_storage="$enabled" \
         --query "$QUERIES"
 
-    echo "-- a default over a hive partition column is evaluated"
+    echo "-- a default over a hive partition column cannot be evaluated on any plan (pre-existing)"
     ${CLICKHOUSE_CLIENT} \
+        --enable_analyzer=1 \
         --use_hive_partitioning=1 \
         --s3_validate_etag_on_read=1 \
         --query_plan_optimize_lazy_materialization=1 \
         --query_plan_max_limit_for_lazy_materialization=0 \
         --query_plan_optimize_lazy_materialization_for_object_storage="$enabled" \
-        --query "SELECT a, b, s FROM lazy_mat_hive_path_default ORDER BY k LIMIT 3"
+        --query "SELECT a, b, s FROM lazy_mat_hive_path_default ORDER BY k LIMIT 3" 2>&1 \
+        | grep -o "UNKNOWN_IDENTIFIER" | head -1
 done
 
 ${CLICKHOUSE_CLIENT} --query "

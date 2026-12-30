@@ -5,7 +5,6 @@
 #include <gtest/gtest.h>
 
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
-#include <Common/Config/ConfigHelper.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Exception.h>
 
@@ -13,6 +12,7 @@
 #include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -29,7 +29,8 @@ TEST(PocoAzureHTTPClientHostFilter, WriteToDisallowedDfsHostIsRejected)
         "<clickhouse><remote_url_allow_hosts>"
         "<host>onelake.blob.fabric.microsoft.com</host>"
         "</remote_url_allow_hosts></clickhouse>";
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml);
+    std::stringstream ss(xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(ss));
 
     RemoteHostFilter filter;
     filter.setValuesFromConfig(*config);
@@ -69,7 +70,8 @@ TEST(PocoAzureHTTPClientHostFilter, ExplicitDefaultPortAllowlistAcceptsImplicitH
         "<clickhouse><remote_url_allow_hosts>"
         "<host>onelake.dfs.fabric.microsoft.com:443</host>"
         "</remote_url_allow_hosts></clickhouse>";
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = ConfigHelper::createFromXMLString(xml);
+    std::stringstream ss(xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(ss));
 
     RemoteHostFilter filter;
     filter.setValuesFromConfig(*config);

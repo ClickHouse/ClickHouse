@@ -1,25 +1,29 @@
 #include <Common/checkSSLReturnCode.h>
+#include "config.h"
 
+#if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>
-#include <Poco/Net/SecureStreamSocketImpl.h>
+#endif
 
 namespace DB
 {
 
-bool checkSSLWantRead(ssize_t ret)
+bool checkSSLWantRead([[maybe_unused]] ssize_t ret)
 {
+#if USE_SSL
     return ret == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ;
+#else
+    return false;
+#endif
 }
 
-bool checkSSLWantWrite(ssize_t ret)
+bool checkSSLWantWrite([[maybe_unused]] ssize_t ret)
 {
+#if USE_SSL
     return ret == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_WRITE;
-}
-
-bool secureHandshakePending(const Poco::Net::SocketImpl * socket)
-{
-    const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket);
-    return secure_socket && secure_socket->needHandshake();
+#else
+    return false;
+#endif
 }
 
 }

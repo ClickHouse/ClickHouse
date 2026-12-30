@@ -1,7 +1,4 @@
 #include <Core/Block.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeString.h>
@@ -12,7 +9,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 
 #include <fmt/format.h>
@@ -71,43 +67,25 @@ const ActionsDAG::Node * resolveAliases(const ActionsDAG::Node * node)
 }
 
 /// The `ActionsDAG` owned by the step, or `nullptr` for steps that own none (`Sorting`, `Limit`).
-const ActionsDAG * tryGetStepActions(const IQueryPlanStep * step)
+ActionsDAG * tryGetStepActions(IQueryPlanStep * step)
 {
-    if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
+    if (auto * expression = typeid_cast<ExpressionStep *>(step))
         return &expression->getExpression();
 
-    if (const auto * filter = typeid_cast<const FilterStep *>(step))
+    if (auto * filter = typeid_cast<FilterStep *>(step))
         return &filter->getExpression();
 
     return nullptr;
 }
 
-/// Gives a step that owns an `ActionsDAG` other actions over another child. The names of `input_header` are
-/// unique, so they say which column each input reads. `filter_output` is the filter column of a `FilterStep`.
-void replaceStepActions(IQueryPlanStep & step, SharedHeader input_header, ActionsDAG actions, size_t filter_output)
-{
-    auto bound_actions = BoundActions::bindByNames(std::move(actions), *input_header);
-    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
-        expression->replaceExpression(std::move(input_header), std::move(bound_actions));
-    else
-        typeid_cast<FilterStep &>(step).replaceExpression(std::move(input_header), std::move(bound_actions), filter_output);
-}
-
-/// The index of the filter column of a `FilterStep` in the outputs of its expression. Zero for another step.
-size_t getFilterOutputOfStep(const IQueryPlanStep & step)
-{
-    const auto * filter = typeid_cast<const FilterStep *>(&step);
-    return filter ? filter->getFilterOutput() : 0;
-}
-
 /// Find actions below a chain of one-input, header-preserving steps. `SortingStep` itself owns no
 /// actions, and steps such as `LimitStep` can sit between it and the `ExpressionStep` that created
 /// aliases of the same wide input.
-const ActionsDAG * findActionsBelowHeaderPreservingSteps(const QueryPlan::Node * node)
+ActionsDAG * findActionsBelowHeaderPreservingSteps(QueryPlan::Node * node)
 {
     while (node && node->children.size() == 1)
     {
-        if (const auto * actions = tryGetStepActions(node->step.get()))
+        if (auto * actions = tryGetStepActions(node->step.get()))
             return actions;
 
         const auto & input_headers = node->step->getInputHeaders();
@@ -126,7 +104,7 @@ const ActionsDAG * findActionsBelowHeaderPreservingSteps(const QueryPlan::Node *
 NameSet collectInputsNeededByNode(const ActionsDAG::Node * root)
 {
     NameSet names;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    std::unordered_set<const ActionsDAG::Node *> visited;
     ActionsDAG::NodeRawConstPtrs stack{root};
     while (!stack.empty())
     {
@@ -188,9 +166,19 @@ bool canPushBelowStep(IQueryPlanStep * step, NameSet & columns_pinned_by_step)
     return false;
 }
 
+bool hasDuplicatedNames(const Block & header)
+{
+    std::unordered_set<std::string_view> seen;
+    for (const auto & column : header)
+        if (!seen.insert(column.name).second)
+            return true;
+
+    return false;
+}
+
 bool hasDuplicatedInputNames(const ActionsDAG & actions)
 {
-    UnorderedSetWithMemoryTracking<std::string_view> seen;
+    std::unordered_set<std::string_view> seen;
     for (const auto * input : actions.getInputs())
         if (!seen.insert(input->result_name).second)
             return true;
@@ -212,11 +200,11 @@ struct PushedFunction
 
 }
 
-UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs>
+std::unordered_map<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs>
 collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
 {
     /// The column a node stands for, for inputs and for chains of renames of an input.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> column_of_node;
+    std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *> column_of_node;
     for (const auto & node : actions.getNodes())
     {
         if (node.type == ActionsDAG::ActionType::INPUT)
@@ -226,7 +214,7 @@ collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
                 column_of_node.emplace(&node, source);
     }
 
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs> result;
+    std::unordered_map<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs> result;
     for (const auto & node : actions.getNodes())
     {
         if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || !node.function_base->isVolumeReducing())
@@ -254,7 +242,7 @@ collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
 
     /// A column is replaced only if nothing but those functions reads it: otherwise the wide column
     /// is needed anyway and computing the functions early only adds to the data being carried.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> has_other_readers;
+    std::unordered_set<const ActionsDAG::Node *> has_other_readers;
     for (const auto & node : actions.getNodes())
     {
         const auto * reader_column = column_of_node.contains(&node) ? column_of_node.at(&node) : nullptr;
@@ -294,23 +282,20 @@ collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
     return result;
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFunctionsToKeepBelow(
-    const ActionsDAG & actions, const ActionsDAG::NodeRawConstPtrs & low_part_roots, bool is_filter)
+std::unordered_set<const ActionsDAG::Node *> collectVolumeReducingFunctionsToKeepBelow(
+    const ActionsDAG & actions, const ActionsDAG::Node * low_part_root)
 {
     /// A column the DAG surfaces crosses the step no matter where the function is computed, so the
     /// function may be lifted as before.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> surfaced;
+    std::unordered_set<const ActionsDAG::Node *> surfaced;
     for (const auto * output : actions.getOutputs())
         surfaced.insert(resolveAliases(output));
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> split_nodes;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> low_part_nodes;
+    std::unordered_set<const ActionsDAG::Node *> split_nodes;
+    std::unordered_set<const ActionsDAG::Node *> low_part_nodes;
+    if (low_part_root)
     {
-        ActionsDAG::NodeRawConstPtrs stack;
-        for (const auto * root : low_part_roots)
-            if (root)
-                stack.push_back(root);
-
+        ActionsDAG::NodeRawConstPtrs stack{low_part_root};
         while (!stack.empty())
         {
             const auto * node = stack.back();
@@ -348,7 +333,7 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFu
         /// a subquery projection. Keep a function below a filter only when the dedicated rewrite
         /// could have moved it there: the predicate must read its argument, the function must be
         /// cheap on every input row, and the predicate must not already calculate the same scalar.
-        if (is_filter)
+        if (low_part_root)
         {
             if (!low_part_nodes.contains(argument)
                 || !isCheapToEvaluateBeforeFilter(*node.function_base, argument->result_type))
@@ -406,7 +391,7 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFu
                 /// `lengthUTF8` scans the payload, so neither can stay below a filter that
                 /// reads their shared argument.
                 const bool can_keep_sibling_below = is_another_supported_volume_reducing_function
-                    && (!is_filter || isCheapToEvaluateBeforeFilter(*reader.function_base, argument->result_type));
+                    && (!low_part_root || isCheapToEvaluateBeforeFilter(*reader.function_base, argument->result_type));
 
                 if (&reader != &node && !can_keep_sibling_below)
                 {
@@ -462,7 +447,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (parent_node->children.size() != 1)
         return 0;
 
-    const auto * parent_actions = tryGetStepActions(parent_node->step.get());
+    auto * parent_actions = tryGetStepActions(parent_node->step.get());
     if (!parent_actions)
         return 0;
 
@@ -493,17 +478,20 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (hasDuplicatedNames(child_input_header) || hasDuplicatedNames(child_output_header))
         return 0;
 
-    const ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
+    ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
     const NameSet child_inputs_in_use = child_actions ? collectInputsNeededByOutputs(*child_actions) : NameSet{};
     const auto * child_filter = typeid_cast<const FilterStep *>(child_node->step.get());
     NameSet child_filter_inputs;
     if (child_filter)
     {
-        child_filter_inputs = collectInputsNeededByNode(&child_filter->getFilterNode());
+        const auto * filter_column = child_actions->tryFindInOutputs(child_filter->getFilterColumnName());
+        if (!filter_column)
+            return 0;
+        child_filter_inputs = collectInputsNeededByNode(filter_column);
     }
 
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> functions_to_split;
-    VectorWithMemoryTracking<PushedFunction> pushed_functions;
+    std::unordered_set<const ActionsDAG::Node *> functions_to_split;
+    std::vector<PushedFunction> pushed_functions;
     /// Names of the columns the child stops surfacing, on the parent's and on the child's side.
     NameSet columns_to_stop_surfacing;
     NameSet columns_to_stop_producing;
@@ -683,15 +671,8 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     /// the child's output. A column that stays in use (a `Filter` reading it in its condition) is
     /// still produced below the child, it just does not leave the child anymore.
     std::optional<ActionsDAG> pruned_child_actions;
-    /// The filter column of the child keeps its place among the outputs that stay.
-    size_t pruned_child_filter_output = getFilterOutputOfStep(*child_node->step);
     if (child_actions)
     {
-        const auto & child_outputs = child_actions->getOutputs();
-        pruned_child_filter_output -= std::ranges::count_if(
-            child_outputs.begin(), child_outputs.begin() + pruned_child_filter_output,
-            [&](const auto * output) { return columns_to_stop_surfacing.contains(output->result_name); });
-
         auto pruned = child_actions->clone();
         pruned.removeFromOutputs(columns_to_stop_surfacing);
         pruned.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
@@ -706,7 +687,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     /// per pushed function named exactly like the parent's node, so that the second part of the
     /// split below finds it as an input after the child passes it through.
     ActionsDAG pushed_actions;
-    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> input_by_name;
+    std::unordered_map<std::string_view, const ActionsDAG::Node *> input_by_name;
     ActionsDAG::NodeRawConstPtrs pushed_outputs;
     pushed_outputs.reserve(child_input_header.columns() + pushed_functions.size());
     for (const auto & column : child_input_header)
@@ -729,6 +710,10 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     auto split_result = parent_actions->split(functions_to_split);
 
     /// All the bail-outs are behind us, the plan may be modified now.
+    *parent_actions = std::move(split_result.second);
+    if (pruned_child_actions)
+        *child_actions = std::move(*pruned_child_actions);
+
     auto & pushed_node = nodes.emplace_back();
     pushed_node.children.swap(child_node->children);
     child_node->children = {&pushed_node};
@@ -744,12 +729,8 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
         : fmt::format("{}{}", base_description, marker);
     pushed_node.step->setStepDescription(std::move(description), settings.max_step_description_length);
 
-    if (pruned_child_actions)
-        replaceStepActions(*child_node->step, pushed_node.step->getOutputHeader(), std::move(*pruned_child_actions), pruned_child_filter_output);
-    else
-        child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
-    /// The outputs of the second part of the split are the outputs of the parent.
-    replaceStepActions(*parent_node->step, child_node->step->getOutputHeader(), std::move(split_result.second), getFilterOutputOfStep(*parent_node->step));
+    child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
+    parent_node->step->updateInputHeader(child_node->step->getOutputHeader());
 
     return 3;
 }

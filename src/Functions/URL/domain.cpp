@@ -6,8 +6,7 @@ namespace DB
 {
 
 struct NameDomain { static constexpr auto name = "domain"; };
-using FunctionDomain =
-    FunctionStringToString<ExtractSubstringImpl<ExtractDomain<false, false>>, NameDomain, /*is_injective=*/ false, IdempotentStringFunction::ForString>;
+using FunctionDomain = FunctionStringToString<ExtractSubstringImpl<ExtractDomain<false, false>>, NameDomain>;
 
 struct NameDomainRFC { static constexpr auto name = "domainRFC"; };
 using FunctionDomainRFC = FunctionStringToString<ExtractSubstringImpl<ExtractDomain<false, true>>, NameDomainRFC>;
@@ -74,7 +73,6 @@ SELECT
     FunctionDocumentation documentation_domainRFC = {description_domainRFC, syntax_domainRFC, arguments_domainRFC, {}, returned_value_domainRFC, examples_domainRFC, introduced_in_domainRFC, category_domainRFC};
 
     factory.registerFunction<FunctionDomainRFC>(documentation_domainRFC);
-    factory.registerAlias("url_extract_host", "domainRFC", FunctionFactory::Case::Insensitive);
 }
 
 }

@@ -108,7 +108,6 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::hardening
     absl::algorithm
     absl::core_headers
     absl::meta
@@ -133,40 +132,11 @@ absl_cc_library(
 # Internal-only target, do not depend on directly.
 absl_cc_library(
   NAME
-    base_cpu_detect
-  HDRS
-    "${DIR}/internal/cpu_detect.h"
-  SRCS
-    "${DIR}/internal/cpu_detect.cc"
-  DEPS
-    absl::base
-    absl::config
-  COPTS
-    ${ABSL_DEFAULT_COPTS}
-)
-
-# Internal-only target, do not depend on directly.
-absl_cc_library(
-  NAME
     errno_saver
   HDRS
     "${DIR}/internal/errno_saver.h"
   DEPS
     absl::config
-  COPTS
-    ${ABSL_DEFAULT_COPTS}
-)
-
-absl_cc_library(
-  NAME
-    hardening
-  HDRS
-    "${DIR}/internal/hardening.h"
-  SRCS
-    "${DIR}/internal/hardening.cc"
-  DEPS
-    absl::config
-    absl::core_headers
   COPTS
     ${ABSL_DEFAULT_COPTS}
 )
@@ -480,7 +450,6 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::hardening
     absl::base_internal
     absl::core_headers
     absl::utility
@@ -497,7 +466,6 @@ absl_cc_library(
   DEPS
     absl::cleanup_internal
     absl::config
-    absl::hardening
     absl::core_headers
   PUBLIC
 )
@@ -521,7 +489,6 @@ absl_cc_library(
     absl::compare
     absl::compressed_tuple
     absl::config
-    absl::hardening
     absl::container_common
     absl::container_memory
     absl::cord
@@ -558,7 +525,6 @@ absl_cc_library(
     absl::compressed_tuple
     absl::algorithm
     absl::config
-    absl::hardening
     absl::core_headers
     absl::dynamic_annotations
     absl::throw_delegate
@@ -578,7 +544,6 @@ absl_cc_library(
     absl::base_internal
     absl::compressed_tuple
     absl::config
-    absl::hardening
     absl::core_headers
     absl::memory
     absl::span
@@ -594,7 +559,6 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::hardening
     absl::algorithm
     absl::core_headers
     absl::inlined_vector_internal
@@ -905,6 +869,21 @@ set(DIR ${ABSL_ROOT_DIR}/absl/crc)
 # Internal-only target, do not depend on directly.
 absl_cc_library(
   NAME
+    crc_cpu_detect
+  HDRS
+    "${DIR}/internal/cpu_detect.h"
+  SRCS
+    "${DIR}/internal/cpu_detect.cc"
+  COPTS
+    ${ABSL_DEFAULT_COPTS}
+  DEPS
+    absl::base
+    absl::config
+)
+
+# Internal-only target, do not depend on directly.
+absl_cc_library(
+  NAME
     crc_internal
   HDRS
     "${DIR}/internal/crc.h"
@@ -916,7 +895,7 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::base_cpu_detect
+    absl::crc_cpu_detect
     absl::config
     absl::core_headers
     absl::endian
@@ -942,7 +921,7 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::base_cpu_detect
+    absl::crc_cpu_detect
     absl::crc_internal
     absl::non_temporal_memcpy
     absl::config
@@ -2962,6 +2941,7 @@ absl_cc_library(
     "${DIR}/internal/memutil.h"
     "${DIR}/internal/stringify_sink.h"
     "${DIR}/internal/stringify_sink.cc"
+    "${DIR}/internal/stl_type_traits.h"
     "${DIR}/internal/str_join_internal.h"
     "${DIR}/internal/str_split_internal.h"
     "${DIR}/match.cc"
@@ -2979,7 +2959,6 @@ absl_cc_library(
     absl::bits
     absl::charset
     absl::config
-    absl::hardening
     absl::core_headers
     absl::endian
     absl::int128
@@ -3266,7 +3245,6 @@ absl_cc_library(
   DEPS
     absl::base
     absl::config
-    absl::hardening
     absl::cord_internal
     absl::cordz_functions
     absl::cordz_info
@@ -3439,19 +3417,12 @@ absl_cc_library(
     "${DIR}/internal/cctz/src/time_zone_libc.cc"
     "${DIR}/internal/cctz/src/time_zone_libc.h"
     "${DIR}/internal/cctz/src/time_zone_lookup.cc"
-    # `time_zone_lookup.cc` asks the registry for the local zone on Windows, through this.
-    $<$<BOOL:${OS_WINDOWS}>:${DIR}/internal/cctz/src/time_zone_name_win.cc>
     "${DIR}/internal/cctz/src/time_zone_posix.cc"
     "${DIR}/internal/cctz/src/time_zone_posix.h"
     "${DIR}/internal/cctz/src/tzfile.h"
     "${DIR}/internal/cctz/src/zone_info_source.cc"
   COPTS
     ${ABSL_DEFAULT_COPTS}
-    # `FOpen` in `time_zone_info.cc` takes the POSIX branch everywhere except MSVC, and mingw has no
-    # `O_NONBLOCK`. Windows has no non-blocking `open` of a regular file to ask for, but it does need
-    # `_O_BINARY`: without it the descriptor is opened in text mode, which `fdopen(fd, "rb")` does not
-    # undo, and the TZif data would go through CRLF and Ctrl+Z translation.
-    $<$<BOOL:${OS_WINDOWS}>:-DO_NONBLOCK=_O_BINARY>
   DEPS
     Threads::Threads
     # TODO(#1495): Use $<LINK_LIBRARY:FRAMEWORK,CoreFoundation> once our
@@ -3485,7 +3456,6 @@ absl_cc_library(
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    absl::hardening
     absl::algorithm
     absl::core_headers
     absl::nullability

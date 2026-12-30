@@ -2,11 +2,9 @@
 #include <Databases/IDatabase.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
-#include <Databases/DatabasesCommon.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
-#include <Parsers/ASTCreateQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
@@ -36,9 +34,9 @@ TablesLoader::TablesLoader(ContextMutablePtr global_context_, Databases database
     log = getLogger("TablesLoader");
 }
 
-LoadTaskPtrs TablesLoader::loadTablesAsync(const LoadJobSet & load_after)
+LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
 {
-    bool need_resolve_dependencies = !global_context->getConfigRefSlow().has("ignore_table_dependencies_on_metadata_loading");
+    bool need_resolve_dependencies = !global_context->getConfigRef().has("ignore_table_dependencies_on_metadata_loading");
 
     /// Load all Lazy, MySQL, PostgreSQL, SQLite, etc databases first.
     /// Note that this loading is NOT async because it should be fast and it cannot have any dependencies
@@ -105,7 +103,7 @@ LoadTaskPtrs TablesLoader::loadTablesAsync(const LoadJobSet & load_after)
     return result;
 }
 
-LoadTaskPtrs TablesLoader::startupTablesAsync(const LoadJobSet & startup_after)
+LoadTaskPtrs TablesLoader::startupTablesAsync(LoadJobSet startup_after)
 {
     LoadTaskPtrs result;
     std::unordered_map<String, LoadTaskPtrs> startup_database; /// database name -> all its tables startup tasks
@@ -168,8 +166,6 @@ LoadTaskPtrs TablesLoader::startupTablesAsync(const LoadJobSet & startup_after)
 
 void TablesLoader::buildDependencyGraph()
 {
-    std::unordered_multimap<UUID, StorageID> time_series_by_inner_uuid;
-
     for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
     {
         auto new_ref_dependencies = getDependenciesFromCreateQuery(global_context, table_name, table_metadata.ast, global_context->getCurrentDatabase(), /*can_throw*/ false, /*validate_current_database*/ false);
@@ -189,26 +185,6 @@ void TablesLoader::buildDependencyGraph()
         /// We're adding `new_loading_dependencies` to the graph here even if they're empty because
         /// we need to have all tables from `metadata.parsed_tables` in the graph.
         all_loading_dependencies.addDependencies(table_name, new_loading_dependencies);
-
-        const auto & create_query = table_metadata.ast->as<const ASTCreateQuery &>();
-        if (create_query.is_time_series_table && create_query.targets)
-        {
-            for (const auto & target : create_query.targets->targets)
-                if (target.table_id.empty() && target.inner_uuid != UUIDHelpers::Nil)
-                    time_series_by_inner_uuid.emplace(target.inner_uuid, StorageID{table_name});
-        }
-    }
-
-    /// A `TimeSeries` table finds its inner tables by UUID, and such a lookup doesn't wait until a table is loaded.
-    /// So it must be started up after them, like a materialized view after its target.
-    if (!time_series_by_inner_uuid.empty())
-    {
-        for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
-        {
-            auto [begin, end] = time_series_by_inner_uuid.equal_range(table_metadata.ast->as<const ASTCreateQuery &>().uuid);
-            for (auto it = begin; it != end; ++it)
-                mv_to_dependencies.addDependency(it->second, StorageID{table_name});
-        }
     }
 
     referential_dependencies.log();
@@ -225,13 +201,7 @@ void TablesLoader::removeUnresolvableDependencies()
         if (metadata.parsed_tables.contains(table_id.getQualifiedName()))
             return false;
 
-        /// Only a database with its own tables has loaded ones, and it answers from memory. Any other database resolves
-        /// a name on access, and checking it reaches the data (a path, a remote server), which can be unavailable.
-        /// Dependencies parsed from metadata are database-qualified names without a UUID, so a lookup by name is enough.
-        auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
-        const auto * database_with_own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.get());
-
-        if (database_with_own_tables && database_with_own_tables->isTableExist(table_id.table_name, global_context))
+        if (DatabaseCatalog::instance().isTableExist(table_id, global_context))
         {
             /// Table exists and it's already loaded
         }
@@ -241,14 +211,10 @@ void TablesLoader::removeUnresolvableDependencies()
             /// Tables depend on a XML dictionary.
             LOG_WARNING(
                 log,
-                "Tables {} depend on XML dictionary {}, but XML dictionaries are loaded independently. "
+                "Tables {} depend on XML dictionary {}, but XML dictionaries are loaded independently."
                 "Consider converting it to DDL dictionary.",
                 fmt::join(all_loading_dependencies.getDependents(table_id), ", "),
                 table_id);
-        }
-        else if (database && !database_with_own_tables)
-        {
-            /// The table is resolved on access, there is nothing to load.
         }
         else
         {
@@ -266,7 +232,7 @@ void TablesLoader::removeUnresolvableDependencies()
         size_t num_dependents = 0;
         all_loading_dependencies.getNumberOfAdjacents(table_id, num_dependencies, num_dependents);
         if (num_dependencies || !num_dependents)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} does not have dependencies and dependent tables as it expected to. "
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} does not have dependencies and dependent tables as it expected to."
                                                        "It's a bug", table_id);
 
         return true; /// Exclude this dependency.
