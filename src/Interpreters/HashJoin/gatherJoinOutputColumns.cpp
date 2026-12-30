@@ -85,16 +85,21 @@ public:
             {
                 if (word == words_end)
                     break;
-                const UInt64 next_word = *word++;
+                const UInt64 next_word = *word;
+                ++word;
                 if (!next_word)
                 {
-                    flat[count++] = 0;
+                    flat[count] = 0;
+                    ++count;
                     continue;
                 }
                 refs = RowRefList::ForwardIterator(refsOf(next_word));
             }
             for (; count < batch_size && refs.ok(); ++refs)
-                flat[count++] = *refs;
+            {
+                flat[count] = *refs;
+                ++count;
+            }
         }
         chassert(count == batch_size);
         return flat;
@@ -271,10 +276,16 @@ const UInt64 * flatWords(const RefWordSelection & selection, const GatherRowRema
             for (const UInt64 * word_i = selection.begin; word_i != selection.end; ++word_i)
             {
                 if (!*word_i)
-                    *out++ = 0;
+                {
+                    *out = 0;
+                    ++out;
+                }
                 else
                     for (const UInt64 ref_word : refsOf(*word_i))
-                        *out++ = ref_word;
+                    {
+                        *out = ref_word;
+                        ++out;
+                    }
             }
             chassert(out == scratch.flat.data() + selection.rows);
             scratch.flat_ready = true;
@@ -324,7 +335,10 @@ GatherRange NO_SANITIZE_UNSIGNED_OVERFLOW rebaseOffsets(const UInt64 * offsets, 
     const UInt64 base = offsets[static_cast<ssize_t>(range.begin) - 1];
     const UInt64 rebase = cursor - base;
     for (UInt64 row = range.begin; row < range.begin + range.length; ++row)
-        *out_offsets++ = offsets[row] + rebase;
+    {
+        *out_offsets = offsets[row] + rebase;
+        ++out_offsets;
+    }
     return {.block_no = range.block_no, .begin = base, .length = offsets[range.begin + range.length - 1] - base};
 }
 
@@ -478,7 +492,7 @@ void gatherNullableRows(
 /// selection degrades to runs of one for one compare per row. Only one key's rows ever form a run,
 /// and only if the build side stored them next to each other.
 void gatherStringChars(
-    UInt8 * out_chars, [[maybe_unused]] const UInt8 * chars_end, const UInt64 * words, size_t count,
+    UInt8 * out_chars, const UInt8 * chars_end, const UInt64 * words, size_t count,
     const void * const * offsets_by_block, const void * const * chars_by_block)
 {
     const UInt64 * run_offsets = nullptr; /// non-null while a run is open
@@ -816,7 +830,8 @@ void gatherVariantRows(ColumnVariant & dst, const GatherNode & node, const UInt6
         const UInt8 global = local_to_global[block_no * num_variants + local];
         const UInt64 value_row = static_cast<const UInt64 *>(offsets_by_block[block_no])[row];
         dst_discriminators.push_back(dst_local_by_global[global]);
-        dst_offsets.push_back(child_sizes_by_global[global]++);
+        dst_offsets.push_back(child_sizes_by_global[global]);
+        ++child_sizes_by_global[global];
         child_words_by_global[global].push_back(RowRef(block_no, value_row).encode());
     }
 
@@ -893,7 +908,10 @@ void gatherStringRanges(ColumnString & dst, const GatherNode & node, const Gathe
         if (range.isDefault())
         {
             for (UInt64 i = 0; i < range.length; ++i)
-                *out_offsets++ = cursor;
+            {
+                *out_offsets = cursor;
+                ++out_offsets;
+            }
             continue;
         }
         cursor += rebaseOffsets(static_cast<const UInt64 *>(node.data_by_block[range.block_no]), range, out_offsets, cursor).length;
@@ -933,7 +951,10 @@ void gatherArrayRanges(ColumnArray & dst, const GatherNode & node, const GatherR
         if (range.isDefault())
         {
             for (UInt64 i = 0; i < range.length; ++i)
-                *out_offsets++ = cursor;
+            {
+                *out_offsets = cursor;
+                ++out_offsets;
+            }
             continue;
         }
         const GatherRange nested
@@ -964,10 +985,16 @@ void gatherVariantRanges(ColumnVariant & dst, const GatherNode & node, const Gat
     {
         if (range.isDefault())
             for (UInt64 i = 0; i < range.length; ++i)
-                *out++ = 0;
+            {
+                *out = 0;
+                ++out;
+            }
         else
             for (UInt64 row = range.begin; row < range.begin + range.length; ++row)
-                *out++ = RowRef(range.block_no, row).encode();
+            {
+                *out = RowRef(range.block_no, row).encode();
+                ++out;
+            }
     }
     chassert(out == words.data() + total_rows);
     gatherVariantRows(dst, node, words.data(), total_rows);
@@ -1285,8 +1312,7 @@ void gatherJoinOutputColumns(
 {
     chassert(columns.size() == gather.size());
 
-    /// Header derivation (`JoiningTransform::transformHeader`) runs the join over an empty block, and
-    /// reaches here with nothing recorded and nothing to append.
+    /// A join of an empty block reaches here with nothing recorded and nothing to append.
     if (selection.begin == selection.end)
         return;
 
