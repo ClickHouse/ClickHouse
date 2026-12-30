@@ -246,6 +246,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// A view that a row policy reads is a part of the policy.
     if (context->areExternalTablesIsolated())
         new_context->isolateExternalTables();
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
