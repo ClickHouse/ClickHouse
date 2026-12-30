@@ -734,7 +734,6 @@ protected:
     std::atomic<bool> stdout_is_broken = false;
     /// Console output.
     std::unique_ptr<WriteBuffer> std_out;
-    /// Set from the start of the pager until the client no longer waits for it.
     std::unique_ptr<ScopedDefaultSIGTSTP> pager_sigtstp;
     std::unique_ptr<ShellCommand> pager_cmd;
 

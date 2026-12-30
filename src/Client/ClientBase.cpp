@@ -2940,7 +2940,7 @@ void ClientBase::resetOutput()
 
     out_logs_buf.reset();
 
-    /// Not earlier: if the code above throws, the pager still runs, and the next call waits for it.
+    /// If the code above throws, the pager still runs, and the next call waits for it.
     SCOPE_EXIT({ pager_sigtstp.reset(); });
     if (pager_cmd)
     {
