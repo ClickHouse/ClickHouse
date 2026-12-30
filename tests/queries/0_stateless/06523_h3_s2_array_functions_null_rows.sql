@@ -8,8 +8,8 @@ DROP TABLE IF EXISTS cells;
 CREATE TABLE cells (id UInt8, cell Nullable(UInt64), edge Nullable(UInt64), s2 Nullable(UInt64)) ENGINE = Memory;
 INSERT INTO cells VALUES (1, NULL, NULL, NULL), (2, 599686042433355775, 1248204388774707199, 5765131099823669248), (3, NULL, NULL, NULL), (4, 599405990164561919, 1248204388774707199, 5074766849661468672);
 
-SELECT id, h3kRing(cell, 1) FROM cells ORDER BY id;
-SELECT id, h3HexRing(cell, 1::UInt16) FROM cells ORDER BY id;
+SELECT id, arraySort(h3kRing(cell, 1)) FROM cells ORDER BY id;
+SELECT id, arraySort(h3HexRing(cell, 1::UInt16)) FROM cells ORDER BY id;
 SELECT id, h3ToChildren(cell, 6) FROM cells ORDER BY id;
 SELECT id, h3GetFaces(cell) FROM cells ORDER BY id;
 SELECT id, h3GetUnidirectionalEdgesFromHexagon(cell) FROM cells ORDER BY id;
@@ -23,6 +23,7 @@ SELECT 'constant NULL', h3GetFaces(CAST(NULL, 'Nullable(UInt64)')), s2GetNeighbo
 SELECT 'LowCardinality', id, h3GetFaces(cell::LowCardinality(Nullable(UInt64))) FROM cells ORDER BY id SETTINGS allow_suspicious_low_cardinality_types = 1;
 SELECT 'WKT', readWKTLineString(arrayJoin([NULL, 'LINESTRING (1 1, 2 2)']));
 SELECT 'WKB', readWKBLineString(unhex(arrayJoin([NULL, '010200000001000000000000000000f03f0000000000000000'])));
+SELECT 'arithmetic', n, n % [3, 4], intDiv(n, [3, 4]), positiveModulo(n, [3, 4]), intDivOrZero(n::Nullable(Float64), [3.5]) FROM (SELECT arrayJoin([7, NULL, 9]) AS n);
 
 SELECT h3GetFaces(if(id = 1, 0, cell)) FROM cells; -- { serverError INCORRECT_DATA }
 SELECT s2GetNeighbors(if(id = 1, 0, s2)) FROM cells; -- { serverError BAD_ARGUMENTS }
