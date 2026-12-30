@@ -27,5 +27,20 @@ CREATE TABLE t_alias ENGINE = Alias('t');
 ALTER TABLE t_alias ADD COLUMN s2 Nullable(String) CODEC(AES_128_GCM_SIV); -- { serverError ILLEGAL_COLUMN }
 ALTER TABLE t_alias ADD COLUMN s2 Nullable(String) CODEC(ZSTD(1));
 SELECT name, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY name;
+-- A change of the type keeps the codec, which can encrypt the new type: `PCO` does not apply to a 16-byte decimal.
+SET enable_pco_codec = 1;
+ALTER TABLE t ADD COLUMN d Nullable(Decimal(9, 2)) CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1)));
+ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(18, 2));
+ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(20, 2)); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_alias MODIFY COLUMN d Nullable(Decimal(20, 2)); -- { serverError ILLEGAL_COLUMN }
+SET allow_ignored_column_codecs = 0;
+ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(20, 2)); -- { serverError ILLEGAL_COLUMN }
+SELECT type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'd';
+SET allow_ignored_column_codecs = 1;
+ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(20, 2)) CODEC(ZSTD(1));
+-- A codec that cannot encrypt the new type is kept, whatever the setting is.
+SET allow_ignored_column_codecs = 0;
+ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(22, 2));
+SELECT type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'd';
 DROP TABLE t_alias;
 DROP TABLE t;

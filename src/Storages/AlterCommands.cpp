@@ -2593,7 +2593,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
-    auto check_codec_is_applied = [&](const String & column_name, const DataTypePtr & type, const ASTPtr & codec)
+    /// `type_before` is set if the command changes only the type, so that the column keeps `codec`.
+    auto check_codec_is_applied = [&](
+        const String & column_name, const DataTypePtr & type, const ASTPtr & codec, const DataTypePtr & type_before = nullptr)
     {
         if (isSecondaryDDLReplay(context))
             return;
@@ -2604,10 +2606,26 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             const auto [target_database, target_table] = alias->getTargetChain().back();
             storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
         }
+        if (!storage)
+            return;
         /// Adding a `Quantized` codec to a `ColumnsDescription` changes the type object, which the live metadata shares.
-        if (storage)
-            StorageFactory::instance().checkColumnCodecIsApplied(
-                storage->getName(), ColumnDescription(column_name, type, codec, {}), context);
+        const ColumnDescription column(column_name, type, codec, {});
+        if (!type_before)
+        {
+            StorageFactory::instance().checkColumnCodecIsApplied(storage->getName(), column, context);
+            return;
+        }
+        /// A table of an older version can have any codec, so a kept codec is refused only if the new type makes it encrypt.
+        const auto can_encrypt = [](const ColumnDescription & description)
+        {
+            return hasEncryptingCodec(description, /*current_default=*/ nullptr, /*may_be_sparse=*/ true);
+        };
+        if (StorageFactory::instance().refusesColumnCodecs(storage->getName()) && can_encrypt(column)
+            && !can_encrypt(ColumnDescription(column_name, type_before, codec, {})))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Engine {} doesn't apply column codecs, so column {} of type {} cannot keep {}, which can encrypt this type. "
+                "Specify another codec in the same MODIFY COLUMN",
+                storage->getName(), backQuote(column_name), type->getName(), codec->formatForErrorMessage());
     };
     /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
     DataTypeValidationSettings type_name_depth_settings;
@@ -2763,6 +2781,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 check_codec_is_applied(column_name, type, codec);
                 checkQuantizedCodecIsSupported(command, table, context);
             }
+            else if (const auto & column = all_columns.get(column_name); command.data_type && column.codec)
+                check_codec_is_applied(column_name, command.data_type, column.codec, column.type);
             auto column_default = all_columns.getDefault(column_name);
             if (column_default)
             {
