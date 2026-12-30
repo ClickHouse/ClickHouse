@@ -110,7 +110,7 @@ REGISTER_FUNCTION(JSONArrayLength)
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
 
-Since version 26.12, the argument can also be a `JSON` value.
+Since version 27.1, the argument can also be a `JSON` value.
 A `JSON` value is always an object, so the function returns `NULL` for it without reading the column.
     )";
     FunctionDocumentation::Syntax syntax = "JSONArrayLength(json)";
