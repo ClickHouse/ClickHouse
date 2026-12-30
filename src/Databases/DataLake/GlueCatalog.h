@@ -12,6 +12,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
 
+#include <Common/Logger.h>
 #include <Common/SecretString.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
@@ -94,10 +95,6 @@ public:
         Int32 previous_schema_id) const override;
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
-
-    /// The new credentials come from the credentials provider chain of the catalog.
-    CredentialsProviderPtr getCredentialsProvider(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) const override;
 
     /// Converts top-level Iceberg fields to Glue columns with Hive types and `iceberg.field.*` parameters.
     static Aws::Vector<Aws::Glue::Model::Column> glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);

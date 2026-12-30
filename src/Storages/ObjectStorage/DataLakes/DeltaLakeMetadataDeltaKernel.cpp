@@ -37,10 +37,6 @@
 #include <Formats/FormatFilterInfo.h>
 #include <boost/algorithm/string/predicate.hpp>
 
-#if USE_AWS_S3
-#include <IO/S3/Client.h>
-#endif
-
 namespace CurrentMetrics
 {
     extern const Metric DeltaLakeSnapshotCacheSizeElements;
@@ -57,7 +53,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
-    extern const int DATALAKE_DATABASE_ERROR;
     extern const int INCORRECT_DATA;
 }
 
@@ -909,20 +904,15 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
 
     auto write_object_storage = object_storage_;
     auto write_kernel_helper = kernel_helper;
-#if USE_AWS_S3
-    const auto s3_client = object_storage_->tryGetS3StorageClient();
-    if (catalog && catalog->supportsWriteCredentials() && s3_client && s3_client->hasRefreshableCredentials())
+    /// The credentials that the catalog vended for the reads may not allow writes.
+    if (catalog && object_storage_->getCredentialsProvider())
     {
-        auto write_credentials_provider = catalog->getWriteCredentialsProvider(table_id);
-        if (!write_credentials_provider)
-            throw Exception(
-                ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "The catalog did not vend storage credentials for writing into table {}",
-                table_id.getNameForLogs());
-        write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, std::move(write_credentials_provider));
-        write_kernel_helper = DB::getKernelHelper(configuration, write_object_storage);
+        if (auto write_credentials_provider = catalog->getWriteCredentialsProvider(table_id))
+        {
+            write_object_storage = configuration->createObjectStorage(context, /* is_readonly */ false, std::move(write_credentials_provider));
+            write_kernel_helper = DB::getKernelHelper(configuration, write_object_storage);
+        }
     }
-#endif
 
     /// The kernel opens the table at its latest version for the transaction, so an older pinned
     /// snapshot's schema is not the one a reader resolves this data file against.

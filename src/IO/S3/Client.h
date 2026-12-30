@@ -25,6 +25,7 @@ struct ServerSideEncryptionKMSConfig
 #if USE_AWS_S3
 
 #include <Common/assert_cast.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/scope_guard.h>
@@ -139,7 +140,8 @@ public:
             const PocoHTTPClientConfiguration & client_configuration,
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
             const ClientSettings & client_settings,
-            const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+            const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+            StorageCredentialsProviderPtr storage_credentials_provider = nullptr);
 
     std::unique_ptr<Client> clone() const;
 
@@ -256,8 +258,8 @@ public:
 
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
 
-    /// The client gets new credentials from the provider and repeats the request when S3 rejects the current ones.
-    bool hasRefreshableCredentials() const { return client_configuration.has_refreshable_credentials; }
+    /// A hash of everything that authenticates the requests of the client. `std::nullopt` if it is not known.
+    std::optional<String> getCredentialsIdentity() const;
 
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
@@ -273,7 +275,8 @@ protected:
            const PocoHTTPClientConfiguration & client_configuration,
            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads,
            const ClientSettings & client_settings_,
-           const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+           const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+           StorageCredentialsProviderPtr storage_credentials_provider_ = nullptr);
 
 private:
     Client(
@@ -344,8 +347,10 @@ private:
 
     /// Returns true if a specified error means that the credentials used are expired or may have changed.
     bool checkIfCredentialsChanged(const Aws::S3::S3Error & error) const;
-    /// For a client with refreshable credentials: marks them for refresh if `error` may mean that S3 rejected them.
-    bool refreshCredentialsIfRejected(const Aws::S3::S3Error & error) const;
+    /// The generation of the credentials with which the next request is made, see `StorageCredentialsProvider`.
+    UInt64 getStorageCredentialsGeneration() const;
+    /// Returns whether to repeat the request because there are new credentials after S3 rejected the ones of `generation`.
+    bool refreshCredentialsIfRejected(const Aws::S3::S3Error & error, UInt64 generation) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
@@ -356,6 +361,8 @@ private:
     void logConfiguration() const;
     Aws::String initial_endpoint;
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+    /// If set, the credentials of the client come from it, and the client refreshes them when S3 rejects them.
+    const StorageCredentialsProviderPtr storage_credentials_provider;
     PocoHTTPClientConfiguration client_configuration;
     Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy sign_payloads;
     ClientSettings client_settings;

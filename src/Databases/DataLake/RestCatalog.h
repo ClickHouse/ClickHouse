@@ -108,11 +108,8 @@ public:
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
-    CredentialsProviderPtr getCredentialsProvider(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) const override;
-
-    /// Loads the table again to get new vended credentials. `nullptr` if the catalog gives none.
-    std::shared_ptr<IStorageCredentials> fetchVendedCredentials(const DB::StorageID & storage_id) const;
+    /// Loads the table again to get new vended credentials. `std::nullopt` if the catalog gives none.
+    std::optional<DB::StorageCredentials> fetchVendedCredentials(const String & namespace_name, const String & table_name) const;
 
     void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
@@ -272,7 +269,9 @@ protected:
         bool ignore_result,
         bool allow_retries) const;
 
-    std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
+    class VendedCredentialsSource;
+
+    std::pair<std::optional<DB::StorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
     AccessToken retrieveAccessToken(const std::string & client_id, std::string_view client_secret) const;
 

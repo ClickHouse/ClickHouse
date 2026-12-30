@@ -819,7 +819,7 @@ void S3ObjectStorage::copyObjectToAnotherObjectStorage( // NOLINT
         {
             /// If authentication/permissions error occurs then fallthrough to copy with buffer.
             /// Only for credentials that a catalog vends: the source and the destination may have different ones.
-            if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED || !client.get()->hasRefreshableCredentials())
+            if (exc.getS3ErrorCode() != Aws::S3::S3Errors::ACCESS_DENIED || !credentials_provider)
                 throw;
             LOG_WARNING(getLogger("S3ObjectStorage"),
                 "S3-server-side copy object from the disk {} to the disk {} can not be performed: {}\n",
@@ -1054,6 +1054,11 @@ std::shared_ptr<const S3::Client> S3ObjectStorage::getS3StorageClient()
 std::shared_ptr<const S3::Client> S3ObjectStorage::tryGetS3StorageClient()
 {
     return client.get();
+}
+
+std::optional<String> S3ObjectStorage::getCredentialsIdentity() const
+{
+    return client.get()->getCredentialsIdentity();
 }
 
 std::unique_ptr<S3Settings> S3ObjectStorage::getS3SettingsForExternalClients() const

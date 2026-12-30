@@ -160,7 +160,7 @@ public:
     void validateNamespace(const String & name) const override;
     [[nodiscard]] bool isStaticConfiguration() const override { return static_configuration; }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, DataLake::CredentialsProviderPtr credentials_provider) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args,

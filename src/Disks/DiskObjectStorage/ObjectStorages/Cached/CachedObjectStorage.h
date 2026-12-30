@@ -171,6 +171,9 @@ public:
     }
 #endif
 
+    [[nodiscard]] StorageCredentialsProviderPtr getCredentialsProvider() const override { return object_storage->getCredentialsProvider(); }
+    [[nodiscard]] std::optional<String> getCredentialsIdentity() const override { return object_storage->getCredentialsIdentity(); }
+
     ObjectStoragePtr getUnderlying() override { return object_storage; }
 
     [[nodiscard]] ObjectStoragePtr cloneImpl() const override;

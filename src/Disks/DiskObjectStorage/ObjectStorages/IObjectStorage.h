@@ -29,6 +29,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
+#include <IO/StorageCredentialsProvider.h>
 
 #include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
@@ -680,6 +681,15 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The method 'tagObjects' is only implemented for S3 and Azure storages");
     }
 #endif
+
+    /// The provider of the credentials that a data lake catalog vends. `nullptr` if the credentials have another origin.
+    [[nodiscard]] virtual StorageCredentialsProviderPtr getCredentialsProvider() const { return nullptr; }
+
+    /// The identity of the credentials with which this storage reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    [[nodiscard]] virtual std::optional<String> getCredentialsIdentity() const { return std::nullopt; }
 
     /// Returns the inner (unwrapped) object storage for decorator types such as `CachedObjectStorage`.
     /// Returns nullptr for non-decorator types, meaning this storage is already the base.

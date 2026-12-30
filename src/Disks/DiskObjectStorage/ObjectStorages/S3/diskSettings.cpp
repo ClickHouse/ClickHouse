@@ -24,7 +24,6 @@
 #include <IO/S3Common.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
-#include <IO/S3/RefreshableCredentialsProvider.h>
 
 #include <IO/S3Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
@@ -97,7 +96,7 @@ std::unique_ptr<S3::Client> getClient(
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name,
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
+    StorageCredentialsProviderPtr credentials_provider,
     bool is_loading_from_existing_metadata,
     bool force_anonymous_load_fallback,
     bool is_replayed_definition)
@@ -110,7 +109,7 @@ std::unique_ptr<S3::Client> getClient(
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, StorageCredentialsProviderPtr credentials_provider, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -276,30 +275,27 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Not request-auth material, so it survives the metadata-load clear above.
     headers.append(auth_settings.getRequestPayerHeaders());
 
-    if (auto gcs_token_provider = std::dynamic_pointer_cast<S3::GCSTokenCredentialsProvider>(credentials_provider))
-    {
-        /// `headers` have the initial token.
+    const bool uses_gcp_oauth = boost::iequals(client_configuration.http_client, "gcp_oauth");
+    const bool uses_bearer_token = S3::usesBearerToken(credentials_provider);
+    /// `headers` have the initial token.
+    if (uses_bearer_token)
         headers.eraseByName("Authorization");
-        client_configuration.gcs_token_provider = std::move(gcs_token_provider);
+    /// The keys do not sign the requests of an anonymous client and of `gcp_oauth`.
+    if (uses_bearer_token || (!credentials_configuration.no_sign_request && !uses_gcp_oauth))
         credentials_configuration.credentials_provider = std::move(credentials_provider);
-    }
-    else if (!credentials_configuration.no_sign_request && !boost::iequals(client_configuration.http_client, "gcp_oauth"))
-    {
-        credentials_configuration.credentials_provider = std::move(credentials_provider);
-    }
 
     /// A stored definition still loads after `http_forbid_headers` bans one of its headers: the client refuses its requests.
     if (!is_replayed_definition)
         context->getHTTPHeaderFilter().checkHeaders(headers);
     client_configuration.headers_to_check.insert(client_configuration.headers_to_check.end(), headers.begin(), headers.end());
 
-    /// `gcp_oauth` and `gcs_token_provider` add an `Authorization` header to every request, so it must obey the same filter.
-    if (boost::iequals(client_configuration.http_client, "gcp_oauth") || client_configuration.gcs_token_provider)
+    /// Both add an `Authorization` header to every request, so it must obey the same filter.
+    if (uses_gcp_oauth || uses_bearer_token)
     {
-        HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
+        HTTPHeaderEntries bearer_token_headers{{"Authorization", "Bearer"}};
         if (!is_replayed_definition)
-            context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
-        client_configuration.headers_to_check.push_back(gcp_oauth_headers.front());
+            context->getHTTPHeaderFilter().checkHeaders(bearer_token_headers);
+        client_configuration.headers_to_check.push_back(bearer_token_headers.front());
     }
 
     if (!client_configuration.headers_to_check.empty())

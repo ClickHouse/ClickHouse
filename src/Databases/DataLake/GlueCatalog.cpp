@@ -45,6 +45,7 @@
 
 
 #include <Databases/DataLake/Common.h>
+#include <Databases/DataLake/StorageCredentialsArguments.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -526,33 +527,17 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 
     if (storage_type == StorageType::S3)
     {
-        auto credentials = credentials_provider->GetAWSCredentials();
-        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
-        metadata.setStorageCredentials(s3_creds);
+        /// The credentials of the chain (instance profile, STS assume-role, web-identity, etc.) are temporary, and these are
+        /// only a copy of the current ones. So when S3 rejects them in a long query, the same chain is asked for new ones.
+        metadata.setStorageCredentials(
+            DB::S3::toAWSKeys(credentials_provider->GetAWSCredentials()),
+            std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
     }
     else
     {
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Glue catalog support S3 backend for data storage only");
     }
-}
-
-CredentialsProviderPtr GlueCatalog::getCredentialsProvider(
-    const DB::StorageID & storage_id, const TableMetadata & table_metadata) const
-{
-    /// The AWS SDK credentials provider chain (instance profile, STS assume-role, web-identity, etc.) refreshes its
-    /// cached credentials internally before expiry, but `setCredentials` captures them once at table-load time.
-    /// So when S3 rejects the captured ones in a long query, the same chain is asked for the current ones.
-    /// `self` keeps the catalog alive while the S3 client holds the provider.
-    return makeCredentialsProvider(table_metadata.getStorageCredentials(), [this, self = shared_from_this(), storage_id]() -> std::shared_ptr<IStorageCredentials>
-    {
-        LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
-        auto credentials = credentials_provider->GetAWSCredentials();
-        return std::make_shared<S3Credentials>(
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
-            credentials.GetSessionToken());
-    });
 }
 
 bool GlueCatalog::empty() const
@@ -584,14 +569,9 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     if (args.size() == 1)
     {
         if (table_metadata.hasStorageCredentials())
-        {
-            table_metadata.getStorageCredentials()->addCredentialsToEngineArgs(args);
-        }
+            addCredentialsToEngineArgs(args, *table_metadata.getStorageCredentials());
         else
-        {
-            auto credentials = credentials_provider->GetAWSCredentials();
-            DataLake::S3Credentials(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken()).addCredentialsToEngineArgs(args);
-        }
+            addCredentialsToEngineArgs(args, DB::S3::toAWSKeys(credentials_provider->GetAWSCredentials()));
     }
 
     auto storage_settings = std::make_shared<DB::DataLakeStorageSettings>();

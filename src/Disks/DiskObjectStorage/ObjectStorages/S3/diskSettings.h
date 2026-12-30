@@ -21,7 +21,7 @@ std::unique_ptr<S3::Client> getClient(
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name = {},
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider = nullptr,
+    StorageCredentialsProviderPtr credentials_provider = nullptr,
     bool is_loading_from_existing_metadata = false,
     bool force_anonymous_load_fallback = false,
     bool is_replayed_definition = false);
@@ -32,7 +32,7 @@ std::unique_ptr<S3::Client> getClient(
     ContextPtr context,
     bool for_disk_s3,
     std::optional<std::string> opt_disk_name = {},
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider = nullptr,
+    StorageCredentialsProviderPtr credentials_provider = nullptr,
     bool is_loading_from_existing_metadata = false,
     bool force_anonymous_load_fallback = false,
     bool is_replayed_definition = false);

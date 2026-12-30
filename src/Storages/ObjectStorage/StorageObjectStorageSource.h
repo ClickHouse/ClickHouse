@@ -28,9 +28,6 @@ class SchemaCache;
 
 FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
-/// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a request.
-std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage);
-
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
 class QueryStatus;

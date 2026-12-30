@@ -5,6 +5,9 @@
 
 #include <unordered_set>
 #include <Core/Types.h>
+#include <Databases/DataLake/ICatalog.h>
+#include <IO/StorageCredentialsProvider.h>
+#include <Parsers/StorageID.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
@@ -24,6 +27,41 @@ Poco::JSON::Object::Ptr buildUnityCreateTableBody(
 
 /// The key is present and its value is not null or empty.
 bool hasValueAndItsNotNone(const std::string & value, const Poco::JSON::Object::Ptr & object);
+
+/// The credentials for `storage_type` from a response of `temporary-table-credentials`. `std::nullopt` if it has none.
+std::optional<DB::StorageCredentials> parseUnityStorageCredentials(const Poco::JSON::Object::Ptr & response, StorageType storage_type);
+
+/// The temporary credentials of a Delta table. Keeps the catalog alive while a storage uses them.
+template <typename Catalog>
+class UnityTableCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    UnityTableCredentialsSource(
+        std::shared_ptr<const Catalog> catalog_, String unity_table_id_, StorageType storage_type_, String operation_)
+        : catalog(std::move(catalog_))
+        , unity_table_id(std::move(unity_table_id_))
+        , storage_type(storage_type_)
+        , operation(std::move(operation_))
+    {
+    }
+
+    std::optional<DB::StorageCredentials> fetch() override
+    {
+        return catalog->requestTableCredentials(unity_table_id, storage_type, operation);
+    }
+
+private:
+    const std::shared_ptr<const Catalog> catalog;
+    const String unity_table_id;
+    const StorageType storage_type;
+    const String operation;
+};
+
+/// The `table_id` in Unity of a table of `DataLakeCatalog`, which is its UUID.
+String getUnityTableID(const DB::StorageID & storage_id);
+
+/// The provider of the credentials for writes, which `source` requests. Throws if it gives none.
+DB::StorageCredentialsProviderPtr createUnityWriteCredentialsProvider(DB::CredentialsSourcePtr source, const DB::StorageID & storage_id);
 
 /// `securable_kind` and `data_source_format` values that the Delta-only Unity catalog accepts.
 inline const std::unordered_set<std::string> UNITY_DELTA_SECURABLE_KINDS = {"TABLE_DELTA", "TABLE_DELTA_EXTERNAL"};

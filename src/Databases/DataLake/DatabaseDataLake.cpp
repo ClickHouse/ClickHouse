@@ -14,6 +14,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
+#include <Databases/DataLake/StorageCredentialsArguments.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
@@ -1037,29 +1038,20 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
     if (result.args.size() == 1)
     {
-        std::shared_ptr<DataLake::IStorageCredentials> static_credentials;
+        std::optional<StorageCredentials> static_credentials;
         if (!catalogManagesProviderChain(catalog))
             static_credentials = DataLake::tryGetStaticStorageCredentials(result.storage_type, settings);
 
         if (table_metadata.hasStorageCredentials())
         {
-            LOG_DEBUG(log, "Getting credentials");
-            auto storage_credentials = table_metadata.getStorageCredentials();
-            if (storage_credentials)
-            {
-                LOG_DEBUG(log, "Has credentials");
-                storage_credentials->addCredentialsToEngineArgs(result.args);
-                result.catalog_credentials_applied = true;
-            }
-            else
-            {
-                LOG_DEBUG(log, "Has no credentials");
-            }
+            LOG_DEBUG(log, "Using credentials from the catalog");
+            DataLake::addCredentialsToEngineArgs(result.args, *table_metadata.getStorageCredentials());
+            result.catalog_credentials_applied = true;
         }
         else if (static_credentials)
         {
             LOG_TRACE(log, "Using static credentials from database settings");
-            static_credentials->addCredentialsToEngineArgs(result.args);
+            DataLake::addCredentialsToEngineArgs(result.args, *static_credentials);
         }
         /// HDFS authenticates (e.g. with Kerberos) through the server's `hdfs` configuration, not through engine arguments.
         else if (!lightweight && table_metadata.requiresCredentials() && !catalogConfiguresStorageAccess(catalog)
@@ -1300,7 +1292,7 @@ ASTs DatabaseDataLake::getEngineArgsForNewTable(const String & name, ObjectStora
     if (engine_args.args.size() == 1 && catalog_manages_provider_chain)
     {
         if (auto static_credentials = DataLake::tryGetStaticStorageCredentials(engine_args.storage_type, settings))
-            static_credentials->addCredentialsToEngineArgs(engine_args.args);
+            DataLake::addCredentialsToEngineArgs(engine_args.args, *static_credentials);
     }
 
     if (engine_args.args.size() == 1 && !catalogConfiguresStorageAccess(*catalog)
@@ -1653,8 +1645,6 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     const auto columns = ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
 
-    const bool catalog_manages_provider_chain = catalogManagesProviderChain(*catalog);
-
     const auto table_endpoint = args[0]->as<ASTLiteral>()->value.safeGet<String>();
     LOG_TEST(log, "Using table endpoint: {}", table_endpoint);
 
@@ -1775,14 +1765,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     /// Only the credentials that came from the catalog are refreshed. Static credentials, from the database settings or from the
     /// engine arguments, are authoritative: the catalog must not replace them after an auth error.
-    /// The same holds when the user disabled `vended_credentials`, unless the catalog takes the credentials from its own
-    /// provider chain (e.g. Glue STS/role), which is not credential vending.
-    const bool use_credentials_provider
-        = table_engine_args.catalog_credentials_applied && (with_vended_credentials || catalog_manages_provider_chain);
-    auto get_credentials_provider = [&](const StorageID & storage_id) -> DataLake::CredentialsProviderPtr
-    {
-        return use_credentials_provider ? catalog->getCredentialsProvider(storage_id, table_metadata) : nullptr;
-    };
+    auto credentials_provider = table_engine_args.catalog_credentials_applied ? table_metadata.createStorageCredentialsProvider() : nullptr;
 
     if (can_use_parallel_replicas && !is_secondary_query && !context_->isSQLSecurityOverriddenBody())
     {
@@ -1790,7 +1773,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         auto storage_cluster = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,
             configuration,
-            configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_provider(storage_id)),
+            configuration->createObjectStorage(context_copy, /* is_readonly */ false, std::move(credentials_provider)),
             storage_id,
             columns,
             ConstraintsDescription{},
@@ -1811,7 +1794,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     auto result_storage = std::make_shared<StorageObjectStorage>(
         configuration,
-        configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_provider(StorageID(getDatabaseName(), name, table_uuid))),
+        configuration->createObjectStorage(context_copy, /* is_readonly */ false, std::move(credentials_provider)),
         context_copy,
         StorageID(getDatabaseName(), name, table_uuid),
         /* columns */columns,

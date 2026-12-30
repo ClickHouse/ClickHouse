@@ -634,10 +634,14 @@ bool UnityV2Catalog::tryGetTableMetadata(
         try
         {
             /// Covers `getIcebergRestCatalog`: the `RestCatalog` constructor fetches `/v1/config`.
-            return requestWithRetry([&](bool force_refresh)
+            const bool exists = requestWithRetry([&](bool force_refresh)
             {
                 return getIcebergRestCatalog(force_refresh)->tryGetTableMetadata(schema_name, table_name, result);
             });
+            /// The source of the REST catalog keeps the token that this catalog had, which can expire.
+            if (result.hasStorageCredentials())
+                result.setStorageCredentials(*result.getStorageCredentials(), createIcebergCredentialsSource(schema_name, table_name));
+            return exists;
         }
         catch (...)
         {
@@ -764,113 +768,79 @@ bool UnityV2Catalog::tryGetDeltaTableMetadata(
         result.setSchema(schema);
     }
 
-    /// The UUID is what `getCredentialsProvider` uses to refresh expired credentials.
+    /// The UUID is what `getWriteCredentialsProvider` requests the credentials for.
     if (hasValueAndItsNotNone("table_id", object))
         result.setTableUUID(object->get("table_id").extract<String>());
 
     if (result.isDefaultReadableTable() && result.requiresCredentials())
     {
+        const auto table_id = object->get("table_id").extract<String>();
         const auto storage_type = parseStorageTypeFromLocation(result.getLocation());
-        if (auto credentials = getDeltaCredentials(object->get("table_id"), storage_type, "READ"))
-            result.setStorageCredentials(credentials);
+        if (auto credentials = requestTableCredentials(table_id, storage_type, "READ"))
+            result.setStorageCredentials(std::move(*credentials), createTableCredentialsSource(table_id, storage_type, "READ"));
     }
 
     return true;
 }
 
-std::shared_ptr<IStorageCredentials> UnityV2Catalog::getDeltaCredentials(
-    const std::string & table_id, StorageType storage_type, const std::string & operation) const
+std::optional<DB::StorageCredentials> UnityV2Catalog::requestTableCredentials(
+    const String & unity_table_id, StorageType storage_type, const String & operation) const
 {
-    LOG_DEBUG(log, "Getting {} credentials for table {}", operation, table_id);
     if (storage_type != StorageType::S3 && storage_type != StorageType::Azure)
-        return nullptr;
+        return std::nullopt;
+
+    LOG_DEBUG(log, "Requesting {} credentials for table {}", operation, unity_table_id);
 
     Poco::JSON::Object request_body;
-    request_body.set("table_id", table_id);
+    request_body.set("table_id", unity_table_id);
     request_body.set("operation", operation);
 
-    auto callback = [body_serialized = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); };
-
+    auto callback = [body = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body, out); };
     auto [json, _] = postJSONRequest(TEMPORARY_CREDENTIALS_ENDPOINT, callback);
-    const Poco::JSON::Object::Ptr & response = json.extract<Poco::JSON::Object::Ptr>();
+    return parseUnityStorageCredentials(json.extract<Poco::JSON::Object::Ptr>(), storage_type);
+}
 
-    switch (storage_type)
+DB::CredentialsSourcePtr UnityV2Catalog::createTableCredentialsSource(
+    const String & unity_table_id, StorageType storage_type, const String & operation) const
+{
+    return std::make_shared<UnityTableCredentialsSource<UnityV2Catalog>>(
+        std::static_pointer_cast<const UnityV2Catalog>(shared_from_this()), unity_table_id, storage_type, operation);
+}
+
+DB::StorageCredentialsProviderPtr UnityV2Catalog::getWriteCredentialsProvider(const DB::StorageID & table_id) const
+{
+    return createUnityWriteCredentialsProvider(
+        createTableCredentialsSource(getUnityTableID(table_id), StorageType::S3, "READ_WRITE"), table_id);
+}
+
+/// Iceberg credentials are vended by the Iceberg REST catalog.
+class UnityV2Catalog::IcebergCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    IcebergCredentialsSource(std::shared_ptr<const UnityV2Catalog> catalog_, String schema_name_, String table_name_)
+        : catalog(std::move(catalog_)), schema_name(std::move(schema_name_)), table_name(std::move(table_name_))
     {
-        case StorageType::S3:
-            return parseS3Credentials(response);
-        case StorageType::Azure:
-            return parseAzureCredentials(response);
-        default:
-            return nullptr;
     }
-}
 
-std::shared_ptr<IStorageCredentials> UnityV2Catalog::parseS3Credentials(const Poco::JSON::Object::Ptr & response) const
+    std::optional<DB::StorageCredentials> fetch() override
+    {
+        /// Resolved per call, because refreshing the token replaces `iceberg_rest_catalog`.
+        return catalog->requestWithRetry([&](bool force_refresh)
+        {
+            return catalog->getIcebergRestCatalog(force_refresh)->fetchVendedCredentials(schema_name, table_name);
+        });
+    }
+
+private:
+    const std::shared_ptr<const UnityV2Catalog> catalog;
+    const String schema_name;
+    const String table_name;
+};
+
+DB::CredentialsSourcePtr UnityV2Catalog::createIcebergCredentialsSource(const String & schema_name, const String & table_name) const
 {
-    if (!hasValueAndItsNotNone("aws_temp_credentials", response))
-        return nullptr;
-
-    const Poco::JSON::Object::Ptr & creds_object = response->getObject("aws_temp_credentials");
-    return std::make_shared<S3Credentials>(
-        creds_object->get("access_key_id").extract<String>(),
-        creds_object->get("secret_access_key").extract<String>(),
-        creds_object->get("session_token").extract<String>());
-}
-
-std::shared_ptr<IStorageCredentials> UnityV2Catalog::parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const
-{
-    if (!hasValueAndItsNotNone("azure_user_delegation_sas", response))
-        return nullptr;
-
-    const Poco::JSON::Object::Ptr & creds_object = response->getObject("azure_user_delegation_sas");
-    return std::make_shared<AzureCredentials>(creds_object->get("sas_token").extract<String>());
-}
-
-/// Only for S3: `StorageAzureConfiguration::createObjectStorage` does not refresh credentials.
-CredentialsProviderPtr UnityV2Catalog::getCredentialsProvider(
-    const DB::StorageID & table_id, const TableMetadata & table_metadata) const
-{
-    /// `self` keeps the catalog alive while the S3 client holds the provider.
-
-    /// Iceberg credentials are vended by the Iceberg REST catalog.
-    if (table_metadata.getTableFormat() == DataLakeTableFormat::ICEBERG)
-        return makeCredentialsProvider(
-            table_metadata.getStorageCredentials(),
-            [this, self = shared_from_this(), table_id]
-            {
-                /// Resolved per call, because refreshing the token replaces `iceberg_rest_catalog`.
-                return requestWithRetry([&](bool force_refresh) -> std::shared_ptr<IStorageCredentials>
-                {
-                    return getIcebergRestCatalog(force_refresh)->fetchVendedCredentials(table_id);
-                });
-            });
-
-    /// Delta tables refresh using table_uuid and the TEMPORARY_TABLE_CREDENTIALS endpoint.
-    const auto table_uuid = table_metadata.getTableUUID();
-    if (!table_uuid)
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials provider for `{}`: the catalog returned no table_id",
-            table_id.getNameForLogs());
-
-    return makeCredentialsProvider(
-        table_metadata.getStorageCredentials(),
-        [this, self = shared_from_this(), id = *table_uuid] { return getDeltaCredentials(id, StorageType::S3, "READ"); });
-}
-
-/// `StorageID::uuid` of a `DataLakeCatalog` table is the `table_id` returned by Unity.
-CredentialsProviderPtr UnityV2Catalog::getWriteCredentialsProvider(const DB::StorageID & table_id) const
-{
-    if (table_id.uuid == DB::UUIDHelpers::Nil)
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Cannot build a Unity credentials provider for `{}`: the table has no UUID",
-            table_id.getNameForLogs());
-
-    const auto id = DB::toString(table_id.uuid);
-    return makeCredentialsProvider(
-        getDeltaCredentials(id, StorageType::S3, "READ_WRITE"),
-        [this, self = shared_from_this(), id] { return getDeltaCredentials(id, StorageType::S3, "READ_WRITE"); });
+    return std::make_shared<IcebergCredentialsSource>(
+        std::static_pointer_cast<const UnityV2Catalog>(shared_from_this()), schema_name, table_name);
 }
 
 std::shared_ptr<RestCatalog> UnityV2Catalog::getIcebergRestCatalog(bool force_refresh) const

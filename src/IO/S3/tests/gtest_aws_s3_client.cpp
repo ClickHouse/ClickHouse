@@ -70,7 +70,6 @@
 #include <IO/S3/deleteFileFromS3.h>
 #include <Common/Exception.h>
 #include <IO/S3/PocoHTTPClient.h>
-#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3Settings.h>
@@ -3461,6 +3460,28 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesCredentialsAndRetriesInFiber)
 namespace
 {
 
+/// Gives new credentials with a function.
+class TestCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    explicit TestCredentialsSource(std::function<std::optional<DB::StorageCredentials>()> fetch_) : fetch_function(std::move(fetch_)) {}
+    std::optional<DB::StorageCredentials> fetch() override { return fetch_function(); }
+
+private:
+    std::function<std::optional<DB::StorageCredentials>()> fetch_function;
+};
+
+DB::StorageCredentialsProviderPtr createStorageCredentialsProvider(
+    DB::StorageCredentials initial, std::function<std::optional<DB::StorageCredentials>()> fetch)
+{
+    return std::make_shared<DB::StorageCredentialsProvider>(std::move(initial), std::make_shared<TestCredentialsSource>(std::move(fetch)));
+}
+
+DB::AWSKeys createKeys(const std::string & prefix)
+{
+    return {prefix + "_access_key", DB::SecretString(prefix + "_secret_key"), DB::SecretString(prefix + "_session_token")};
+}
+
 /// An S3 server that answers `error_code` to every request, unless its `Authorization` header starts with `valid_authorization`.
 /// An answer to `HEAD` has no body, so the client gets only the status.
 struct RefreshableCredentialsTest
@@ -3487,23 +3508,19 @@ struct RefreshableCredentialsTest
     {
     }
 
-    std::shared_ptr<DB::S3::RefreshableCredentialsProvider> createKeysProvider()
+    DB::StorageCredentialsProviderPtr createKeysProvider()
     {
-        return std::make_shared<DB::S3::RefreshableCredentialsProvider>(
-            Aws::Auth::AWSCredentials("first_access_key", "first_secret_key", "first_session_token"),
-            [this]() -> std::optional<Aws::Auth::AWSCredentials>
-            {
-                ++fetches;
-                return Aws::Auth::AWSCredentials("refreshed_access_key", "refreshed_secret_key", "refreshed_session_token");
-            });
+        return createStorageCredentialsProvider(createKeys("first"), [this]
+        {
+            ++fetches;
+            return createKeys("refreshed");
+        });
     }
 
     std::shared_ptr<const DB::S3::Client> createClient(DB::S3::CredentialsConfiguration credentials_configuration) const
     {
         auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
         client_configuration.endpointOverride = uri.endpoint;
-        client_configuration.gcs_token_provider
-            = std::dynamic_pointer_cast<DB::S3::GCSTokenCredentialsProvider>(credentials_configuration.credentials_provider);
         return DB::S3::ClientFactory::instance().create(
             client_configuration,
             DB::S3::ClientSettings{.use_virtual_addressing = uri.is_virtual_hosted_style},
@@ -3599,11 +3616,39 @@ TEST(IOTestAwsS3Client, RejectedCredentialsStayIfSourceHasNoNewOnes)
 {
     initializeFiberSchedulerForTests();
     RefreshableCredentialsTest test("ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, REFRESHED_KEY);
-    auto provider = std::make_shared<DB::S3::RefreshableCredentialsProvider>(
-        Aws::Auth::AWSCredentials("first_access_key", "first_secret_key", "first_session_token"), [] { return std::nullopt; });
-    auto client = test.createClient({.credentials_provider = provider});
+    auto client = test.createClient({.credentials_provider = createStorageCredentialsProvider(createKeys("first"), [] { return std::nullopt; })});
     EXPECT_THROW(doReadRequest(client, test.uri), DB::S3Exception);
-    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "first_access_key");
+    EXPECT_EQ(client->getCredentials().GetAWSAccessKeyId(), "first_access_key");
+    /// There is nothing to repeat the request with.
+    EXPECT_EQ(test.requests, 1);
+}
+
+/// Requests that were made with the same credentials refresh them once, even if S3 rejects some of them after the refresh.
+TEST(IOTestAwsS3Client, LateRejectionDoesNotRefreshCredentialsAgain)
+{
+    size_t fetches = 0;
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        ++fetches;
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(fetches, 1);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+
+    EXPECT_TRUE(provider->refreshRejected(provider->getGeneration()));
+    EXPECT_EQ(fetches, 2);
+}
+
+/// A client is built for one kind of credentials, so the source cannot change it.
+TEST(IOTestAwsS3Client, SourceCannotChangeTypeOfCredentials)
+{
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [] { return DB::BearerToken{DB::SecretString("token")}; });
+    EXPECT_THROW((void)provider->refreshRejected(provider->getGeneration()), DB::Exception);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "first_access_key");
 }
 
 /// The token of GCS is in the `Authorization` header, and the requests are not signed.
@@ -3613,13 +3658,11 @@ TEST(IOTestAwsS3Client, RejectedGCSTokenIsRefreshed)
     RefreshableCredentialsTest test("AuthenticationRequired", HTTPStatus::HTTP_UNAUTHORIZED, "Bearer refreshed_token");
     auto create_client = [&]
     {
-        auto provider = std::make_shared<DB::S3::GCSTokenCredentialsProvider>(
-            DB::SecretString("first_token"),
-            [&]() -> std::optional<DB::SecretString>
-            {
-                ++test.fetches;
-                return DB::SecretString("refreshed_token");
-            });
+        auto provider = createStorageCredentialsProvider(DB::BearerToken{DB::SecretString("first_token")}, [&]
+        {
+            ++test.fetches;
+            return DB::BearerToken{DB::SecretString("refreshed_token")};
+        });
         return test.createClient({.no_sign_request = true, .credentials_provider = provider});
     };
 

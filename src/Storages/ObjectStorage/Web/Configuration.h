@@ -87,7 +87,7 @@ public:
     void check(ContextPtr context) override;
     void checkHeaders(ContextPtr context, IObjectStorage & object_storage) const override;
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, DataLake::CredentialsProviderPtr credentials_provider) override;
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override;
 
     void addStructureAndFormatToArgsIfNeeded(
         ASTs & args,

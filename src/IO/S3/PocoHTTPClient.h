@@ -48,9 +48,13 @@ namespace Poco::Net
 class HTTPMessage;
 }
 
+namespace DB
+{
+class StorageCredentialsProvider;
+}
+
 namespace DB::S3
 {
-class GCSTokenCredentialsProvider;
 
 /// HTTP 400 from S3 with non-empty `x-amz-bucket-region` (wrong SigV4 signing region for the bucket).
 bool isS3WrongSigningRegionBadRequest(int status_code, const Poco::Net::HTTPMessage & response);
@@ -100,10 +104,8 @@ struct PocoHTTPClientConfiguration : public Aws::Client::ClientConfiguration
     HTTPRequestThrottler request_throttler;
 
     NormalizedHTTPHeaderEntries extra_headers;
-    /// When set, its token is sent in the `Authorization` header of every request.
-    std::shared_ptr<GCSTokenCredentialsProvider> gcs_token_provider;
-    /// The credentials provider can get new credentials after S3 rejects the current ones, see `CredentialsConfiguration::credentials_provider`.
-    bool has_refreshable_credentials = false;
+    /// When set, its `BearerToken` is sent in the `Authorization` header of every request.
+    std::shared_ptr<StorageCredentialsProvider> bearer_token_provider;
     /// When set, every request checks `headers_to_check` against this filter: a config reload can change it after the client is built.
     const HTTPHeaderFilter * http_header_filter = nullptr;
     HTTPHeaderEntries headers_to_check;
@@ -303,7 +305,7 @@ protected:
     HTTPRequestThrottler request_throttler;
 
     const NormalizedHTTPHeaderEntries extra_headers;
-    const std::shared_ptr<GCSTokenCredentialsProvider> gcs_token_provider;
+    const std::shared_ptr<StorageCredentialsProvider> bearer_token_provider;
     const HTTPHeaderFilter * http_header_filter = nullptr;
     const HTTPHeaderEntries headers_to_check;
 

@@ -2450,12 +2450,11 @@ def test_sts_external_id(started_cluster):
 
 def test_sts_credential_refresh_on_expired_token(started_cluster):
     """When an S3 read fails mid-query with an `ExpiredToken`-style error,
-    the provider of `GlueCatalog::getCredentialsProvider` should give new ones, and the read
-    should recover with freshly-vended STS credentials.
+    the credentials source that `GlueCatalog` puts into `TableMetadata` should give new ones,
+    and the read should recover with freshly-vended STS credentials.
 
-    Without the override (the previous behavior), the catalog inherits the default
-    `nullptr` from `ICatalog::getCredentialsProvider`, the S3 client has no
-    source of new credentials, and the read surfaces the `ExpiredToken` to the user.
+    Without the source, the S3 client cannot get new credentials, and the read surfaces
+    the `ExpiredToken` to the user.
 
     The `s3_send_request_throw_expired_token` failpoint fires inside
     `S3::Client::GetObject`, so it covers both `nextImpl`-driven
@@ -2543,9 +2542,8 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         "code path was not exercised."
     )
 
-    # The `LOG_DEBUG` in `GlueCatalog::getCredentialsProvider` must
-    # have fired — its absence would mean the override is not in place and the
-    # retry was attributable to some other path.
+    # The `LOG_DEBUG` in `AWSCredentialsSource::fetch` must have fired — its absence would mean
+    # that the source is not in place and the retry was attributable to some other path.
     refresh_log_count = int(
         node.query(
             "SELECT count() FROM system.text_log "
@@ -2554,9 +2552,8 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         ).strip()
     )
     assert refresh_log_count >= 1, (
-        "The failpoint fired but the provider of `GlueCatalog::getCredentialsProvider` "
-        "was not invoked — the override is missing or not wired into "
-        "`StorageS3Configuration::createObjectStorage`"
+        "The failpoint fired but the credentials source of `GlueCatalog` was not asked — "
+        "it is missing or not wired into `StorageS3Configuration::createObjectStorage`"
     )
 
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")

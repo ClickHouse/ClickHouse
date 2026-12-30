@@ -207,7 +207,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, DataLake::CredentialsProviderPtr credentials_provider) /// NOLINT
+ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
 

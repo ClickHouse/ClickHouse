@@ -17,7 +17,6 @@
 #include <Databases/DataLake/RestCatalog.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
 #include <Common/escapeForFileName.h>
@@ -1906,6 +1905,23 @@ void RestCatalog::getTableMetadata(
         throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "No response from iceberg catalog");
 }
 
+/// Keeps the catalog alive while a storage uses the credentials.
+class RestCatalog::VendedCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    VendedCredentialsSource(std::shared_ptr<const RestCatalog> catalog_, String namespace_name_, String table_name_)
+        : catalog(std::move(catalog_)), namespace_name(std::move(namespace_name_)), table_name(std::move(table_name_))
+    {
+    }
+
+    std::optional<DB::StorageCredentials> fetch() override { return catalog->fetchVendedCredentials(namespace_name, table_name); }
+
+private:
+    const std::shared_ptr<const RestCatalog> catalog;
+    const String namespace_name;
+    const String table_name;
+};
+
 bool RestCatalog::getTableMetadataImpl(
     const std::string & namespace_name,
     const std::string & table_name,
@@ -1985,7 +2001,10 @@ bool RestCatalog::getTableMetadataImpl(
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse config result");
         auto [parsed_credentials, parsed_endpoint] = getCredentialsAndEndpoint(config_object, location);
         if (parsed_credentials)
-            result.setStorageCredentials(parsed_credentials);
+            result.setStorageCredentials(
+                std::move(*parsed_credentials),
+                std::make_shared<VendedCredentialsSource>(
+                    std::static_pointer_cast<const RestCatalog>(shared_from_this()), namespace_name, table_name));
         if (!parsed_endpoint.empty())
             result.setEndpoint(parsed_endpoint);
     }
@@ -2684,7 +2703,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
     }
 }
 
-std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const
+std::pair<std::optional<DB::StorageCredentials>, String> RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const
 {
     auto storage_type = parseStorageTypeFromLocation(location);
     switch (storage_type)
@@ -2703,7 +2722,7 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             if (!gcs_token.empty())
             {
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
-                return {std::make_shared<GCSCredentials>(gcs_token), ""};
+                return {DB::BearerToken{DB::SecretString(gcs_token)}, ""};
             }
 
             std::string access_key_id;
@@ -2720,7 +2739,12 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
                 storage_endpoint = object->get(storage_endpoint_str).extract<String>();
 
             LOG_DEBUG(log, "get tokens for location {}", location);
-            return {std::make_shared<S3Credentials>(access_key_id, secret_access_key, session_token), storage_endpoint};
+            return {
+                DB::AWSKeys{
+                    .access_key_id = access_key_id,
+                    .secret_access_key = DB::SecretString(secret_access_key),
+                    .session_token = DB::SecretString(session_token)},
+                storage_endpoint};
         }
         case StorageType::Azure:
         {
@@ -2743,26 +2767,17 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
 
             if (!sas_token.empty())
             {
-                return {std::make_shared<AzureCredentials>(sas_token), ""};
+                return {DB::AzureSASToken{DB::SecretString(sas_token)}, ""};
             }
             break;
         }
         default:
             break;
     }
-    return {nullptr, ""};
+    return {std::nullopt, ""};
 }
 
-CredentialsProviderPtr RestCatalog::getCredentialsProvider(
-    const DB::StorageID & storage_id, const TableMetadata & table_metadata) const
-{
-    /// `self` keeps the catalog alive while the S3 client holds the provider.
-    return makeCredentialsProvider(
-        table_metadata.getStorageCredentials(),
-        [this, self = shared_from_this(), storage_id] { return fetchVendedCredentials(storage_id); });
-}
-
-std::shared_ptr<IStorageCredentials> RestCatalog::fetchVendedCredentials(const DB::StorageID & storage_id) const
+std::optional<DB::StorageCredentials> RestCatalog::fetchVendedCredentials(const String & namespace_name, const String & table_name) const
 {
     LOG_DEBUG(log, "Update credentials in the catalog");
 
@@ -2770,15 +2785,13 @@ std::shared_ptr<IStorageCredentials> RestCatalog::fetchVendedCredentials(const D
     headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
 
     const auto state_snapshot = state.get();
-    const auto & table = storage_id.getTableName();
-    auto [namespace_name, table_name] = DataLake::parseTableName(table);
     const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
     auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
     if (buf->eof())
     {
         LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
-        return nullptr;
+        return std::nullopt;
     }
 
     String json_str;
@@ -2791,14 +2804,14 @@ std::shared_ptr<IStorageCredentials> RestCatalog::fetchVendedCredentials(const D
     if (!object->has("config"))
     {
         LOG_DEBUG(log, "No 'config' in response for table {} – catalog does not support credential vending", table_name);
-        return nullptr;
+        return std::nullopt;
     }
 
     auto config_object = object->get("config").extract<Poco::JSON::Object::Ptr>();
     if (!config_object)
     {
         LOG_DEBUG(log, "Empty 'config' in response for table {}", table_name);
-        return nullptr;
+        return std::nullopt;
     }
 
     std::string location;

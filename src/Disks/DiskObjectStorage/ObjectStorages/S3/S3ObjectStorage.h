@@ -37,7 +37,7 @@ private:
         ObjectStorageKeyGeneratorPtr key_generator_,
         const String & disk_name_,
         bool for_disk_s3_ = true,
-        std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider_ = nullptr,
+        StorageCredentialsProviderPtr credentials_provider_ = nullptr,
         bool client_restricts_server_credentials_ = true)
         : uri(std::move(uri_))
         , disk_name(disk_name_)
@@ -204,6 +204,9 @@ public:
     std::shared_ptr<const S3::Client> getS3StorageClient() override;
     std::shared_ptr<const S3::Client> tryGetS3StorageClient() override;
 
+    StorageCredentialsProviderPtr getCredentialsProvider() const override { return credentials_provider; }
+    std::optional<String> getCredentialsIdentity() const override;
+
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
     const S3Capabilities & getS3Capabilities() const { return s3_capabilities; }
@@ -246,7 +249,7 @@ private:
 
     const bool for_disk_s3;
     /// If set, `client` takes its credentials from it, and so does the client that replaces it when the settings change.
-    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider;
+    const StorageCredentialsProviderPtr credentials_provider;
 };
 
 }

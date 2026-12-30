@@ -141,7 +141,6 @@ private:
 
     bool read_all_range_successfully = false;
 
-
     mutable BlobStorageLogWriterPtr blob_storage_log;
 };
 

@@ -65,7 +65,7 @@ void StorageHDFSConfiguration::check(ContextPtr context)
 ObjectStoragePtr StorageHDFSConfiguration::createObjectStorage( /// NOLINT
     ContextPtr context,
     bool /* is_readonly */,
-    DataLake::CredentialsProviderPtr /*credentials_provider*/)
+    StorageCredentialsProviderPtr /*credentials_provider*/)
 {
     assertInitialized();
     const auto & settings = context->getSettingsRef();

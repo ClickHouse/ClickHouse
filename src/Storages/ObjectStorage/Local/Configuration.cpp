@@ -54,7 +54,7 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
 }
 
 ObjectStoragePtr StorageLocalConfiguration::createObjectStorage(
-    ContextPtr context, bool /* is_readonly */, DataLake::CredentialsProviderPtr /*credentials_provider*/)
+    ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr /*credentials_provider*/)
 {
     String path_prefix;
     if (context->getApplicationType() == Context::ApplicationType::LOCAL)

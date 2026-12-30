@@ -321,7 +321,7 @@ public:
         getMetadata()->alter(params, context, storage_id, catalog);
     }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, DataLake::CredentialsProviderPtr credentials_provider) override
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override
     {
         if (ready_object_storage)
             return ready_object_storage;
