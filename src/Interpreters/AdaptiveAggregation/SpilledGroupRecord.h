@@ -209,8 +209,11 @@ struct SpilledGroupRecord
         return key_bytes + SpilledGroupStatesField::bytes(record + key_bytes);
     }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return key_record.hash(table, record); }
+    UInt64 routingHash(const char * record, size_t bucket) const
+    requires adaptive_key_stages_bytes<RecordKey>
+    {
+        return key_record.routingHash(record, bucket);
+    }
 
     auto readKey(const char * record, UInt64 routing_hash) const { return key_record.readKey(record, routing_hash); }
 
