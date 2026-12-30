@@ -184,6 +184,9 @@ private:
         ISerialization::SubstreamsDeserializeStatesCache * cache,
         ISerialization::DeserializeBinaryBulkSettings::CheckStreamExistsCallback check_stream_exists_callback = {});
 
+    /// Position of the substream in the part, for a part with marks for substreams.
+    size_t getSubstreamPosition(size_t column_idx, const ISerialization::SubstreamPath & substream_path) const;
+
     NameAndTypePair getColumnConvertedToSubcolumnOfNested(const NameAndTypePair & column);
     void findPositionForMissedNested(size_t pos);
 };
