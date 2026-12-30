@@ -295,6 +295,21 @@ bool sampledStringValuesSatisfy(
     }
 }
 
+/// The sampled value with the surrounding spaces and tabs removed, or `std::nullopt` when it has none.
+/// The flat-text parsers may skip them before a non-string field (`CSV` skips leading spaces and tabs
+/// before every non-string destination even with `input_format_csv_trim_whitespaces` disabled), while
+/// the replay under the inferred `String` type keeps them.
+std::optional<String> trimSpacesAndTabsIfPadded(const String & text)
+{
+    const size_t begin = text.find_first_not_of(" \t");
+    if (begin == String::npos)
+        return String{};
+    const size_t end = text.find_last_not_of(" \t");
+    if (begin == 0 && end + 1 == text.size())
+        return std::nullopt;
+    return text.substr(begin, end + 1 - begin);
+}
+
 /// What is known about the actual sampled values behind a type being compared: how the numbers-from-
 /// strings inference pass typed the same value, and where the value sits inside the sampled data.
 /// Carried through the recursion into nested value types so the value-level rules keep working below
@@ -1271,39 +1286,51 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                     /// reads positionally. Compare every pair against the unnamed
                     /// `Tuple(key, value)` the parser reads it into, so the arity and the
                     /// per-element checks of the array-token rule below apply to it.
-                    if (!inferred_array)
-                        return false;
-
-                    const auto & inferred_pair_type = inferred_array->getNestedType();
-
-                    /// Pairs of different shapes (`[[1,1],["2","3"]]`) make inference combine
-                    /// them into `Array(Dynamic)`, losing the pair shape. The pairs may still
-                    /// each parse into the destination, so the comparison is inconclusive, as
-                    /// for any inferred `Dynamic` / `Variant`.
-                    const WhichDataType which_inferred_pair(removeNullable(inferred_pair_type));
-                    if (which_inferred_pair.isDynamic() || which_inferred_pair.isVariant())
-                        return true;
-
-                    const auto * inferred_pair_tuple = typeid_cast<const DataTypeTuple *>(inferred_pair_type.get());
-                    if (!typeid_cast<const DataTypeArray *>(inferred_pair_type.get())
-                        && !(inferred_pair_tuple && !inferred_pair_tuple->hasExplicitNames()))
+                    auto pair_is_compatible = [&](const DataTypePtr & inferred_pair_type, const SampledValueEvidence & pair_evidence)
                     {
-                        /// An empty array is a valid empty `Map` in this mode. Schema inference
-                        /// has no element to look at there: it types `[]` as `Array(Nothing)` and
-                        /// then substitutes `String` for the incomplete element type, so an
-                        /// inferred `String` element is a placeholder rather than a malformed pair
-                        /// as long as every sampled array is empty (or the sample is unavailable,
-                        /// in which case there is no evidence of a malformed pair at all).
-                        if (isString(removeNullable(inferred_pair_type)))
-                            return !evidence.column_index
-                                || sampled_values_are_arrays_of_size(*evidence.column_index, evidence.path, 0).value_or(true);
-                        return false;
-                    }
+                        /// Pairs of different shapes (`[[1,1],["2","3"]]`) may make inference combine
+                        /// them into `Array(Dynamic)`, losing the pair shape. The pairs may still
+                        /// each parse into the destination, so the comparison is inconclusive, as
+                        /// for any inferred `Dynamic` / `Variant`.
+                        const WhichDataType which_inferred_pair(removeNullable(inferred_pair_type));
+                        if (which_inferred_pair.isDynamic() || which_inferred_pair.isVariant())
+                            return true;
 
-                    return types_are_compatible(
-                        inferred_pair_type,
-                        make_intrusive<DataTypeTuple>(DataTypes{expected_map->getKeyType(), expected_map->getValueType()}),
-                        nested_evidence(evidence, {SampledValueStep::Kind::ArrayElements}));
+                        const auto * inferred_pair_tuple = typeid_cast<const DataTypeTuple *>(inferred_pair_type.get());
+                        if (!typeid_cast<const DataTypeArray *>(inferred_pair_type.get())
+                            && !(inferred_pair_tuple && !inferred_pair_tuple->hasExplicitNames()))
+                        {
+                            /// An empty array is a valid empty `Map` in this mode. Schema inference
+                            /// has no element to look at there: it types `[]` as `Array(Nothing)` and
+                            /// then substitutes `String` for the incomplete element type, so an
+                            /// inferred `String` element is a placeholder rather than a malformed pair
+                            /// as long as every sampled array is empty (or the sample is unavailable,
+                            /// in which case there is no evidence of a malformed pair at all).
+                            if (isString(removeNullable(inferred_pair_type)))
+                                return !evidence.column_index
+                                    || sampled_values_are_arrays_of_size(*evidence.column_index, evidence.path, 0).value_or(true);
+                            return false;
+                        }
+
+                        return types_are_compatible(
+                            inferred_pair_type,
+                            make_intrusive<DataTypeTuple>(DataTypes{expected_map->getKeyType(), expected_map->getValueType()}),
+                            pair_evidence);
+                    };
+
+                    if (inferred_array)
+                        return pair_is_compatible(
+                            inferred_array->getNestedType(), nested_evidence(evidence, {SampledValueStep::Kind::ArrayElements}));
+
+                    /// Pairs of different types (`[[1,1],["2","3"]]` with
+                    /// `input_format_json_infer_array_of_dynamic_from_array_of_different_types` disabled)
+                    /// make inference represent the outer array as an unnamed `Tuple` with one element
+                    /// per pair. Every pair is still read into the `Tuple(key, value)` of the destination.
+                    const auto & inferred_pairs = inferred_tuple->getElements();
+                    for (size_t i = 0; i < inferred_pairs.size(); ++i)
+                        if (!pair_is_compatible(inferred_pairs[i], nested_evidence(evidence, {SampledValueStep::Kind::TupleElement, i})))
+                            return false;
+                    return true;
                 }
 
                 if (expected_array)
@@ -1593,9 +1620,17 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                {
                                    if (text.empty())
                                        return true;
-                                   auto column = expected_unwrapped->createColumn();
-                                   ReadBufferFromString buffer(text);
-                                   return serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                                   auto is_valid_bool_text = [&](const String & value)
+                                   {
+                                       auto column = expected_unwrapped->createColumn();
+                                       ReadBufferFromString buffer(value);
+                                       return serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                                   };
+                                   if (is_valid_bool_text(text))
+                                       return true;
+                                   /// `CSV` skips leading spaces and tabs before a `Bool` field.
+                                   const auto trimmed = trimSpacesAndTabsIfPadded(text);
+                                   return trimmed && (trimmed->empty() || is_valid_bool_text(*trimmed));
                                })
                         .value_or(true);
                 }
@@ -1663,9 +1698,17 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                {
                                    if (text.empty())
                                        return true;
-                                   auto column = nested_destination->createColumn();
-                                   ReadBufferFromString buffer(text);
-                                   if (nested_serialization->tryDeserializeWholeText(*column, buffer, format_settings))
+                                   auto is_valid_nested_text = [&](const String & value)
+                                   {
+                                       auto column = nested_destination->createColumn();
+                                       ReadBufferFromString buffer(value);
+                                       return nested_serialization->tryDeserializeWholeText(*column, buffer, format_settings);
+                                   };
+                                   if (is_valid_nested_text(text))
+                                       return true;
+                                   /// `CSV` skips leading spaces and tabs before a nested field.
+                                   if (const auto trimmed = trimSpacesAndTabsIfPadded(text);
+                                       trimmed && (trimmed->empty() || is_valid_nested_text(*trimmed)))
                                        return true;
                                    /// The formats with the `Escaped` rule sample a field through the
                                    /// `String` deserializer, which has already unescaped it, while
@@ -1786,15 +1829,11 @@ String getInsertDataSchemaMismatchDescriptionImpl(
                                /// field (`CSV` skips leading spaces and tabs before a number even with
                                /// `input_format_csv_trim_whitespaces` disabled), while the replay under
                                /// the inferred `String` type keeps it. So validate the trimmed value too.
-                               const size_t begin = text.find_first_not_of(" \t");
-                               if (begin == String::npos)
-                                   return true;
-                               const size_t end = text.find_last_not_of(" \t");
-                               if (begin == 0 && end + 1 == text.size())
+                               const auto trimmed = trimSpacesAndTabsIfPadded(text);
+                               if (!trimmed)
                                    return false;
-                               const String trimmed = text.substr(begin, end + 1 - begin);
-                               return is_valid_text(destination, destination_serialization, trimmed)
-                                   || is_valid_text(number_type, number_serialization, trimmed);
+                               return trimmed->empty() || is_valid_text(destination, destination_serialization, *trimmed)
+                                   || is_valid_text(number_type, number_serialization, *trimmed);
                            })
                     .value_or(false);
             }
@@ -2105,7 +2144,8 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         size_t inferred_index = 0;
         for (const auto & column : inferred)
         {
-            const size_t current_index = inferred_index++;
+            const size_t current_index = inferred_index;
+            ++inferred_index;
 
             size_t position = CaseAwareBlockNameMap::NOT_FOUND;
             try
@@ -2188,7 +2228,9 @@ String getInsertDataSchemaMismatchDescriptionImpl(
             size_t expected_position = 0;
             for (const auto & column : expected)
             {
-                if (!expected_present[expected_position++] && !may_be_subcolumn_of_inferred(column.name))
+                const bool present = expected_present[expected_position];
+                ++expected_position;
+                if (!present && !may_be_subcolumn_of_inferred(column.name))
                 {
                     corresponds = false;
                     break;

@@ -31,6 +31,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <IO/ReadBufferFromString.h>
 
@@ -1381,32 +1382,34 @@ void ValuesBlockInputFormat::setQueryParameters(const NameToNameMap & parameters
 namespace
 {
 
-/// The type of the query parameter `{name:Type}` that `value` consists of, or `nullptr` if it is not a
-/// query parameter. `ValuesBlockInputFormat` parses such a value as an expression and substitutes the
-/// parameter, converted to `Type`, so that type is exactly what the parser reads.
-DataTypePtr tryGetQueryParameterType(std::string_view value)
+/// Whether `value` is a query parameter `{name:Type}` with a valid `Type`. `ValuesBlockInputFormat` parses
+/// such a value as an expression, substitutes the parameter, and converts the result to the column type with
+/// `convertFieldToType`, which accepts many conversions between types that share no supertype (e.g. a
+/// `Date` into an integer column, a `Decimal` into a floating-point one). So neither the text of the
+/// placeholder nor its declared type tells which columns the value fits, and it is typed as `Dynamic`.
+bool isQueryParameter(std::string_view value)
 {
     if (value.size() < 2 || value.front() != '{' || value.back() != '}')
-        return nullptr;
+        return false;
 
     std::string_view content = value.substr(1, value.size() - 2);
     const size_t colon = content.find(':');
     if (colon == std::string_view::npos)
-        return nullptr;
+        return false;
 
     std::string_view name = content.substr(0, colon);
     trimLeft(name);
     trimRight(name);
     if (name.empty() || !std::ranges::all_of(name, [](char c) { return isWordCharASCII(c); }))
-        return nullptr;
+        return false;
 
     std::string_view type_name = content.substr(colon + 1);
     trimLeft(type_name);
     trimRight(type_name);
     if (type_name.empty())
-        return nullptr;
+        return false;
 
-    return DataTypeFactory::instance().tryGet(String(type_name));
+    return DataTypeFactory::instance().tryGet(String(type_name)) != nullptr;
 }
 
 }
@@ -1441,8 +1444,10 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
         }
 
         readQuotedField(value, buf);
-        auto type = tryGetQueryParameterType(value);
-        if (!type)
+        DataTypePtr type;
+        if (isQueryParameter(value))
+            type = make_intrusive<DataTypeDynamic>();
+        else
             type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Quoted);
         data_types.push_back(std::move(type));
         skipWhitespaceIfAny(buf);
