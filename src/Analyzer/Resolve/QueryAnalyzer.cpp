@@ -9070,9 +9070,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 bool need_rename = false;
                 if (first_constant && current_constant)
                 {
-                    /// As `Field`, the same time with other time zones is equal, and so are `0.` and `-0.`, but `isEqual` tells them
-                    /// apart. `isEqual` does not tell apart aggregate function states inside `Dynamic`, but `Field` does.
-                    need_rename = !first_constant->isEqual(*current_constant, IQueryTreeNode::CompareOptions{.compare_aliases = false})
+                    /// `isEqual` ignores custom type names, such as `Bool`, and different aggregate function states inside `Dynamic`.
+                    /// The `Field` comparison ignores the sign of a zero.
+                    need_rename = !isSameType(*first_constant->getResultType(), *current_constant->getResultType())
+                        || !first_constant->isEqual(*current_constant, IQueryTreeNode::CompareOptions{.compare_aliases = false})
                         || first_constant->getValue() != current_constant->getValue();
                 }
                 else if (projection_nodes[it->second]->getNodeType() != QueryTreeNodeType::COLUMN

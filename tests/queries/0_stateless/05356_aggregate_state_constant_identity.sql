@@ -11,3 +11,4 @@ SELECT count() FROM numbers(3) WHERE number IN (SELECT bitAnd(reinterpretAsUInt6
 SELECT finalizeAggregation(tupleElement(`(x)`, 1)), finalizeAggregation(tupleElement(`(x)_1`, 1)) FROM (SELECT tuple(arrayReduce('quantileState(0.5)', [1, 2, 3, 100]) AS x), tuple(arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS x));
 SELECT * FROM (SELECT tuple(toDateTime(0, 'UTC') AS x), tuple(toDateTime(0, 'Asia/Tokyo') AS x)) FORMAT TSVWithNames;
 SELECT * FROM (SELECT tuple(0. AS x), tuple(-0. AS x)) FORMAT TSVWithNames;
+SELECT * FROM (SELECT tuple(1::UInt8 AS x), tuple(true AS x)) FORMAT TSVWithNames;
