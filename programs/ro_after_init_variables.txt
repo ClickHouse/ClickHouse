@@ -65,9 +65,6 @@ ecdh_server_callbacks
 EmbedDebug
 EmitBBHash
 event_engine_grpc_ares_test_only_inject_config
-FLAGS_grpc_default_ssl_roots_file_path
-FLAGS_grpc_system_ssl_roots_dir
-FLAGS_s2debug
 free_impl
 global_memory_hook
 gpr_now_impl
