@@ -1,0 +1,27 @@
+dynamic path	{"arr":[{"keep":3}]}	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+shared data	{"arr":[{"keep":3}]}	Array(JSON(max_dynamic_types=16, max_dynamic_paths=0))
+shared variant	{"arr":[{"keep":3}]}	Array(JSON(max_dynamic_types=0, max_dynamic_paths=256))
+plain object	{"arr":{"keep":3}}
+array of arrays	{"a":[[{"c":2}],[{},{"c":4}]]}
+array in array of objects	{"a":[{"b":[{"d":2}],"c":3}]}
+array in array of objects, shared data	{"a":[{"b":[{"d":2}],"c":3}]}
+several levels	{"x":{"a":[{"y":{"b":[[{"z":{"d":2}}]]}}]}}
+mixed array	{"a":[1,"s",{"c":2},[{"c":4}]]}
+whole nested object	{"a":[{"bc":3}]}
+nothing left in the object	{"a":[{},{"c":3},null]}
+paths start at the root object	{"a":[{"b":1,"c":2}]}
+several rows	{"a":[{"c":2}],"d":[{"b":1}]}
+several rows	{"a":[{}]}
+several rows	{"a":[{"c":"x"}]}
+partial match	{"a":[{"c":2}]}
+full match	{"a":[{"c":2,"secret_key":1}]}
+escaped dots	{"a.b":[{"c":{"d":2}}]}
+JSON to JSON	{"a":[{"c":2}],"d":[{"b":3}]}
+JSON to JSON	{"a":[{"c":2}],"d":[{"b":3}]}
+JSON to JSON, nested array	{"a":[{"x":[{"c":2}]}]}
+JSON to JSON, shared data	{"a":[{"c":2}]}
+JSON to JSON, shared variant	{"a":[{"c":2}]}
+table	{"arr":[{"keep":2,"other":3}]}	[NULL]	[2]
+table	{"arr":[{},{"keep":5}]}	[NULL,NULL]	[NULL,5]
+altered table	{"arr":[{"keep":2}]}
+altered table	{"arr":[{},{"keep":5}]}

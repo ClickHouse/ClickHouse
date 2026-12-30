@@ -2508,6 +2508,61 @@ bool sharedDataIsAffected(
     return false;
 }
 
+/// True if a value of a `Dynamic` or a `JSON` stored in binary form can hold a nested object.
+bool binaryValueCanHoldObject(std::string_view value)
+{
+    ReadBufferFromMemory buf(value);
+    return anyInTypeTree(*decodeDataType(buf), [](const IDataType & type) { return isObject(type) || isDynamic(type); });
+}
+
+/// Check if a value stored at the path holds objects with fields affected by skip rules. Values in binary form
+/// are not deserialized: any of them that can hold an object is considered affected.
+template <typename SkipPredicate>
+bool nestedObjectsAreAffected(const IColumn & column, const String & path, const SkipPredicate & shouldSkip)
+{
+    checkStackSize();
+
+    if (column.empty())
+        return false;
+
+    if (const auto * object = typeid_cast<const ColumnObject *>(&column))
+    {
+        auto is_affected = [&](const auto & entry)
+        {
+            const String nested_path = path + "." + entry.first;
+            return shouldSkip(nested_path) || nestedObjectsAreAffected(*entry.second, nested_path, shouldSkip);
+        };
+        if (std::any_of(object->getTypedPaths().begin(), object->getTypedPaths().end(), is_affected)
+            || std::any_of(object->getDynamicPaths().begin(), object->getDynamicPaths().end(), is_affected))
+            return true;
+
+        auto [paths_col, values_col] = object->getSharedDataPathsAndValues();
+        for (size_t i = 0; i < paths_col->size(); ++i)
+        {
+            if (shouldSkip(path + "." + String(paths_col->getDataAt(i))) || binaryValueCanHoldObject(values_col->getDataAt(i)))
+                return true;
+        }
+        return false;
+    }
+
+    if (const auto * dynamic = typeid_cast<const ColumnDynamic *>(&column))
+    {
+        const auto & shared_variant = dynamic->getSharedVariant();
+        for (size_t i = 0; i < shared_variant.size(); ++i)
+        {
+            if (binaryValueCanHoldObject(shared_variant.getDataAt(i)))
+                return true;
+        }
+    }
+
+    bool affected = false;
+    column.forEachSubcolumn([&](const auto & subcolumn)
+    {
+        affected = affected || nestedObjectsAreAffected(*subcolumn, path, shouldSkip);
+    });
+    return affected;
+}
+
 /// True if a row holds source data below a new leaf typed path that has no scalar value at the leaf
 /// itself. The optimized path cannot build the leaf from such a row: depending on the leaf type the
 /// parser rejects the object, stringifies it, or infers a variant, and it never reuses the paths
@@ -3068,6 +3123,25 @@ ColumnPtr convertObjectColumns(
             src_dynamic_paths_to_typed.insert(path);
         else
             src_dynamic_paths_to_reuse.push_back(path);
+    }
+
+    /// The parser applies skip rules to the objects inside arrays too, while the optimized path reuses the
+    /// arrays as they are, so a block with affected objects is left to format+parse.
+    if (has_new_skip_rules)
+    {
+        for (const auto & path : src_dynamic_paths_to_reuse)
+        {
+            if (nestedObjectsAreAffected(*src_dynamic_paths.at(path), path, shouldSkip))
+                return {};
+        }
+
+        auto [shared_data_paths, shared_data_values] = src.getSharedDataPathsAndValues();
+        for (size_t i = 0; i < shared_data_paths->size(); ++i)
+        {
+            const auto path = shared_data_paths->getDataAt(i);
+            if (!shouldSkip(path) && !plan.new_typed_paths.contains(String(path)) && binaryValueCanHoldObject(shared_data_values->getDataAt(i)))
+                return {};
+        }
     }
 
     /// ======================== Phase 3: Build destination typed paths ========================

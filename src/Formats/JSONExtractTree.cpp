@@ -69,6 +69,7 @@
 
 #include <bit>
 #include <limits>
+#include <optional>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -81,6 +82,55 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
+
+/// SKIP and SKIP REGEXP rules of a JSON type.
+class JSONSkipRules
+{
+public:
+    JSONSkipRules(const std::unordered_set<String> & paths_, const Strings & path_regexps_) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
+        : paths(paths_.begin(), paths_.end())
+        , sorted_paths(paths_.begin(), paths_.end())
+    {
+        std::sort(sorted_paths.begin(), sorted_paths.end());
+        for (const auto & regexp : path_regexps_)
+            path_regexps.emplace_back(regexp);
+    }
+
+    [[nodiscard]] bool empty() const { return paths.empty() && path_regexps.empty(); }
+
+    [[nodiscard]] bool match(const String & path, bool use_partial_match) const
+    {
+        if (paths.contains(path))
+            return true;
+
+        if (!sorted_paths.empty())
+        {
+            auto it = std::lower_bound(sorted_paths.begin(), sorted_paths.end(), path);
+            if (it != sorted_paths.begin() && path.starts_with(*std::prev(it) + "."))
+                return true;
+        }
+
+        for (const auto & regexp : path_regexps)
+        {
+            if (use_partial_match ? re2::RE2::PartialMatch(path, regexp) : re2::RE2::FullMatch(path, regexp))
+                return true;
+        }
+
+        return false;
+    }
+
+private:
+    UnorderedSetWithMemoryTracking<String> paths;
+    VectorWithMemoryTracking<String> sorted_paths;
+    ListWithMemoryTracking<re2::RE2> path_regexps;
+};
+
+struct JSONInheritedSkipRules
+{
+    const JSONSkipRules & rules;
+    /// Path of the array in the object that has the rules, with a trailing dot.
+    String path_prefix;
+};
 
 template <typename JSONParser>
 bool jsonElementToStringImpl(const typename JSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth, size_t depth)
@@ -2410,14 +2460,9 @@ public:
         const DataTypePtr & type_of_nested_objects)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
-        , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
+        , skip_rules(paths_to_skip_, path_regexps_to_skip_)
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
     {
-        sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
-        for (const auto & regexp : path_regexps_to_skip_)
-            path_regexps_to_skip.emplace_back(regexp);
-
         all_typed_paths_have_trivial_defaults = std::all_of(
             typed_paths_types_.begin(), typed_paths_types_.end(),
             [](const auto & pair) { return pair.second->isDefaultInsertTrivial(); });
@@ -2498,7 +2543,7 @@ public:
             {
                 /// Serialize value directly into shared data chars.
                 WriteBufferFromVector<ColumnString::Chars> value_buf(shared_data_values_chars, AppendModeTag(), format_settings.json_max_string_column_growth_step);
-                bool inserted = insertIntoSharedData(value_buf, value, insert_settings, format_settings, error);
+                bool inserted = insertIntoSharedData(value_buf, path, value, insert_settings, format_settings, error);
                 /// Finalize the buffer before `restoreColumnObject`: finalizing resizes the chars to the
                 /// buffer position, so doing it after the restore would bring back the popped values.
                 value_buf.finalize();
@@ -2562,7 +2607,7 @@ private:
             return false;
         }
 
-        if (shouldSkipPath(current_path, insert_settings))
+        if (shouldSkipPath(current_path, insert_settings, is_root))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
@@ -2731,7 +2776,7 @@ private:
                     return false;
                 }
             }
-            else if (!insertIntoDynamicPath(*dynamic_it->second, element, insert_settings, format_settings, error))
+            else if (!insertIntoDynamicPath(*dynamic_it->second, current_path, element, insert_settings, format_settings, error))
             {
                 error += fmt::format(" (while reading path {})", current_path);
                 return false;
@@ -2740,7 +2785,7 @@ private:
         /// Try to add a new dynamic path.
         else if (auto * dynamic_column = column_object.tryToAddNewDynamicPath(current_path))
         {
-            if (!insertIntoDynamicPath(*dynamic_column, element, insert_settings, format_settings, error))
+            if (!insertIntoDynamicPath(*dynamic_column, current_path, element, insert_settings, format_settings, error))
             {
                 error += fmt::format(" (while reading path {})", current_path);
                 return false;
@@ -2782,43 +2827,46 @@ private:
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings, bool is_root) const
     {
-        if (paths_to_skip.contains(path))
+        const bool use_partial_match = insert_settings.use_partial_match_to_skip_paths_by_regexp;
+        if (skip_rules.match(path, use_partial_match))
             return true;
 
-        if (!sorted_paths_to_skip.empty())
-        {
-            auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-            if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
-                return true;
-        }
+        /// The path of the array itself was checked before descending into it.
+        const auto * inherited = insert_settings.inherited_skip_rules;
+        return inherited && !is_root && inherited->rules.match(inherited->path_prefix + path, use_partial_match);
+    }
 
-        for (const auto & regexp : path_regexps_to_skip)
-        {
-            if (insert_settings.use_partial_match_to_skip_paths_by_regexp)
-            {
-                if (re2::RE2::PartialMatch(path, regexp))
-                    return true;
-            }
-            else
-            {
-                if (re2::RE2::FullMatch(path, regexp))
-                    return true;
-            }
-        }
-
-        return false;
+    /// Skip rules for the objects inside an array at the given path. Rules are inherited only by objects of an
+    /// inferred type, which has no rules of its own.
+    [[nodiscard]] std::optional<JSONInheritedSkipRules> getSkipRulesForArray(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    {
+        if (const auto * inherited = insert_settings.inherited_skip_rules)
+            return JSONInheritedSkipRules{inherited->rules, inherited->path_prefix + path + "."};
+        if (!skip_rules.empty())
+            return JSONInheritedSkipRules{skip_rules, path + "."};
+        return std::nullopt;
     }
 
     /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)
     /// now lives in DynamicNode::insertResultToColumn, so this just delegates.
-    bool insertIntoDynamicPath(ColumnDynamic & column_dynamic, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
+    bool insertIntoDynamicPath(ColumnDynamic & column_dynamic, const String & path, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
     {
+        if (element.isArray())
+        {
+            if (auto array_skip_rules = getSkipRulesForArray(path, insert_settings))
+            {
+                JSONExtractInsertSettings array_insert_settings = insert_settings;
+                array_insert_settings.inherited_skip_rules = &*array_skip_rules;
+                return dynamic_node->insertResultToColumn(column_dynamic, element, array_insert_settings, format_settings, error);
+            }
+        }
+
         return dynamic_node->insertResultToColumn(column_dynamic, element, insert_settings, format_settings, error);
     }
 
-    bool insertIntoSharedData(WriteBuffer & buf, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
+    bool insertIntoSharedData(WriteBuffer & buf, const String & path, const typename JSONParser::Element & element, const JSONExtractInsertSettings & insert_settings, const FormatSettings & format_settings, String & error) const
     {
         /// Fast track where we process simple data types explicitly and serialize them into
         /// shared data without inserting value into Dynamic column with subsequent binary serialization.
@@ -2879,6 +2927,8 @@ private:
         /// Dynamic column: a nested Dynamic value must not latch onto a variant created for a previous value.
         JSONExtractInsertSettings insert_settings_for_shared_data = insert_settings;
         insert_settings_for_shared_data.try_existing_variants_in_dynamic_first = false;
+        const auto array_skip_rules = getSkipRulesForArray(path, insert_settings);
+        insert_settings_for_shared_data.inherited_skip_rules = array_skip_rules ? &*array_skip_rules : nullptr;
 
         MutableColumnPtr fresh_column;
         IColumn & column = builder.column ? *builder.column : *(fresh_column = value_type->createColumn());
@@ -3077,9 +3127,7 @@ private:
     DataTypeObject::TypedPathsMap typed_paths_types;
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
-    UnorderedSetWithMemoryTracking<String> paths_to_skip;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
-    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
+    JSONSkipRules skip_rules;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
 
     /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
