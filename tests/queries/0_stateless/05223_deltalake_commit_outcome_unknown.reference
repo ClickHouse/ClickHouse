@@ -47,6 +47,10 @@ retained files carry the physical partition dirs: yes/yes, encoded form absent: 
 data files kept: 2 (expected 2)
 commits in log: 1 (expected 1)
 rows readable: [] (expected [])
+==== NDV statistics: the file that the log can reference is never deleted ====
+delta_lake_commit_response_lost: statistics files: 1, referenced one exists: yes
+delta_lake_commit_fail_before_log_write: statistics files: 1, referenced one exists: yes
+delta_lake_commit_request_lost: statistics files: 2, referenced one exists: yes
 ==== control: an INSERT with no failpoint commits and reads back ====
 control: sum(c0): 15 (expected 15)
 control: data files: 1 (expected 1)

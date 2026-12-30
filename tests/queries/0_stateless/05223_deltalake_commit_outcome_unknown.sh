@@ -26,15 +26,19 @@ ROOT="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_delta_unknown"
 trap 'rm -rf "${ROOT}" 2>/dev/null' EXIT
 rm -rf "${ROOT}"
 
+PROTOCOL_DEFAULT='{"minReaderVersion":1,"minWriterVersion":2}'
+
 # Create an empty Delta table at $1 with the given JSON schema string ($2) and partitionColumns
 # array ($3), using a minimal v0 transaction log (what delta-rs writes for an empty overwrite).
+# $4 is the protocol action, PROTOCOL_DEFAULT if absent.
 bootstrap() {
     local path="$1"
     local schema="$2"
     local partition_cols="$3"
+    local protocol="${4:-${PROTOCOL_DEFAULT}}"
     mkdir -p "${path}/_delta_log"
     cat > "${path}/_delta_log/00000000000000000000.json" <<EOF
-{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"protocol":${protocol}}
 {"metaData":{"id":"${CLICKHOUSE_DATABASE}-$(basename "${path}")","format":{"provider":"parquet","options":{}},"schemaString":"${schema}","partitionColumns":${partition_cols},"configuration":{},"createdTime":1700000000000}}
 EOF
 }
@@ -146,6 +150,19 @@ for layout in plain partitioned; do
     echo "data files kept: $(count_parquet "${T}") (expected ${FILES})"
     echo "commits in log: $(count_commits "${T}") (expected 1)"
     echo "rows readable: $(read_rows "${T}") (expected [])"
+done
+
+echo "==== NDV statistics: the file that the log can reference is never deleted ===="
+# The first INSERT writes a statistics file, and the second one replaces it. The old file is removed only if the commit
+# took effect, and the new one only if it did not.
+for failpoint in delta_lake_commit_response_lost delta_lake_commit_fail_before_log_write delta_lake_commit_request_lost; do
+    T="${ROOT}/ndv_${failpoint}"
+    bootstrap "${T}" "${SCHEMA_PLAIN}" '[]' '{"minReaderVersion":1,"minWriterVersion":7,"writerFeatures":["domainMetadata"]}'
+    SELECT="SELECT number::Int32 AS c0 FROM numbers(6) SETTINGS delta_lake_write_table_statistics_ndv = 1"
+    ${CLICKHOUSE_LOCAL} --allow_delta_lake_writes=1 --query "INSERT INTO FUNCTION deltaLakeLocal('${T}') ${SELECT}"
+    insert_with_failpoint "${T}" "${failpoint}" "${SELECT}" > /dev/null
+    REFERENCED=$(cat "${T}"/_delta_log/*.json | grep -o '[0-9a-f-]*\.puffin' | tail -1)
+    echo "${failpoint}: statistics files: $(find "${T}/_clickhouse_statistics" -name '*.puffin' | wc -l | tr -d ' '), referenced one exists: $([ -f "${T}/_clickhouse_statistics/${REFERENCED:-none}" ] && echo yes || echo no)"
 done
 
 echo "==== control: an INSERT with no failpoint commits and reads back ===="
