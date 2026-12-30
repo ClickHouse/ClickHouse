@@ -530,8 +530,19 @@ std::unique_ptr<Coordination::IKeeper> ZooKeeper::connectToAllNodes(ShuffleHosts
 
     const ShuffleHost * chosen_node = nullptr;
     for (const auto & node : shuffled_hosts)
-        if (candidates[node.original_index] && (!chosen_node || get_key(node) < get_key(*chosen_node)))
+    {
+        const auto & candidate = candidates[node.original_index];
+        if (!candidate)
+            continue;
+
+        if (candidate->session->isExpired())
+            fail_reasons += fmt::format("\n{}: the session was lost while waiting for the other nodes", node.host);
+        else if (!chosen_node || get_key(node) < get_key(*chosen_node))
             chosen_node = &node;
+    }
+
+    if (!chosen_node)
+        throw KeeperException(Coordination::Error::ZCONNECTIONLOSS, "Lost every ZooKeeper node that answered. nodes: {}", fail_reasons);
 
     Candidate & chosen = *candidates[chosen_node->original_index];
     for (auto & candidate : candidates)

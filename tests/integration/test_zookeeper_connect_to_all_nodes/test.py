@@ -1,5 +1,6 @@
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -316,6 +317,34 @@ def test_single_node():
     set_zookeeper_config(["keeper2"])
     assert connected_host() == "keeper2"
     assert node.contains_in_log("1 of 1 ZooKeeper nodes answered, chose keeper2:9181")
+
+
+def test_node_lost_during_wait():
+    set_zookeeper_config(CLUSTER_A)
+    assert connected_host() == "keeper1"
+
+    connected = f"Connected to ZooKeeper at {keeper1.ip_address}:9181"
+    with PartitionManager() as pm, ThreadPoolExecutor(max_workers=1) as executor:
+        # keeper3 is unreachable, so the round waits for its timeouts after keeper1 and keeper2 answered.
+        pm.partition_instances(node, keeper3)
+        set_zookeeper_config(
+            CLUSTER_A,
+            connection_timeout_ms=4000,
+            session_timeout_ms=3000,
+            connect_to_all_nodes_wait_ms=60000,
+            reload=False,
+        )
+        count = int(node.count_in_log(connected))
+        reload_config = executor.submit(node.query, "SYSTEM RELOAD CONFIG")
+        deadline = time.monotonic() + 60
+        while int(node.count_in_log(connected)) == count:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+
+        # keeper1 ranks first, but its session is lost before the choice.
+        pm.partition_instances(node, keeper1, action="REJECT --reject-with tcp-reset")
+        reload_config.result()
+        assert connected_host() == "keeper2"
 
 
 def test_stale_address_in_dns_cache():
