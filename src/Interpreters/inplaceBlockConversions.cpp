@@ -49,6 +49,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
@@ -720,25 +721,143 @@ String makeFreshName(String name, const NameSet & used_names, const NameSet & re
     return name;
 }
 
-/// The default expressions of the other columns of the table. The defaults of the missing columns are calculated
-/// together (see `defaultRequiredExpressions`), so they share one scope of aliases: an alias defined in the default of
-/// another column is visible in this one, and an alias defined in this default is visible there. A rewrite of this
-/// default must not be captured by such an alias, and it must not rename an alias that another default may refer to.
-/// Computed on the first use: a rewrite is rare.
+/// Whether the NULLs of the column `name` of the block are replaced by the default of the column of type `type`.
+bool convertsNullToDefault(const Block & block, const String & name, const DataTypePtr & type, bool null_as_default)
+{
+    const auto * column = block.findByName(name);
+    return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
+}
+
+/// The default expressions that may be calculated for one block (see `defaultRequiredExpressions`): the defaults of the
+/// columns that are not in the block, and of the columns of the block whose NULLs are replaced by their defaults.
+/// The defaults of the other columns of the block are not calculated, so they are not in the scope of aliases of the
+/// calculated ones. Not all of these defaults are calculated, only the required ones: the set is a superset, which is
+/// enough for the checks of `OtherDefaultsScope`.
+/// The names used in these defaults are collected once on the first use and shared by all the defaults of the block,
+/// so planning the defaults of a wide table does not scan all the defaults for each of them.
+class DefaultsOfBlock
+{
+public:
+    DefaultsOfBlock(const Block & block, const ColumnsDescription & columns_, bool null_as_default)
+        : columns(columns_)
+    {
+        for (const auto & column : columns)
+            if (column.default_desc.expression
+                && (!block.has(column.name) || convertsNullToDefault(block, column.name, column.type, null_as_default)))
+                calculated.insert(column.name);
+    }
+
+    const ColumnsDescription & getColumns() const { return columns; }
+
+    bool isCalculated(const String & name) const { return calculated.contains(name); }
+
+    /// The default expression of a calculated column, or nullptr.
+    ASTPtr tryGetCalculatedDefault(const String & name) const
+    {
+        if (!calculated.contains(name))
+            return nullptr;
+        return columns.get(name).default_desc.expression;
+    }
+
+    /// The number of the calculated defaults that define the alias `name` outside of the lambdas.
+    size_t aliasCount(const String & name) const
+    {
+        compute();
+        auto it = alias_counts.find(name);
+        return it == alias_counts.end() ? 0 : it->second;
+    }
+
+    /// The number of the calculated defaults that use the name `name`, see `collectIdentifierNames`.
+    size_t usedNameCount(const String & name) const
+    {
+        compute();
+        auto it = used_name_counts.find(name);
+        return it == used_name_counts.end() ? 0 : it->second;
+    }
+
+    /// The names of the columns of the table and the names used in all the calculated defaults.
+    const NameSet & allUsedNames() const
+    {
+        compute();
+        return all_used_names;
+    }
+
+private:
+    void compute() const
+    {
+        if (computed)
+            return;
+
+        for (const auto & column : columns)
+        {
+            all_used_names.insert(column.name);
+            if (!calculated.contains(column.name))
+                continue;
+
+            NameSet aliases;
+            collectLambdaBodyAliases(column.default_desc.expression, aliases);
+            for (const auto & alias : aliases)
+                ++alias_counts[alias];
+
+            NameSet used_names;
+            collectIdentifierNames(column.default_desc.expression, used_names);
+            for (const auto & used_name : used_names)
+                ++used_name_counts[used_name];
+            all_used_names.merge(used_names);
+        }
+
+        computed = true;
+    }
+
+    const ColumnsDescription & columns;
+    NameSet calculated;
+    mutable bool computed = false;
+    mutable UnorderedMapWithMemoryTracking<String, size_t> alias_counts;
+    mutable UnorderedMapWithMemoryTracking<String, size_t> used_name_counts;
+    mutable NameSet all_used_names;
+};
+
+/// The default expressions of the other columns that are calculated for the block (see `DefaultsOfBlock`). They are
+/// calculated together (see `defaultRequiredExpressions`), so they share one scope of aliases: an alias defined in the
+/// default of another column is visible in this one, and an alias defined in this default is visible there. A rewrite
+/// of this default must not be captured by such an alias, and it must not rename an alias that another default may
+/// refer to.
+/// The names of the other defaults are the names of all the calculated defaults without the names of this one.
+/// The checks of callable aliases are computed on the first use: a callable alias `getSubcolumn` is rare.
 class OtherDefaultsScope
 {
 public:
-    OtherDefaultsScope(const ColumnsDescription & columns_, const String & defined_column_, bool prefer_column_name_to_alias_)
-        : columns(columns_), defined_column(defined_column_), prefer_column_name_to_alias(prefer_column_name_to_alias_)
+    OtherDefaultsScope(const DefaultsOfBlock & defaults_, const String & defined_column_, bool prefer_column_name_to_alias_)
+        : defaults(defaults_), columns(defaults_.getColumns()), defined_column(defined_column_)
+        , prefer_column_name_to_alias(prefer_column_name_to_alias_)
     {
     }
 
-    /// The aliases defined in the other defaults outside of the lambdas.
-    const NameSet & aliases() const
+    /// Whether another default defines the alias `name` outside of the lambdas.
+    bool hasAlias(const String & name) const
     {
-        compute();
-        return computed_aliases;
+        size_t count = defaults.aliasCount(name);
+        if (count == 0)
+            return false;
+        computeOwnNames();
+        return count > (own_aliases.contains(name) ? 1 : 0);
     }
+
+    /// Whether `name` is a name of a column of the table or a name used in another default.
+    bool isUsedName(const String & name) const
+    {
+        if (columns.has(name))
+            return true;
+        size_t count = defaults.usedNameCount(name);
+        if (count == 0)
+            return false;
+        computeOwnNames();
+        return count > (own_used_names.contains(name) ? 1 : 0);
+    }
+
+    /// The names a fresh name must not collide with: a superset of the columns of the table and the names used in the
+    /// other defaults.
+    const NameSet & reservedNames() const { return defaults.allUsedNames(); }
 
     /// Whether a callable alias `getSubcolumn` in another default may capture the calls of the function `getSubcolumn`
     /// in this one. Only a callable alias is found by the name of a function call, an alias of a value
@@ -751,31 +870,27 @@ public:
     /// an alias in the body of a lambda, or a callable alias of a lambda around the call), or by an alias with this name.
     bool refersToGetSubcolumn() const
     {
-        compute();
+        computeCallableAliases();
         return computed_refers_to_get_subcolumn;
     }
 
-    /// The names a fresh name must not collide with: the columns of the table and the names used in the other defaults.
-    const NameSet & usedNames() const
+private:
+    void computeOwnNames() const
     {
-        compute();
-        return computed_used_names;
+        if (computed_own_names)
+            return;
+        if (auto expression = defaults.tryGetCalculatedDefault(defined_column))
+        {
+            collectLambdaBodyAliases(expression, own_aliases);
+            collectIdentifierNames(expression, own_used_names);
+        }
+        computed_own_names = true;
     }
 
-private:
-    void compute() const
+    void computeCallableAliases() const
     {
-        if (computed)
+        if (computed_callable_aliases_done)
             return;
-
-        for (const auto & column : columns)
-        {
-            computed_used_names.insert(column.name);
-            if (column.name == defined_column || !column.default_desc.expression)
-                continue;
-            collectLambdaBodyAliases(column.default_desc.expression, computed_aliases);
-            collectIdentifierNames(column.default_desc.expression, computed_used_names);
-        }
 
         /// An alias of another default may refer to a callable alias of a third one.
         size_t previous_size = 0;
@@ -784,31 +899,33 @@ private:
             previous_size = computed_callable_aliases.size();
             const NameSet outer_callable_names = computed_callable_aliases;
             for (const auto & column : columns)
-                if (column.name != defined_column && column.default_desc.expression)
+                if (column.name != defined_column && defaults.isCalculated(column.name))
                     collectLambdaBodyLambdaAliases(column.default_desc.expression, computed_callable_aliases, outer_callable_names);
         } while (computed_callable_aliases.size() != previous_size);
 
         for (const auto & column : columns)
         {
-            if (column.name == defined_column || !column.default_desc.expression)
+            if (column.name == defined_column || !defaults.isCalculated(column.name))
                 continue;
             const auto & expression = column.default_desc.expression;
             if (hasFreeReference(expression, "getSubcolumn", {}) || isCalledInScope(expression, {"getSubcolumn"}, {}))
                 computed_refers_to_get_subcolumn = true;
         }
-        if (computed_aliases.contains("getSubcolumn"))
+        if (hasAlias("getSubcolumn"))
             computed_refers_to_get_subcolumn = true;
 
-        computed = true;
+        computed_callable_aliases_done = true;
     }
 
+    const DefaultsOfBlock & defaults;
     const ColumnsDescription & columns;
     const String & defined_column;
     const bool prefer_column_name_to_alias;
-    mutable bool computed = false;
-    mutable NameSet computed_aliases;
+    mutable bool computed_own_names = false;
+    mutable NameSet own_aliases;
+    mutable NameSet own_used_names;
+    mutable bool computed_callable_aliases_done = false;
     mutable NameSet computed_callable_aliases;
-    mutable NameSet computed_used_names;
     mutable bool computed_refers_to_get_subcolumn = false;
 };
 
@@ -850,7 +967,7 @@ void renameGetSubcolumnAlias(
 
     NameSet used_names;
     collectIdentifierNames(expression, used_names);
-    String new_name = makeFreshName("__alias_getSubcolumn", used_names, other_defaults.usedNames());
+    String new_name = makeFreshName("__alias_getSubcolumn", used_names, other_defaults.reservedNames());
     const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
     renameLambdaParameterReferences(
         expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
@@ -859,13 +976,17 @@ void renameGetSubcolumnAlias(
 
 bool OtherDefaultsScope::mayCaptureGetSubcolumn() const
 {
-    compute();
+    /// A callable alias is an alias outside of the lambdas, see `collectCallableAliasCandidates`.
+    if (!hasAlias("getSubcolumn"))
+        return false;
+
+    computeCallableAliases();
     if (!computed_callable_aliases.contains("getSubcolumn"))
         return false;
 
     for (const auto & column : columns)
     {
-        if (column.name == defined_column || !column.default_desc.expression)
+        if (column.name == defined_column || !defaults.isCalculated(column.name))
             continue;
 
         const auto & expression = column.default_desc.expression;
@@ -880,7 +1001,7 @@ bool OtherDefaultsScope::mayCaptureGetSubcolumn() const
         if (!own_callable_aliases.contains("getSubcolumn"))
             return true;
 
-        const OtherDefaultsScope scope_of_other(columns, column.name, prefer_column_name_to_alias);
+        const OtherDefaultsScope scope_of_other(defaults, column.name, prefer_column_name_to_alias);
         if (!canRenameGetSubcolumnAlias(expression, columns, scope_of_other, prefer_column_name_to_alias))
             return true;
     }
@@ -1016,16 +1137,15 @@ bool replaceReferencesToSubcolumn(
     /// An alias of another default with the name of the reference or of the owning column, or a callable alias with
     /// the name of the function `getSubcolumn`, is visible here as well: the reference refers to it, or it would capture
     /// the replacement. An alias of a value is not found by the name of a function call.
-    const auto & other_aliases = other_defaults.aliases();
-    if (other_aliases.contains(name) || other_aliases.contains(column_name) || other_defaults.mayCaptureGetSubcolumn())
+    if (other_defaults.hasAlias(name) || other_defaults.hasAlias(column_name) || other_defaults.mayCaptureGetSubcolumn())
         return false;
 
     /// An alias of this expression that has to be renamed may be referred to by another default.
     const bool rename_column_name_alias = !prefer_column_name_to_alias && expression_aliases.contains(column_name);
     NameSet callable_aliases;
     collectLambdaBodyLambdaAliases(expression, callable_aliases);
-    const auto & other_used_names = other_defaults.usedNames();
-    if ((rename_column_name_alias && other_used_names.contains(column_name))
+    const auto & other_used_names = other_defaults.reservedNames();
+    if ((rename_column_name_alias && other_defaults.isUsedName(column_name))
         || !canRenameGetSubcolumnAlias(expression, columns, other_defaults, prefer_column_name_to_alias))
         return false;
 
@@ -1111,13 +1231,6 @@ void replaceReferencesToSubcolumnsOfMissingColumns(
         replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, columns, other_defaults, prefer_column_name_to_alias);
 }
 
-/// Whether the NULLs of the column `name` of the block are replaced by the default of the column of type `type`.
-bool convertsNullToDefault(const Block & block, const String & name, const DataTypePtr & type, bool null_as_default)
-{
-    const auto * column = block.findByName(name);
-    return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
-}
-
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
 {
     auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(type.getNestedType()->getName()));
@@ -1131,6 +1244,7 @@ void addDefaultRequiredExpressionsRecursively(
     const String & required_column_name,
     DataTypePtr required_column_type,
     const ColumnsDescription & columns,
+    const DefaultsOfBlock & defaults_of_block,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
     bool null_as_default,
@@ -1151,7 +1265,7 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        const OtherDefaultsScope other_defaults(columns, required_column_name, prefer_column_name_to_alias);
+        const OtherDefaultsScope other_defaults(defaults_of_block, required_column_name, prefer_column_name_to_alias);
         /// A callable alias `getSubcolumn` of this default would capture the calls of the function `getSubcolumn` that
         /// the replacement of a reference to a subcolumn brings to another default, which shares the scope of aliases
         /// with this one. Rename it, if possible, whether this default is rewritten or not, see `mayCaptureGetSubcolumn`.
@@ -1215,7 +1329,7 @@ void addDefaultRequiredExpressionsRecursively(
             const auto * next_column = columns.tryGet(next_required_column_name);
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
-                columns, default_expr_list_accum, added_columns,
+                columns, defaults_of_block, default_expr_list_accum, added_columns,
                 null_as_default && next_column, prefer_column_name_to_alias, nested_sizes_sources);
         }
     }
@@ -1239,7 +1353,7 @@ void addDefaultRequiredExpressionsRecursively(
 
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
-                columns, default_expr_list_accum, added_columns,
+                columns, defaults_of_block, default_expr_list_accum, added_columns,
                 null_as_default, prefer_column_name_to_alias, nested_sizes_sources);
             return;
         }
@@ -1266,9 +1380,10 @@ ASTPtr defaultRequiredExpressions(
 
     bool prefer_column_name_to_alias = context->getSettingsRef()[Setting::prefer_column_name_to_alias];
     NameSet added_columns;
+    const DefaultsOfBlock defaults_of_block(block, columns, null_as_default);
     for (const auto & column : required_columns)
         addDefaultRequiredExpressionsRecursively(
-            block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, prefer_column_name_to_alias,
+            block, column.name, column.type, columns, defaults_of_block, default_expr_list, added_columns, null_as_default, prefer_column_name_to_alias,
             nested_sizes_sources);
 
     if (default_expr_list->children.empty())
