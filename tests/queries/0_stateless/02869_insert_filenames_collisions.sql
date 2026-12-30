@@ -66,8 +66,6 @@ CREATE TABLE t_collisions
     `col.u` Array(LowCardinality(String))
 )
 ENGINE = MergeTree
-ORDER BY id;
-
-ALTER TABLE t_collisions MODIFY COLUMN col Array(String); -- { serverError BAD_ARGUMENTS }
+ORDER BY id; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE IF EXISTS t_collisions;

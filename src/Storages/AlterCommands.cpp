@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -2690,11 +2691,23 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         {
             if (all_columns.has(column_name) || (share_nested && all_columns.hasNested(column_name)))
             {
-                if (!command.if_not_exists)
-                    throw Exception(ErrorCodes::DUPLICATE_COLUMN,
-                                    "Cannot add column {}: column with this name already exists",
-                                    backQuote(column_name));
-                continue;
+                if (command.if_not_exists)
+                    continue;
+
+                const bool is_stored = !command.default_expression || command.default_kind == ColumnDefaultKind::Default
+                    || command.default_kind == ColumnDefaultKind::Materialized;
+                if (table_merge_tree && share_nested && !all_columns.has(column_name) && is_stored && command.data_type
+                    && !isNested(command.data_type))
+                {
+                    auto new_columns = all_columns;
+                    new_columns.add(ColumnDescription(column_name, command.data_type));
+                    if (auto error = MergeTreeData::findColumnNextToNestedArrays(new_columns, &all_columns))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *error);
+                }
+
+                throw Exception(ErrorCodes::DUPLICATE_COLUMN,
+                                "Cannot add column {}: column with this name already exists",
+                                backQuote(column_name));
             }
 
             if (!command.data_type)

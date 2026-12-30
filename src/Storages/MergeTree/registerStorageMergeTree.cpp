@@ -1431,6 +1431,18 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && (*storage_settings)[MergeTreeSetting::share_nested_offsets])
         MergeTreeData::checkSimpleAggregateFunctionArraysInNested(merging_params.mode, metadata.columns, nullptr);
 
+    if ((*storage_settings)[MergeTreeSetting::share_nested_offsets])
+    {
+        if (auto error = MergeTreeData::findColumnNextToNestedArrays(metadata.columns, nullptr))
+        {
+            /// Any other definition may be of a table that already exists.
+            if (args.mode == LoadingStrictnessLevel::CREATE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *error);
+
+            LOG_ERROR(getLogger("registerStorageMergeTree"), "Definition of table {} is incorrect. {}", args.table_id.getNameForLogs(), *error);
+        }
+    }
+
     if (arg_num != arg_cnt)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong number of engine arguments.");
 

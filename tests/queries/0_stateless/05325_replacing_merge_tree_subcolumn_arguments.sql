@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS t_horizontal;
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_other_subcolumns;
 DROP TABLE IF EXISTS t_nested;
+DROP TABLE IF EXISTS t_independent;
 DROP TABLE IF EXISTS t_replicated;
 
 SELECT '-- Wrong subcolumns';
@@ -110,9 +111,10 @@ SELECT val FROM t_nested FINAL;
 ALTER TABLE t_nested CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_nested DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_nested DROP COLUMN `n.arr`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
--- The added Nested group has a column `j.a.b`, which would replace the subcolumn.
-ALTER TABLE t_nested ADD COLUMN `j.a` Nested(b UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_nested DROP COLUMN `n.other`;
+-- The added Nested group has a column `j.a.b`, which would replace the subcolumn.
+CREATE TABLE t_independent (key UInt64, j JSON(a.b UInt8)) ENGINE = ReplacingMergeTree(j.a.b) ORDER BY key SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_independent ADD COLUMN `j.a` Nested(b UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 DETACH TABLE t_nested;
 ATTACH TABLE t_nested;
@@ -142,4 +144,5 @@ DROP TABLE t_horizontal;
 DROP TABLE t_json;
 DROP TABLE t_other_subcolumns;
 DROP TABLE t_nested;
+DROP TABLE t_independent;
 DROP TABLE t_replicated;

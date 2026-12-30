@@ -2991,6 +2991,33 @@ void MergeTreeData::checkSimpleAggregateFunctionArraysInNested(
     }
 }
 
+std::optional<String> MergeTreeData::findColumnNextToNestedArrays(const ColumnsDescription & columns, const ColumnsDescription * old_columns)
+{
+    auto is_nested_array = [](const DataTypePtr & type) { return isArray(type) && !isNested(type); };
+
+    for (const auto & column : columns.getAllPhysical())
+    {
+        const String nested_name = Nested::extractTableName(column.name);
+        if (nested_name == column.name || !is_nested_array(column.type) || !columns.hasPhysical(nested_name))
+            continue;
+
+        if (old_columns && old_columns->hasPhysical(nested_name))
+        {
+            const auto old_column = old_columns->tryGetPhysical(column.name);
+            if (old_column && is_nested_array(old_column->type))
+                continue;
+        }
+
+        return fmt::format(
+            "Column {} cannot be in one table with the array {}: with the setting 'share_nested_offsets' the arrays of the Nested "
+            "structure {} share their sizes, and a data part cannot have both the structure and a column with its name. "
+            "Rename one of them, or create the table with 'share_nested_offsets = 0'",
+            backQuoteIfNeed(nested_name), backQuoteIfNeed(column.name), backQuoteIfNeed(nested_name));
+    }
+
+    return {};
+}
+
 /// In AggregatingMergeTree, background merges collapse all rows that share the same value of the
 /// sorting key into a single row, combining the aggregate states. A column that is neither part of
 /// the sorting key nor an aggregate-state *measure* (`AggregateFunction` or `SimpleAggregateFunction`)
@@ -7881,6 +7908,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
 
         checkSimpleAggregateFunctionArraysInNested(merging_params.mode, new_metadata.columns, &old_columns);
+
+        if (auto error = findColumnNextToNestedArrays(new_metadata.columns, &old_columns))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *error);
     }
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
