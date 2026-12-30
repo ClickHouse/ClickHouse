@@ -581,17 +581,6 @@ void checkPlacesOfRuntimeFilter(const PlanDocument & document, const PlanDocumen
 {
     using NodeKind = PlanDocument::NodeKind;
 
-    const bool is_distributed = document.hasExchange();
-    if (is_distributed && join.runtime_filters_at->empty())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Plan document: the join node '{}' has an empty list in `runtime_filters_at`. In a document with exchanges the server "
-            "that runs the join adds a filter on its own", join.id);
-    /// Such a filter keeps the rows without a match, so a filter of a part of the keys would drop correct rows.
-    if (is_distributed && join.join_kind == "left" && join.join_strictness == "anti")
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Plan document: the join node '{}' has the field `runtime_filters_at`, but the filter of a left anti join cannot be "
-            "sent to another server", join.id);
-
     enum class Position : uint8_t
     {
         NotBelowInput,
@@ -622,12 +611,11 @@ void checkPlacesOfRuntimeFilter(const PlanDocument & document, const PlanDocumen
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the node '{}' in `runtime_filters_at` of the join node '{}' is not the first input of the join and "
                 "not below it", node.id, join.id);
-        const bool can_move_in_task
-            = positions[place] != Position::BelowExchange || (node.kind != NodeKind::Read && node.kind != NodeKind::Exchange);
-        if (is_distributed && can_move_in_task)
+        /// Such a filter keeps the rows without a match, so a filter of a part of the keys would drop correct rows.
+        if (positions[place] == Position::BelowExchange && join.join_kind == "left" && join.join_strictness == "anti")
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: the node '{}' in `runtime_filters_at` of the join node '{}' must be a `read` or an `exchange` node "
-                "below an exchange. The server that runs a task moves the filters in the task on its own", node.id, join.id);
+                "Plan document: the node '{}' in `runtime_filters_at` of the join node '{}' is below an exchange, but the filter of "
+                "a left anti join cannot be sent to another server", node.id, join.id);
     }
 }
 

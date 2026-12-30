@@ -70,7 +70,8 @@ EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "top", 
   {"id": "pa", "op": "aggregate", "input": "j", "keys": ["c_region"], "aggregates": ["sum(o_total) AS total", "count() AS orders_count"], "phase": "partial"},
   {"id": "g", "op": "exchange", "input": "pa", "kind": "gather"},
   {"id": "fa", "op": "aggregate", "phase": "final", "input": "g"},
-  {"id": "top", "op": "sort", "input": "fa", "by": ["total DESC"], "limit": 3}]}$plan$;
+  {"id": "top", "op": "sort", "input": "fa", "by": ["total DESC"], "limit": 3}]}$plan$
+SETTINGS enable_join_runtime_filters = 0;
 
 SELECT '-- broadcast join, partial aggregation, shuffle of the states, a projection after the gather';
 RUN PLAN $plan${"version": 1, "result": "top", "nodes": [
@@ -96,7 +97,8 @@ EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "top", 
   {"id": "fa", "op": "aggregate", "phase": "final", "input": "sh"},
   {"id": "g", "op": "exchange", "input": "fa", "kind": "gather"},
   {"id": "p", "op": "project", "input": "g", "columns": ["c_region", "total / 1000 AS thousands", "orders_count"]},
-  {"id": "top", "op": "sort", "input": "p", "by": ["thousands DESC"], "limit": 3}]}$plan$;
+  {"id": "top", "op": "sort", "input": "p", "by": ["thousands DESC"], "limit": 3}]}$plan$
+SETTINGS enable_join_runtime_filters = 0;
 
 SELECT '-- the same in SQL on one node';
 SELECT c_region, sum(o_total) AS total, count() AS orders_count

@@ -78,8 +78,9 @@ inline constexpr std::string_view PLAN_DOCUMENT_SCALAR_PREFIX = "__plan_scalar_"
 ///
 ///   {"id": "j", "op": "join", "inputs": ["f", "d"], "on": "f_key = d_key", "runtime_filters_at": ["f"]}
 ///
-/// In a document with exchanges the list cannot be empty, and a place is a `read` or an `exchange` node below an
-/// exchange. The server that runs a task moves the filters in the task on its own.
+/// In a document with exchanges, the filters get the same treatment as the ones of a query in SQL when the plan is cut into
+/// tasks. A filter with a place below an exchange is sent to the tasks of that place. The task of the join makes its own
+/// filter, unless the list is empty, and moves it down in the task as far as it can.
 ///
 /// The server runs `INTERSECT DISTINCT` and `EXCEPT DISTINCT` of a query as a join of the two inputs by all their columns.
 /// Such a `join` node has the field `set_operation`: `intersect` with the kind `inner` and the strictness `any`, or `except`

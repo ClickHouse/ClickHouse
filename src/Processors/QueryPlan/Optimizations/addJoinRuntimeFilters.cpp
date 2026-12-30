@@ -115,6 +115,25 @@ bool hasPlaceInSubtree(const QueryPlan::Node & root, const PlacesOfJoin & stated
     return std::ranges::any_of(stated.places, [&](const auto & place) { return isInSubtree(root, place.root); });
 }
 
+/// Whether a place is below an exchange, so that another task than the one of the join uses the filter.
+bool hasPlaceBelowExchange(const QueryPlan::Node & root, const PlacesOfJoin & stated)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{&root};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        if (dynamic_cast<const LogicalExchangeStep *>(node->step.get()))
+        {
+            if (std::ranges::any_of(node->children, [&](const auto * child) { return hasPlaceInSubtree(*child, stated); }))
+                return true;
+        }
+        else
+            nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+    return false;
+}
+
 /// Replaces the filter step by an expression that returns the same columns of all rows.
 void removeFilter(QueryPlan::Node & node)
 {
@@ -163,7 +182,7 @@ public:
                 const auto stated = places.places_of_joins.find(node.step.get());
                 if (stated != places.places_of_joins.end())
                     joins.push_back(Join{.step = node.step.get(), .stated = &stated->second});
-                else if (!places.only_below_exchanges || hasExchange(*node.children.front()))
+                else
                     joins.push_back(Join{.step = node.step.get()});
             });
 
@@ -179,8 +198,7 @@ public:
         std::ranges::stable_sort(joins, std::ranges::greater{}, &Join::depth);
 
         for (auto & join : joins)
-            if (!join.stated || !join.stated->places.empty())
-                join.filter_keys = addFilter(*join.step, join.stated);
+            join.filter_keys = addFilter(*join.step, join.stated);
 
         for (const auto & join : joins)
         {
@@ -188,7 +206,7 @@ public:
                 continue;
             auto & node = findNodeOfStep(root, *join.step);
             if (join.stated)
-                checkPlaces(node, join.filter_keys, *join.stated, places.only_below_exchanges);
+                checkPlaces(node, join.filter_keys, *join.stated);
             markRuntimeFiltersCheckingProbedRows(node);
         }
 
@@ -215,13 +233,19 @@ private:
             return {};
         }
 
+        const bool must_be_sent = stated && hasPlaceBelowExchange(*node.children.front(), *stated);
+        if (must_be_sent && !optimization_settings.distributed_plan_join_runtime_filters)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The runtime filter of the join '{}' has a place below an exchange, which needs the setting "
+                "`distributed_plan_join_runtime_filters`", stated->join_name);
+
         NameSet filter_keys;
         for (auto * build = node.children.back();; build = build->children.front())
         {
             if (auto * build_step = typeid_cast<BuildRuntimeFilterStep *>(build->step.get()))
             {
                 filter_keys.insert(build_step->getFilterKey());
-                if (stated && places.only_below_exchanges)
+                if (must_be_sent)
                     build_step->setMustBeSent();
             }
             else if (!typeid_cast<const ExpressionStep *>(build->step.get()))
@@ -245,22 +269,15 @@ private:
                 && std::ranges::any_of(stated->places, [&](const auto & place) { return !place.source && isAtPlace(node, place); });
         };
 
-        struct NodeToVisit
-        {
-            QueryPlan::Node * node = nullptr;
-            bool is_in_task_of_join = false;
-        };
-        VectorWithMemoryTracking<NodeToVisit> nodes_to_visit{{.node = &filter_node, .is_in_task_of_join = places.only_below_exchanges}};
+        VectorWithMemoryTracking<QueryPlan::Node *> nodes_to_visit{&filter_node};
         while (!nodes_to_visit.empty())
         {
-            const auto [node, is_in_task_of_join] = nodes_to_visit.back();
+            auto * node = nodes_to_visit.back();
             nodes_to_visit.pop_back();
 
             /// A filter goes to both inputs of a join and to all inputs of a union. Each of these filters only removes rows that
             /// the join with the filter does not return, so the plan is correct with any part of them.
-            const bool is_not_stated = stated && isRuntimeFilterOnly(*node) && usesFilter(*node, filter_keys)
-                && !hasPlaceInSubtree(*node, *stated);
-            if (is_not_stated && !is_in_task_of_join)
+            if (stated && isRuntimeFilterOnly(*node) && usesFilter(*node, filter_keys) && !hasPlaceInSubtree(*node, *stated))
                 removeFilter(*node);
 
             while (isRuntimeFilterOnly(*node) && usesFilter(*node, filter_keys) && !is_place(node->children.front()))
@@ -271,9 +288,7 @@ private:
                 const bool can_merge_filters
                     = isRuntimeFilterOnly(*child) || (isFilterOfRead(*child) && !has_come_to_place(*node));
                 /// The other uses of a shared subplan need the rows that this join does not need.
-                const bool is_exchange = dynamic_cast<const LogicalExchangeStep *>(child->step.get()) != nullptr;
-                const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get())
-                    && !(is_not_stated && is_exchange);
+                const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get());
                 const bool is_changed = (can_merge_filters && tryMergeFilters(node, nodes, extra_settings))
                     || (can_go_down
                         && (tryMergeExpressions(node, nodes, extra_settings) || tryPushDownFilter(node, nodes, extra_settings)
@@ -284,9 +299,7 @@ private:
                 moveRootsOfPlaces(child, node);
             }
 
-            const bool are_inputs_in_task = is_in_task_of_join && !dynamic_cast<const LogicalExchangeStep *>(node->step.get());
-            for (auto * child : node->children)
-                nodes_to_visit.push_back({.node = child, .is_in_task_of_join = are_inputs_in_task});
+            nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
         }
     }
 
@@ -298,27 +311,17 @@ private:
                     place.root = to;
     }
 
-    /// With `only_below_exchanges`, the filter can also work in the task of the join: the server that runs the task puts the
-    /// filters of the task to their places on its own.
-    static void checkPlaces(
-        const QueryPlan::Node & join, const NameSet & filter_keys, const PlacesOfJoin & stated, bool only_below_exchanges)
+    static void checkPlaces(const QueryPlan::Node & join, const NameSet & filter_keys, const PlacesOfJoin & stated)
     {
         VectorWithMemoryTracking<UInt8> has_filter(stated.places.size(), 0);
         const QueryPlan::Node * not_stated = nullptr;
 
-        struct NodeToVisit
-        {
-            const QueryPlan::Node * node = nullptr;
-            bool is_in_task_of_join = false;
-        };
-        VectorWithMemoryTracking<NodeToVisit> nodes_to_visit{{.node = join.children.front(), .is_in_task_of_join = only_below_exchanges}};
+        VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{join.children.front()};
         while (!nodes_to_visit.empty())
         {
-            const auto [node, is_in_task_of_join] = nodes_to_visit.back();
+            const auto * node = nodes_to_visit.back();
             nodes_to_visit.pop_back();
-            const bool are_inputs_in_task = is_in_task_of_join && !dynamic_cast<const LogicalExchangeStep *>(node->step.get());
-            for (const auto * child : node->children)
-                nodes_to_visit.push_back({.node = child, .is_in_task_of_join = are_inputs_in_task});
+            nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
 
             if (!usesFilter(*node, filter_keys))
                 continue;
@@ -331,7 +334,7 @@ private:
                     is_stated = true;
                 }
             }
-            if (!is_stated && !is_in_task_of_join)
+            if (!is_stated)
                 not_stated = node->children.front();
         }
 
@@ -361,24 +364,18 @@ void addJoinRuntimeFilters(
     const QueryPlan & query_plan,
     JoinRuntimeFilterPlaces & places)
 {
-    /// Without the second setting no exchange carries a filter to the tasks that would apply it.
-    const bool is_enabled = optimization_settings.enable_join_runtime_filters
-        && (!places.only_below_exchanges || optimization_settings.distributed_plan_join_runtime_filters);
-    if (!is_enabled)
+    if (!optimization_settings.enable_join_runtime_filters)
     {
-        for (const auto & [_, places_of_join] : places.places_of_joins)
-            if (!places_of_join.places.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The join '{}' states the places of its runtime filter, which needs the setting `enable_join_runtime_filters`{}",
-                    places_of_join.join_name, places.only_below_exchanges ? " and the setting `distributed_plan_join_runtime_filters`" : "");
-        places.places_of_joins.clear();
+        if (!places.places_of_joins.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The join '{}' states the places of its runtime filter, which needs the setting `enable_join_runtime_filters`",
+                places.places_of_joins.begin()->second.join_name);
         return;
     }
 
     FilterMover(optimization_settings, root, nodes, query_plan, places).run();
 
-    if (!places.only_below_exchanges
-        && (optimization_settings.enable_join_runtime_filters_index_analysis || optimization_settings.join_seal_gated_reading))
+    if (optimization_settings.enable_join_runtime_filters_index_analysis || optimization_settings.join_seal_gated_reading)
     {
         Stack stack;
         traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFilters(stack); });

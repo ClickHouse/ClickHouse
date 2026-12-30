@@ -1,6 +1,6 @@
--- In a plan document with exchanges, `runtime_filters_at` names a `read` or an `exchange` node below an exchange. The server
--- then always sends the filter to the tasks of that node. Without the field it sends the filter only when the row estimates
--- say that it is useful.
+-- In a plan document with exchanges, `runtime_filters_at` can name nodes on both sides of an exchange. A filter with a place
+-- below an exchange is always sent to the tasks of that place. Without the field it is sent only when the row estimates say
+-- that it is useful. With an empty list no task makes a filter for the join.
 
 DROP TABLE IF EXISTS rf_sales;
 DROP TABLE IF EXISTS rf_dates;
@@ -81,32 +81,95 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
     AND log_comment IN ('06512_none', '06512_read', '06512_exchange');
 
-SELECT '-- places that are not possible';
--- `x_days` is in the task of the join.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day"], "mode": "parallel"},
-  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "sales", "keys": ["day"]},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "mode": "parallel"},
+SELECT '-- in the task of the join, on the rows that come from the exchange';
+-- Nothing is sent, so the setting for that is not necessary.
+SET distributed_plan_join_runtime_filters = 0;
+EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
   {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
   {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": ["x_days"]},
-  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"}]}$plan$; -- { serverError NOT_IMPLEMENTED }
--- The server that runs the task of `large` can move the filter below it.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '06512_task_of_join';
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
-  {"id": "large", "op": "filter", "input": "sales", "condition": "amount > 100"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
   {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "mode": "parallel"},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
+  {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
+  {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": ["x_days"]},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '';
+SET distributed_plan_join_runtime_filters = 1;
+
+SELECT '-- above a filter in another task';
+EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
   {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
   {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": ["large"]},
-  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"}]}$plan$; -- { serverError NOT_IMPLEMENTED }
--- The task of the join adds a filter on its own.
-RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
-  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day"], "mode": "parallel"},
-  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "sales", "keys": ["day"]},
-  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "mode": "parallel"},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '06512_filter';
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
+  {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
+  {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": ["large"]},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '';
+
+SELECT '-- a filter of a left anti join in the task of the join';
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
+  {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
+  {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "kind": "left", "strictness": "anti", "runtime_filters_at": ["x_days"]},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+
+SELECT '-- no filter';
+EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
   {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
   {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": []},
-  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"}]}$plan$; -- { serverError NOT_IMPLEMENTED }
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '06512_empty';
+RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
+  {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day", "amount"], "mode": "parallel"},
+  {"id": "large", "op": "filter", "input": "sales", "condition": "amount >= 100"},
+  {"id": "x_days", "op": "exchange", "kind": "shuffle", "input": "large", "keys": ["day"]},
+  {"id": "dates", "op": "read", "table": "rf_dates", "columns": ["date_day"], "filter": "date_day < 50", "mode": "parallel"},
+  {"id": "x_dates", "op": "exchange", "kind": "shuffle", "input": "dates", "keys": ["date_day"]},
+  {"id": "j", "op": "join", "inputs": ["x_days", "x_dates"], "on": "day = date_day", "runtime_filters_at": []},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
+  {"id": "r", "op": "aggregate", "input": "g", "aggregates": ["count() AS c", "sum(amount) AS s"]}]}$plan$;
+SET log_comment = '';
+
+SELECT '-- which queries make a filter, and which queries send it';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, sum(ProfileEvents['RuntimeFiltersCreated']) > 0 AS is_made, sum(ProfileEvents['RuntimeFilterStatesSent']) > 0 AS is_sent
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND log_comment IN ('06512_task_of_join', '06512_filter', '06512_empty')
+GROUP BY log_comment ORDER BY log_comment;
+
+SELECT '-- places that are not possible';
 -- The filter of an anti join cannot be sent.
 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
   {"id": "sales", "op": "read", "table": "rf_sales", "columns": ["day"], "mode": "parallel"},

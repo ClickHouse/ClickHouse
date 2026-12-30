@@ -86,7 +86,7 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
     AND log_comment IN ('06515_filter', '06515_place', '06515_block', '06515_list_direct_hash', '06515_list_merge_hash') AND read_rows > 0
 ORDER BY log_comment;
 
-SELECT '-- the filter also goes to `calendar`, which is in the task of the join: only `sales` is stated';
+SELECT '-- only `sales` is stated, so the plan has no filter of `j_dates` at `calendar`, the other input of the lower join';
 SET distributed_plan_execute_locally = 1, distributed_plan_join_runtime_filters = 1, max_rows_to_group_by = 0;
 SET param__internal_cascades_cluster_node_count = 4;
 EXPLAIN actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "r", "nodes": [

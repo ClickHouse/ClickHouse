@@ -1009,7 +1009,9 @@ private:
             markSetOperation(findJoinStep(plan, node), set_operation, node, left_names.size(), right_names.size());
         if (!node.join_algorithm.empty())
             keepStatedAlgorithm(findJoinStep(plan, node));
-        if (node.runtime_filters_at)
+        if (node.runtime_filters_at && node.runtime_filters_at->empty())
+            findJoinStep(plan, node).setRuntimeFilterDeclined();
+        else if (node.runtime_filters_at)
             joins_with_stated_filters.emplace(&findJoinStep(plan, node), index);
         return plan;
     }
@@ -1155,7 +1157,7 @@ private:
         });
         const bool is_hash_join = first == algorithms.end() || *first == JoinAlgorithm::HASH || *first == JoinAlgorithm::GRACE_HASH;
         if (!is_hash_join)
-            join.setRuntimeFilterDeclinedForSmallProbe();
+            join.setRuntimeFilterDeclined();
     }
 
     /// The exchanges that split the rows of the tasks of `plan_node` by keys. When another join is below, both of its
@@ -2203,10 +2205,8 @@ private:
         if (!sets.empty())
             addDelayedCreatingSetsStep(plan, std::move(sets), context);
 
-        /// In a document with exchanges, a filter for the nodes below an exchange is added here, because after the plan is
-        /// cut no server sees both the join and these nodes.
+        /// The optimizer also adds the filters to a plan before the plan is cut into tasks.
         JoinRuntimeFilterPlaces places;
-        places.only_below_exchanges = is_distributed;
         for (const auto & [join, index] : joins_with_stated_filters)
             places.places_of_joins.emplace(join, placesOfRuntimeFilter(document.nodes[index]));
         const QueryPlanOptimizationSettings settings(context);

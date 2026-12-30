@@ -32,14 +32,14 @@ Expression (Project names)
               Expression (Project names)
                 Expression (Projection)
                   JoinLogical
-                    Expression (Change column names to column identifiers)
-                      Expression
-                        ReadFromMergeTree (default.t_doc_orders)
-                    Expression (Change column names to column identifiers)
-                      BroadcastExchange (xc)
-                        Expression
-                          Filter
-                            ReadFromMergeTree (default.t_doc_customers)
+                    Filter
+                      ReadFromMergeTree (default.t_doc_orders)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.c_id)
+                      Expression (Change column names to column identifiers)
+                        BroadcastExchange (xc)
+                          Expression
+                            Filter
+                              ReadFromMergeTree (default.t_doc_customers)
 560	281280
 560	281280
 -- the filters drop rows before they come to the join

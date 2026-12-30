@@ -34,7 +34,7 @@ Expression (Project names)
 06515_list_direct_hash	some rows
 06515_list_merge_hash	all rows
 06515_place	all rows
--- the filter also goes to `calendar`, which is in the task of the join: only `sales` is stated
+-- only `sales` is stated, so the plan has no filter of `j_dates` at `calendar`, the other input of the lower join
 Expression (Project names)
   Expression (Projection)
     Aggregating
@@ -53,8 +53,9 @@ Expression (Project names)
                               ReadFromMergeTree (default.rf_sales)
                         Expression
                           BuildRuntimeFilter (Build runtime join filter on __table2.c_day)
-                            Filter
-                              ReadFromMergeTree (default.rf_calendar)
+                            Expression (Change column names to column identifiers)
+                              Expression
+                                ReadFromMergeTree (default.rf_calendar)
                     BuildRuntimeFilter (Build runtime join filter on __table2.d)
                       Expression (Change column names to column identifiers)
                         ShuffleExchange (x_dates)
