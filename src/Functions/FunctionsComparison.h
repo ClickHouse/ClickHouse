@@ -1482,18 +1482,23 @@ private:
             };
 
             /// The number of significant (not counting trailing zeros) fractional digits of the seconds in the time part.
+            /// The time part can be spelled in different ways, e.g. '00:00:00.000000001' or, with
+            /// `cast_string_to_date_time_mode = 'best_effort'`, '000000.000000001+00:00', so the position of the fractional
+            /// part is not derived from the colons. Instead, every run of digits after a dot in the time part is examined,
+            /// and the maximum is taken. An overestimation only selects a larger scale, which does not lose precision.
             auto significant_fractional_digits = [&]
             {
                 const String & str = string_value.safeGet<String>();
-                size_t colon_pos = str.find(':', str.find_first_of(" T"));
-                size_t dot_pos = str.find('.', colon_pos);
-                if (dot_pos == String::npos)
-                    return size_t(0);
-                size_t digits = 0;
-                for (size_t i = dot_pos + 1; i < str.size() && isNumericASCII(str[i]); ++i)
-                    if (str[i] != '0')
-                        digits = i - dot_pos;
-                return digits;
+                size_t max_digits = 0;
+                for (size_t dot_pos = str.find('.', str.find_first_of(" T")); dot_pos != String::npos; dot_pos = str.find('.', dot_pos + 1))
+                {
+                    size_t digits = 0;
+                    for (size_t i = dot_pos + 1; i < str.size() && isNumericASCII(str[i]); ++i)
+                        if (str[i] != '0')
+                            digits = i - dot_pos;
+                    max_digits = std::max(max_digits, digits);
+                }
+                return max_digits;
             };
 
             if (converted.isNull() && is_date_with_time())
