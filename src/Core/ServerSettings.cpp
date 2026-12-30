@@ -689,7 +689,7 @@ For `remote` and `remoteSecure`, the engine (`Remote`, `RemoteSecure`) takes the
 
 For `view`, the query creates a view. `CREATE TABLE t AS view(SELECT ...)` is stored as `CREATE VIEW t DEFINER = <creator> SQL SECURITY DEFINER AS SELECT ...`.
 
-A table function that has no table engine is refused. These are `numbers`, `numbers_mt`, `zeros`, `zeros_mt`, `primes`, `generate_series`, `generateSeries`, `values`, `format`, `input`, `filesystem`, `timeSeriesSelector`, `prometheusQuery`, `prometheusQueryRange` and `traceView`. Use `CREATE VIEW t AS SELECT * FROM f(...)` instead.
+A table function that has no table engine is refused. These are `numbers`, `numbers_mt`, `zeros`, `zeros_mt`, `primes`, `generate_series`, `generateSeries`, `values`, `format`, `input`, `filesystem`, `timeSeriesSelector`, `timeSeriesFindMetricFamilies`, `prometheusQuery`, `prometheusQueryRange` and `traceView`. Use `CREATE VIEW t AS SELECT * FROM f(...)` instead.
 
 A copy `CREATE TABLE c AS t` of a table defined by `view` or by one of these functions is refused too.
 

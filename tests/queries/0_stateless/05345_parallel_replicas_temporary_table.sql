@@ -12,12 +12,15 @@ INSERT INTO t_memory SELECT number FROM numbers(10);
 
 CREATE TEMPORARY VIEW v_temporary AS SELECT a FROM t_regular;
 
--- A `Replicated` database would qualify `t_temporary` in the view.
+-- A `Replicated` database would qualify `t_temporary` in the view. The full `ATTACH` below needs no `UUID` in a `Memory` database.
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 CREATE VIEW {CLICKHOUSE_DATABASE_1:Identifier}.v_stored AS SELECT a FROM t_temporary;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_alias ENGINE = Alias({CLICKHOUSE_DATABASE_1:Identifier}, 'v_stored');
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_as_view AS view(SELECT a FROM t_temporary);
+-- A new `CREATE TABLE ... AS view(...)` creates a view, so the table over `view(...)` is defined by a full `ATTACH`,
+-- which logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_as_view (a UInt64) AS view(SELECT a FROM t_temporary);
 
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, automatic_parallel_replicas_mode = 0, parallel_replicas_plan_based = 0;

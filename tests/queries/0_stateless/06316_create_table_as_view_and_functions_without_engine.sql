@@ -65,6 +65,7 @@ CREATE TABLE ts ENGINE = TimeSeries;
 CREATE TABLE r_18 AS timeSeriesSelector('ts', 'up', min_time = 0, max_time = 1000, return_columns = 'id_samples'); -- { serverError SUPPORT_IS_DISABLED }
 CREATE TABLE r_19 AS prometheusQuery('ts', 'up', 1000); -- { serverError SUPPORT_IS_DISABLED }
 CREATE TABLE r_20 AS prometheusQueryRange('ts', 'up', 1000, 2000, 60); -- { serverError SUPPORT_IS_DISABLED }
+CREATE TABLE r_21 AS timeSeriesFindMetricFamilies('ts'); -- { serverError SUPPORT_IS_DISABLED }
 
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'r\_%';
 
