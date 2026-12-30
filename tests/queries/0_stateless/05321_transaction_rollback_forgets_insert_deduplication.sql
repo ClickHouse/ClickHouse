@@ -3,6 +3,8 @@
 -- A rolled back INSERT does not stay in the deduplication log: a retry of its token inserts its rows.
 
 SET async_insert = 0;
+-- `COMMIT` returns before a new transaction can see the commit; the next transaction reads it.
+SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
 
 DROP TABLE IF EXISTS t_rollback_dedup;
 CREATE TABLE t_rollback_dedup (n Int64) ENGINE = MergeTree ORDER BY n
