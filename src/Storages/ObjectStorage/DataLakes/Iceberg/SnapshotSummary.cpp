@@ -22,28 +22,38 @@ namespace DB::Iceberg
 namespace
 {
 
+constexpr SnapshotSummaryTotals empty_table_totals{
+    .records = 0, .files_size = 0, .data_files = 0, .delete_files = 0, .position_deletes = 0, .equality_deletes = 0};
+
 struct TotalsDeltas
 {
+    /// A total which the parent snapshot omits is unknown, so it stays absent.
     struct TotalDelta
     {
-        UInt64 & value;
+        std::optional<UInt64> & value;
         std::string_view name;
 
         void operator-=(UInt64 delta)
         {
-            if (delta > value)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot summary field '{}' cannot subtract {} from {}", name, delta, value);
+            if (!value)
+                return;
 
-            value -= delta;
+            if (delta > *value)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot summary field '{}' cannot subtract {} from {}", name, delta, *value);
+
+            *value -= delta;
         }
 
         void operator+=(UInt64 delta)
         {
-            if (delta > std::numeric_limits<UInt64>::max() - value)
+            if (!value)
+                return;
+
+            if (delta > std::numeric_limits<UInt64>::max() - *value)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot summary field '{}' overflows", name);
 
-            value += delta;
+            *value += delta;
         }
     };
 
@@ -103,6 +113,8 @@ SnapshotSummary::SnapshotSummary(
         totals = *parent_totals;
     else if (getOperation() != SnapshotSummaryOperation::APPEND)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "No parent snapshot for DELETE/OVERWRITE/REPLACE");
+    else
+        totals = empty_table_totals;
 
     TotalsDeltas totals_deltas(totals);
 
@@ -126,7 +138,9 @@ SnapshotSummary::SnapshotSummary(
             totals_deltas.files_size +=  u.added_files_size;
             totals_deltas.data_files -=  u.deleted_data_files;
             totals_deltas.data_files +=  u.added_files;
+            totals_deltas.delete_files -=  u.removed_delete_files;
             totals_deltas.delete_files +=  u.added_delete_files;
+            totals_deltas.position_deletes -=  u.removed_position_deletes;
             totals_deltas.position_deletes +=  u.added_position_deletes;
             totals_deltas.equality_deletes +=  u.added_equality_deletes;
             break;
@@ -161,6 +175,23 @@ SnapshotSummary::SnapshotSummary(
             break;
         }
     }
+}
+
+SnapshotSummary SnapshotSummary::createTruncate(const std::optional<SnapshotSummaryTotals> & parent_totals)
+{
+    SnapshotSummaryUpdateDelete removed;
+    if (parent_totals)
+    {
+        removed.deleted_data_files = parent_totals->data_files.value_or(0);
+        removed.removed_records = parent_totals->records.value_or(0);
+        removed.removed_files_size = parent_totals->files_size.value_or(0);
+    }
+
+    SnapshotSummary result;
+    result.update = removed;
+    /// The table is empty after this snapshot, so the totals are known even if the parent snapshot omits them.
+    result.totals = empty_table_totals;
+    return result;
 }
 
 Poco::JSON::Object::Ptr SnapshotSummary::toJSON() const
@@ -260,6 +291,9 @@ SnapshotSummary::Expected SnapshotSummary::fromJSON(
             .deleted_data_files = get_deleted_data_files(),
             .removed_records = get_optional_uint64(Iceberg::f_deleted_records),
             .removed_files_size = get_optional_uint64(Iceberg::f_removed_files_size),
+            .removed_delete_files = get_optional_uint64(Iceberg::f_removed_delete_files),
+            .removed_position_delete_files = get_optional_uint64(Iceberg::f_removed_position_delete_files),
+            .removed_position_deletes = get_optional_uint64(Iceberg::f_removed_position_deletes),
             .num_partitions = get_optional_uint64(Iceberg::f_changed_partition_count),
         };
     else if (operation_str == Iceberg::f_delete)
@@ -296,12 +330,20 @@ SnapshotSummary::Expected SnapshotSummary::fromJSON(
     else
         return std::unexpected(fmt::format("Unexpected operation '{}'", operation_str));
 
-    result.totals.records = get_optional_uint64(Iceberg::f_total_records);
-    result.totals.files_size = get_optional_uint64(Iceberg::f_total_files_size);
-    result.totals.data_files = get_optional_uint64(Iceberg::f_total_data_files);
-    result.totals.delete_files = get_optional_uint64(Iceberg::f_total_delete_files);
-    result.totals.position_deletes = get_optional_uint64(Iceberg::f_total_position_deletes);
-    result.totals.equality_deletes = get_optional_uint64(Iceberg::f_total_equality_deletes);
+    auto get_total = [&](const char * field) -> std::optional<UInt64>
+    {
+        if (!obj.has(field) || obj.isNull(field))
+            return std::nullopt;
+
+        return DB::parse<UInt64>(get_string(field));
+    };
+
+    result.totals.records = get_total(Iceberg::f_total_records);
+    result.totals.files_size = get_total(Iceberg::f_total_files_size);
+    result.totals.data_files = get_total(Iceberg::f_total_data_files);
+    result.totals.delete_files = get_total(Iceberg::f_total_delete_files);
+    result.totals.position_deletes = get_total(Iceberg::f_total_position_deletes);
+    result.totals.equality_deletes = get_total(Iceberg::f_total_equality_deletes);
 
     if (with_extra_fields)
     {
@@ -363,6 +405,12 @@ void SnapshotSummary::forEachField(std::function<void(std::string_view, std::str
             set_as_string(Iceberg::f_removed_data_files, u.deleted_data_files);
             set_as_string(Iceberg::f_deleted_records, u.removed_records);
             set_as_string(Iceberg::f_removed_files_size, u.removed_files_size);
+            if (u.removed_delete_files > 0)
+                set_as_string(Iceberg::f_removed_delete_files, u.removed_delete_files);
+            if (u.removed_position_delete_files > 0)
+                set_as_string(Iceberg::f_removed_position_delete_files, u.removed_position_delete_files);
+            if (u.removed_position_deletes > 0)
+                set_as_string(Iceberg::f_removed_position_deletes, u.removed_position_deletes);
             set_as_string(Iceberg::f_changed_partition_count, u.num_partitions);
             break;
         }
@@ -421,12 +469,18 @@ void SnapshotSummary::forEachField(std::function<void(std::string_view, std::str
         }
     }
 
-    set_as_string(Iceberg::f_total_records, totals.records);
-    set_as_string(Iceberg::f_total_files_size, totals.files_size);
-    set_as_string(Iceberg::f_total_data_files, totals.data_files);
-    set_as_string(Iceberg::f_total_delete_files, totals.delete_files);
-    set_as_string(Iceberg::f_total_position_deletes, totals.position_deletes);
-    set_as_string(Iceberg::f_total_equality_deletes, totals.equality_deletes);
+    auto set_total = [&](const char * field, const std::optional<UInt64> & value)
+    {
+        if (value)
+            set_as_string(field, *value);
+    };
+
+    set_total(Iceberg::f_total_records, totals.records);
+    set_total(Iceberg::f_total_files_size, totals.files_size);
+    set_total(Iceberg::f_total_data_files, totals.data_files);
+    set_total(Iceberg::f_total_delete_files, totals.delete_files);
+    set_total(Iceberg::f_total_position_deletes, totals.position_deletes);
+    set_total(Iceberg::f_total_equality_deletes, totals.equality_deletes);
 
     if (with_extra_fields)
         for (const auto & [key, value] : extra_fields)
