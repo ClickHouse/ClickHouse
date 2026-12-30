@@ -1,9 +1,6 @@
 #pragma once
 
 #include <optional>
-#include "config.h"
-
-#if USE_YTSAURUS
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/SecretArgumentsSpec.h>
@@ -84,4 +81,3 @@ private:
 SecretArgumentsSpec ytsaurusSecretArguments();
 
 }
-#endif

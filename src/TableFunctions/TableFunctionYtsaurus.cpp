@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <Storages/YTsaurus/StorageYTsaurus.h>
 
 #include <Common/Exception.h>
@@ -182,4 +179,3 @@ A table with the specified structure for reading data in the specified ytsaurus 
 }
 
 }
-#endif

@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
-
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
@@ -334,4 +330,3 @@ SELECT * FROM yt_saurus;
 }
 
 }
-#endif

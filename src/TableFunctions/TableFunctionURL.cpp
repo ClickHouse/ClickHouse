@@ -347,7 +347,7 @@ void TableFunctionURL::checkCallerGrantAppliesOnWorkers(const ContextPtr & conte
 
 StoragePtr TableFunctionURL::getStorage(
     const String & source, const String & format_, const ColumnsDescription & columns, ContextPtr context,
-    const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const
+    const std::string & table_name, const String & compression_method_, bool is_insert_query, const ColumnsDescription & cached_columns) const
 {
     const auto & settings = context->getSettingsRef();
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
@@ -429,7 +429,8 @@ StoragePtr TableFunctionURL::getStorage(
         /*distributed_processing=*/ false,
         globCaller(),
         /*is_replayed_definition=*/ arguments_from_stored_definition,
-        /*check_redirect_access=*/ !is_table_definition);
+        /*check_redirect_access=*/ !isTableDefinition(cached_columns),
+        mayKeepFormatUnresolved(cached_columns, columns));
 }
 
 ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context, bool is_insert_query) const
