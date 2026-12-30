@@ -437,7 +437,7 @@ AggregationSettings getAggregationSettings(
 
     /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
     /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
-    /// exact under parallel aggregation (see `Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// exact under parallel aggregation (see `AggregationSettings::shared_kept_keys_for_overflow_any`).
     /// External aggregation stays configured as usual: before the kept keys are frozen a spill
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a

@@ -2,6 +2,7 @@
 
 #include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
+#include <Interpreters/AggregationSettings.h>
 #include <Interpreters/Aggregator.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -11,18 +12,6 @@ namespace DB
 class ReadBuffer;
 class WriteBuffer;
 struct QueryPlanSerializationSettings;
-
-/// The inputs of the choice of the aggregation method that are not in the plan already: `AggregationHashVersion` and
-/// the two user switches (`Aggregator::Params::enable_packed_string_keys`,
-/// `Aggregator::Params::enable_fixed_and_packed_string_keys`). The bytes of `Aggregating` from version 2 and of
-/// `MergingAggregated` from version 1 carry them, so that all processes of a query number the two-level buckets in the
-/// same way (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`).
-struct AggregationMethods
-{
-    AggregationHashVersion hash_version = AggregationHashVersion::Latest;
-    bool enable_packed_string_keys = true;
-    bool enable_fixed_and_packed_string_keys = true;
-};
 
 void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out);
 AggregationMethods deserializeAggregationMethods(ReadBuffer & in);
@@ -113,52 +102,6 @@ struct AggregationDescription
 
 private:
     void bind(const Names & key_names, const AggregateDescriptions & named_aggregates);
-};
-
-/// How a plan step aggregates: the limits and the switches of the user. A serialized plan carries them as plan settings.
-struct AggregationSettings
-{
-    size_t max_block_size = 0;
-
-    size_t max_rows_to_group_by = 0;
-    OverflowMode group_by_overflow_mode = OverflowMode::THROW;
-    /// See `Aggregator::Params::shared_kept_keys_for_overflow_any`. It is not serialized on purpose: a serialized plan has
-    /// no `max_rows_to_group_by` instead.
-    bool shared_kept_keys_for_overflow_any = false;
-
-    size_t group_by_two_level_threshold = 0;
-    size_t group_by_two_level_threshold_bytes = 0;
-
-    size_t max_bytes_before_external_group_by = 0;
-    size_t min_bytes_before_external_group_by = 0;
-    size_t min_free_disk_space = 0;
-
-    bool empty_result_for_aggregation_by_empty_set = false;
-
-    bool compile_aggregate_expressions = false;
-    size_t min_count_to_compile_aggregate_expression = 0;
-
-    bool enable_prefetch = false;
-    bool optimize_group_by_constant_keys = false;
-    float min_hit_rate_to_use_consecutive_keys_optimization = 0;
-    StatsCollectingParams stats_collecting_params = {};
-
-    bool enable_producing_buckets_out_of_order_in_aggregation = true;
-    bool enable_parallel_single_level_merge = false;
-    bool enable_parallel_single_level_merge_by_index = true;
-
-    bool enable_adaptive_aggregator = false;
-    UInt64 adaptive_aggregator_freeze_threshold = 0;
-    UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
-    bool adaptive_aggregator_disable_thaw = false;
-    bool adaptive_aggregator_combine_rows = false;
-
-    bool use_aggregation_memory_tracker = true;
-
-    /// The resources of the server that executes the step. They are not serialized: the reader of a plan takes its own.
-    /// Zero threads mean the `max_threads` of that server.
-    size_t max_threads = 0;
-    TemporaryDataOnDiskScopePtr tmp_data_scope = nullptr;
 };
 
 /// What the plan optimizations found out about the plan around the aggregation. A step without them returns a correct

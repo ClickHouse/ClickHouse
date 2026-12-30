@@ -774,7 +774,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::make_unique<GPUExpressionStep>(top->step->getOutputHeader(), std::move(derived)), top, "Arguments of the aggregates on the device");
 
     std::optional<Columns> result_over_no_rows;
-    if (keys.empty() && !params.empty_result_for_aggregation_by_empty_set)
+    if (keys.empty() && !params.settings.empty_result_for_aggregation_by_empty_set)
         result_over_no_rows = resultOverNoRows(params);
 
     Names key_columns;
@@ -791,7 +791,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::move(key_columns),
             std::move(aggregates),
             std::move(result_over_no_rows),
-            GPUGroupsStatistics(params.stats_collecting_params),
+            GPUGroupsStatistics(params.settings.stats_collecting_params),
             method),
         top,
         "GROUP BY on the device, one row per group");

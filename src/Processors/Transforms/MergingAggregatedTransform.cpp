@@ -87,15 +87,16 @@ MergingAggregatedTransform::MergingAggregatedTransform(
 
             auto reordering = makeReorderingActions(in_header, grouping_set_params);
 
-            Aggregator::Params set_params(grouping_set_params.used_keys,
+            Aggregator::Params set_params(
+                grouping_set_params.used_keys,
                 params.aggregates,
                 params.overflow_row,
-                params.max_threads,
-                params.max_block_size,
-                params.min_hit_rate_to_use_consecutive_keys_optimization,
-                params.enable_packed_string_keys,
-                params.enable_fixed_and_packed_string_keys);
-            set_params.hash_version = params.hash_version;
+                /*only_merge_=*/ true,
+                AggregationSettings{
+                    .max_block_size = params.settings.max_block_size,
+                    .min_hit_rate_to_use_consecutive_keys_optimization = params.settings.min_hit_rate_to_use_consecutive_keys_optimization,
+                    .max_threads = params.settings.max_threads},
+                params.methods);
 
             auto transform_params = std::make_shared<AggregatingTransformParams>(std::make_shared<const Block>(reordering.updateHeader(in_header)), std::move(set_params), final);
 

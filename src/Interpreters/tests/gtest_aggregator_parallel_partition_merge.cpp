@@ -49,38 +49,16 @@ AggregateDescription makeAggregate(const String & name, const Names & argument_n
 Aggregator::Params makeParams(const Names & keys, const AggregateDescriptions & aggregates)
 {
     return Aggregator::Params(
-        keys,
-        aggregates,
-        /*overflow_row_=*/false,
-        /*max_rows_to_group_by_=*/0,
-        OverflowMode::THROW,
-        /*group_by_two_level_threshold_=*/0,
-        /*group_by_two_level_threshold_bytes_=*/0,
-        /*max_bytes_before_external_group_by_=*/0,
-        /*min_bytes_before_external_group_by_=*/0,
-        /*empty_result_for_aggregation_by_empty_set_=*/false,
-        /*tmp_data_scope_=*/nullptr,
-        /*max_threads_=*/2,
-        /*min_free_disk_space_=*/0,
-        /*compile_aggregate_expressions_=*/false,
-        /*min_count_to_compile_aggregate_expression_=*/0,
-        /*max_block_size_=*/65536,
-        /*enable_prefetch_=*/true,
-        /*only_merge_=*/false,
-        /*optimize_group_by_constant_keys_=*/true,
-        /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5,
-        StatsCollectingParams{},
-        /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
-        /*enable_parallel_single_level_merge_=*/true,
-        /*enable_parallel_single_level_merge_by_index_=*/true,
-        /*enable_packed_string_keys_=*/true,
-        /*enable_fixed_and_packed_string_keys_=*/true,
-        /*enable_adaptive_aggregator_=*/false,
-        /*adaptive_aggregator_freeze_threshold_=*/0,
-        /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
-        /*adaptive_aggregator_disable_thaw_=*/false,
-        /*adaptive_aggregator_combine_rows_=*/false,
-        /*use_aggregation_memory_tracker_=*/true);
+        keys, aggregates, /*overflow_row_=*/false, /*only_merge_=*/false,
+        AggregationSettings{
+            .max_block_size = 65536,
+            .enable_prefetch = true,
+            .optimize_group_by_constant_keys = true,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5,
+            .enable_producing_buckets_out_of_order_in_aggregation = false,
+            .enable_parallel_single_level_merge = true,
+            .max_threads = 2},
+        AggregationMethods{});
 }
 
 /// Renders one finalized chunk as "key[,key]" -> "value[,value]" rows.

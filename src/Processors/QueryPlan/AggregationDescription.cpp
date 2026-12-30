@@ -290,38 +290,9 @@ Aggregator::Params makeAggregatorParams(
         description.getKeyNames(),
         description.getAggregateDescriptions(),
         description.overflow_row,
-        settings.max_rows_to_group_by,
-        settings.group_by_overflow_mode,
-        settings.group_by_two_level_threshold,
-        settings.group_by_two_level_threshold_bytes,
-        settings.max_bytes_before_external_group_by,
-        settings.min_bytes_before_external_group_by,
-        settings.empty_result_for_aggregation_by_empty_set,
-        settings.tmp_data_scope,
-        settings.max_threads,
-        settings.min_free_disk_space,
-        settings.compile_aggregate_expressions,
-        settings.min_count_to_compile_aggregate_expression,
-        settings.max_block_size,
-        settings.enable_prefetch,
         description.only_merge,
-        settings.optimize_group_by_constant_keys,
-        settings.min_hit_rate_to_use_consecutive_keys_optimization,
-        settings.stats_collecting_params,
-        settings.enable_producing_buckets_out_of_order_in_aggregation,
-        settings.enable_parallel_single_level_merge,
-        settings.enable_parallel_single_level_merge_by_index,
-        description.methods.enable_packed_string_keys,
-        description.methods.enable_fixed_and_packed_string_keys,
-        settings.enable_adaptive_aggregator,
-        settings.adaptive_aggregator_freeze_threshold,
-        settings.adaptive_aggregator_freeze_threshold_bytes,
-        settings.adaptive_aggregator_disable_thaw,
-        settings.adaptive_aggregator_combine_rows,
-        settings.use_aggregation_memory_tracker);
-
-    params.hash_version = description.methods.hash_version;
-    params.shared_kept_keys_for_overflow_any = settings.shared_kept_keys_for_overflow_any;
+        settings,
+        description.methods);
 
     params.top_k = description.top_k;
     if (params.top_k)

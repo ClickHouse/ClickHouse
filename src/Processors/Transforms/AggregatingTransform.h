@@ -82,7 +82,7 @@ struct AggregatingTransformParams
 
 struct ManyAggregatedData
 {
-    /// Shared state of the kept-keys cutoff (`Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// Shared state of the kept-keys cutoff (`AggregationSettings::shared_kept_keys_for_overflow_any`).
     ///
     /// The streams aggregate completely normally until the first stream exceeds
     /// `max_rows_to_group_by` (`checkLimits` sets its `no_more_keys` in `ANY` mode). That stream

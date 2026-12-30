@@ -605,9 +605,9 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
         return blocked("top-K aggregation is not supported");
     if (params.only_merge)
         return blocked("merging pre-aggregated states is not supported");
-    if (params.keys.empty() && params.empty_result_for_aggregation_by_empty_set)
+    if (params.keys.empty() && params.settings.empty_result_for_aggregation_by_empty_set)
         return blocked("aggregation without keys that returns no rows over empty input is not supported");
-    if (truncatesResult({params.max_rows_to_group_by, 0, params.group_by_overflow_mode}))
+    if (truncatesResult({params.settings.max_rows_to_group_by, 0, params.settings.group_by_overflow_mode}))
         return blocked("max_rows_to_group_by with group_by_overflow_mode = 'any' or 'break' is not supported");
 
     substrait::Rel aggregate_rel;

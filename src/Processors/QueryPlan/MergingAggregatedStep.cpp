@@ -160,9 +160,9 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
     /// Update values from settings if plan was deserialized.
     /// An optimizer rewrite can build this step from the params of a deserialized `AggregatingStep`,
     /// which carries the "resolve locally later" sentinel 0 for both thread counts.
-    if (params.max_threads == 0)
-        params.max_threads = settings.max_threads;
-    const size_t max_threads = params.max_threads;
+    if (params.settings.max_threads == 0)
+        params.settings.max_threads = settings.max_threads;
+    const size_t max_threads = params.settings.max_threads;
 
     /// Read only under `memory_efficient_aggregation`, which `applyParallelReplicas` hardcodes off
     /// and `makeDistributed` forwards from the setting.

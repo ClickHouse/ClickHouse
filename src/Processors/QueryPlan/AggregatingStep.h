@@ -22,7 +22,7 @@ Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bo
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
 /// can dispatch to the methods of fixed-width keys and one `String` key (see
 /// `AggregatedDataVariants::isKeysAndPackedString`), i.e. whether `enable_fixed_and_packed_string_keys_in_aggregation`
-/// can affect the aggregation. See `Aggregator::Params::enable_fixed_and_packed_string_keys`.
+/// can affect the aggregation. See `AggregationMethods::enable_fixed_and_packed_string_keys`.
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
