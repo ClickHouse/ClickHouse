@@ -1234,15 +1234,17 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
         else if (const auto * in_table_node = in_second_argument->as<TableNode>())
         {
             /// `x IN table` is a documented equivalent of `x IN (SELECT * FROM table)`: the set is
-            /// built from the table's ordinary columns (a `StorageSet` keeps its declared columns,
-            /// other tables build the set in the Planner). The `TableNode` is left intact above
+            /// built from the table's ordinary columns (the key of a `StorageSet` also has the `MATERIALIZED`
+            /// columns, other tables build the set in the Planner). The `TableNode` is left intact above
             /// rather than rewritten into a subquery, so derive the right-side columns from the
             /// storage snapshot here - the same columns the table-function rewrite selects. Without
             /// this, an empty one-column table lets `(1, 1) IN table` reach `FunctionIn`'s empty-set
             /// fast path and silently return `0` instead of throwing `NUMBER_OF_COLUMNS_DOESNT_MATCH`.
             if (const auto & storage_snapshot = in_table_node->getStorageSnapshot())
             {
-                auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary));
+                const auto columns_kind
+                    = getSetStorageFromTable(in_table_node->getStorage()) ? GetColumnsOptions::AllPhysical : GetColumnsOptions::Ordinary;
+                auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(columns_kind));
                 right_projection_columns = NamesAndTypes(table_columns.begin(), table_columns.end());
                 right_columns_determined = true;
             }

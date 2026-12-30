@@ -167,6 +167,9 @@ public:
     void finalizeRestoreFromBackup() override;
     bool supportsBackupPartition() const override;
 
+    /// Whether BACKUP and RESTORE process the data of the target table: only if it is inner and is not replaced on each refresh.
+    bool isInnerTableDataInBackup() const { return has_inner_table && fixed_uuid; }
+
     static String generateInnerTableName(const StorageID & view_id);
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;

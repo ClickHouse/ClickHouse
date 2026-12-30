@@ -749,7 +749,8 @@ void StorageBuffer::read(
             /// Each buffer has one block, and it not guaranteed that rows in each block are sorted by order keys
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<PartialSortingTransform>(header, query_info.input_order_info->sort_description_for_merging, 0);
+                return std::make_shared<PartialSortingTransform>(
+                    header, bindSortDescription(query_info.input_order_info->sort_description_for_merging, *header), 0);
             });
         }
     }

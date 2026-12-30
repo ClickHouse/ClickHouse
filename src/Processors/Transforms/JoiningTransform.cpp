@@ -297,21 +297,22 @@ void JoiningTransform::transform(Chunk & chunk)
 
     if (on_totals)
     {
-        const auto & left_totals = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
-        const Block right_totals = join->getTotalsBlock();
+        const Columns left_totals = chunk.detachColumns();
+        const auto & join_totals = join->getTotals();
+        const Columns right_totals = join_totals ? join_totals->getColumns() : Columns{};
 
         /// Drop totals if both out stream and joined stream doesn't have ones.
         /// See comment in ExpressionTransform.h
         if (default_totals && right_totals.empty())
             return;
 
-        Block res = outputs.front().getHeader().cloneEmpty();
-        JoinCommon::joinTotals(left_totals, right_totals, join->getParameters(), totals_sources, res);
+        Columns res = JoinCommon::joinTotals(
+            left_totals, right_totals, join->getParameters(), totals_sources, outputs.front().getHeader());
 
-        if (res.rows())
+        if (!res.empty())
         {
-            ProfileEvents::increment(ProfileEvents::JoinResultRowCount, res.rows());
-            output_chunk = Chunk(res.getColumns(), res.rows());
+            ProfileEvents::increment(ProfileEvents::JoinResultRowCount);
+            output_chunk = Chunk(std::move(res), 1);
         }
     }
     else if (has_virtual_row)
