@@ -55,14 +55,11 @@ struct RowRef
         , block_no(static_cast<UInt32>(block_no_) | INLINE_FLAG)
     {
         /// Both fields are stored in 32 bits: blocks are limited to 4G rows (checked in
-        /// addBlockToJoin) and the join is limited to 2^31 stored blocks (checked in
+        /// addChunk) and the join is limited to 2^31 stored blocks (checked in
         /// StoredColumnsIndex::add), so this is only a defensive re-check of those limits.
         if (block_no_ > BLOCK_NO_MASK || row_no_ > std::numeric_limits<UInt32>::max()) [[unlikely]]
             throwRowRefOutOfRange(block_no_, row_no_);
     }
-
-    [[nodiscard]] UInt32 blockNo() const { return block_no & BLOCK_NO_MASK; }
-    [[nodiscard]] UInt32 rowNo() const { return row_no; }
 
     /// Encode this ref into the single UInt64 stored in hash map cells and `LazyOutput` entries.
     /// Built with explicit shifts (not std::bit_cast of the struct) so that the bit layout is the

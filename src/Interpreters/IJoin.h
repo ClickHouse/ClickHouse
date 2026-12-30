@@ -345,10 +345,6 @@ protected:
     /// The sources of a result that has every column of the left header and then every column of the right header.
     [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources() const;
 
-    /// A block of the left header or of the right header of the join specification with the columns of `chunk`.
-    [[nodiscard]] Block makeLeftBlock(Chunk chunk) const;
-    [[nodiscard]] Block makeRightBlock(Chunk chunk) const;
-
 private:
     std::optional<Chunk> totals;
 };

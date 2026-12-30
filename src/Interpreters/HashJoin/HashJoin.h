@@ -372,11 +372,9 @@ public:
         return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
+    /// Stores a right chunk, which a round inserts into the maps later. Returns false when the stream stops at a `break` limit
+    /// that a round reached, see `limitReached`; the join may have stored this chunk.
     bool addChunk(Chunk chunk, JoinBuildContext context) override;
-
-    /// Stores a right block, which a round inserts into the maps later. Returns false when the stream stops at a `break` limit
-    /// that a round reached, see `limitReached`; the join may have stored this block.
-    bool addBlockToJoin(const Block & source_block_, JoinBuildContext context);
 
     enum class SpillCheck : uint8_t
     {
@@ -386,40 +384,39 @@ public:
         RefuseIfNoRoom,
     };
 
-    enum class AddBlockResult : uint8_t
+    enum class AddChunkResult : uint8_t
     {
-        /// The join took the block.
+        /// The join took the chunk.
         Accepted,
-        /// The join did not take the block: it does not fit in a limited spill budget with the next round, the next round does
+        /// The join did not take the chunk: it does not fit in a limited spill budget with the next round, the next round does
         /// not fit in the memory that the query has left, or a round did not fit, see `roundRefused`.
         Refused,
-        /// The caller must add no more blocks, as after `addBlockToJoin` returned `false`. The join may have taken this one.
+        /// The caller must add no more chunks, as after `addChunk` returned `false`. The join may have taken this one.
         StopReading,
     };
-    /// An empty block asks about the existing queue. Submit new rows only after filtering known keys.
-    using CheckBlock = absl::FunctionRef<SpillCheck(const Block &)>;
-    static SpillCheck countOnly(const Block &) { return SpillCheck::CountOnly; }
-    /// Never refuses while `check_block` returns `CountOnly`. Before it refuses, it can run a round of the waiting blocks and
-    /// try the block again. It takes a block whose keys the table already holds without storing it.
-    AddBlockResult tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, CheckBlock check_block);
+    /// An empty chunk asks about the existing queue. Submit new rows only after filtering known keys.
+    using CheckChunk = absl::FunctionRef<SpillCheck(const Chunk &)>;
+    static SpillCheck countOnly(const Chunk &) { return SpillCheck::CountOnly; }
+    /// Never refuses while `check_chunk` returns `CountOnly`. Before it refuses, it can run a round of the waiting blocks and
+    /// try the chunk again. It takes a chunk whose keys the table already holds without storing it.
+    AddChunkResult tryAddChunk(const Chunk & source_chunk, JoinBuildContext context, CheckChunk check_chunk);
     /// Before the first row: what the empty tables take, with the used flags of their cells that the last round charges.
     size_t getEmptyJoinBytes() const;
     static size_t getQueryRoom();
     /// `MemoryReservation::syncAndSpillBeforeSeal` on the reservation of the current query, if it has one.
     static void syncAndSpillBeforeSeal(ISpillable * spillable);
 
-    JoinResultPtr joinChunk(Chunk chunk) override;
-
-    /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
+    /** Join data from the map (that was previously built by calls to addChunk) to the chunk with data from "left" table.
       * Could be called from different threads in parallel.
       */
-    JoinResultPtr joinBlock(Block block);
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
 
     /// Used by joinGet function that turns StorageJoin into a dictionary.
-    ColumnWithTypeAndName joinGet(const Block & block, const Block & block_with_columns_to_add) const;
+    /// `keys` has the key arguments. `result_column` is the column of the table to read and the type of the result.
+    ColumnPtr joinGet(Chunk keys, const NameAndTypePair & result_column) const;
 
     /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
     /// stream, so its output row order stays reproducible.
@@ -480,7 +477,7 @@ public:
     /// Adds and inserts one block of `StorageJoin`, so that its readers see the rows. Call with exclusive access to the join. A
     /// `break` limit that an earlier call reached does not stop it. After a throw the rows inserted before it stay, and no block
     /// waits for the next call.
-    void insertStorageJoinBlock(const Block & block);
+    void insertStorageJoinChunk(Chunk chunk);
 
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
 
@@ -513,7 +510,7 @@ public:
     JoinStrictness getStrictness() const { return strictness; }
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    const ColumnWithTypeAndName & rightAsofKeyColumn() const;
+    const DataTypePtr & rightAsofKeyType() const;
     size_t rightAsofKeySavedPosition() const { return getSavedPosition(*rightAsofKey()); }
 
     /// Different types of keys for maps.
@@ -877,7 +874,8 @@ public:
     struct TakenStoredBlock
     {
         scope_guard budget_charge;
-        Block block;
+        /// Has the columns of the right header.
+        Chunk chunk;
 
         explicit operator bool() const { return static_cast<bool>(budget_charge); }
     };
@@ -889,17 +887,11 @@ public:
     /// The position in `savedBlockSample` of a column of the right header.
     size_t getSavedPosition(size_t right_position) const;
 
-    void debugKeys() const;
-
     /// Shrinks every stored block. Only `StorageJoin` calls it.
     void shrinkStoredBlocksToFit();
 
-    void setMaxJoinedBlockRows(size_t value) { max_joined_block_rows = value; }
-    void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
+    void materializeColumnsFromLeftChunk(Chunk & chunk) const;
 
-    void materializeColumnsFromLeftBlock(Block & block) const;
-
-    bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
@@ -956,16 +948,17 @@ private:
 
     /// Block with columns from the right-side table.
     Block right_sample_block;
-    /// Block with columns from the right-side table except key columns.
-    Block sample_block_with_columns_to_add;
+    /// The columns of the right side that the join adds to the result: all except the keys, and the keys that must be read from
+    /// the right rows.
+    NamesAndTypes columns_to_add;
     /// Block with key columns in the same order they appear in the right-side table (duplicates appear once).
     Block right_table_keys;
-    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `sample_block_with_columns_to_add`.
+    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `columns_to_add`.
     VectorWithMemoryTracking<size_t> right_table_keys_positions;
     VectorWithMemoryTracking<size_t> columns_to_add_positions;
     /// The position in the saved sample of each column of `right_sample_block` that the data saves.
     VectorWithMemoryTracking<std::optional<size_t>> saved_positions;
-    /// The positions in the saved sample of the columns of `sample_block_with_columns_to_add`.
+    /// The positions in the saved sample of the columns of `columns_to_add`.
     VectorWithMemoryTracking<size_t> columns_to_add_saved_positions;
     /// Block with key columns right-side table keys that are needed in result (would be attached after joined columns).
     Block required_right_keys;
@@ -1026,12 +1019,14 @@ private:
     LoggerPtr log;
 
     /// Should be set via setLock to protect hash table from modification from StorageJoin
-    /// If set HashJoin instance is not available for modification (addBlockToJoin)
+    /// If set HashJoin instance is not available for modification (addChunk)
     TableLockHolder storage_join_lock = nullptr;
 
     size_t countMapBytes() const;
     size_t countRetainedBytes() const;
 
+    /// The position in `columns_to_add` of the column that `joinGet` reads.
+    size_t getPositionOfColumnToAdd(const String & column_name) const;
     void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
     /// Fills `required_right_keys`: the keys of the result that have the values of their left keys.
     void initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result);
@@ -1067,7 +1062,7 @@ private:
 
     /// Whether `columns` holds a nullable column whose null map is `null_map`.
     static bool containsNullMap(const Columns & columns, const IColumn * null_map);
-    StoredBlock makeStoredBlock(const Block & block, bool shrink) const;
+    StoredBlock makeStoredBlock(const Chunk & chunk, bool shrink) const;
     bool reserveBlock(size_t bytes, SpillCheck spill_check) const;
     void updateAfterStore(JoinBuildContext context, size_t rows, size_t waiting_rows, size_t block_bytes, size_t extra);
 
@@ -1087,7 +1082,7 @@ private:
     bool canFilterKnownKeys() const;
     /// Drops the rows whose keys the first table holds, when a probe is likely to pay. Returns false when no row remains.
     /// Requests a round when it keeps a block only because there is no memory to filter it.
-    bool dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys);
+    bool dropRowsOfKnownKeys(Chunk & chunk, const JoinOnKeyColumns & keys);
     void countRowsDroppedBeforeStore(size_t rows);
 
     /// The tables a round sizes for `keys` keys, and what it acquires from the spill budget.
@@ -1123,9 +1118,9 @@ private:
     bool repeatedRoundDue() const;
     /// Returns with the store lock held. A stream arriving during an early round helps drain it first.
     std::shared_lock<SharedMutex> lockForStore();
-    void maybeRunRepeatedRound(CheckBlock check_block, std::shared_lock<SharedMutex> & store_lock);
+    void maybeRunRepeatedRound(CheckChunk check_chunk, std::shared_lock<SharedMutex> & store_lock);
     /// `lock` is the exclusive lock. It is released while at most `max_workers` streams insert, so that arriving streams can help.
-    void runRepeatedRound(CheckBlock check_block, std::unique_lock<SharedMutex> & lock, size_t max_workers);
+    void runRepeatedRound(CheckChunk check_chunk, std::unique_lock<SharedMutex> & lock, size_t max_workers);
     /// Call under the exclusive lock. Plans and charges a round of the waiting blocks. Returns false if no block waits or there is
     /// no room, see `roundRefused`.
     bool openRound(bool last, SpillCheck spill_check, size_t workers);
@@ -1162,7 +1157,7 @@ private:
     void freezeMapsForProbing();
 
     /// Layout is from the sample block, before any fill thread.
-    void initRowStore(const Block & block);
+    void initRowStore();
 
     void reinitCellFlags();
 

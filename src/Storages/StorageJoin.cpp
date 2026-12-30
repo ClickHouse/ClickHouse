@@ -319,7 +319,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
         {
             Block block_to_insert = block;
             convertRightBlock(block_to_insert);
-            new_data->insertStorageJoinBlock(block_to_insert);
+            new_data->insertStorageJoinChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()));
             if (persistent)
                 backup_stream.write(block);
         }
@@ -466,7 +466,7 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
     if (!holder)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
-    join->insertStorageJoinBlock(block_to_insert);
+    join->insertStorageJoinChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()));
 }
 
 size_t StorageJoin::getSize(ContextPtr context) const
@@ -525,10 +525,10 @@ DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_typ
     return join->joinGetCheckAndGetReturnType(data_types, column_name, or_null);
 }
 
-ColumnWithTypeAndName StorageJoin::joinGet(const Block & block, const Block & block_with_columns_to_add, ContextPtr context) const
+ColumnPtr StorageJoin::joinGet(Chunk keys, const NameAndTypePair & result_column, ContextPtr context) const
 {
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
-    return join->joinGet(block, block_with_columns_to_add);
+    return join->joinGet(std::move(keys), result_column);
 }
 
 void StorageJoin::convertRightBlock(Block & block) const

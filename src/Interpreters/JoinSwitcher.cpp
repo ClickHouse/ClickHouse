@@ -93,7 +93,7 @@ void JoinSwitcher::switchJoin()
         merge_join->keepLeftPipelineInOrder();
 
     while (auto taken = hash_join->takeStoredBlock())
-        merge_join->addChunk(Chunk(taken.block.getColumns(), taken.block.rows()), JoinBuildContext::serial());
+        merge_join->addChunk(std::move(taken.chunk), JoinBuildContext::serial());
 
     join = std::move(merge_join);
     switched = true;
