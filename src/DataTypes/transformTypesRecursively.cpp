@@ -331,6 +331,18 @@ DataTypePtr replaceNestedTypesInPairImpl(
             moved |= nested.get() != type.get();
             typed_paths.emplace(path, std::move(nested));
         }
+        DataTypePtr default_path_type = left_object.getDefaultPathType();
+        const auto & right_default_path_type = right_object->getDefaultPathType();
+        if (bool(default_path_type) != bool(right_default_path_type))
+            return nullptr;
+        if (default_path_type)
+        {
+            auto nested = replaceNestedTypesInPairImpl(default_path_type, right_default_path_type, on_leaf, false, left_is_common_type);
+            if (!nested)
+                return nullptr;
+            moved |= nested.get() != default_path_type.get();
+            default_path_type = std::move(nested);
+        }
         if (!moved)
             return left;
         return make_intrusive<DataTypeObject>(
@@ -340,7 +352,8 @@ DataTypePtr replaceNestedTypesInPairImpl(
             left_object.getPathRegexpsToSkip(),
             left_object.getMaxDynamicPaths(),
             left_object.getMaxDynamicTypes(),
-            left_object.getSharedTypedPaths());
+            left_object.getSharedTypedPaths(),
+            std::move(default_path_type));
     }
 
     const auto * right_variant = typeid_cast<const DataTypeVariant *>(right.get());

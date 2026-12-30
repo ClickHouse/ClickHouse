@@ -1,6 +1,6 @@
 #include <Columns/ColumnDynamic.h>
 #include <Common/SipHash.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/Serializations/SerializationObjectDynamicPath.h>
@@ -22,7 +22,8 @@ SerializationObjectDynamicPath::SerializationObjectDynamicPath(
     size_t path_subcolumn_array_level_,
     const DataTypePtr & dynamic_type_,
     const SerializationPtr & dynamic_serialization_,
-    const DataTypePtr & subcolumn_type_)
+    const DataTypePtr & subcolumn_type_,
+    bool make_variant_subcolumn_nullable_)
     : SerializationWrapper(nested_)
     , path(path_)
     , path_subcolumn(path_subcolumn_)
@@ -30,6 +31,7 @@ SerializationObjectDynamicPath::SerializationObjectDynamicPath(
     , dynamic_serialization(dynamic_serialization_)
     , dynamic_type(dynamic_type_)
     , subcolumn_type(subcolumn_type_)
+    , make_variant_subcolumn_nullable(make_variant_subcolumn_nullable_)
 {
 }
 
@@ -50,7 +52,7 @@ struct DeserializeBinaryBulkStateObjectDynamicPath : public ISerialization::Dese
 };
 
 
-UInt128 SerializationObjectDynamicPath::getHash(const SerializationPtr & nested_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_)
+UInt128 SerializationObjectDynamicPath::getHash(const SerializationPtr & nested_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, bool make_variant_subcolumn_nullable_)
 {
     SipHash hash;
     hash.update("ObjectDynamicPath");
@@ -67,16 +69,17 @@ UInt128 SerializationObjectDynamicPath::getHash(const SerializationPtr & nested_
     auto subcolumn_type_name = subcolumn_type_->getName();
     hash.update(subcolumn_type_name.size());
     hash.update(subcolumn_type_name);
+    hash.update(make_variant_subcolumn_nullable_);
     return hash.get128();
 }
 
-SerializationPtr SerializationObjectDynamicPath::create(const SerializationPtr & nested_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_)
+SerializationPtr SerializationObjectDynamicPath::create(const SerializationPtr & nested_, const String & path_, const String & path_subcolumn_, size_t path_subcolumn_array_level_, const DataTypePtr & dynamic_type_, const SerializationPtr & dynamic_serialization_, const DataTypePtr & subcolumn_type_, bool make_variant_subcolumn_nullable_)
 {
     if (!nested_->supportsPooling() || !dynamic_serialization_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationObjectDynamicPath(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_));
+        return std::shared_ptr<ISerialization>(new SerializationObjectDynamicPath(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, make_variant_subcolumn_nullable_));
     return ISerialization::pooled(
-        getHash(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_),
-        [&] { return new SerializationObjectDynamicPath(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_); });
+        getHash(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, make_variant_subcolumn_nullable_),
+        [&] { return new SerializationObjectDynamicPath(nested_, path_, path_subcolumn_, path_subcolumn_array_level_, dynamic_type_, dynamic_serialization_, subcolumn_type_, make_variant_subcolumn_nullable_); });
 }
 
 void SerializationObjectDynamicPath::enumerateStreams(
@@ -154,9 +157,15 @@ void SerializationObjectDynamicPath::deserializeBinaryBulkStatePrefix(
         settings.path.push_back(Substream::ObjectSharedData);
         /// The shared data stores each path as a separate column, so its subcolumns are resolved
         /// from that root, while `nested_serialization` was resolved inside the enclosing types.
-        auto shared_data_subcolumn_serialization = path_subcolumn.empty()
-            ? nested_serialization
-            : dynamic_type->getSubcolumnSerialization(path_subcolumn, dynamic_serialization, path_subcolumn_array_level);
+        SerializationPtr shared_data_subcolumn_serialization;
+        if (path_subcolumn.empty())
+            shared_data_subcolumn_serialization = nested_serialization;
+        else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(dynamic_type.get()); variant_type && !make_variant_subcolumn_nullable)
+            shared_data_subcolumn_serialization = DataTypeObject::getRuntimePathSubcolumnInfo(
+                *variant_type, /*make_nullable=*/false, path_subcolumn, SubstreamData(dynamic_serialization).withType(dynamic_type), path_subcolumn_array_level, /*throw_if_null=*/true, /*allow_dynamic_subcolumns=*/true)->data.serialization;
+        else
+            shared_data_subcolumn_serialization = dynamic_type->getSubcolumnSerialization(path_subcolumn, dynamic_serialization, path_subcolumn_array_level);
+
         dynamic_path_state->shared_data_path_serialization = SerializationObjectSharedDataPath::create(
             shared_data_subcolumn_serialization,
             object_structure_state->shared_data_serialization_version,
@@ -166,7 +175,8 @@ void SerializationObjectDynamicPath::deserializeBinaryBulkStatePrefix(
             dynamic_type,
             dynamic_serialization,
             subcolumn_type,
-            getSharedDataPathBucket(path, object_structure_state->shared_data_buckets));
+            getSharedDataPathBucket(path, object_structure_state->shared_data_buckets),
+            make_variant_subcolumn_nullable);
         dynamic_path_state->shared_data_path_serialization->deserializeBinaryBulkStatePrefix(settings, dynamic_path_state->nested_state, cache);
         settings.path.pop_back();
     }

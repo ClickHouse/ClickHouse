@@ -30,6 +30,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/TypeTree.h>
 #include <base/DayNum.h>
@@ -546,6 +547,40 @@ DataTypePtr resolveActiveAlternativeType(const IColumn & value, const DataTypePt
 
 }
 
+bool hasHiddenDefaultPathTypeInDynamic(const IColumn & column, const IDataType & source_type)
+{
+    if (!anyInTypeTree(source_type, [](const IDataType & t) { return isDynamic(t); }))
+        return false;
+
+    auto has_dpt = [](const IDataType & t)
+    {
+        const auto * obj = typeid_cast<const DataTypeObject *>(&t);
+        return obj && obj->hasDefaultPathType();
+    };
+
+    bool found = false;
+    auto check = [&](const IColumn & col)
+    {
+        if (found)
+            return;
+        if (const auto * dyn = typeid_cast<const ColumnDynamic *>(&col))
+        {
+            for (size_t i = 0, n = dyn->size(); i < n; ++i)
+            {
+                if (const DataTypePtr row_type = dyn->getTypeAt(i); row_type && anyInTypeTree(*row_type, has_dpt))
+                {
+                    found = true;
+                    return;
+                }
+            }
+        }
+    };
+    check(column);
+    if (!found)
+        column.forEachSubcolumnRecursively(check);
+    return found;
+}
+
 ColumnPtr convertColumnToTypeOrNull(
     const IColumn & value,
     const DataTypePtr & from,
@@ -605,11 +640,18 @@ ColumnPtr convertColumnToTypeOrNull(
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
+    const DataTypePtr source = resolveActiveAlternativeType(unwrapped, from);
+    if (hasHiddenDefaultPathTypeInDynamic(unwrapped, *source))
+        throw Exception(
+            ErrorCodes::TYPE_MISMATCH,
+            "Cannot implicitly convert {} containing JSON(DEFAULT PATH TYPE ...) to {} in IN or VALUES section; use an explicit CAST",
+            source->getName(),
+            to->getName());
+
     Field field;
     unwrapped.get(0, field);
     /// `get` keeps neither the `Bool` tag nor the active `Variant`/`Dynamic` alternative; restore both so
     /// the delegated `convertFieldToType` behaves as it would for a genuine value of the constant.
-    const DataTypePtr source = resolveActiveAlternativeType(unwrapped, from);
     retagBoolInField(field, source);
 
     const Field converted = convertFieldToType(field, *to, source.get(), format_settings, strict, convert_inexact_floats);

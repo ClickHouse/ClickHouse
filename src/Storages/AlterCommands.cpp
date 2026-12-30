@@ -1637,6 +1637,9 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
     if (from_json->getPathRegexpsToSkip() != to_json->getPathRegexpsToSkip())
         return false;
 
+    if (!DataTypeObject::hasSameDefaultPathType(from_json->getDefaultPathType(), to_json->getDefaultPathType()))
+        return false;
+
     return true;
 }
 

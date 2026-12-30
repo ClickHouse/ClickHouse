@@ -46,7 +46,9 @@ SerializationObjectSharedData::SerializationObjectSharedData(SerializationVersio
     , dynamic_type(dynamic_type_)
     , dynamic_serialization(dynamic_serialization_)
     , buckets(buckets_)
-    , serialization_map(DataTypeObject::getTypeOfSharedData()->getDefaultSerialization())
+    , serialization_map(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type)->getDefaultSerialization())
+    , copy_values_type(DataTypeObject::getSharedDataValuesType(dynamic_type))
+    , copy_values_serialization(copy_values_type->getDefaultSerialization())
 {
 }
 
@@ -104,6 +106,7 @@ struct SerializeBinaryBulkStateObjectSharedData : public ISerialization::Seriali
 {
     ISerialization::SerializeBinaryBulkStatePtr map_state;
     std::vector<ISerialization::SerializeBinaryBulkStatePtr> bucket_map_states;
+    ISerialization::SerializeBinaryBulkStatePtr copy_values_state;
 };
 
 struct DeserializeBinaryBulkStateObjectSharedData : public ISerialization::DeserializeBinaryBulkState
@@ -111,6 +114,7 @@ struct DeserializeBinaryBulkStateObjectSharedData : public ISerialization::Deser
     ISerialization::DeserializeBinaryBulkStatePtr map_state;
     std::vector<ISerialization::DeserializeBinaryBulkStatePtr> bucket_map_states;
     std::vector<ISerialization::DeserializeBinaryBulkStatePtr> bucket_structure_states;
+    ISerialization::DeserializeBinaryBulkStatePtr copy_values_state;
 
     ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
     {
@@ -120,6 +124,7 @@ struct DeserializeBinaryBulkStateObjectSharedData : public ISerialization::Deser
             new_state->bucket_map_states[bucket] = bucket_map_states[bucket] ? bucket_map_states[bucket]->clone(context) : nullptr;
         for (size_t bucket = 0; bucket != bucket_structure_states.size(); ++bucket)
             new_state->bucket_structure_states[bucket] = bucket_structure_states[bucket] ? bucket_structure_states[bucket]->clone(context) : nullptr;
+        new_state->copy_values_state = copy_values_state ? copy_values_state->clone(context) : nullptr;
         return new_state;
     }
 };
@@ -199,7 +204,18 @@ void SerializationObjectSharedData::enumerateStreams(
 
         addSubstreamAndCallCallback(settings.path, callback, Substream::ObjectSharedDataCopySizes);
         addSubstreamAndCallCallback(settings.path, callback, Substream::ObjectSharedDataCopyPathsIndexes);
-        addSubstreamAndCallCallback(settings.path, callback, Substream::ObjectSharedDataCopyValues);
+
+        settings.path.push_back(Substream::ObjectSharedDataCopyValues);
+        const ColumnPtr copy_values_column = data.column
+            ? assert_cast<const ColumnTuple &>(assert_cast<const ColumnArray &>(*data.column).getData()).getColumnPtr(1)
+            : nullptr;
+        auto copy_values_data = SubstreamData(copy_values_serialization)
+                                    .withType(copy_values_type)
+                                    .withColumn(copy_values_column)
+                                    .withDeserializeState(shared_data_state ? shared_data_state->copy_values_state : nullptr);
+        settings.path.back().data = copy_values_data;
+        copy_values_serialization->enumerateStreams(settings, callback, copy_values_data);
+        settings.path.pop_back();
 
         settings.path.pop_back();
     }
@@ -230,7 +246,12 @@ void SerializationObjectSharedData::serializeBinaryBulkStatePrefix(
     else if (serialization_version.value == SerializationVersion::ADVANCED
              || serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
-        /// ADVANCED/ADVANCED_CHUNKED serialization doesn't have serialization prefix.
+        const auto & values_column = assert_cast<const ColumnTuple &>(assert_cast<const ColumnArray &>(column).getData()).getColumn(1);
+        settings.path.push_back(Substream::ObjectSharedDataCopy);
+        settings.path.push_back(Substream::ObjectSharedDataCopyValues);
+        copy_values_serialization->serializeBinaryBulkStatePrefix(values_column, settings, shared_data_state->copy_values_state);
+        settings.path.pop_back();
+        settings.path.pop_back();
     }
     else
     {
@@ -343,15 +364,6 @@ WriteBuffer & getCopyPathsIndexesStream(ISerialization::SerializeBinaryBulkSetti
     auto * stream = settings.getter(settings.path);
     if (!stream)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for shared data copy indexes");
-    return *stream;
-}
-
-WriteBuffer & getCopyValuesStream(ISerialization::SerializeBinaryBulkSettings & settings)
-{
-    settings.path.push_back(ISerialization::Substream::ObjectSharedDataCopyValues);
-    auto * stream = settings.getter(settings.path);
-    if (!stream)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for shared data copy values");
     return *stream;
 }
 
@@ -549,9 +561,31 @@ void writeCopyIndexesForChunk(
     indexes_type->getDefaultSerialization()->serializeBinaryBulk(*indexes_column, stream, 0, nested_end - nested_offset);
 }
 
+void requestCopyValuesStreams(
+    ISerialization::SerializeBinaryBulkSettings & settings,
+    const DataTypePtr & copy_values_type,
+    const SerializationPtr & copy_values_serialization)
+{
+    settings.path.push_back(ISerialization::Substream::ObjectSharedDataCopyValues);
+    ISerialization::EnumerateStreamsSettings enumerate_settings;
+    enumerate_settings.path = settings.path;
+    /// Keep `use_specialized_prefixes_and_suffixes_substreams = false`: specialized prefix/suffix
+    /// substreams (e.g. `DictionaryKeysPrefix` for `LowCardinality`) are written once in
+    /// `serializeBinaryBulkStatePrefix`/`Suffix`, never per granule.
+    copy_values_serialization->enumerateStreams(
+        enumerate_settings,
+        [&](const ISerialization::SubstreamPath & substream_path) { settings.getter(substream_path); },
+        ISerialization::SubstreamData(copy_values_serialization).withType(copy_values_type));
+    settings.path.pop_back();
+}
+
 /// Requests every stream a chunk writes without writing anything. Used for an empty range in Wide parts,
 /// which writes no chunk: the writer's substreams dry run still has to see the streams.
-void requestChunkStreams(ISerialization::SerializeBinaryBulkSettings & settings, size_t buckets)
+void requestChunkStreams(
+    ISerialization::SerializeBinaryBulkSettings & settings,
+    size_t buckets,
+    const DataTypePtr & copy_values_type,
+    const SerializationPtr & copy_values_serialization)
 {
     using Substream = ISerialization::Substream;
 
@@ -576,8 +610,9 @@ void requestChunkStreams(ISerialization::SerializeBinaryBulkSettings & settings,
     }
 
     settings.path.push_back(Substream::ObjectSharedDataCopy);
-    for (auto type : {Substream::ObjectSharedDataCopySizes, Substream::ObjectSharedDataCopyPathsIndexes, Substream::ObjectSharedDataCopyValues})
+    for (auto type : {Substream::ObjectSharedDataCopySizes, Substream::ObjectSharedDataCopyPathsIndexes})
         request(type);
+    requestCopyValuesStreams(settings, copy_values_type, copy_values_serialization);
     settings.path.pop_back();
 }
 
@@ -585,7 +620,10 @@ void writeChunkCopySection(
     const IColumn & column,
     size_t offset, size_t end,
     const std::vector<std::vector<std::string_view>> & bucket_path_names,
-    ISerialization::SerializeBinaryBulkSettings & settings)
+    ISerialization::SerializeBinaryBulkSettings & settings,
+    const DataTypePtr & copy_values_type,
+    const SerializationPtr & copy_values_serialization,
+    ISerialization::SerializeBinaryBulkStatePtr & copy_values_state)
 {
     settings.path.push_back(ISerialization::Substream::ObjectSharedDataCopy);
 
@@ -605,10 +643,16 @@ void writeChunkCopySection(
     writeCopyIndexesForChunk(bucket_path_names, cols.keys_column, nested_offset, nested_end, copy_indexes_stream);
     settings.path.pop_back();
 
-    auto & copy_values_stream = getCopyValuesStream(settings);
     if (nested_limit)
-        SerializationString::create()->serializeBinaryBulk(cols.values_column, copy_values_stream, nested_offset, nested_limit);
-    settings.path.pop_back();
+    {
+        settings.path.push_back(ISerialization::Substream::ObjectSharedDataCopyValues);
+        copy_values_serialization->serializeBinaryBulkWithMultipleStreams(cols.values_column, nested_offset, nested_limit, settings, copy_values_state);
+        settings.path.pop_back();
+    }
+    else
+    {
+        requestCopyValuesStreams(settings, copy_values_type, copy_values_serialization);
+    }
 
     settings.path.pop_back();
 }
@@ -689,7 +733,7 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
         /// a chunk in every granule, so Compact parts keep writing an empty one.
         if (end == offset && settings.data_part_type == MergeTreeDataPartType::Wide)
         {
-            requestChunkStreams(settings, buckets);
+            requestChunkStreams(settings, buckets, copy_values_type, copy_values_serialization);
             return;
         }
 
@@ -740,7 +784,7 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
         }
 
         /// Write Copy section.
-        writeChunkCopySection(column, offset, end, bucket_path_names, settings);
+        writeChunkCopySection(column, offset, end, bucket_path_names, settings, copy_values_type, copy_values_serialization, shared_data_state->copy_values_state);
     }
     else if (serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
@@ -900,17 +944,19 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
             settings.path.pop_back();
 
             /// Write all chunks' Values contiguously.
-            auto & copy_values_stream = getCopyValuesStream(settings);
-            for (size_t chunk_idx = 0; chunk_idx < num_chunks; ++chunk_idx)
+            size_t all_nested_offset = offset ? cols.offsets[static_cast<ssize_t>(offset) - 1] : 0;
+            size_t all_nested_end = cols.offsets[static_cast<ssize_t>(end) - 1];
+            size_t all_nested_limit = all_nested_end - all_nested_offset;
+            if (all_nested_limit)
             {
-                auto [chunk_start, chunk_end] = get_chunk_range(chunk_idx);
-                size_t nested_offset = chunk_start ? cols.offsets[static_cast<ssize_t>(chunk_start) - 1] : 0;
-                size_t nested_end = cols.offsets[static_cast<ssize_t>(chunk_end) - 1];
-                size_t nested_limit = nested_end - nested_offset;
-                if (nested_limit)
-                    SerializationString::create()->serializeBinaryBulk(cols.values_column, copy_values_stream, nested_offset, nested_limit);
+                settings.path.push_back(Substream::ObjectSharedDataCopyValues);
+                copy_values_serialization->serializeBinaryBulkWithMultipleStreams(cols.values_column, all_nested_offset, all_nested_limit, settings, shared_data_state->copy_values_state);
+                settings.path.pop_back();
             }
-            settings.path.pop_back();
+            else
+            {
+                requestCopyValuesStreams(settings, copy_values_type, copy_values_serialization);
+            }
 
             settings.path.pop_back();
         }
@@ -919,7 +965,7 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
             /// An empty range completes a granule and writes no chunk.
             if (end == offset && settings.data_part_type == MergeTreeDataPartType::Wide)
             {
-                requestChunkStreams(settings, buckets);
+                requestChunkStreams(settings, buckets, copy_values_type, copy_values_serialization);
                 return;
             }
 
@@ -969,7 +1015,7 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
                 }
 
                 /// Write Copy section for this chunk.
-                writeChunkCopySection(column, chunk_start, chunk_end, bucket_path_names, settings);
+                writeChunkCopySection(column, chunk_start, chunk_end, bucket_path_names, settings, copy_values_type, copy_values_serialization, shared_data_state->copy_values_state);
             }
         }
     }
@@ -1002,7 +1048,11 @@ void SerializationObjectSharedData::serializeBinaryBulkStateSuffix(
     else if (serialization_version.value == SerializationVersion::ADVANCED
              || serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
-        /// ADVANCED/ADVANCED_CHUNKED doesn't have suffix.
+        settings.path.push_back(Substream::ObjectSharedDataCopy);
+        settings.path.push_back(Substream::ObjectSharedDataCopyValues);
+        copy_values_serialization->serializeBinaryBulkStateSuffix(settings, shared_data_state->copy_values_state);
+        settings.path.pop_back();
+        settings.path.pop_back();
     }
     else
     {
@@ -1047,6 +1097,12 @@ void SerializationObjectSharedData::deserializeBinaryBulkStatePrefix(
             structure_state_concrete->need_all_paths = true;
             settings.path.pop_back();
         }
+
+        settings.path.push_back(Substream::ObjectSharedDataCopy);
+        settings.path.push_back(Substream::ObjectSharedDataCopyValues);
+        copy_values_serialization->deserializeBinaryBulkStatePrefix(settings, shared_data_state->copy_values_state, cache);
+        settings.path.pop_back();
+        settings.path.pop_back();
     }
     else
     {
@@ -1788,12 +1844,8 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
 
             /// Read paths values.
             settings.path.push_back(Substream::ObjectSharedDataCopyValues);
-            auto * values_stream = settings.getter(settings.path);
-            if (!values_stream)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for shared data copy values");
-
             size_t values_size_before = values_column.size();
-            SerializationString::create()->deserializeBinaryBulk(values_column, *values_stream, nested_limit, 0);
+            copy_values_serialization->deserializeBinaryBulkWithMultipleStreams(values_column, nested_limit, settings, shared_data_state->copy_values_state, cache);
             /// The number of values comes from the offsets, so a shorter column would be read out of bounds.
             if (values_column.size() != values_size_before + nested_limit)
                 throw Exception(
@@ -1906,12 +1958,8 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
 
             /// Read values.
             settings.path.push_back(Substream::ObjectSharedDataCopyValues);
-            auto * values_stream = settings.getter(settings.path);
-            if (!values_stream)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty stream for object shared data copy values");
-
             size_t values_size_before = values_column.size();
-            SerializationString::create()->deserializeBinaryBulk(values_column, *values_stream, nested_limit, 0);
+            copy_values_serialization->deserializeBinaryBulkWithMultipleStreams(values_column, nested_limit, settings, shared_data_state->copy_values_state, cache);
             /// The number of values comes from the offsets, so a shorter column would be read out of bounds.
             if (values_column.size() != values_size_before + nested_limit)
                 throw Exception(

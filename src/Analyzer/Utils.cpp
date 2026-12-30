@@ -1776,26 +1776,52 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             for (const auto & [path, path_column] : object_column.getTypedPaths())
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
+            const auto & default_values_type = object_column.getDefaultPathValuesType();
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
+            {
+                /// With DEFAULT PATH TYPE T runtime paths are `Variant(values_type)`.
+                if (default_values_type)
+                {
+                    auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValuePtr(path_column, row);
+                    if (val_col)
+                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col, val_row, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
+                    continue;
+                }
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
+            }
 
             const auto & shared_data_offsets = object_column.getSharedDataOffsets();
-            const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
+            const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues<IColumn>();
             size_t start = shared_data_offsets[static_cast<ssize_t>(row) - 1];
             size_t end = shared_data_offsets[row];
-            auto dynamic_type = make_intrusive<DataTypeDynamic>();
-            auto dynamic_serialization = dynamic_type->getDefaultSerialization();
-
-            FormatSettings format_settings;
-            for (size_t i = start; i != end; ++i)
+            if (start != end)
             {
-                String path{shared_paths->getDataAt(i)};
-                auto value_data = shared_values->getDataAt(i);
-                ReadBufferFromMemory buf(value_data);
-                auto tmp_column = dynamic_type->createColumn();
-                tmp_column->reserve(1);
-                dynamic_serialization->deserializeBinary(*tmp_column, buf, format_settings);
-                object[path] = getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, dynamic_type, true, false, false);
+                if (default_values_type)
+                {
+                    /// With DEFAULT PATH TYPE T shared data stores values of `default_path_values_type`.
+                    for (size_t i = start; i != end; ++i)
+                    {
+                        String path{shared_paths->getDataAt(i)};
+                        object[path] = getFieldFromColumnForASTLiteralImpl(shared_values->getPtr(), i, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
+                    }
+                }
+                else
+                {
+                    auto dynamic_type = make_intrusive<DataTypeDynamic>();
+                    auto dynamic_serialization = dynamic_type->getDefaultSerialization();
+                    FormatSettings format_settings;
+                    const auto * shared_values_str = assert_cast<const ColumnString *>(shared_values);
+                    for (size_t i = start; i != end; ++i)
+                    {
+                        String path{shared_paths->getDataAt(i)};
+                        auto value_data = shared_values_str->getDataAt(i);
+                        ReadBufferFromMemory buf(value_data);
+                        auto tmp_column = dynamic_type->createColumn();
+                        tmp_column->reserve(1);
+                        dynamic_serialization->deserializeBinary(*tmp_column, buf, format_settings);
+                        object[path] = getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, dynamic_type, true, false, false);
+                    }
+                }
             }
 
             return is_inside_object ? Field(object) : Field(convertObjectToString(object));

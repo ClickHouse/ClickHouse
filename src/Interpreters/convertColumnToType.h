@@ -81,4 +81,8 @@ ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & 
 /// consumers that dispatch on the type of a constant, since the container type alone does not say what the value is.
 ConstantValue resolveActiveAlternative(const ConstantValue & value);
 
+/// Whether a size-1 column contains a `ColumnDynamic` (directly or nested inside containers) holding
+/// a `JSON(DEFAULT PATH TYPE ...)` value whose schema metadata would be lost by `Field` materialization.
+bool hasHiddenDefaultPathTypeInDynamic(const IColumn & column, const IDataType & source_type);
+
 }

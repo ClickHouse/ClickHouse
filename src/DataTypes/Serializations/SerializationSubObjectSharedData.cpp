@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnObject.h>
+#include <Columns/ColumnVariant.h>
 #include <Common/assert_cast.h>
 
 namespace DB
@@ -25,7 +26,8 @@ SerializationSubObjectSharedData::SerializationSubObjectSharedData(
     , paths_prefix(paths_prefix_)
     , dynamic_type(dynamic_type_)
     , dynamic_serialization(dynamic_serialization_)
-    , serialization_map(DataTypeObject::getTypeOfSharedData()->getDefaultSerialization())
+    , shared_data_type(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type))
+    , serialization_map(shared_data_type->getDefaultSerialization())
 {
 }
 
@@ -237,7 +239,7 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
         /// If we don't have it in cache, deserialize the whole shared data map into a fresh column and cache it.
         else
         {
-            auto mutable_map_column = DataTypeObject::getTypeOfSharedData()->createColumn();
+            auto mutable_map_column = shared_data_type->createColumn();
             serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_map_column, limit, settings, sub_object_shared_data_state->map_state, cache);
             num_read_rows = mutable_map_column->size();
             map_column = std::move(mutable_map_column);
@@ -255,27 +257,34 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
         /// Iterate over new rows in map column and extract paths with requested prefix.
         else
         {
-            auto [src_shared_data_paths, src_shared_data_values, src_shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(*map_column);
-            auto [dst_shared_data_paths, dst_shared_data_values, dst_shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(column);
+            auto [src_shared_data_paths, src_shared_data_values, src_shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets<IColumn>(*map_column);
+            auto [dst_shared_data_paths, dst_shared_data_values, dst_shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets<IColumn>(column);
             std::string_view prefix_ref(paths_prefix);
-            for (size_t i = map_column_offset; i != map_column->size(); ++i)
+            auto extract_map_loop = [&](auto * dst_values, const auto * src_values)
             {
-                size_t start = src_shared_data_offsets[ssize_t(i) - 1];
-                size_t end = src_shared_data_offsets[ssize_t(i)];
-                /// Paths are sorted inside each row in shared data map column.
-                size_t lower_bound_index = ColumnObject::findPathLowerBoundInSharedData(prefix_ref, *src_shared_data_paths, start, end);
-                for (; lower_bound_index != end; ++lower_bound_index)
+                for (size_t i = map_column_offset; i != map_column->size(); ++i)
                 {
-                    auto path = src_shared_data_paths->getDataAt(lower_bound_index);
-                    if (!path.starts_with(paths_prefix))
-                        break;
+                    size_t start = src_shared_data_offsets[ssize_t(i) - 1];
+                    size_t end = src_shared_data_offsets[ssize_t(i)];
+                    /// Paths are sorted inside each row in shared data map column.
+                    size_t lower_bound_index = ColumnObject::findPathLowerBoundInSharedData(prefix_ref, *src_shared_data_paths, start, end);
+                    for (; lower_bound_index != end; ++lower_bound_index)
+                    {
+                        auto path = src_shared_data_paths->getDataAt(lower_bound_index);
+                        if (!path.starts_with(paths_prefix))
+                            break;
 
-                    auto sub_path = path.substr(paths_prefix.size());
-                    dst_shared_data_paths->insertData(sub_path.data(), sub_path.size());
-                    dst_shared_data_values->insertFrom(*src_shared_data_values, lower_bound_index);
+                        auto sub_path = path.substr(paths_prefix.size());
+                        dst_shared_data_paths->insertData(sub_path.data(), sub_path.size());
+                        dst_values->insertFrom(*src_values, lower_bound_index);
+                    }
+                    dst_shared_data_offsets->push_back(dst_shared_data_paths->size());
                 }
-                dst_shared_data_offsets->push_back(dst_shared_data_paths->size());
-            }
+            };
+            if (auto * dst_values_str = typeid_cast<ColumnString *>(dst_shared_data_values))
+                extract_map_loop(dst_values_str, assert_cast<const ColumnString *>(src_shared_data_values));
+            else
+                extract_map_loop(dst_shared_data_values, src_shared_data_values);
         }
     }
     else if (serialization_version.value == SerializationObjectSharedData::SerializationVersion::MAP_WITH_BUCKETS)
@@ -295,7 +304,7 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             /// If we don't have it in cache, deserialize and put deserialized map in cache.
             else
             {
-                auto mutable_bucket_column = DataTypeObject::getTypeOfSharedData()->createColumn();
+                auto mutable_bucket_column = shared_data_type->createColumn();
                 serialization_map->deserializeBinaryBulkWithMultipleStreams(*mutable_bucket_column, limit, settings, sub_object_shared_data_state->bucket_map_states[bucket], cache);
                 bucket_map_columns[bucket] = std::move(mutable_bucket_column);
                 addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, bucket_map_columns[bucket], bucket_map_columns[bucket]->size());
@@ -340,11 +349,12 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             settings.path.pop_back();
         }
 
-        auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets(column);
+        auto [shared_data_paths, shared_data_values, shared_data_offsets] = ColumnObject::getSharedDataPathsValuesAndOffsets<IColumn>(column);
+        const bool is_default_path_type = isVariant(dynamic_type);
         for (size_t chunk_idx = 0; chunk_idx != bucket_paths_data_chunks[0]->size(); ++chunk_idx)
         {
             /// Collect list of all paths that match prefix from all buckets in this chunk.
-            std::vector<std::pair<String, const ColumnDynamic *>> all_paths;
+            std::vector<std::pair<String, const IColumn *>> all_paths;
             for (const auto & paths_data_chunks : bucket_paths_data_chunks)
             {
                 const auto & paths_data = (*paths_data_chunks)[chunk_idx].paths_data;
@@ -353,7 +363,7 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
                     if (path.starts_with(paths_prefix))
                     {
                         auto sub_path = path.substr(paths_prefix.size());
-                        all_paths.emplace_back(sub_path, assert_cast<const ColumnDynamic *>(path_column.get()));
+                        all_paths.emplace_back(sub_path, path_column.get());
                     }
                 }
             }
@@ -362,11 +372,24 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             std::sort(all_paths.begin(), all_paths.end());
             auto [chunk_offset, chunk_limit] = chunks_offset_and_limit[chunk_idx];
             size_t chunk_end = chunk_offset + chunk_limit;
-            for (size_t i = chunk_offset; i != chunk_end; ++i)
+            if (is_default_path_type)
             {
-                for (const auto & [path, path_column] : all_paths)
-                    ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *path_column, i);
-                shared_data_offsets->push_back(shared_data_paths->size());
+                for (size_t i = chunk_offset; i != chunk_end; ++i)
+                {
+                    for (const auto & [path, path_column] : all_paths)
+                        ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, assert_cast<const ColumnVariant &>(*path_column), i);
+                    shared_data_offsets->push_back(shared_data_paths->size());
+                }
+            }
+            else
+            {
+                auto * shared_data_values_str = assert_cast<ColumnString *>(shared_data_values);
+                for (size_t i = chunk_offset; i != chunk_end; ++i)
+                {
+                    for (const auto & [path, path_column] : all_paths)
+                        ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values_str, path, assert_cast<const ColumnDynamic &>(*path_column), i);
+                    shared_data_offsets->push_back(shared_data_paths->size());
+                }
             }
         }
     }

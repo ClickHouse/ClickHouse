@@ -1330,15 +1330,21 @@ private:
 
         /// Second, check for the requested path in dynamic paths.
         /// For dynamic paths, we consider null equivalent to absence of the value.
-        const auto & dynamic_paths = object_column.getDynamicPathsPtrs();
-        if (auto it = dynamic_paths.find(path); it != dynamic_paths.end() && !it->second->isNullAt(row))
-            return true;
-
-        for (const auto & [key, col] : dynamic_paths)
+        const bool found_in_dynamic = object_column.dispatchDefaultPathType([&](auto is_default_path_type) -> bool
         {
-            if (key.starts_with(prefix) && !col->isNullAt(row))
+            const auto & dynamic_paths = object_column.getDynamicPathsPtrs<is_default_path_type>();
+            if (auto it = dynamic_paths.find(path); it != dynamic_paths.end() && !it->second->isNullAt(row))
                 return true;
-        }
+
+            for (const auto & [key, col] : dynamic_paths)
+            {
+                if (key.starts_with(prefix) && !col->isNullAt(row))
+                    return true;
+            }
+            return false;
+        });
+        if (found_in_dynamic)
+            return true;
 
         /// Third, check for the requested path in shared data.
         return hasPathInSharedData(path, prefix, shared_paths, shared_offsets, row);
@@ -1382,7 +1388,7 @@ private:
         auto res_col = ColumnUInt8::create(input_rows_count);
         auto & res_data = res_col->getData();
 
-        const auto [shared_paths, shared_values] = object_column.getSharedDataPathsAndValues();
+        const auto * shared_paths = &object_column.getSharedDataPaths();
         const auto & shared_offsets = object_column.getSharedDataOffsets();
 
         if (isColumnConst(path_column))
@@ -1420,15 +1426,15 @@ private:
                 return res_col;
             }
 
-            const auto & dynamic_paths = object_column.getDynamicPathsPtrs();
+            const auto & dynamic_paths = object_column.getDynamicPaths();
 
             if (auto it = dynamic_paths.find(path); it != dynamic_paths.end())
-                relevant_columns.push_back(it->second);
+                relevant_columns.push_back(it->second.get());
 
             for (const auto & [key, col] : dynamic_paths)
             {
                 if (key.starts_with(prefix))
-                    relevant_columns.push_back(col);
+                    relevant_columns.push_back(col.get());
             }
 
             for (size_t i = 0; i < input_rows_count; ++i)

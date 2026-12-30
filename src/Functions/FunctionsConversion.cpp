@@ -3527,10 +3527,167 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
-    auto serialization = arguments[0].type->getDefaultSerialization();
+
+    const auto & to_object = assert_cast<const DataTypeObject &>(*result_type);
+    const auto * from_object = checkAndGetDataType<DataTypeObject>(arguments[0].type.get());
+    const bool involves_default_path_type = (from_object && from_object->hasDefaultPathType()) || to_object.hasDefaultPathType();
+
+    /// Preserve unchanged explicit typed paths (and `DateTime`->`DateTime` explicit typed paths outside
+    /// `accurateCastOrNull`) directly instead of round-tripping them through wall-clock/unquoted JSON
+    /// text, so `Decimal` precision and `DateTime` instants (including DST fall-back, timezone changes,
+    /// and `Nullable` stripping) are preserved across `CAST`s involving `DEFAULT PATH TYPE`.
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> preserved_typed_paths;
+    DataTypePtr serialize_type = arguments[0].type;
+    ColumnPtr serialize_column = arguments[0].column;
+
+    if (involves_default_path_type && from_object)
+    {
+        format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
+
+        const ColumnPtr full_src_col = arguments[0].column->convertToFullColumnIfConst();
+        const auto & src_object_col = assert_cast<const ColumnObject &>(*full_src_col);
+        const auto & src_typed_cols = src_object_col.getTypedPaths();
+        const auto & from_typed_types = from_object->getTypedPaths();
+        const auto & to_typed_types = to_object.getTypedPaths();
+        const bool partial_match = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
+
+        IColumn::Filter not_null;
+        size_t not_null_rows = input_rows_count;
+        bool not_null_initialized = false;
+        auto init_not_null = [&]()
+        {
+            if (not_null_initialized)
+                return;
+            not_null_initialized = true;
+            if (nullable_source)
+            {
+                if (const auto null_map = nullable_source->tryGetNullMapData();
+                    null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
+                {
+                    not_null.resize(input_rows_count);
+                    for (size_t row = 0; row < input_rows_count; ++row)
+                        not_null[row] = !(*null_map)[row];
+                    not_null_rows = countBytesInFilter(not_null);
+                }
+            }
+        };
+
+        FunctionConvertSettingsPtr instant_convert_settings;
+        for (const auto & [path, from_tp] : from_typed_types)
+        {
+            auto to_it = to_typed_types.find(path);
+            if (to_it == to_typed_types.end() || to_object.shouldSkipPath(path, partial_match))
+                continue;
+
+            const auto & to_tp = to_it->second;
+            if (from_tp->equals(*to_tp) && from_tp->getName() == to_tp->getName())
+            {
+                preserved_typed_paths.emplace(path, src_typed_cols.at(path));
+            }
+            else if (cast_type != CastType::accurateOrNull
+                && isDateTimeToDateTimeConversion(from_tp, to_tp))
+            {
+                init_not_null();
+                const bool has_source_nulls = not_null_rows != input_rows_count;
+                ColumnPtr path_col = src_typed_cols.at(path);
+                if (has_source_nulls)
+                    path_col = path_col->filter(not_null, not_null_rows);
+
+                const bool nullable_mismatch = hasNullableMismatchForCast(from_tp, to_tp);
+                const bool can_strip_nullable = nullable_mismatch
+                    && strippedNullsGetTrivialDefaults(from_tp, to_tp)
+                    && (format_settings.null_as_default
+                        || (format_settings.json.type_json_skip_null_typed_paths
+                            && !hasNullableMismatchForCast(removeNullableOrLowCardinalityNullable(from_tp), to_tp)));
+
+                ColumnPtr cast_col;
+                if (nullable_mismatch && !can_strip_nullable)
+                {
+                    cast_col = convertTypedColumnToTyped(
+                        path_col, from_tp, to_tp, not_null_rows, format_settings,
+                        /*skip_on_failure=*/format_settings.json.type_json_skip_invalid_typed_paths);
+                }
+                else
+                {
+                    if (!instant_convert_settings)
+                    {
+                        auto overflow_behavior = format_settings.throwOnDateTimeOverflow()
+                            ? FormatSettings::DateTimeOverflowBehavior::Throw
+                            : FormatSettings::DateTimeOverflowBehavior::Saturate;
+                        instant_convert_settings = std::make_shared<const FunctionConvertSettings>(
+                            cast_settings, overflow_behavior, format_settings.date_time_input_format, /*cast_keep_nullable_=*/false);
+                    }
+                    ColumnPtr src_col = path_col;
+                    DataTypePtr src_type = from_tp;
+                    if (nullable_mismatch)
+                    {
+                        if (auto stripped = removeNullableForCast(src_col, src_type, to_tp))
+                        {
+                            src_col = std::move(stripped->first);
+                            src_type = std::move(stripped->second);
+                        }
+                    }
+                    cast_col = castColumnWithSettings({src_col, src_type, ""}, to_tp, instant_convert_settings, CastType::nonAccurate);
+                }
+
+                if (has_source_nulls)
+                {
+                    auto expanded = IColumn::mutate(std::move(cast_col));
+                    expanded->expand(not_null, /*inverted=*/false);
+                    cast_col = std::move(expanded);
+                }
+                preserved_typed_paths.emplace(path, std::move(cast_col));
+            }
+        }
+
+        if (!preserved_typed_paths.empty())
+        {
+            DataTypeObject::TypedPathsMap remaining_typed_types;
+            std::unordered_set<String> remaining_shared_typed_paths; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `DataTypeObject` constructor takes `std::unordered_set<String>`
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> remaining_typed_cols;
+            for (const auto & [path, from_tp] : from_typed_types)
+            {
+                if (preserved_typed_paths.contains(path))
+                    continue;
+                remaining_typed_types.emplace(path, from_tp);
+                remaining_typed_cols.emplace(path, src_typed_cols.at(path));
+                if (from_object->getSharedTypedPaths().contains(path))
+                    remaining_shared_typed_paths.insert(path);
+            }
+
+            UnorderedMapWithMemoryTracking<String, ColumnPtr> src_dynamic_cols;
+            src_dynamic_cols.reserve(src_object_col.getDynamicPaths().size());
+            for (const auto & [path, col] : src_object_col.getDynamicPaths())
+                src_dynamic_cols.emplace(path, col);
+
+            serialize_type = make_intrusive<DataTypeObject>(
+                from_object->getSchemaFormat(),
+                std::move(remaining_typed_types),
+                from_object->getPathsToSkip(),
+                from_object->getPathRegexpsToSkip(),
+                from_object->getMaxDynamicPaths(),
+                from_object->getMaxDynamicTypes(),
+                std::move(remaining_shared_typed_paths),
+                from_object->getDefaultPathType());
+
+            serialize_column = ColumnObject::create(
+                remaining_typed_cols,
+                src_dynamic_cols,
+                src_object_col.getSharedDataNestedColumn().getPtr(),
+                src_object_col.getMaxDynamicPaths(),
+                src_object_col.getMaxDynamicPathsUpperBound(),
+                src_object_col.getGlobalMaxDynamicPaths(),
+                src_object_col.getMaxDynamicTypes(),
+                src_object_col.getStatistics(),
+                src_object_col.getDefaultPathType(),
+                src_object_col.getDynamicStructureId());
+        }
+    }
+
+    auto serialization = serialize_type->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
-        serialization->serializeTextJSON(*arguments[0].column, i, write_buffer, format_settings);
+        serialization->serializeTextJSON(*serialize_column, i, write_buffer, format_settings);
         write_helper.finishRow();
     }
     write_helper.finalize();
@@ -3542,11 +3699,48 @@ ColumnPtr convertObjectViaFormatParse(
     parse_settings.reader_format_settings.reset();
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
-    if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(
-            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings);
+    ColumnPtr parsed_result = (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
+        ? ConvertImplGenericFromString<false>::execute(
+            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings)
+        : ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 
-    return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
+    if (preserved_typed_paths.empty())
+        return parsed_result;
+
+    const ColumnNullable * parsed_nullable = checkAndGetColumn<ColumnNullable>(parsed_result.get());
+    const auto & parsed_obj = assert_cast<const ColumnObject &>(
+        parsed_nullable ? parsed_nullable->getNestedColumn() : *parsed_result);
+
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> dst_typed_cols;
+    dst_typed_cols.reserve(parsed_obj.getTypedPaths().size());
+    for (const auto & [path, col] : parsed_obj.getTypedPaths())
+    {
+        if (auto it = preserved_typed_paths.find(path); it != preserved_typed_paths.end())
+            dst_typed_cols.emplace(path, it->second);
+        else
+            dst_typed_cols.emplace(path, col);
+    }
+
+    UnorderedMapWithMemoryTracking<String, ColumnPtr> dst_dynamic_cols;
+    dst_dynamic_cols.reserve(parsed_obj.getDynamicPaths().size());
+    for (const auto & [path, col] : parsed_obj.getDynamicPaths())
+        dst_dynamic_cols.emplace(path, col);
+
+    ColumnPtr rebuilt = ColumnObject::create(
+        dst_typed_cols,
+        dst_dynamic_cols,
+        parsed_obj.getSharedDataNestedColumn().getPtr(),
+        parsed_obj.getMaxDynamicPaths(),
+        parsed_obj.getMaxDynamicPathsUpperBound(),
+        parsed_obj.getGlobalMaxDynamicPaths(),
+        parsed_obj.getMaxDynamicTypes(),
+        parsed_obj.getStatistics(),
+        parsed_obj.getDefaultPathType(),
+        parsed_obj.getDynamicStructureId());
+
+    if (parsed_nullable)
+        return ColumnNullable::create(rebuilt, parsed_nullable->tryGetNullMapColumnPtr());
+    return rebuilt;
 }
 
 } /// anonymous namespace
@@ -3581,7 +3775,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
     /// only a subset of paths are affected by parameter changes (typed paths, skip rules).
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
         from_object && from_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON
-        && to_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON)
+        && to_object->getSchemaFormat() == DataTypeObject::SchemaFormat::JSON
+        && !from_object->hasDefaultPathType() && !to_object->hasDefaultPathType())
     {
         auto plan = buildObjectConversionPlan(*from_object, *to_object);
 

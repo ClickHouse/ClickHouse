@@ -55,7 +55,7 @@ public:
 private:
     friend class COWHelper<IColumnHelper<ColumnObject>, ColumnObject>;
 
-    ColumnObject(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_);
+    ColumnObject(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_, const DataTypePtr & default_path_type_ = nullptr);
     ColumnObject(
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_,
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> dynamic_paths_,
@@ -65,13 +65,21 @@ private:
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
         const StatisticsPtr & statistics_ = {},
+        const DataTypePtr & default_path_type_ = nullptr,
         UInt64 dynamic_structure_id_ = 0);
 
     ColumnObject(const ColumnObject & other);
 
     /// Use StringHashForHeterogeneousLookup hash for hash maps to be able to use std::string_view in find() method.
     using PathToColumnMap = UnorderedMapWithMemoryTracking<String, WrappedPtr, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
-    using PathToDynamicColumnPtrMap = UnorderedMapWithMemoryTracking<String, ColumnDynamic *, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
+    template <typename ColumnType>
+    using PathToColumnPtrMap = UnorderedMapWithMemoryTracking<String, ColumnType *, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
+    using PathToDynamicColumnPtrMap = PathToColumnPtrMap<ColumnDynamic>;
+    using PathToVariantColumnPtrMap = PathToColumnPtrMap<ColumnVariant>;
+    template <bool has_default_path_type>
+    using DynamicPathColumn = std::conditional_t<has_default_path_type, ColumnVariant, ColumnDynamic>;
+    template <bool has_default_path_type>
+    using SharedDataValuesColumn = std::conditional_t<has_default_path_type, IColumn, ColumnString>;
 public:
     /** Create immutable column using immutable arguments. This arguments may be shared with other columns.
       * Use mutate in order to make mutable column and mutate shared nested columns.
@@ -87,6 +95,7 @@ public:
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
         const StatisticsPtr & statistics_ = {},
+        const DataTypePtr & default_path_type_ = nullptr,
         UInt64 dynamic_structure_id_ = 0);
 
     static MutablePtr create(
@@ -98,9 +107,10 @@ public:
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
         const StatisticsPtr & statistics_ = {},
+        const DataTypePtr & default_path_type_ = nullptr,
         UInt64 dynamic_structure_id_ = 0);
 
-    static MutablePtr create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_);
+    static MutablePtr create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_, const DataTypePtr & default_path_type_ = nullptr);
 
     std::string getName() const override;
 
@@ -233,8 +243,104 @@ public:
     const PathToColumnMap & getDynamicPaths() const { return dynamic_paths; }
     PathToColumnMap & getDynamicPaths() { return dynamic_paths; }
 
-    const PathToDynamicColumnPtrMap & getDynamicPathsPtrs() const { return dynamic_paths_ptrs; }
-    PathToDynamicColumnPtrMap & getDynamicPathsPtrs() { return dynamic_paths_ptrs; }
+    /// Only for JSON without default path type, where dynamic paths are `Dynamic` columns.
+    const PathToDynamicColumnPtrMap & getDynamicPathsPtrs() const { chassert(!default_path_type); return dynamic_paths_ptrs; }
+    PathToDynamicColumnPtrMap & getDynamicPathsPtrs() { chassert(!default_path_type); return dynamic_paths_ptrs; }
+
+    template <bool has_default_path_type>
+    const auto & getDynamicPathsPtrs() const
+    {
+        if constexpr (has_default_path_type)
+        {
+            chassert(default_path_type);
+            return variant_paths_ptrs;
+        }
+        else
+        {
+            chassert(!default_path_type);
+            return dynamic_paths_ptrs;
+        }
+    }
+
+    template <bool has_default_path_type>
+    auto & getDynamicPathsPtrs()
+    {
+        if constexpr (has_default_path_type)
+        {
+            chassert(default_path_type);
+            return variant_paths_ptrs;
+        }
+        else
+        {
+            chassert(!default_path_type);
+            return dynamic_paths_ptrs;
+        }
+    }
+
+    /// `JSON(DEFAULT PATH TYPE T)`: all non-typed paths have type `T`.
+    /// Every dynamic path is a single-alternative `Variant(X)` column (where `X` is `removeNullableOrLowCardinalityNullable(T)`),
+    /// with `NULL` marking an absent path and explicit default values preserved.
+    /// Shared data has type `Array(Tuple(String, X))` and stores only present values.
+    const DataTypePtr & getDefaultPathType() const { return default_path_type; }
+    bool hasDefaultPathType() const { return default_path_type != nullptr; }
+
+    /// Helpers for single-alternative `Variant(X)` dynamic path columns of `JSON(DEFAULT PATH TYPE T)`.
+    /// All discriminator-0 access is encapsulated here so callers never manipulate `ColumnVariant` internals directly.
+
+    /// Global discriminator of the single alternative in every `DEFAULT PATH TYPE` `Variant(X)` dynamic path column.
+    static constexpr ColumnVariant::Discriminator DEFAULT_TYPE_VARIANT_DISCRIMINATOR = 0;
+
+    /// The local discriminator of the single alternative in a `Variant(X)` dynamic path column.
+    static ColumnVariant::Discriminator getDefaultTypeDynamicPathLocalDiscriminator(const ColumnVariant & path_column)
+    {
+        return path_column.localDiscriminatorByGlobal(DEFAULT_TYPE_VARIANT_DISCRIMINATOR);
+    }
+
+    /// The underlying values column (`X`) stored inside a `Variant(X)` dynamic path column.
+    static ColumnPtr getDefaultTypeDynamicPathValuesColumn(const ColumnVariant & path_column);
+    /// The underlying values column (`X`) and row offset for row `n` of a `Variant(X)` dynamic path column.
+    /// The path must be present (non-NULL) at row `n`.
+    static std::pair<const IColumn *, size_t> getDefaultTypeDynamicPathValue(const ColumnVariant & path_column, size_t n);
+    /// Same as `getDefaultTypeDynamicPathValue`, returning `{nullptr, 0}` if the path is absent (NULL) at row `n`.
+    static std::pair<ColumnPtr, size_t> getDefaultTypeDynamicPathValuePtr(const ColumnPtr & path_column, size_t n);
+    /// Appends value `n` from column `src` (of type `X`) to a `Variant(X)` dynamic path column.
+    static void insertDefaultTypeDynamicPathValueFrom(ColumnVariant & path_column, const IColumn & src, size_t n);
+    /// Appends a value to a `Variant(X)` dynamic path column: `insert_value` receives the mutable values column `X`
+    /// and should either append one value and return true, or leave it unchanged and return false.
+    template <typename InsertValue>
+    static bool insertDefaultTypeDynamicPathValue(ColumnVariant & path_column, InsertValue && insert_value)
+    {
+        auto & values_column = path_column.getVariantByGlobalDiscriminator(DEFAULT_TYPE_VARIANT_DISCRIMINATOR);
+        const size_t prev_values_size = values_column.size();
+        if (!insert_value(values_column))
+            return false;
+
+        auto & discriminators = path_column.getLocalDiscriminators();
+        const size_t prev_discriminators_size = discriminators.size();
+        try
+        {
+            discriminators.push_back(getDefaultTypeDynamicPathLocalDiscriminator(path_column));
+            path_column.getOffsets().push_back(prev_values_size);
+        }
+        catch (...)
+        {
+            if (discriminators.size() != prev_discriminators_size)
+                discriminators.pop_back();
+            if (values_column.size() != prev_values_size)
+                values_column.popBack(values_column.size() - prev_values_size);
+            throw;
+        }
+        return true;
+    }
+
+    /// Type and serialization of shared data / variant values (`X = removeNullableOrLowCardinalityNullable(T)`).
+    const DataTypePtr & getDefaultPathValuesType() const { return default_path_values_type; }
+    const SerializationPtr & getDefaultPathValuesSerialization() const { return default_path_values_serialization; }
+
+    /// Binary serialization/deserialization of a single value of `X` (without null flag) for a `Variant(X)` dynamic path.
+    /// For `serializeDefaultTypeDynamicPathValueBinary`, the path must be present (non-NULL) at row `n`.
+    void serializeDefaultTypeDynamicPathValueBinary(const ColumnVariant & path_column, size_t n, WriteBuffer & ostr, const FormatSettings & settings) const;
+    void deserializeDefaultTypeDynamicPathValueBinary(ColumnVariant & path_column, ReadBuffer & istr, const FormatSettings & settings) const;
 
     /// Dynamic path names in sorted order, so that all paths under a prefix form one range.
     const SetWithMemoryTracking<std::string_view> & getSortedDynamicPaths() const { return sorted_dynamic_paths; }
@@ -257,32 +363,54 @@ public:
     ColumnArray::Offsets & getSharedDataOffsets() { return assert_cast<ColumnArray &>(*shared_data).getOffsets(); }
     ColumnArray::OffsetsView getSharedDataOffsets() const { return assert_cast<const ColumnArray &>(*shared_data).getOffsets(); }
 
-    std::pair<ColumnString *, ColumnString *> getSharedDataPathsAndValues()
+    template <typename ValuesColumn = ColumnString>
+    std::pair<ColumnString *, ValuesColumn *> getSharedDataPathsAndValues()
     {
         auto & column_array = assert_cast<ColumnArray &>(*shared_data);
         auto & column_tuple = assert_cast<ColumnTuple &>(column_array.getData());
-        return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), assert_cast<ColumnString *>(&column_tuple.getColumn(1))};
+        if constexpr (std::is_same_v<ValuesColumn, IColumn>)
+            return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), &column_tuple.getColumn(1)};
+        else
+            return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), assert_cast<ValuesColumn *>(&column_tuple.getColumn(1))};
     }
 
-    static std::tuple<ColumnString *, ColumnString *, Offsets *> getSharedDataPathsValuesAndOffsets(IColumn & shared_data_column)
+    template <typename ValuesColumn = ColumnString>
+    static std::tuple<ColumnString *, ValuesColumn *, Offsets *> getSharedDataPathsValuesAndOffsets(IColumn & shared_data_column)
     {
         auto & column_array = assert_cast<ColumnArray &>(shared_data_column);
         auto & column_tuple = assert_cast<ColumnTuple &>(column_array.getData());
-        return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), assert_cast<ColumnString *>(&column_tuple.getColumn(1)), &column_array.getOffsets()};
+        if constexpr (std::is_same_v<ValuesColumn, IColumn>)
+            return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), &column_tuple.getColumn(1), &column_array.getOffsets()};
+        else
+            return {assert_cast<ColumnString *>(&column_tuple.getColumn(0)), assert_cast<ValuesColumn *>(&column_tuple.getColumn(1)), &column_array.getOffsets()};
     }
 
-    std::pair<const ColumnString *, const ColumnString *> getSharedDataPathsAndValues() const
+    template <typename ValuesColumn = ColumnString>
+    std::pair<const ColumnString *, const ValuesColumn *> getSharedDataPathsAndValues() const
     {
         const auto & column_array = assert_cast<const ColumnArray &>(*shared_data);
         const auto & column_tuple = assert_cast<const ColumnTuple &>(column_array.getData());
-        return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), assert_cast<const ColumnString *>(&column_tuple.getColumn(1))};
+        if constexpr (std::is_same_v<ValuesColumn, IColumn>)
+            return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), &column_tuple.getColumn(1)};
+        else
+            return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), assert_cast<const ValuesColumn *>(&column_tuple.getColumn(1))};
     }
 
-    static std::tuple<const ColumnString *, const ColumnString *, OffsetsView> getSharedDataPathsValuesAndOffsets(const IColumn & shared_data_column)
+    template <typename ValuesColumn = ColumnString>
+    static std::tuple<const ColumnString *, const ValuesColumn *, OffsetsView> getSharedDataPathsValuesAndOffsets(const IColumn & shared_data_column)
     {
         const auto & column_array = assert_cast<const ColumnArray &>(shared_data_column);
         const auto & column_tuple = assert_cast<const ColumnTuple &>(column_array.getData());
-        return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), assert_cast<const ColumnString *>(&column_tuple.getColumn(1)), column_array.getOffsets()};
+        if constexpr (std::is_same_v<ValuesColumn, IColumn>)
+            return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), &column_tuple.getColumn(1), column_array.getOffsets()};
+        else
+            return {assert_cast<const ColumnString *>(&column_tuple.getColumn(0)), assert_cast<const ValuesColumn *>(&column_tuple.getColumn(1)), column_array.getOffsets()};
+    }
+
+    /// Paths of shared data, for JSON with and without default path type.
+    const ColumnString & getSharedDataPaths() const
+    {
+        return assert_cast<const ColumnString &>(assert_cast<const ColumnTuple &>(getSharedDataNestedColumn().getData()).getColumn(0));
     }
 
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
@@ -294,6 +422,16 @@ public:
     /// Try to add new dynamic path. Returns pointer to the new dynamic
     /// path column or nullptr if limit on dynamic paths is reached.
     ColumnDynamic * tryToAddNewDynamicPath(std::string_view path);
+    template <bool has_default_path_type>
+    DynamicPathColumn<has_default_path_type> * tryToAddNewDynamicPath(std::string_view path)
+    {
+        if constexpr (has_default_path_type)
+            chassert(default_path_type);
+        else
+            chassert(!default_path_type);
+        auto * column = tryToAddNewDynamicPathImpl(path);
+        return column ? assert_cast<DynamicPathColumn<has_default_path_type> *>(column) : nullptr;
+    }
     /// Throws an exception if cannot add.
     void addNewDynamicPath(std::string_view path);
     void addNewDynamicPath(std::string_view path, MutableColumnPtr column);
@@ -309,12 +447,16 @@ public:
     void setStatistics(const StatisticsPtr & statistics_) { statistics = statistics_; }
 
     static void serializePathAndValueIntoSharedData(ColumnString * shared_data_paths, ColumnString * shared_data_values, std::string_view path, const ColumnDynamic & column, size_t n);
+    static void serializePathAndValueIntoSharedData(ColumnString * shared_data_paths, IColumn * shared_data_values, std::string_view path, const ColumnVariant & column, size_t n);
     static void deserializeValueFromSharedData(const ColumnString * shared_data_values, size_t n, IColumn & column);
+    static void deserializeValueFromSharedData(const IColumn * shared_data_values, size_t n, ColumnVariant & column);
 
     /// Paths in shared data are sorted in each row. Use this method to find the lower bound for specific path in the row.
     static size_t findPathLowerBoundInSharedData(std::string_view path, const ColumnString & shared_data_paths, size_t start, size_t end);
-    /// Insert all the data from shared data with specified path to dynamic column.
-    static void fillPathColumnFromSharedData(IColumn & path_column, std::string_view path, const ColumnPtr & shared_data_column, size_t start, size_t end);
+    /// Insert all the data from shared data with specified path into a `ColumnDynamic` (plain JSON)
+    /// or `ColumnVariant` (`JSON(DEFAULT PATH TYPE T)`).
+    static void fillPathColumnFromSharedData(
+        IColumn & path_column, std::string_view path, const ColumnPtr & shared_data_column, size_t start, size_t end);
 
     /// Due to previous bugs we can have an invalid state where we have some path
     /// both in shared data and in dynamic paths and only one value is not NULL.
@@ -396,14 +538,57 @@ public:
         size_t shared_data_it;
         size_t shared_data_end;
         const ColumnString * shared_data_paths{};
-        const ColumnString * shared_data_values{};
+        const IColumn * shared_data_values{};
         PathType current_path_type{};
         size_t row;
         bool skip_typed_nulls;
     };
 
+    /// Dispatch helper compiling `func` separately for plain JSON (`std::false_type`, `ColumnDynamic`)
+    /// and `DEFAULT PATH TYPE` (`std::true_type`, `ColumnVariant`), keeping hot paths devirtualized
+    /// and branch-free inside loops without duplicating code.
+    template <typename Func>
+    decltype(auto) dispatchDefaultPathType(Func && func) const
+    {
+        if (unlikely(default_path_type != nullptr))
+            return func(std::true_type{});
+        return func(std::false_type{});
+    }
+
+    /// Calls `func(path, column)` (or `func(column)` when unary) for each dynamic path.
+    /// Uses concrete `ColumnDynamic` / `ColumnVariant` pointer maps to avoid virtual calls in hot loops.
+    template <typename Func>
+    void forEachDynamicPath(Func && func)
+    {
+        dispatchDefaultPathType([&](auto is_default_path_type)
+        {
+            for (auto & [path, column] : getDynamicPathsPtrs<is_default_path_type>())
+            {
+                if constexpr (std::is_invocable_v<Func, decltype(*column)>)
+                    func(*column);
+                else
+                    func(path, *column);
+            }
+        });
+    }
+
+    template <typename Func>
+    void forEachDynamicPath(Func && func) const
+    {
+        dispatchDefaultPathType([&](auto is_default_path_type)
+        {
+            for (const auto & [path, column] : getDynamicPathsPtrs<is_default_path_type>())
+            {
+                if constexpr (std::is_invocable_v<Func, decltype(std::as_const(*column))>)
+                    func(std::as_const(*column));
+                else
+                    func(path, std::as_const(*column));
+            }
+        });
+    }
+
 private:
-    using SortedDynamicPathColumns = VectorWithMemoryTracking<std::pair<std::string_view, ColumnDynamic *>>;
+    using SortedDynamicPathColumns = VectorWithMemoryTracking<std::pair<std::string_view, IColumn *>>;
 
     /// Correspondence between the dynamic paths of a source column and of this column, both with fixed dynamic structure.
     /// Holds positions in `sorted_dynamic_path_columns`, so it depends only on the two dynamic structures.
@@ -420,18 +605,29 @@ private:
         bool operator==(const InsertFromMapping &) const = default;
     };
 
+    template <bool is_default_path_type>
+    void doInsertFromImpl(const ColumnObject & src_object_column, size_t n);
+    template <bool is_default_path_type>
+    void doInsertRangeFromImpl(const ColumnObject & src_object_column, size_t start, size_t length);
     const InsertFromMapping & getInsertFromMapping(const ColumnObject & src_object_column);
     InsertFromMapping buildInsertFromMapping(const ColumnObject & src_object_column) const;
     /// Inserts dynamic paths and shared data when both columns have fixed dynamic structure.
     void insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length);
+    template <bool is_default_path_type>
+    void insertDynamicPathsAndSharedDataFromFixedStructureImpl(const ColumnObject & src_object_column, size_t start, size_t length);
 
     void unfixDynamicStructure();
     void rebuildSortedDynamicPathColumns();
+    void setDynamicPathPtr(std::string_view path, IColumn * column);
+    void eraseDynamicPathPtr(std::string_view path);
+    void clearDynamicPaths();
+    void rollbackInsertedRow(
+        size_t prev_size, size_t prev_paths_size, size_t prev_values_size, const UnorderedSetWithMemoryTracking<String> & new_dynamic_paths);
 
     /// `src_dynamic_paths_for_shared_data` - sorted source dynamic paths that go to our shared data, indexable, elements are
     /// pairs (path, column). `for_each_dynamic_path_to_fill` - calls its argument for each our dynamic path that may still
     /// lack the inserted rows and must be filled with defaults.
-    template <typename SrcDynamicPathsForSharedData, typename ForEachDynamicPathToFill>
+    template <bool with_default_path_type, typename SrcDynamicPathsForSharedData, typename ForEachDynamicPathToFill>
     void insertFromSharedDataAndFillRemainingDynamicPaths(
         const ColumnObject & src_object_column,
         const SrcDynamicPathsForSharedData & src_dynamic_paths_for_shared_data,
@@ -440,7 +636,20 @@ private:
         size_t length);
     void serializePathAndValueIntoArena(Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const;
     void serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
+    template <bool is_default_path_type>
+    void serializeDynamicPathsAndSharedDataIntoArenaImpl(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
     void deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in);
+    template <bool is_default_path_type>
+    void updateHashWithValueImpl(size_t n, size_t start, size_t end, SipHash & hash) const;
+
+    MutableColumnPtr createDynamicPathColumn() const;
+    MutableColumnPtr createSharedDataColumn() const;
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    void checkSharedDataColumn() const;
+#endif
+    void checkDynamicPathColumn(std::string_view path, const IColumn & column) const;
+    IColumn * tryToAddNewDynamicPathImpl(std::string_view path);
+
     /// Rebuild sorted_typed_path_columns from current typed_paths pointers.
     /// Must be called after any operation that can replace typed path column pointers
     /// (e.g. forEachMutableSubcolumn).
@@ -454,21 +663,30 @@ private:
     /// Flat vector of typed path column pointers in the same order as sorted_typed_paths.
     /// Used for cache-friendly iteration in hot loops (e.g., default filling).
     VectorWithMemoryTracking<IColumn *> sorted_typed_path_columns;
-    /// Map path -> column for dynamically added paths. All columns
-    /// here are Dynamic columns. This set of paths can be extended
-    /// during inserts into the column.
+    /// Map path -> column for dynamically added paths. All columns here are `Dynamic`
+    /// (or single-alternative `Variant` with `DEFAULT PATH TYPE`). This set of paths
+    /// can be extended during inserts into the column.
     PathToColumnMap dynamic_paths;
     /// Sorted list of dynamic paths. Used to avoid sorting paths every time in some methods.
     SetWithMemoryTracking<std::string_view> sorted_dynamic_paths;
 
-    /// Store and use pointers to ColumnDynamic to avoid virtual calls.
+    /// Store and use concrete pointers to ColumnDynamic / ColumnVariant to avoid virtual calls.
     /// With hundreds of dynamic paths these virtual calls are noticeable.
+    /// One of them is always empty: plain JSON populates `dynamic_paths_ptrs`, `DEFAULT PATH TYPE` populates `variant_paths_ptrs`.
     PathToDynamicColumnPtrMap dynamic_paths_ptrs;
+    PathToVariantColumnPtrMap variant_paths_ptrs;
     /// Shared storage for all other paths and values. It's filled
     /// when the number of dynamic paths reaches the limit.
     /// It has type Array(Tuple(String, String)) and stores
     /// an array of pairs (path, binary serialized dynamic value) for each row.
+    /// With default path type values have type `X = removeNullableOrLowCardinalityNullable(T)`.
     WrappedPtr shared_data;
+
+    /// Type `T` of all non-typed paths in `JSON(DEFAULT PATH TYPE T)`, nullptr if not specified.
+    DataTypePtr default_path_type;
+    /// Type and serialization of shared data / variant values: `X = removeNullableOrLowCardinalityNullable(T)`.
+    DataTypePtr default_path_values_type;
+    SerializationPtr default_path_values_serialization;
 
     /// Maximum number of dynamic paths. If this limit is reached, all new paths will be inserted into shared data.
     /// This limit can be different for different instances of Object column. For example, we can decrease it

@@ -2,6 +2,7 @@
 #include <IO/ReadHelpers.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/normalizeDivision.h>
+#include <Interpreters/convertColumnToType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
@@ -12,6 +13,7 @@
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
+#include <Core/ConstantValue.h>
 #include <base/find_symbols.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -30,6 +32,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 #include <IO/ReadBufferFromString.h>
 
 namespace DB
@@ -1162,6 +1165,19 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     buf->position() = const_cast<char *>((*token_iterator)->begin);
 
     std::pair<Field, DataTypePtr> value_raw = evaluateConstantExpression(ast, context);
+
+    /// A `Dynamic` expression (bare or inside a composite) can carry a `JSON(DEFAULT PATH TYPE ...)`
+    /// value whose per-path types would be lost through the untyped `Field` path below; fail closed.
+    if (anyInTypeTree(*value_raw.second, [](const IDataType & t) { return isDynamic(t); }))
+    {
+        ConstantValue evaluated = evaluateConstantExpressionAsColumn(ast, context);
+        if (hasHiddenDefaultPathTypeInDynamic(*evaluated.getColumn(), *evaluated.getType()))
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Cannot implicitly convert {} containing JSON(DEFAULT PATH TYPE ...) to {} in VALUES section; use an explicit CAST",
+                evaluated.getType()->getName(),
+                type.getName());
+    }
 
     Field & expression_value = value_raw.first;
 

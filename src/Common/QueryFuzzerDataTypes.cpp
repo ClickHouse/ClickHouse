@@ -327,7 +327,8 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
                 fuzzObjectPathRegexpsToSkip(type_object->getPathRegexpsToSkip()),
                 type_object->getMaxDynamicPaths(),
                 type_object->getMaxDynamicTypes(),
-                std::move(shared_typed_paths));
+                std::move(shared_typed_paths),
+                type_object->getDefaultPathType());
         }
         catch (...) // NOLINT(bugprone-empty-catch) Ok: a fuzzed typed-path type may violate an Object invariant
         {
@@ -485,7 +486,8 @@ DataTypePtr QueryFuzzer::makeRandomObject(
     std::vector<String> path_regexps_to_skip,
     std::optional<size_t> source_max_dynamic_paths,
     std::optional<size_t> source_max_dynamic_types,
-    std::unordered_set<String> shared_typed_paths)
+    std::unordered_set<String> shared_typed_paths,
+    DataTypePtr default_path_type)
 {
     /// Only the numeric parameters are randomized here; the typed paths, their SHARED marks and the SKIP lists
     /// are used as given.
@@ -503,7 +505,8 @@ DataTypePtr QueryFuzzer::makeRandomObject(
         std::move(path_regexps_to_skip),
         max_dynamic_paths,
         max_dynamic_types,
-        std::move(shared_typed_paths));
+        std::move(shared_typed_paths),
+        std::move(default_path_type));
 }
 
 DataTypePtr QueryFuzzer::makeAggregateFunctionType(
