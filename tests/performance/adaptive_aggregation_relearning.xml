@@ -1,0 +1,36 @@
+<test>
+    <!-- Rows of a site arrive together. Once the scan moves to another site, the previous regions
+         no longer get hits in the local table. -->
+    <query>SELECT CounterID, RegionID, count() FROM hits_100m_single GROUP BY CounterID, RegionID FORMAT Null</query>
+    <query>SELECT CounterID, RegionID, sum(GoodEvent), count(), avg(GoodEvent) FROM hits_100m_single GROUP BY CounterID, RegionID FORMAT Null</query>
+    <query>SELECT max(EventTime) AS m FROM hits_100m_single GROUP BY CounterID, RegionID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT CounterID, RegionID, count() AS c FROM hits_100m_single GROUP BY CounterID, RegionID ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT CounterID, RegionID, uniq(UserID) FROM hits_100m_single GROUP BY CounterID, RegionID FORMAT Null</query>
+    <query>SELECT CounterID, toString(RegionID) AS region, sum(GoodEvent) FROM hits_100m_single GROUP BY CounterID, region FORMAT Null</query>
+    <query>SELECT CounterID, RegionID FROM hits_100m_single GROUP BY CounterID, RegionID FORMAT Null</query>
+
+    <!-- Each set of 8192 keys repeats 320 times before the next set starts. Keep the rows in one
+         part and read it in two streams so each local table sees several changes of keys. -->
+    <create_query>CREATE TABLE adaptive_relearning (k UInt32, v UInt16) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>
+        INSERT INTO adaptive_relearning
+        SELECT intDiv(number, 320 * 8192) * 8192 + number % 8192, intDiv(number, 8192) % 320
+        FROM numbers(16 * 320 * 8192)
+        SETTINGS max_threads = 1, min_insert_block_size_rows = 41943040, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT k, count() FROM adaptive_relearning GROUP BY k FORMAT Null SETTINGS max_streams_for_merge_tree_reading = 2</query>
+    <query>SELECT k, min(v), max(v), sum(v), count() FROM adaptive_relearning GROUP BY k FORMAT Null SETTINGS max_streams_for_merge_tree_reading = 2</query>
+
+    <!-- Each of four batches starts with distinct keys, followed by a new set of 8192 repeating
+         keys. The thread can start learning again after bypassing its table in each batch. -->
+    <query>
+        WITH intDiv(number, 2097152) AS batch
+        SELECT toUInt32(if(number % 2097152 >= 524288, 100000000 + batch * 8192 + number % 8192, number + 1)) AS k,
+            sum(number)
+        FROM numbers(4 * 2097152) GROUP BY k FORMAT Null
+        SETTINGS max_block_size = 16384, collect_hash_table_stats_during_aggregation = 0
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS adaptive_relearning</drop_query>
+</test>
