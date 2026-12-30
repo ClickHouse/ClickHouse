@@ -1,0 +1,5 @@
+one thread	0
+file	200	5000	12497500	5000
+s3	50	5000	12497500	5000
+file	few threads	1
+s3	few threads	1
