@@ -138,6 +138,7 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
     EXPECT_EQ(hashOf(cursor_ten), hashOf(cursor_ten));
 
     EXPECT_NE(hashOf("SELECT * FROM t STREAM"), hashOf("SELECT * FROM t STREAM TAIL"));
+    EXPECT_NE(hashOf("SELECT * FROM t STREAM"), hashOf("SELECT * FROM t STREAM PROCTIME"));
 
     const std::string watermark_a = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1";
     const std::string watermark_b = "SELECT * FROM t STREAM WATERMARK FOR b AS a - 1";
@@ -770,7 +771,7 @@ TEST(TreeHashCompleteness, JSONRejectsColumnPrimaryKeyMultiTargetDetachAndOrphan
     /// would previously be dropped silently, hashing and executing as an unwatermarked stream.
     {
         String json = serializeASTToJSON(*parse("SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND"));
-        const String key = R"("watermark_column":"a",)";
+        const String key = R"("event_time_column":"a",)";
         const auto pos = json.find(key);
         ASSERT_NE(pos, String::npos);
         json.erase(pos, key.size());
