@@ -1,5 +1,6 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
+#include <Client/SecondaryQuerySettings.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -354,6 +355,8 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// applying that packet, so an initiator-only setting written in the statement itself would otherwise
     /// reach an older worker as `UNKNOWN_SETTING` or be re-applied on a newer worker.
     ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
+    /// The hosts executing the entry have no trace receiver.
+    stripProfileTraceSettingsFromDDLQuery(query_ptr);
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
     entry.setSettingsIfRequired(context);

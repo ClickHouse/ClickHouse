@@ -602,6 +602,7 @@ bool Autocomplete::fetch(
             case Protocol::Server::Extremes:
             case Protocol::Server::Log:
             case Protocol::Server::ProfileEvents:
+            case Protocol::Server::ProfileTraces:
                 continue;
 
             case Protocol::Server::Exception:
