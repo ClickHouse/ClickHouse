@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <memory>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/YTsaurusDictionarySource.h>
@@ -15,20 +12,14 @@
 
 #include <boost/algorithm/string/split.hpp>
 
-#endif
-
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    #if USE_YTSAURUS
     extern const int UNSUPPORTED_METHOD;
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_STORAGE;
-    #else
-    extern const int SUPPORT_IS_DISABLED;
-    #endif
 }
 
 
@@ -49,7 +40,6 @@ namespace Setting
 void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory);
 void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
 {
-    #if USE_YTSAURUS
     auto create_dictionary_source = [](
         const String & name,
         const DictionaryStructure & dict_struct,
@@ -94,24 +84,8 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
             configuration->validate();
         }
 
-        return std::make_unique<YTsarususDictionarySource>(context, dict_struct, std::move(configuration), sample_block, name);
+        return std::make_unique<YTsaurusDictionarySource>(context, dict_struct, std::move(configuration), sample_block, name);
     };
-
-    #else
-    auto create_dictionary_source = [](
-        const String& /*name*/,
-        const DictionaryStructure & /* dict_struct */,
-        const Poco::Util::AbstractConfiguration & /* config */,
-        const std::string & /* root_config_prefix */,
-        Block & /* sample_block */,
-        ContextPtr /* context */,
-        const std::string & /* default_database */,
-        bool /* created_from_ddl */) -> DictionarySourcePtr
-    {
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Dictionary source of type `ytsaurus` is disabled because ClickHouse was built without YTsaurus support.");
-    };
-    #endif
 
     factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}}, Documentation{
         .description = R"DOCS_MD(
@@ -164,18 +138,27 @@ Setting fields:
 | `http_proxy_urls` | URL to the YTsaurus http proxy. |
 | `cypress_path` | Cypress path to the table source. |
 | `oauth_token` | OAuth token. |
+| `select_page_size` | Maximum rows per request for a full load from a dynamic table. The default `0` uses one request. |
 | `lookup_throttler_max_requests_per_second` | Maximum number of YTsaurus lookup requests per second when fetching keys for selective dictionary loads (`CACHE`, `COMPLEX_KEY_CACHE`, etc.). `0` disables throttling. The default is `200000`. |
 | `lookup_max_rows_per_query` | Maximum number of rows per single YTsaurus lookup request. Selective loads are split into chunks of this size. `0`, the default, means unlimited: a selective load is sent as a single request. |
-)DOCS_MD"
-#if !USE_YTSAURUS
-            "\n\nCurrently unavailable, because this ClickHouse build does not include YTsaurus support."
-#endif
-        ,
+
+Keep `select_page_size` below the row limits of the YTsaurus cluster.
+YTsaurus reads rows in batches. If a limit makes a page incomplete, the dictionary reload fails.
+
+Ordered tables read a fixed row range per tablet.
+If `trim_rows` removes unread rows from this range, the reload fails. The dictionary keeps its previous version.
+
+Sorted tables require ascending scalar keys and use one read timestamp.
+Finish the load within `min_data_ttl`. After that, the initial snapshot may expire.
+Set `encode_utf8` to `0` for non-ASCII key names or when `*` includes non-ASCII column names.
+In `ytsaurus_columns_description`, do not use a sorting key name as an alias, even in `id AS id`.
+Use `id` directly or give the expression a different name, such as `uint64(id) AS uid` with `PRIMARY KEY uid`.
+Set `check_table_schema` to `0` if the table schema does not contain the alias.
+)DOCS_MD",
         .syntax = "SOURCE(YTSAURUS(http_proxy_urls 'url' cypress_path '//path' oauth_token 'token'))",
         .related = {}});
 }
 
-#if USE_YTSAURUS
 static const UInt64 max_block_size = 8192;
 
 
@@ -189,7 +172,7 @@ static ThrottlerPtr makeLookupThrottler(const YTsaurusSettings & settings)
     return std::make_shared<Throttler>(max_lookups_per_sec);
 }
 
-YTsarususDictionarySource::YTsarususDictionarySource(
+YTsaurusDictionarySource::YTsaurusDictionarySource(
     ContextPtr context_,
     const DictionaryStructure & dict_struct_,
     std::shared_ptr<YTsaurusStorageConfiguration> configuration_,
@@ -211,14 +194,14 @@ YTsarususDictionarySource::YTsarususDictionarySource(
 {
 }
 
-YTsarususDictionarySource::YTsarususDictionarySource(const YTsarususDictionarySource & other)
-    : YTsarususDictionarySource{other.context, other.dict_struct, other.configuration, *other.sample_block, other.name}
+YTsaurusDictionarySource::YTsaurusDictionarySource(const YTsaurusDictionarySource & other)
+    : YTsaurusDictionarySource{other.context, other.dict_struct, other.configuration, *other.sample_block, other.name}
 {
 }
 
-YTsarususDictionarySource::~YTsarususDictionarySource() = default;
+YTsaurusDictionarySource::~YTsaurusDictionarySource() = default;
 
-BlockIO YTsarususDictionarySource::loadAll()
+BlockIO YTsaurusDictionarySource::loadAll()
 {
     BlockIO io;
     io.pipeline = QueryPipeline(YTsaurusSourceFactory::createPipe(
@@ -238,7 +221,7 @@ BlockIO YTsarususDictionarySource::loadAll()
     return io;
 }
 
-BlockIO YTsarususDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
+BlockIO YTsaurusDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
 {
     if (!dict_struct.id)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "'id' is required for selective loading");
@@ -266,7 +249,7 @@ BlockIO YTsarususDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64
     return io;
 }
 
-BlockIO YTsarususDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
+BlockIO YTsaurusDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     if (!supportsSelectiveLoad())
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Can't make selective update of YTsaurus dictionary because data source doesn't supports lookups.");
@@ -298,16 +281,15 @@ BlockIO YTsarususDictionarySource::loadKeys(const Columns & key_columns, const V
     return io;
 }
 
-bool YTsarususDictionarySource::supportsSelectiveLoad() const
+bool YTsaurusDictionarySource::supportsSelectiveLoad() const
 {
     return client->getNodeType(configuration->cypress_path) == YTsaurusNodeType::DYNAMIC_TABLE;
 }
 
 
-std::string YTsarususDictionarySource::toString() const
+std::string YTsaurusDictionarySource::toString() const
 {
     return fmt::format("YTsaurus: {}", configuration->cypress_path);
 }
-#endif
 
 }

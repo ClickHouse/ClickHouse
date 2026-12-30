@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Formats/FormatSettings.h>
 #include <Parsers/IdentifierQuotingStyle.h>
@@ -25,6 +26,8 @@ struct ExternalQueryBuilder
 
     IdentifierQuotingStyle quoting_style;
 
+    /// PostgreSQL only: key columns of the type `bytea`, whose values are written as `bytea` constants.
+    NameSet bytea_key_columns;
 
     ExternalQueryBuilder(
         const DictionaryStructure & dict_struct_,
@@ -62,6 +65,7 @@ struct ExternalQueryBuilder
         AND_OR_CHAIN,
         IN_WITH_TUPLES,
         CASSANDRA_SEPARATE_PARTITION_KEY,
+        CLICKHOUSE_IN_WITH_TUPLES,
     };
 
     [[nodiscard]] std::string composeLoadKeysQuery(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, size_t partition_key_prefix = 0) const;

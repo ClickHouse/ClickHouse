@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/ActionsDAG.h>
+#include <Parsers/IAST_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -44,8 +45,20 @@ void rejectProjections(
 /// Max blocks for sequential consistency reading from replicated table.
 PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading);
 
-/// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
-bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal);
+/// Each conjunct of the projection's `WHERE` must match a conjunct of the query filter, including its types.
+bool doesQueryFilterImplyProjectionWhere(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    const ASTPtr & projection_query_ast,
+    const ContextPtr & context);
+
+/// Remove conjuncts covered by the projection's `WHERE`, preserving the written order of the rest.
+/// Returns `nullptr` if no filter remains. A new conjunction, if needed, belongs to `dag`.
+const ActionsDAG::Node * buildResidualFilterNode(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    ActionsDAG & dag,
+    const ContextPtr & context);
 
 /// This is a common DAG which is a merge of DAGs from Filter and Expression steps chain.
 /// Additionally, for all the Filter steps, we collect filter conditions into filter_nodes.
