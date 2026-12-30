@@ -1716,7 +1716,10 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         fillColumnsFromTagsColumn(*tags_block.getByName(TimeSeriesColumnNames::Tags).column, columns_from_tags.columns_by_tag_name);
         size_t position = tags_block.getPositionByName(TimeSeriesColumnNames::ID) + 1;
         for (auto & [column_name, column, type] : columns_from_tags.columns)
-            tags_block.insert(position++, ColumnWithTypeAndName{std::move(column), type, column_name});
+        {
+            tags_block.insert(position, ColumnWithTypeAndName{std::move(column), type, column_name});
+            ++position;
+        }
     }
 
     /// Tags are pushed first so that if the samples insert fails,
