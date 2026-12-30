@@ -12,6 +12,8 @@
 #include <Common/typeid_cast.h>
 #include <base/unit.h>
 
+#include <limits>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -55,23 +57,6 @@ bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_
     return static_cast<double>(max_rows) * granule_bytes + plan_overhead_bytes < lazy_bytes;
 }
 
-/// Combine branch conversions and sort expressions. Stop at steps that can change the row count.
-std::optional<ActionsDAG> mergeExpressionsAboveLimit(QueryPlan::Node *& node)
-{
-    ActionsDAG result(node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
-    {
-        /// E.g. `rowNumberInAllBlocks` gives other values above a limit, where it gets fewer rows.
-        const auto & expression = expression_step->getExpression();
-        if (expression.hasArrayJoin() || isSensitiveToEvaluationCount(expression) || dagContainsNonReadySet(expression))
-            return {};
-
-        result = ActionsDAG::merge(expression.clone(), std::move(result));
-        node = node->children.front();
-    }
-    return result;
-}
-
 struct TopK
 {
     const SortingStep & sort;
@@ -81,8 +66,7 @@ struct TopK
     bool optimize_top_k;
 
     bool addToRead(QueryPlan & owner, QueryPlan::Node & read_node, const ActionsDAG & keys) const;
-    bool pushToBranch(QueryPlan & plan, QueryPlan::Node * child, const ActionsDAG & keys, size_t row_budget) const;
-    bool pushThroughUnion(QueryPlan & plan, QueryPlan::Node & node, const ActionsDAG & keys, size_t row_budget) const;
+    bool push(QueryPlan & plan, QueryPlan::Node * node, ActionsDAG keys, size_t max_branches) const;
 };
 
 bool TopK::addToRead(QueryPlan & owner, QueryPlan::Node & read_node, const ActionsDAG & keys) const
@@ -170,10 +154,15 @@ bool TopK::addToRead(QueryPlan & owner, QueryPlan::Node & read_node, const Actio
     return true;
 }
 
-bool TopK::pushToBranch(QueryPlan & plan, QueryPlan::Node * child, const ActionsDAG & keys, size_t row_budget) const
+/// The global top K is contained in the union of the top K rows of each branch.
+/// Keep the outer sort and limit, even when every branch gets its own limit.
+bool TopK::push(QueryPlan & plan, QueryPlan::Node * node, ActionsDAG keys, size_t max_branches) const
 {
+    checkStackSize();
+
+    /// The union matches columns by position, but the sort resolves them by name.
     /// Type equality alone ignores time zones, which can affect sort expressions.
-    const auto & header = *child->step->getOutputHeader();
+    const auto & header = *node->step->getOutputHeader();
     if (hasDuplicatedNames(header))
         return false;
     for (const auto * input : keys.getInputs())
@@ -183,54 +172,47 @@ bool TopK::pushToBranch(QueryPlan & plan, QueryPlan::Node * child, const Actions
             return false;
     }
 
-    auto expressions = mergeExpressionsAboveLimit(child);
-    if (!expressions)
-        return false;
+    /// Translate the sort keys through aliases and type conversions. An expression such as
+    /// `rowNumberInAllBlocks` must see the same rows as before the rewrite.
+    while (const auto * step = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        const auto & expression = step->getExpression();
+        if (expression.hasArrayJoin() || isSensitiveToEvaluationCount(expression) || dagContainsNonReadySet(expression))
+            return false;
 
-    const auto child_keys = ActionsDAG::merge(std::move(*expressions), keys.clone());
-    if (typeid_cast<ReadFromMergeTree *>(child->step.get()))
-        return addToRead(plan, *child, child_keys);
-    return pushThroughUnion(plan, *child, child_keys, row_budget);
-}
+        keys = ActionsDAG::merge(expression.clone(), std::move(keys));
+        node = node->children.front();
+    }
 
-/// A row outside the top K of its branch cannot be needed in the global top K. Keep the outer
-/// sort and limit to combine branches, including any for which reading all rows is cheaper.
-bool TopK::pushThroughUnion(QueryPlan & plan, QueryPlan::Node & node, const ActionsDAG & keys, size_t row_budget) const
-{
-    checkStackSize();
-
-    auto * merge = typeid_cast<ReadFromMerge *>(node.step.get());
-    const auto * union_step = typeid_cast<const UnionStep *>(node.step.get());
-    /// Internal unions may need to preserve the order of individual streams.
-    if (merge)
+    bool changed = false;
+    if (auto * merge = typeid_cast<ReadFromMerge *>(node->step.get()))
     {
         if (!merge->canExpandToUnion())
             return false;
-    }
-    else if (!union_step || !union_step->isNarrowingAllowed())
-        return false;
 
-    const auto branches = merge ? merge->getChildPlans(/*for_explain=*/false) : QueryPlanRawPtrs{};
-    const size_t count = merge ? branches.size() : node.children.size();
-    if (!count || (row_budget && count > row_budget / max_rows))
-        return false;
+        const auto branches = merge->getChildPlans(/*for_explain=*/false);
+        if (branches.size() > max_branches)
+            return false;
 
-    bool changed = false;
-    if (merge)
-    {
         for (auto * branch : branches)
-            changed |= pushToBranch(*branch, branch->getRootNode(), keys, row_budget / count);
+            changed |= push(*branch, branch->getRootNode(), keys.clone(), max_branches / branches.size());
+
+        /// Only expand when a new limit needs to be visible to the lazy materialization pass.
+        if (changed)
+            plan.replaceNodeWithPlan(node, merge->expandToUnion());
+    }
+    else if (const auto * union_step = typeid_cast<const UnionStep *>(node->step.get()))
+    {
+        /// Internal unions may need to preserve the order of individual streams.
+        if (!union_step->isNarrowingAllowed() || node->children.size() > max_branches)
+            return false;
+
+        for (auto * child : node->children)
+            changed |= push(plan, child, keys.clone(), max_branches / node->children.size());
     }
     else
-    {
-        for (auto * child : node.children)
-            changed |= pushToBranch(plan, child, keys, row_budget / count);
-    }
+        return addToRead(plan, *node, keys);
 
-    /// Expose the new limits to the normal lazy materialization pass. Leave an unmodified
-    /// `Merge` alone so queries that do not benefit keep their original pipeline.
-    if (changed && merge)
-        plan.replaceNodeWithPlan(&node, merge->expandToUnion());
     return changed;
 }
 
@@ -274,17 +256,16 @@ void pushTopKThroughUnion(
     if (!typeid_cast<const UnionStep *>(source_node->step.get()) && !typeid_cast<const ReadFromMerge *>(source_node->step.get()))
         return;
 
-    /// The sort keys are computed from the columns of the read.
-    const auto expressions = mergeExpressionsAboveLimit(read_node);
-    if (!expressions)
-        return;
-
+    const auto & header = *read_node->step->getOutputHeader();
+    ActionsDAG inputs(header.getColumnsWithTypeAndName());
     ActionsDAG::NodeRawConstPtrs keys;
-    for (const auto & sort_column : sort_step->getSortDescription())
-        keys.push_back(&expressions->findInOutputs(sort_column.column_name));
+    for (const auto & column : sort_step->getSortDescription())
+        keys.push_back(&inputs.findInOutputs(column.column_name));
 
+    const auto budget = settings.max_limit_for_lazy_materialization;
+    const size_t max_branches = budget ? budget / limit : std::numeric_limits<size_t>::max();
     const TopK top_k{*sort_step, limit, nodes, extra_settings, settings.try_use_top_k_optimization};
-    top_k.pushThroughUnion(plan, *read_node, ActionsDAG::cloneSubDAG(keys, /*remove_aliases=*/ true), settings.max_limit_for_lazy_materialization);
+    top_k.push(plan, read_node, ActionsDAG::cloneSubDAG(keys, /*remove_aliases=*/ true), max_branches);
 }
 
 }
