@@ -244,8 +244,8 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
     /// A query that allows thawing can skip freezing if repeated keys dominated its staged records in a
     /// prior run (see `adaptiveStagingVerdict`). The hash-table statistics keep separate verdicts for one
     /// producer and for several because their thaw thresholds differ (see `AggregationEntry`). The key
-    /// also accounts for the limit when pruning by `count` and whether the producer can relearn frequent
-    /// keys (see `mixAdaptiveTopKPruningIntoKey` and `AggregatingStep::transformPipelineImpl`).
+    /// also accounts for the limit, whether the producer can skip count bins and whether it can relearn
+    /// frequent keys (see `mixAdaptiveTopKPruningIntoKey` and `AggregatingStep::transformPipelineImpl`).
     const auto & stats_params = params.stats_collecting_params;
     if (!stats_params.isCollectionAndUseEnabled() || !params.adaptiveMayThaw())
         return false;
@@ -454,11 +454,34 @@ bool Aggregator::advanceAdaptiveProducer(
     /// with its two-level twin.
     if (adaptive.isLearning())
     {
-        std::get<AdaptiveAggregationProducer::LearningState>(adaptive.phase).rows += rows;
+        accountAdaptiveLearningRows(result, adaptive, rows);
         if (adaptiveFreezeBoundReached(result))
             freezeAdaptive(result, adaptive);
     }
     return true;
+}
+
+void Aggregator::accountAdaptiveLearningRows(
+    const AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, size_t rows) const
+{
+    auto & learning = std::get<AdaptiveAggregationProducer::LearningState>(adaptive.phase);
+    learning.rows += rows;
+
+    /// If a whole merge unit's worth of rows has no repeated key, the count bins are unlikely
+    /// to prune. Any earlier evidence of repeats keeps the bins.
+    if (!params.bucket_top_k.maySkipCountBins() || bucketTopKRankNeedsFinalization())
+        return;
+
+    using CountBins = AdaptiveAggregationSession::CountBins;
+    auto & choice = adaptive.session->count_bins;
+    if (choice.load(std::memory_order_relaxed) != CountBins::Undecided)
+        return;
+    const bool repeats = table.sizeWithoutOverflowRow() < learning.rows;
+    if (repeats || learning.rows >= adaptive_merge_unit_records)
+    {
+        auto expected = CountBins::Undecided;
+        choice.compare_exchange_strong(expected, repeats ? CountBins::Collect : CountBins::Skip, std::memory_order_relaxed);
+    }
 }
 
 bool Aggregator::adaptiveLearningSlices(const AdaptiveAggregationProducer & adaptive) const
@@ -659,7 +682,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// starts thawed, so its merge prunes only once a table went to disk, or where the pruning pays for the
     /// adaptive merge without that (see `prepareAdaptiveMerge`). If another producer writes the first table to
     /// disk after this one finished, the merge ranks the groups of this table itself.
-    const bool ranks_groups = params.bucket_top_k.prunes()
+    const bool ranks_groups = params.bucket_top_k.prunes() && !shared.skipCountBins()
         && (!shared.starts_thawed || shared.spill_streams.hasSpilled() || adaptiveTopKPrunesHeavyStates());
 
     /// A producer that started thawed can have a large table, so it fills its bins here to spare the merge
@@ -753,9 +776,10 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
         const size_t min_cells = std::max(adaptive_merge_unit_records, top_k.getLimit() * ADAPTIVE_AGGREGATION_NUM_BUCKETS);
         const bool prune_tables = adaptiveTopKPrunesHeavyStates() && shared.table_cells >= min_cells;
 
-        /// Statistics need every group. A sum whose producer gave up its bins or an `avg` whose
-        /// numerator could overflow has no usable bound.
-        if (collects_statistics || pruning->positiveSumsGivenUp() || !rounding_allowance || (!needs_bucket_merge && !prune_tables))
+        /// Statistics need every group. Incomplete bins or a possible overflow of the numerator
+        /// of an `avg` leave the merge without a usable bound.
+        if (collects_statistics || shared.skipCountBins() || pruning->positiveSumsGivenUp() || !rounding_allowance
+            || (!needs_bucket_merge && !prune_tables))
             pruning.reset();
         else
             pruning->orderBuckets(shared.producers, shared.top_k_null_key.upperBound(pruning->bound()));
@@ -774,7 +798,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
     /// `tryPushBucketTopKIntoAggregation`). A descending order never settles, because a rank has no largest
     /// possible value.
     std::optional<UInt64> best_possible_rank;
-    if (top_k.rankAscending() && !collects_statistics)
+    if (top_k.rankAscending() && !top_k.keepsTies() && !collects_statistics)
     {
         /// A group has at least one row, so its count is at least one unless the function can
         /// skip rows. For example, `uniqExact(number)` ranks at least one, but `uniqExactIf` can
@@ -787,7 +811,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
 
     chassert(rounding_allowance.has_value());
     shared.top_k_threshold = std::make_unique<AdaptiveTopKThreshold>(
-        top_k.getLimit(), top_k.rankAscending(), best_possible_rank, shared.top_k_floor, *rounding_allowance);
+        top_k.getLimit(), top_k.rankAscending(), best_possible_rank, shared.top_k_floor, *rounding_allowance, top_k.getHavingRank());
 
     shared.top_k_null_key.offerBeforeMerge(*shared.top_k_threshold, top_k, /*exact_count=*/!bucketTopKRankNeedsFinalization());
 }
@@ -903,9 +927,8 @@ bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table,
     /// batch, so staging costs little where the merge frees most of them unread, and its table keeps the count
     /// of each key in the cell, where `adaptiveLocalTopKCount` reads the local top. The other aggregates thaw
     /// on the evidence alone, a row selection too, although its records combine as well.
-    if (!is_simple_count || !params.bucket_top_k.prunes())
+    if (!is_simple_count || !adaptive.top_k_bins.holdsRowCounts())
         return false;
-    chassert(adaptive.top_k_bins.isAllocated());
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     if (frozen.staged_records < frozen.next_pruning_check)
         return true;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 
 #include <base/types.h>
@@ -16,8 +17,9 @@ class AdaptiveTopKBins;
 struct AggregateDescription;
 struct SortColumnDescription;
 
-/// One `ORDER BY <aggregate> LIMIT n` selects at most n groups per bucket. A group outside its
-/// bucket's best n already has n groups ahead of it globally. There are two ways to compare groups.
+/// The leading aggregate of `ORDER BY` selects the best K groups per bucket, where K includes the
+/// offset. With more sort keys, every group tied at the cutoff can still win the final sort. Only
+/// a group with K strictly better groups can lose by rank. There are two ways to compare groups.
 /// - A count is its own `UInt64` rank. Other bounded aggregates have order-preserving rank keys,
 ///   inverted for ascending order so that larger keys always win.
 /// - A result of any comparable type can be compared like the sort. For `avg` and sums the conversion
@@ -29,9 +31,39 @@ public:
     /// for the scan and the heap of candidates.
     static constexpr size_t max_limit = 65536;
 
-    /// Returns a disabled selection if neither comparison applies. The caller guarantees that
-    /// `sort` orders by the output of `aggregate` alone and the limit includes the offset.
-    static BucketTopK forAggregate(size_t limit, size_t index, const AggregateDescription & aggregate, const SortColumnDescription & sort);
+    /// A `HAVING` comparison that keeps a prefix of the sort order. The one-row column has the
+    /// aggregate's result type, so each top-K strategy can rank it like a finalized group.
+    struct HavingBound
+    {
+        ColumnPtr value;
+        bool strict;
+    };
+
+    enum class Ties : UInt8
+    {
+        KeepAny,
+        KeepAll,
+    };
+
+    /// Returns a disabled selection if neither comparison applies. The caller guarantees that the
+    /// leading sort column `sort` orders by `aggregate` and that the limit includes the offset.
+    static BucketTopK forAggregate(
+        size_t limit,
+        size_t index,
+        const AggregateDescription & aggregate,
+        const SortColumnDescription & sort,
+        std::optional<HavingBound> having = std::nullopt,
+        Ties ties = Ties::KeepAny);
+
+    [[nodiscard]] bool keepsTies() const { return ties == Ties::KeepAll; }
+
+    /// How many candidates a selection may buffer before it leaves the bucket to the final sort.
+    [[nodiscard]] size_t candidateLimit(size_t groups) const;
+
+    [[nodiscard]] const std::optional<HavingBound> & getHavingBound() const { return having; }
+
+    /// The inclusive cutoff in the order of `ranks`, when the aggregate has a rank key.
+    [[nodiscard]] std::optional<UInt64> getHavingRank() const { return having_rank; }
 
     [[nodiscard]] size_t getLimit() const { return limit; }
     [[nodiscard]] size_t getAggregateIndex() const { return aggregate_index; }
@@ -50,12 +82,20 @@ public:
     /// adaptive merge can prune by them only when larger ranks win.
     [[nodiscard]] bool prunes() const { return hasRank() && !rankAscending(); }
 
+    /// With a tie breaker a count of one can still win. Without a `HAVING` bound, a producer
+    /// counting rows can skip the bins if its sample has no repeats.
+    [[nodiscard]] bool maySkipCountBins() const { return keepsTies() && isCount() && prunes() && !having; }
+
     /// Partial sums can wrap, and a partial mean can move in either direction. Neither gives the
     /// merge a floor. A `countIf` uses sum bins but its partial counts give a floor.
     [[nodiscard]] bool canSeedThreshold() const { return isCount() || isExtremum() || kind == Kind::CountIf; }
 
     /// Whether selection pays for a bucket converted without an adaptive threshold.
     [[nodiscard]] bool selectsBestGroups(size_t groups) const;
+
+    /// Returns the row numbers of the best K results in sort order, including any required ties.
+    /// The caller guarantees that `results` has more than K rows.
+    [[nodiscard]] PaddedPODArray<size_t> bestResultRows(const IColumn & results) const;
 
     /// How to combine the contributions of rows and partial groups. Counts use narrow row counters.
     /// A signed sum adds magnitudes so cancellation cannot lower the bound on another group's sum.
@@ -131,10 +171,13 @@ private:
     int direction = 1;
     int nulls_direction = 1;
     Kind kind = Kind::Result;
+    Ties ties = Ties::KeepAny;
     TypeIndex result_type = TypeIndex::Nothing;
     TypeIndex argument_type = TypeIndex::Nothing;
     bool nullable_result = false;
     bool signed_sum = false;
+    std::optional<HavingBound> having;
+    std::optional<UInt64> having_rank;
 };
 
 }

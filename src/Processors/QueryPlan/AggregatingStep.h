@@ -118,8 +118,6 @@ public:
         params.threshold_top_k = threshold_top_k;
     }
 
-    void disableThresholdTopK() { params.threshold_top_k.reset(); }
-
     /// Whether the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`) may compute this aggregation.
     /// Shared by the plan optimization that stamps the statistics key and by `transformPipeline`.
     [[nodiscard]] bool canUseRadixUniqExact() const;
@@ -131,7 +129,12 @@ public:
     /// with a selection of `ORDER BY <aggregate> LIMIT n`, only the best groups of each bucket of the hash table.
     [[nodiscard]] Float64 estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const;
 
-    void disableBucketTopK() { params.bucket_top_k = {}; }
+    /// Drops both strategies when the aggregation no longer feeds the original `ORDER BY ... LIMIT`.
+    void disableBucketTopK()
+    {
+        params.threshold_top_k.reset();
+        params.bucket_top_k = {};
+    }
 
     /// See `Aggregator::Params::having_prefilter_op`; called by the plan optimization.
     void enableHavingPrefilter(Aggregator::Params::HavingPrefilterOp op, UInt64 threshold, size_t count_index)
@@ -199,7 +202,7 @@ public:
     [[nodiscard]] size_t getLimitHint() const { return limit_hint; }
     [[nodiscard]] const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override;
+    [[nodiscard]] SortDescription getSortDescription() const override;
 
     [[nodiscard]] bool canUseProjection() const;
     /// Returns nullptr when the adaptive aggregator can engage, and otherwise a short reason

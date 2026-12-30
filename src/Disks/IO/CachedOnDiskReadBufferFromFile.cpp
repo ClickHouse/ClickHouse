@@ -1628,6 +1628,16 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
                 info.use_external_buffer, getInfoForLog(&state, info, offset));
         }
 
+        if (state.read_type == ReadType::CACHED)
+        {
+            /// The bytes after the write offset can belong to an append in progress: a read that overlaps it
+            /// can see the new file size, but not the data yet.
+            const size_t write_offset = file_segment.getCurrentWriteOffset();
+            chassert(offset < write_offset);
+            if (write_offset - offset < state.buf->internalBuffer().size())
+                state.buf->set(state.buf->internalBuffer().begin(), write_offset - offset);
+        }
+
         auto result = state.buf->next();
 
         watch.stop();

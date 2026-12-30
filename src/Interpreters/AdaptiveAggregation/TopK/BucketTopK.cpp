@@ -1,11 +1,13 @@
 #include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -104,7 +106,13 @@ BucketTopK::Kind BucketTopK::rankOf(const AggregateDescription & aggregate, bool
     return isNarrowIntegerType(removeNullable(arguments.front())) ? Kind::SumIf : Kind::Result;
 }
 
-BucketTopK BucketTopK::forAggregate(size_t limit, size_t index, const AggregateDescription & aggregate, const SortColumnDescription & sort)
+BucketTopK BucketTopK::forAggregate(
+    size_t limit,
+    size_t index,
+    const AggregateDescription & aggregate,
+    const SortColumnDescription & sort,
+    std::optional<HavingBound> having,
+    Ties ties)
 {
     BucketTopK selection;
     selection.kind = rankOf(aggregate, sort.direction > 0, sort.nulls_direction == sort.direction);
@@ -114,6 +122,7 @@ BucketTopK BucketTopK::forAggregate(size_t limit, size_t index, const AggregateD
         return {};
 
     selection.limit = limit;
+    selection.ties = ties;
     selection.aggregate_index = index;
     selection.direction = sort.direction;
     selection.nulls_direction = sort.nulls_direction;
@@ -124,7 +133,31 @@ BucketTopK BucketTopK::forAggregate(size_t limit, size_t index, const AggregateD
         selection.argument_type = removeNullable(function.getArgumentTypes().front())->getTypeId();
         selection.signed_sum = (selection.kind == Kind::Sum || selection.kind == Kind::SumIf) && selection.result_type == TypeIndex::Int64;
     }
+
+    if (having && selection.hasRank())
+    {
+        /// Move a strict cutoff one rank inward. At an endpoint keep the tie for `HAVING` to
+        /// reject so the key cannot wrap. Only ascending counts use smaller ranks for better values.
+        UInt64 cutoff = selection.rank(*having->value);
+        if (having->strict)
+        {
+            if (selection.rankAscending() && cutoff > 0)
+                --cutoff;
+            else if (!selection.rankAscending() && cutoff < std::numeric_limits<UInt64>::max())
+                ++cutoff;
+        }
+        selection.having_rank = cutoff;
+    }
+    selection.having = std::move(having);
     return selection;
+}
+
+size_t BucketTopK::candidateLimit(size_t groups) const
+{
+    /// Allow another K groups for small buckets. Beyond that, picking and buffering ties pays
+    /// while most groups still lose. Cap the extra space even for a very large bucket.
+    constexpr size_t max_buffered_ties = 4096;
+    return keepsTies() ? limit + std::max(limit, std::min(groups / 4, max_buffered_ties)) : limit;
 }
 
 bool BucketTopK::selectsBestGroups(size_t groups) const
@@ -136,6 +169,33 @@ bool BucketTopK::selectsBestGroups(size_t groups) const
     constexpr size_t any_bucket_limit = 50;
     constexpr size_t min_groups_per_row = 64;
     return limit && groups > limit && (limit <= any_bucket_limit || groups >= min_groups_per_row * limit);
+}
+
+PaddedPODArray<size_t> BucketTopK::bestResultRows(const IColumn & results) const
+{
+    chassert(limit && results.size() > limit);
+    const auto sort_direction
+        = direction == -1 ? IColumn::PermutationSortDirection::Descending : IColumn::PermutationSortDirection::Ascending;
+    IColumn::Permutation best;
+    size_t keep = limit;
+    if (keepsTies())
+    {
+        /// As in `sortBlock`, extend the sorted prefix through the equal range that crosses K.
+        /// A trailing range of NULLs can start beyond the cutoff.
+        best.resize(results.size());
+        iota(best.data(), best.size(), size_t{0});
+        EqualRanges ranges;
+        ranges.emplace_back(0, best.size());
+        results.updatePermutation(sort_direction, IColumn::PermutationSortStability::Unstable, limit, nulls_direction, best, ranges);
+        while (!ranges.empty() && ranges.back().from >= limit)
+            ranges.pop_back();
+        if (!ranges.empty())
+            keep = std::max(limit, ranges.back().to);
+    }
+    else
+        results.getPermutation(sort_direction, IColumn::PermutationSortStability::Unstable, limit, nulls_direction, best);
+    best.resize(keep);
+    return best;
 }
 
 BucketTopK::Bound BucketTopK::bound() const
@@ -274,7 +334,7 @@ void BucketTopK::addToBins(
         for (size_t i = 0; i < total; ++i)
             add(i, scratch.conditions[i] != 0 ? scratch.values[i] : 0);
     }
-    bins.countPositiveSumRecords(total);
+    bins.countPositiveSumRecords(total, having_rank.value_or(0), signed_sum);
 }
 
 }

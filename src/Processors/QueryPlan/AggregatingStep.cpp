@@ -350,7 +350,6 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     /// `Aggregator::convertOneBucketToChunkTopK`, so the top-K threshold merge and the bucket-local
     /// Top-K conversion set by the first optimization pass would be silent no-ops there. Drop them,
     /// so that the plan does not claim an optimization the pipeline does not perform.
-    params.threshold_top_k.reset();
     disableBucketTopK();
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
@@ -447,7 +446,7 @@ StepAnalyzer AggregatingStep::makeAnalyzer() const
     return analyzer;
 }
 
-const SortDescription & AggregatingStep::getSortDescription() const
+SortDescription AggregatingStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed())
         return group_by_sort_description;
@@ -848,7 +847,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             pipeline.addTransform(std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                uniq_exact_in_order,
+                bindSortDescription(uniq_exact_in_order, pipeline.getHeader()),
                 max_block_size,
                 /*max_block_size_bytes=*/0,
                 /*max_dynamic_subcolumns*/ std::nullopt,
@@ -997,13 +996,17 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     if (!sort_description_for_merging.empty())
     {
+        const auto merging_sort_desc = bindSortDescription(sort_description_for_merging, pipeline.getHeader());
+        /// The keys are the first columns of the aggregated data, so they have the same positions before and after the finalization.
+        const auto keys_sort_desc = bindSortDescription(group_by_sort_description, transform_params->getHeader());
+
         /// We don't rely here on input_stream.sort_description because it is not correctly propagated for now in all cases
         /// see https://github.com/ClickHouse/ClickHouse/pull/45892#discussion_r1094503048
         if (explicit_sorting_required_for_aggregation_in_order)
         {
             /// We don't really care about optimality of this sorting, because it's required only in fairly marginal cases.
             SortingStep::fullSortStreams(
-                pipeline, SortingStep::Settings(params.max_block_size), sort_description_for_merging, 0 /* limit */);
+                pipeline, SortingStep::Settings(params.max_block_size), merging_sort_desc, 0 /* limit */);
         }
 
         if (pipeline.getNumStreams() > 1)
@@ -1027,8 +1030,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 return std::make_shared<AggregatingInOrderTransform>(
                     header,
                     transform_params,
-                    sort_description_for_merging,
-                    group_by_sort_description,
+                    merging_sort_desc,
+                    keys_sort_desc,
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
@@ -1057,7 +1060,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
                 transform_params,
-                group_by_sort_description,
+                keys_sort_desc,
                 max_block_size,
                 aggregation_in_order_max_block_bytes,
                 limit_hint);
@@ -1067,7 +1070,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             /// Do merge of aggregated data in parallel.
             pipeline.resize(new_merge_threads);
 
-            const auto & required_sort_description = memoryBoundMergingWillBeUsed() ? group_by_sort_description : SortDescription{};
+            const auto & required_sort_description = memoryBoundMergingWillBeUsed() ? keys_sort_desc : PositionalSortDescription{};
             /// When this merge does not sort but the replicas' does, the sample it feeds to the updater is
             /// priced in the replicas' row order all the same - see `setReplicasSendOutputInKeyOrder`,
             /// which `considerEnablingParallelReplicas` sets from the plan the replicas will run.
@@ -1092,7 +1095,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             {
                 return std::make_shared<AggregatingInOrderTransform>(
                     header, transform_params,
-                    sort_description_for_merging, group_by_sort_description,
+                    merging_sort_desc, keys_sort_desc,
                     max_block_size, aggregation_in_order_max_block_bytes,
                     limit_hint,
                     limit_hint_prefix_columns,
@@ -1217,10 +1220,14 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
 
     const auto & top_k = params.bucket_top_k;
     const auto * order = top_k.getDirection() > 0 ? " ascending" : " descending";
+    const auto * ties = top_k.keepsTies() ? ", keeps ties" : "";
     if (top_k.hasRank())
-        settings.out << prefix << "Bucket top-K: " << top_k.getLimit() << order << '\n';
+        settings.out << prefix << "Bucket top-K: " << top_k.getLimit() << order << ties << '\n';
     if (top_k.usesResult())
-        settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << '\n';
+        settings.out << prefix << "Bucket top-K by result: " << top_k.getLimit() << order << ties << '\n';
+
+    if (const auto & having = top_k.getHavingBound())
+        settings.out << prefix << "Top-K HAVING bound: " << (having->strict ? "exclusive" : "inclusive") << '\n';
 
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         settings.out << prefix << "HAVING pre-filter: count() " << havingPrefilterOpToString(params.having_prefilter_op) << ' '
@@ -1243,12 +1250,16 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
         auto description = std::make_unique<JSONBuilder::JSONMap>();
         description->add("Limit", top_k.getLimit());
         description->add("Ascending", top_k.getDirection() > 0);
+        if (top_k.keepsTies())
+            description->add("Keeps Ties", true);
         return description;
     };
     if (top_k.hasRank())
         map.add("Bucket Top-K", describe_top_k());
     if (top_k.usesResult())
         map.add("Bucket Top-K By Result", describe_top_k());
+    if (const auto & having = top_k.getHavingBound())
+        map.add("Top-K HAVING Bound", having->strict ? "exclusive" : "inclusive");
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
     {
         auto having_prefilter_map = std::make_unique<JSONBuilder::JSONMap>();
@@ -1924,7 +1935,7 @@ Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per
 {
     /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
     const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
-    if (!final || !can_have_buckets)
+    if (!final || !can_have_buckets || params.bucket_top_k.keepsTies())
         return groups;
 
     /// Each thread has its own hash table. In the worst case, no group is in two of them.
