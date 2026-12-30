@@ -34,6 +34,7 @@
 #endif
 
 #include <chrono>
+#include <unordered_set>
 
 
 namespace DB
@@ -43,6 +44,7 @@ namespace ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int CANNOT_POLL;
+    extern const int LIMIT_EXCEEDED;
     extern const int SOCKET_TIMEOUT;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
     extern const int TABLE_ALREADY_EXISTS;
@@ -566,10 +568,28 @@ void KafkaHandler::metadata(const RequestHeader & header, Reader & request, Writ
 
     auto context = session->sessionContext();
     std::vector<TopicResolution> topics;
+    size_t total_partitions = 0;
+    auto add_topic = [&](TopicResolution resolution)
+    {
+        if (resolution.error == ErrorCode::NONE)
+        {
+            total_partitions += resolution.topic->num_partitions;
+            if (total_partitions > MAX_METADATA_PARTITIONS)
+                throw Exception(ErrorCodes::LIMIT_EXCEEDED,
+                    "The Kafka Metadata request is for more than {} partitions in total, closing the connection", MAX_METADATA_PARTITIONS);
+        }
+        topics.push_back(std::move(resolution));
+    };
+
     if (requested_topics)
     {
+        /// As in Kafka, every topic is in the response once, even if the request names it several times.
+        std::unordered_set<std::string_view> seen_topics;
         for (const auto & name : *requested_topics)
         {
+            if (!seen_topics.insert(name).second)
+                continue;
+
             auto resolution = resolveTopic(name, settings, context);
             if (resolution.error == ErrorCode::UNKNOWN_TOPIC_OR_PARTITION && settings.auto_create_topics && allow_auto_topic_creation)
             {
@@ -591,7 +611,7 @@ void KafkaHandler::metadata(const RequestHeader & header, Reader & request, Writ
                 missing_topic->name = name;
                 resolution.topic = std::move(missing_topic);
             }
-            topics.push_back(std::move(resolution));
+            add_topic(std::move(resolution));
         }
     }
     else
@@ -600,7 +620,7 @@ void KafkaHandler::metadata(const RequestHeader & header, Reader & request, Writ
         {
             auto resolution = resolveTopic(name, settings, context);
             if (resolution.topic)
-                topics.push_back(std::move(resolution));
+                add_topic(std::move(resolution));
         }
     }
 

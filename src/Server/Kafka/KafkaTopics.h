@@ -136,6 +136,10 @@ constexpr bool isValidTopicName(std::string_view name)
 /// and a table with a part in a partition beyond the limit is not a topic.
 constexpr Int32 MAX_NUM_PARTITIONS = 10'000;
 
+/// The limit of the total number of partitions of all topics in one `Metadata` response (a few megabytes of the response),
+/// because a request can name many topics, or none to list all of them. A request for more partitions closes the connection.
+constexpr size_t MAX_METADATA_PARTITIONS = 100'000;
+
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context);
 
 /// The names of the topics in the default database, which the user is allowed to see.

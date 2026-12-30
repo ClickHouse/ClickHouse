@@ -20,6 +20,7 @@
 namespace DB::ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int INCORRECT_DATA;
 }
 
 namespace DB::KafkaBroker
@@ -49,6 +50,26 @@ String makeMemberId(std::string_view prefix)
             prefix.remove_suffix(continuation_bytes + 1);
     }
     return fmt::format("{}-{}", prefix, toString(UUIDHelpers::generateV4()));
+}
+
+/// The upper bound of the size of a member id made by `makeMemberId`.
+constexpr size_t max_generated_member_id_size = max_member_id_prefix_size + 1 + 36;
+
+size_t retainedBytesOf(
+    size_t group_id_size,
+    size_t member_id_size,
+    const std::optional<String> & group_instance_id,
+    const String & client_id,
+    const String & client_host,
+    const std::vector<std::pair<String, String>> & protocols,
+    size_t assignment_size)
+{
+    /// The fixed part is an estimate of the overhead of the structures of a member and of its group.
+    size_t res = 1024 + group_id_size + member_id_size + (group_instance_id ? group_instance_id->size() : 0)
+        + client_id.size() + client_host.size() + assignment_size;
+    for (const auto & [name, metadata] : protocols)
+        res += 64 + name.size() + metadata.size();
+    return res;
 }
 
 }
@@ -160,6 +181,31 @@ String GroupCoordinator::metadataForProtocol(const Member & member, const String
     return {};
 }
 
+GroupCoordinator::RetainedBytesCharge::~RetainedBytesCharge()
+{
+    if (total)
+        *total -= charged;
+}
+
+void GroupCoordinator::RetainedBytesCharge::set(size_t & total_, size_t bytes_)
+{
+    chassert(!total || total == &total_);
+    total = &total_;
+    *total = *total - charged + bytes_;
+    charged = bytes_;
+}
+
+size_t GroupCoordinator::retainedBytes(const Member & member)
+{
+    return retainedBytesOf(member.group_id_size, member.member_id.size(), member.group_instance_id, member.client_id,
+        member.client_host, member.protocols, member.assignment.size());
+}
+
+bool GroupCoordinator::canRetain(size_t old_bytes, size_t new_bytes) const
+{
+    return new_bytes <= old_bytes || retained_bytes - old_bytes + new_bytes <= max_retained_bytes;
+}
+
 GroupCoordinator::Members::iterator GroupCoordinator::findStaticMember(Group & group, const std::optional<String> & group_instance_id)
 {
     if (!group_instance_id)
@@ -255,7 +301,10 @@ void GroupCoordinator::tryCompleteJoin(Group & group, Clock::time_point now)
     }
 
     for (auto & [_, member] : group.members)
+    {
         member.assignment.clear();
+        member.charge.set(retained_bytes, retainedBytes(member));
+    }
 
     group.state = State::CompletingRebalance;
     cv.notify_all();
@@ -365,6 +414,27 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
         }
     }
 
+    /// The data of the member is retained until it leaves or its session times out, also after the client disconnects.
+    {
+        const Member * existing = nullptr;
+        if (!replaced_member_id.empty())
+            existing = &group.members.at(replaced_member_id);
+        else if (!request.member_id.empty())
+            existing = &group.members.at(request.member_id);
+
+        const size_t old_bytes = existing ? existing->charge.bytes() : 0;
+        const size_t new_bytes = retainedBytesOf(
+            request.group_id.size(),
+            request.member_id.empty() ? max_generated_member_id_size : request.member_id.size(),
+            request.group_instance_id, request.client_id, request.client_host, request.protocols,
+            existing ? existing->assignment.size() : 0);
+        if (!canRetain(old_bytes, new_bytes))
+        {
+            result.error = ErrorCode::COORDINATOR_NOT_AVAILABLE;
+            return result;
+        }
+    }
+
     String member_id = request.member_id;
     bool keeps_assignment = false;
     if (!replaced_member_id.empty())
@@ -401,6 +471,8 @@ GroupCoordinator::JoinResult GroupCoordinator::joinGroup(const JoinRequest & req
         member.protocols = request.protocols;
         member.last_heartbeat = now;
         member.awaiting = keeps_assignment ? Member::Awaiting::None : Member::Awaiting::Join;
+        member.group_id_size = request.group_id.size();
+        member.charge.set(retained_bytes, retainedBytes(member));
     }
 
     auto fill_result = [&]
@@ -519,9 +591,33 @@ GroupCoordinator::SyncResult GroupCoordinator::syncGroup(
 
     if (group.state == State::CompletingRebalance && member_id == group.leader)
     {
+        /// The assignments are retained as long as the members, see `max_retained_bytes`.
+        /// If an assignment is repeated for a member, the last one is stored.
+        size_t old_bytes = 0;
+        size_t new_bytes = 0;
+        {
+            std::map<std::string_view, size_t> assignment_sizes;
+            for (const auto & [assigned_member, assignment] : assignments)
+                if (group.members.contains(assigned_member))
+                    assignment_sizes[assigned_member] = assignment.size();
+            for (const auto & [assigned_member, size] : assignment_sizes)
+            {
+                old_bytes += group.members.at(String(assigned_member)).assignment.size();
+                new_bytes += size;
+            }
+        }
+        if (!canRetain(old_bytes, new_bytes))
+        {
+            result.error = ErrorCode::COORDINATOR_NOT_AVAILABLE;
+            return result;
+        }
+
         for (const auto & [assigned_member, assignment] : assignments)
             if (auto assigned_it = group.members.find(assigned_member); assigned_it != group.members.end())
+            {
                 assigned_it->second.assignment = assignment;
+                assigned_it->second.charge.set(retained_bytes, retainedBytes(assigned_it->second));
+            }
 
         group.state = State::Stable;
         cv.notify_all();
@@ -737,26 +833,39 @@ bool offsetsTableExists(const BrokerSettings & settings, ContextPtr context)
     return DatabaseCatalog::instance().isTableExist(StorageID(settings.database, settings.offsets_table), context);
 }
 
+/// A stored version of a committed offset may be ahead of the clock of this server by at most this much (e.g. it was written
+/// by another server with a clock ahead of this one). A version further in the future (the table is writable by the users who
+/// commit offsets) is rejected, so that the versions stay far from the overflow of `Int64` and the counter of the versions
+/// of this server, which is shared by all groups, does not jump into the far future.
+constexpr Int64 max_commit_time_ahead_us = 24LL * 3600 * 1000 * 1000;
+
+Int64 nowMicroseconds()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 /// Returns the version of a committed offset: the current time in microseconds, strictly increasing within the server,
 /// so that two commits of the same partition in the same microsecond are still ordered as they were made.
-/// The version is also greater than `min_commit_time`, the latest version already stored for the group, which may come
+/// The version is also greater than `max_stored_commit_time`, the latest version already stored for the group, which may come
 /// from another server (with a clock ahead of this one) if the table is shared, e.g. `ReplicatedReplacingMergeTree`.
-Int64 nextCommitTime(Int64 min_commit_time)
+/// `max_stored_commit_time` is validated by `maxStoredCommitTime`, so neither it nor the counter can be close to the overflow.
+Int64 nextCommitTime(Int64 max_stored_commit_time)
 {
     static std::atomic<Int64> last_commit_time{0};
-    Int64 now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    Int64 now = nowMicroseconds();
     Int64 prev = last_commit_time.load(std::memory_order_relaxed);
     Int64 next = 0;
     do
     {
-        next = std::max({now, prev + 1, min_commit_time});
+        next = std::max({now, prev + 1, max_stored_commit_time + 1});
     } while (!last_commit_time.compare_exchange_weak(prev, next, std::memory_order_relaxed));
     return next;
 }
 
-/// Returns the latest version of the committed offsets of the group in the table plus one microsecond.
+/// Returns the latest version of the committed offsets of the group in the table.
 /// It is read by the server rather than by the user, who needs only `INSERT` on the table to commit.
-Int64 minNextCommitTime(const String & group_id, const BrokerSettings & settings, ContextPtr context)
+/// Throws if the version is too far in the future, see `max_commit_time_ahead_us`.
+Int64 maxStoredCommitTime(const String & group_id, const BrokerSettings & settings, ContextPtr context)
 {
     auto internal_context = Context::createCopy(context->getGlobalContext());
     internal_context->makeQueryContext();
@@ -765,7 +874,7 @@ Int64 minNextCommitTime(const String & group_id, const BrokerSettings & settings
     Int64 res = 0;
     runSelect(
         fmt::format(
-            "SELECT toUnixTimestamp64Micro(max(commit_time)) + 1 FROM {} WHERE group_id = {}",
+            "SELECT toUnixTimestamp64Micro(max(commit_time)) FROM {} WHERE group_id = {}",
             offsetsTableName(settings), quoteString(group_id)),
         internal_context,
         [&](const Block & block)
@@ -774,6 +883,13 @@ Int64 minNextCommitTime(const String & group_id, const BrokerSettings & settings
             return false;
         },
         /* internal = */ true);
+
+    const Int64 now = nowMicroseconds();
+    if (res > now + max_commit_time_ahead_us)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The latest version (`commit_time`) of the committed offsets of the group {} in {} is {} microseconds since the epoch, "
+            "which is more than a day ahead of the current time ({}), so no newer version can be assigned to a commit",
+            group_id, offsetsTableName(settings), res, now);
     return res;
 }
 
@@ -800,7 +916,7 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
 
     /// The previous commits of the group may have been made through another server sharing the table, so the new versions
     /// must be greater than the stored ones, whatever the clocks of the servers are.
-    Int64 min_commit_time = minNextCommitTime(group_id, settings, context);
+    Int64 max_stored_commit_time = maxStoredCommitTime(group_id, settings, context);
 
     String query = fmt::format("INSERT INTO {} (group_id, topic, partition, committed_offset, metadata, commit_time) VALUES ", offsetsTableName(settings));
     for (size_t i = 0; i < offsets.size(); ++i)
@@ -808,7 +924,7 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
         const auto & offset = offsets[i];
         query += fmt::format("{}({}, {}, {}, {}, {}, fromUnixTimestamp64Micro({}))",
             i ? ", " : "", quoteString(group_id), quoteString(offset.topic), offset.partition, offset.offset, quoteString(offset.metadata),
-            nextCommitTime(min_commit_time));
+            nextCommitTime(max_stored_commit_time));
     }
 
     /// The insert is made with the settings of the user (e.g. `insert_quorum` for a replicated table), except that it is

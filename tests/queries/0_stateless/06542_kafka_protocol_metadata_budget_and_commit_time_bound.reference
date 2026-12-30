@@ -1,0 +1,9 @@
+repeated topic: [(0, True, 10000)]
+10 topics, partitions: 100000
+11 topics: connection closed
+other group, first commit: 0
+boundary group, commit 1: True
+boundary group, commit 2: True
+other group, second commit: 0
+boundary	0	0
+other	2	1

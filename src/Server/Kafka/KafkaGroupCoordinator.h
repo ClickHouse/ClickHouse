@@ -28,11 +28,18 @@ namespace DB::KafkaBroker
   * The requests with the previous member id get the error `FENCED_INSTANCE_ID`, so only one client
   * with an instance id is a member of the group. A static member does not leave the group when it stops:
   * it is removed when its session times out.
+  *
+  * The members keep the data from their requests (the protocol metadata, the assignments, the ids) until they leave or their
+  * sessions time out, also after the clients disconnect. The total size of this data is limited by `max_retained_bytes`:
+  * a member that would exceed it is not admitted (`JoinGroup` gets `COORDINATOR_NOT_AVAILABLE`, the client retries),
+  * and the assignments that would exceed it are not stored (`SyncGroup` of the leader gets the same error).
   */
 class GroupCoordinator
 {
 public:
     static GroupCoordinator & instance();
+
+    static constexpr size_t max_retained_bytes = 256 * 1024 * 1024;
 
     using IsCancelled = std::function<bool()>;
 
@@ -133,6 +140,23 @@ private:
 
     using Clock = std::chrono::steady_clock;
 
+    /// The part of `retained_bytes` that belongs to a member: it is released when the member is removed.
+    class RetainedBytesCharge
+    {
+    public:
+        RetainedBytesCharge() = default;
+        RetainedBytesCharge(const RetainedBytesCharge &) = delete;
+        RetainedBytesCharge & operator=(const RetainedBytesCharge &) = delete;
+        ~RetainedBytesCharge();
+
+        size_t bytes() const { return charged; }
+        void set(size_t & total_, size_t bytes_);
+
+    private:
+        size_t * total = nullptr;
+        size_t charged = 0;
+    };
+
     struct Member
     {
         String member_id;
@@ -155,6 +179,9 @@ private:
             Sync,
         };
         Awaiting awaiting = Awaiting::None;
+        /// The size of the id of the group, which is a part of `charge`: a group exists while it has members.
+        size_t group_id_size = 0;
+        RetainedBytesCharge charge;
     };
 
     enum class State : uint8_t
@@ -190,6 +217,11 @@ private:
     void expireMembers(Group & group, Clock::time_point now);
     static String metadataForProtocol(const Member & member, const String & protocol);
 
+    /// The size of the data from the requests that a member keeps, including its share of the group.
+    static size_t retainedBytes(const Member & member);
+    /// Whether the members may keep `new_bytes` instead of `old_bytes`.
+    bool canRetain(size_t old_bytes, size_t new_bytes) const;
+
     /// The member with the group instance id, if any.
     static Members::iterator findStaticMember(Group & group, const std::optional<String> & group_instance_id);
 
@@ -204,6 +236,9 @@ private:
 
     std::mutex mutex;
     std::condition_variable cv;
+    /// The total size of the data that the members of all groups keep, see `max_retained_bytes`. Protected by `mutex`.
+    size_t retained_bytes = 0;
+    /// Declared before `groups`, so that it is destroyed after the members that refer to it.
     Groups groups;
 };
 
