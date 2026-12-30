@@ -289,6 +289,7 @@
     M(KeeperCreateRequest) \
     M(KeeperRemoveRequest) \
     M(KeeperSetRequest) \
+    M(KeeperIncrementRequest) \
     M(KeeperReconfigRequest) \
     M(KeeperCheckRequest) \
     M(KeeperMultiRequest) \

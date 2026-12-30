@@ -29,6 +29,17 @@ bool deserializeFieldByEscapingRule(
     FormatSettings::EscapingRule escaping_rule,
     const FormatSettings & format_settings);
 
+/// The same, with `parse_as_nullable` = `format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type)`
+/// computed by the caller once per column.
+bool deserializeFieldByEscapingRule(
+    const DataTypePtr & type,
+    const SerializationPtr & serialization,
+    IColumn & column,
+    ReadBuffer & buf,
+    FormatSettings::EscapingRule escaping_rule,
+    const FormatSettings & format_settings,
+    bool parse_as_nullable);
+
 void serializeFieldByEscapingRule(
     const IColumn & column,
     const ISerialization & serialization,

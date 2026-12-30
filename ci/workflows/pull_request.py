@@ -120,6 +120,7 @@ workflow = Workflow.Config(
         ),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
+        *JobConfigs.libcxx_external_threading_jobs,
         *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
         *[
@@ -373,11 +374,6 @@ workflow = Workflow.Config(
         "build": "Build (amd_release)",
     },
     runs_on_label_prefix="pr-",
-    ai_orchestrator=Workflow.OrchestratorAI.Config(
-        enabled=False,
-        provider="bedrock",
-        model="global.anthropic.claude-sonnet-5",
-    ),
 )
 
 # `should_skip_job` skips these builds together with the stress tests that use them, so
@@ -415,6 +411,27 @@ _JOBS_WITH_NETWORK = [
 assert not _JOBS_WITH_NETWORK, (
     f"PR jobs must not set a docker --network flag; gate it behind HOST_NETWORK: "
     f"{_JOBS_WITH_NETWORK}"
+)
+
+# enable_gh_auth hands the GitHub App token to the code the job runs, which in the PR
+# workflow can be fork code. Every job that carries it must be deliberately accepted
+# here: it runs on the host (no container), or it runs CI code only after the run was
+# manually approved. A new job gains the token only by being reviewed and added below.
+_GH_AUTH_ALLOWED_JOBS = {
+    JobNames.CODE_REVIEW,  # host; manually approved
+    JobNames.SET_SYNC_STATUS,  # host; posts the sync marker
+    JobNames.BUILD_PROFILE_DIFF,  # manually approved; posts from the container
+    JobNames.LLVM_COVERAGE,  # posts the coverage comment from a host hook
+    JobNames.PROMQL_COMPLIANCE,  # posts the compliance comment from a host hook
+}
+_JOBS_WITH_GH_AUTH = [
+    job.name
+    for job in workflow.jobs
+    if job.enable_gh_auth and job.name not in _GH_AUTH_ALLOWED_JOBS
+]
+assert not _JOBS_WITH_GH_AUTH, (
+    f"PR jobs must not set enable_gh_auth unless reviewed and added to "
+    f"_GH_AUTH_ALLOWED_JOBS: {_JOBS_WITH_GH_AUTH}"
 )
 
 WORKFLOWS = [

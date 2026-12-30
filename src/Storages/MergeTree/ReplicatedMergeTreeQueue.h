@@ -386,6 +386,9 @@ private:
     /// It will allow to make some progress before failing and remain operational even in extreme cases.
     size_t current_multi_batch_size = 1;
 
+    /// Throws ABORTED if a patch part spans a block number that a lightweight update holds locked, and that lock is gone in Keeper.
+    void checkLightweightUpdateBlockNumbersAreLocked(const MergeTreeData::IMutationsSnapshot::Params & params, const MergeTreeData::DataPartsVector & patch_parts) const;
+
 public:
     ReplicatedMergeTreeQueue(StorageReplicatedMergeTree & storage_, ReplicatedMergeTreeMergeStrategyPicker & merge_strategy_picker_);
     ~ReplicatedMergeTreeQueue() = default;
@@ -530,12 +533,18 @@ public:
     /// (because some mutations are probably done but we are not sure yet), returns true.
     bool tryFinalizeMutations(zkutil::ZooKeeperPtr zookeeper);
 
+    /// Marks a mutation not newer than `mutation_pointer` as done. Requires `state_mutex`.
+    void markMutationDoneByPointer(const String & znode, MutationStatus & mutation, std::lock_guard<SharedMutex> & state_lock);
+
     /// Checks that part is already in virtual parts
     bool isVirtualPart(const MergeTreeData::DataPartPtr & data_part) const;
 
     /// Returns true if part_info is covered by some DROP_RANGE or DROP_PART
     bool isGoingToBeDropped(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info = nullptr) const;
     bool isGoingToBeDroppedImpl(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const;
+
+    /// Returns a patch part that the mutation must apply but whose fetch waits for a DROP_PART, or an empty string.
+    String getPatchPartBlockedByDropPart(const LogEntry & entry) const;
 
     /// Parts this replica has according to the executed entries, and the parts of every queued entry, including those a covering entry hides.
     std::vector<MergeTreePartInfo> getCurrentAndQueuedPartInfos() const;
@@ -556,7 +565,7 @@ public:
     ActionBlocker pull_log_blocker;
 
     /// Adds a subscriber
-    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, std::unordered_set<String> src_replicas);
+    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, const std::unordered_set<String> & src_replicas);
 
     void notifySubscribersOnPartialShutdown();
 

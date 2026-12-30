@@ -110,6 +110,9 @@ def test_protocol_scoping(started_cluster):
     assert http_get(local1, "any_proto", port=8123) == "any"
     assert http_get(local1, "any_proto", port=8124) == "any"
 
+    # A typo of the protocol-scoped URL is suggested on its own protocol's port.
+    assert "Maybe you meant /proto_only" in http_get(local1, "proto_onl", port=8124)
+
     local1.query("DROP HANDLER proto_h")
     local1.query("DROP HANDLER noproto_h")
 
