@@ -356,7 +356,7 @@ private:
 
     bool expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
-    bool expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+    bool expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool is_named_window_definition);
 
     bool expandProjectionMatchers(
         QueryNode & query_node,

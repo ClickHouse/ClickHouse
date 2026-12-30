@@ -1137,8 +1137,12 @@ void QueryAnalyzer::takeLambdaCallWindowSnapshots(const QueryTreeNodePtr & lambd
                 lambda_call_window_snapshots[node] = snapshots;
             }
         }
-        /// A lambda passed to a higher-order function is resolved from its copy, see `resolveFunction`.
-        else if (node_type == QueryTreeNodeType::LAMBDA && !lambda_call_window_snapshots.contains(node))
+        /** A lambda passed to a higher-order function is resolved from its copy, see `resolveFunction`. The same for an identifier
+          * of a lambda alias passed to it, as `f` in `arrayMap(f, arr)`: `resolveFunction` passes the snapshots of the argument
+          * to the lambda it becomes.
+          */
+        else if ((node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::IDENTIFIER)
+            && !lambda_call_window_snapshots.contains(node))
         {
             lambda_call_window_snapshots[node] = snapshots;
         }
@@ -2244,8 +2248,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
         if (!lookup_finished)
         {
             auto lookup_it = scope.identifier_in_lookup_process.find(identifier_lookup);
-            if (lookup_it != scope.identifier_in_lookup_process.end() && --lookup_it->second.count == 0)
-                scope.identifier_in_lookup_process.erase(lookup_it);
+            if (lookup_it != scope.identifier_in_lookup_process.end())
+            {
+                --lookup_it->second.count;
+                if (lookup_it->second.count == 0)
+                    scope.identifier_in_lookup_process.erase(lookup_it);
+            }
         }
     });
 
@@ -5215,7 +5223,8 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         {
             const auto * node_to_count = nodes_to_count.back();
             nodes_to_count.pop_back();
-            if (++nodes_count > bound_nodes_left)
+            ++nodes_count;
+            if (nodes_count > bound_nodes_left)
             {
                 bound_aliases_exceeded = true;
                 return {};
@@ -5955,7 +5964,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
             auto parent_window_node = parent_window_it->second;
             {
                 SCOPE_EXIT({ windows_in_resolve_process.erase(parent_window_node.get()); });
-                expanded |= expandMatchersInsideWindowDefinition(parent_window_node, scope);
+                expanded |= expandMatchersInsideWindowDefinition(parent_window_node, scope, true /*is_named_window_definition*/);
             }
 
             /** Without `group_by_use_nulls` the window function copies the definition when it is resolved,
@@ -5966,7 +5975,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
         }
     }
 
-    expanded |= expandMatchersInsideWindowDefinition(window_node, scope);
+    expanded |= expandMatchersInsideWindowDefinition(window_node, scope, false /*is_named_window_definition*/);
     return expanded;
 }
 
@@ -5979,7 +5988,7 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
   *
   * Returns true if a matcher was expanded.
   */
-bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope, bool is_named_window_definition)
 {
     auto * window_node = node->as<WindowNode>();
     if (!window_node)
@@ -5987,21 +5996,23 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
 
     bool expanded = false;
 
-    /** The definition may be a named window, see `named_window_snapshots_cache`. The snapshots are invalidated
-      * only when the definition changes, so that an unchanged window, as `OVER ()`, keeps them shared.
-      * The `REPLACE` transformers invalidate them by themselves, see `resolveMatcher`.
+    /** The definition may be a named window of the `WINDOW` clause, see `named_window_snapshots_cache`. The snapshots
+      * are invalidated only when such a definition changes, so that an unchanged window, as `OVER ()`, and a window written
+      * in place, as `OVER (PARTITION BY COLUMNS('x'))`, keep them shared. The `REPLACE` transformers invalidate them
+      * by themselves, see `resolveMatcher`, and so do the named windows referenced inside the definition.
       */
     auto note_expanded = [&](bool expanded_now)
     {
         if (!expanded_now)
             return;
         expanded = true;
-        ++named_windows_generation;
+        if (is_named_window_definition)
+            ++named_windows_generation;
     };
     /// A part of the definition may be changed before an exception.
     bool completed = false;
     SCOPE_EXIT({
-        if (!completed)
+        if (!completed && is_named_window_definition)
             ++named_windows_generation;
     });
 
@@ -8070,8 +8081,11 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 /** The number of columns of an unresolved `untuple(tuple(...))` that is known without resolving it: each argument of `tuple`
   * is one column if it is a constant or a call of a known function other than `untuple`. Otherwise, as for a matcher,
   * an identifier that may name an alias of a list, or a call of a lambda or of a user-defined function, which may expand
-  * to `untuple`, the number is not known. The argument of `untuple` may be wrapped into `materialize` or `identity`,
-  * which keep its type, as in `untuple(materialize(tuple(...)))`.
+  * to `untuple`, the number is not known. The argument of `untuple` may be wrapped into `materialize`, `identity` or
+  * `assumeNotNull`, which keep the elements of the tuple, as in `untuple(materialize(tuple(...)))`. It may also be an alias
+  * of the scope for such an expression, as `v` in `WITH tuple(...) AS v SELECT untuple(v)`, unless a column of the same name
+  * may take precedence with `prefer_column_name_to_alias`. A constant or an already resolved expression of a `Tuple` type
+  * has as many columns as the elements of the type.
   *
   * A call of a known function is one column even if its arguments are lists, because they are spliced into its arguments.
   * The exceptions are `if` and `multiIf` with constant conditions: `resolveFunction` replaces them with the live branch,
@@ -8090,13 +8104,56 @@ std::optional<size_t> QueryAnalyzer::tryGetUntupleColumnsCountWithoutResolution(
             && !isLambdaCall(function_node, scope);
     };
 
-    const auto * tuple_node = untuple_arguments.front()->as<FunctionNode>();
-    while (tuple_node && (tuple_node->getFunctionName() == "materialize" || tuple_node->getFunctionName() == "identity")
-        && tuple_node->getArguments().getNodes().size() == 1 && is_plain_call(*tuple_node))
-        tuple_node = tuple_node->getArguments().getNodes().front()->as<FunctionNode>();
+    /// The `tuple` function the argument of `untuple` stands for, following the wrappers and the aliases.
+    const bool prefer_column_name_to_alias = scope.context->getSettingsRef()[Setting::prefer_column_name_to_alias];
+    QueryTreeNodePtr untuple_argument = untuple_arguments.front();
+    const FunctionNode * tuple_node = nullptr;
+    static constexpr size_t max_alias_depth = 100;
+    size_t alias_depth = 0;
+    while (true)
+    {
+        if (untuple_argument->getNodeType() == QueryTreeNodeType::CONSTANT
+            || (untuple_argument->as<FunctionNode>() && untuple_argument->as<FunctionNode>()->isResolved()))
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(untuple_argument->getResultType().get());
+            if (!tuple_type || tuple_type->getElements().empty())
+                return {};
+            return tuple_type->getElements().size();
+        }
 
-    if (!tuple_node || tuple_node->getFunctionName() != "tuple" || !is_plain_call(*tuple_node))
-        return {};
+        if (const auto * identifier_node = untuple_argument->as<IdentifierNode>())
+        {
+            const auto & identifier = identifier_node->getIdentifier();
+            ++alias_depth;
+            if (!identifier.isShort() || prefer_column_name_to_alias || alias_depth > max_alias_depth
+                || scope.expressions_in_resolve_process_stack.getExpressionWithAlias(identifier.getFullName()) != nullptr)
+                return {};
+
+            auto alias_it = scope.aliases.alias_name_to_expression_node.find(identifier.getFullName());
+            if (alias_it == scope.aliases.alias_name_to_expression_node.end())
+                return {};
+
+            untuple_argument = alias_it->second;
+            continue;
+        }
+
+        const auto * function_node = untuple_argument->as<FunctionNode>();
+        if (!function_node || !is_plain_call(*function_node))
+            return {};
+
+        const auto & function_name = function_node->getFunctionName();
+        if (function_name == "tuple")
+        {
+            tuple_node = function_node;
+            break;
+        }
+
+        if ((function_name != "materialize" && function_name != "identity" && function_name != "assumeNotNull")
+            || function_node->getArguments().getNodes().size() != 1)
+            return {};
+
+        untuple_argument = function_node->getArguments().getNodes().front();
+    }
 
     const auto & tuple_arguments = tuple_node->getArguments().getNodes();
     if (tuple_arguments.empty())
