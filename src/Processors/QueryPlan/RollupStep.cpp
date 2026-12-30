@@ -54,10 +54,10 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-RollupStep::RollupStep(const SharedHeader & input_header_, const Aggregator::Params & params, bool final_, bool use_nulls_)
-    : ITransformingStep(input_header_, /*output_header=*/nullptr, getTraits()) /// The output header is made from the description below.
-    , description(makeGroupByModifierDescription(input_header_, params, final_, use_nulls_))
-    , aggregation_settings(params)
+RollupStep::RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_)
+    : ITransformingStep(description_.input_header, /*output_header=*/nullptr, getTraits()) /// The output header is made from the description below.
+    , description(std::move(description_))
+    , aggregation_settings(std::move(aggregation_settings_))
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
@@ -107,8 +107,8 @@ QueryPlanStepPtr RollupStep::clone() const
 
 void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    /// Only the parameters the transform's block merge reads; the reader rebuilds merge-only
-    /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
+    /// Only the parameters the transform's block merge reads; the reader rebuilds
+    /// `AggregationSettings` from them, like `MergingAggregatedStep` does.
     settings[QueryPlanSerializationSetting::max_block_size] = aggregation_settings.max_block_size;
     settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization;
     /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
@@ -184,21 +184,31 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
 
     const auto & query_settings = ctx.context->getSettingsRef();
 
-    Aggregator::Params params(
-        keys,
-        aggregates,
-        overflow_row,
-        query_settings[Setting::max_threads],
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
-
     /// The step does not give two-level buckets to another process, so its own aggregation can use the latest hash
     /// version (see `AggregationHashVersion`).
-    params.hash_version = AggregationHashVersion::Latest;
+    const AggregationMethods methods{
+        .hash_version = AggregationHashVersion::Latest,
+        .enable_packed_string_keys = ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation],
+    };
 
-    return std::make_unique<RollupStep>(ctx.input_headers.front(), params, final, use_nulls);
+    AggregationDescription description(
+        ctx.input_headers.front(),
+        keys,
+        aggregates,
+        /*grouping_sets_=*/{},
+        {.final = final, .only_merge = true, .overflow_row = overflow_row, .group_by_use_nulls = use_nulls},
+        methods);
+
+    AggregationSettings settings{
+        .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
+        .min_hit_rate_to_use_consecutive_keys_optimization
+        = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .max_threads = query_settings[Setting::max_threads],
+    };
+
+    return std::make_unique<RollupStep>(std::move(description), std::move(settings));
 }
 
 void registerRollupStep(QueryPlanStepRegistry & registry);

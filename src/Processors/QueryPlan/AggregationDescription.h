@@ -24,7 +24,6 @@ struct AggregationMethods
     bool enable_fixed_and_packed_string_keys = true;
 };
 
-AggregationMethods aggregationMethodsOf(const Aggregator::Params & params);
 void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out);
 AggregationMethods deserializeAggregationMethods(ReadBuffer & in);
 
@@ -51,13 +50,23 @@ using PositionalAggregateDescriptions = VectorWithMemoryTracking<PositionalAggre
 /// The columns are positions in `input_header`. When a step gets another header, it calls `rebind`.
 struct AggregationDescription
 {
-    /// Finds the columns of `params` and `grouping_sets_` in the header. A name that several columns have is the first of them.
+    /// The flags, see the members with the same names.
+    struct Flags
+    {
+        bool final = false;
+        bool only_merge = false;
+        bool overflow_row = false;
+        bool group_by_use_nulls = false;
+    };
+
+    /// Finds the columns with these names in the header. A name that several columns have is the first of them.
     AggregationDescription(
         SharedHeader input_header_,
-        const Aggregator::Params & params,
+        const Names & key_names,
+        const AggregateDescriptions & named_aggregates,
         const GroupingSetsParamsList & grouping_sets_,
-        bool final_,
-        bool group_by_use_nulls_);
+        const Flags & flags,
+        const AggregationMethods & methods_);
 
     SharedHeader input_header;
 
@@ -89,6 +98,8 @@ struct AggregationDescription
     void rebind(SharedHeader new_input_header);
     /// The same with other keys.
     void rebind(SharedHeader new_input_header, const Names & key_names);
+    /// The same with other keys and aggregates.
+    void rebind(SharedHeader new_input_header, const Names & key_names, const AggregateDescriptions & named_aggregates);
     /// The new input has the states of the same aggregation, so the step only merges them.
     void rebindToStates(SharedHeader new_input_header);
 
@@ -107,49 +118,47 @@ private:
 /// How a plan step aggregates: the limits and the switches of the user. A serialized plan carries them as plan settings.
 struct AggregationSettings
 {
-    explicit AggregationSettings(const Aggregator::Params & params);
+    size_t max_block_size = 0;
 
-    size_t max_block_size;
-
-    size_t max_rows_to_group_by;
-    OverflowMode group_by_overflow_mode;
+    size_t max_rows_to_group_by = 0;
+    OverflowMode group_by_overflow_mode = OverflowMode::THROW;
     /// See `Aggregator::Params::shared_kept_keys_for_overflow_any`. It is not serialized on purpose: a serialized plan has
     /// no `max_rows_to_group_by` instead.
-    bool shared_kept_keys_for_overflow_any;
+    bool shared_kept_keys_for_overflow_any = false;
 
-    size_t group_by_two_level_threshold;
-    size_t group_by_two_level_threshold_bytes;
+    size_t group_by_two_level_threshold = 0;
+    size_t group_by_two_level_threshold_bytes = 0;
 
-    size_t max_bytes_before_external_group_by;
-    size_t min_bytes_before_external_group_by;
-    size_t min_free_disk_space;
+    size_t max_bytes_before_external_group_by = 0;
+    size_t min_bytes_before_external_group_by = 0;
+    size_t min_free_disk_space = 0;
 
-    bool empty_result_for_aggregation_by_empty_set;
+    bool empty_result_for_aggregation_by_empty_set = false;
 
-    bool compile_aggregate_expressions;
-    size_t min_count_to_compile_aggregate_expression;
+    bool compile_aggregate_expressions = false;
+    size_t min_count_to_compile_aggregate_expression = 0;
 
-    bool enable_prefetch;
-    bool optimize_group_by_constant_keys;
-    float min_hit_rate_to_use_consecutive_keys_optimization;
-    StatsCollectingParams stats_collecting_params;
+    bool enable_prefetch = false;
+    bool optimize_group_by_constant_keys = false;
+    float min_hit_rate_to_use_consecutive_keys_optimization = 0;
+    StatsCollectingParams stats_collecting_params = {};
 
-    bool enable_producing_buckets_out_of_order_in_aggregation;
-    bool enable_parallel_single_level_merge;
-    bool enable_parallel_single_level_merge_by_index;
+    bool enable_producing_buckets_out_of_order_in_aggregation = true;
+    bool enable_parallel_single_level_merge = false;
+    bool enable_parallel_single_level_merge_by_index = true;
 
-    bool enable_adaptive_aggregator;
-    UInt64 adaptive_aggregator_freeze_threshold;
-    UInt64 adaptive_aggregator_freeze_threshold_bytes;
-    bool adaptive_aggregator_disable_thaw;
-    bool adaptive_aggregator_combine_rows;
+    bool enable_adaptive_aggregator = false;
+    UInt64 adaptive_aggregator_freeze_threshold = 0;
+    UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
+    bool adaptive_aggregator_disable_thaw = false;
+    bool adaptive_aggregator_combine_rows = false;
 
-    bool use_aggregation_memory_tracker;
+    bool use_aggregation_memory_tracker = true;
 
     /// The resources of the server that executes the step. They are not serialized: the reader of a plan takes its own.
     /// Zero threads mean the `max_threads` of that server.
-    size_t max_threads;
-    TemporaryDataOnDiskScopePtr tmp_data_scope;
+    size_t max_threads = 0;
+    TemporaryDataOnDiskScopePtr tmp_data_scope = nullptr;
 };
 
 /// What the plan optimizations found out about the plan around the aggregation. A step without them returns a correct
@@ -157,9 +166,6 @@ struct AggregationSettings
 /// The hints are true only for this place of the plan, so a rewrite that moves the step must drop those that it breaks.
 struct AggregationHints
 {
-    AggregationHints() = default;
-    explicit AggregationHints(const Aggregator::Params & params);
-
     /// See the fields of `Aggregator::Params` with the same names.
     BucketTopK bucket_top_k;
     std::optional<Aggregator::Params::ThresholdTopKParams> threshold_top_k;
@@ -192,15 +198,16 @@ struct AggregationHints
 
     /// Set by `optimizeAggregationInOrder` for a read by parallel replicas, whose order is decided before the projections.
     bool order_decided_before_projections = false;
+
+    /// For the same aggregation over another input: without the hints about the streams and the order of the input and
+    /// about the groups that the step above reads.
+    [[nodiscard]] AggregationHints forAnotherInput() const;
 };
 
 Aggregator::Params makeAggregatorParams(
     const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints);
 
-/// For the steps `Rollup` and `Cube`. They merge the states of an aggregation, so the input has the layout of
-/// `AggregationDescription::only_merge`.
-AggregationDescription makeGroupByModifierDescription(
-    SharedHeader input_header, const Aggregator::Params & params, bool final, bool group_by_use_nulls);
+/// For the steps `Rollup` and `Cube`. They merge the states of an aggregation, so `only_merge` is set in `description`.
 Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings);
 
 }

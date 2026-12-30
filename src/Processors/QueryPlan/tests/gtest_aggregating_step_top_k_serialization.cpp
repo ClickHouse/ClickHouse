@@ -62,21 +62,21 @@ SharedHeader makeHeader()
 std::unique_ptr<AggregatingStep> makeStep(
     std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false, GroupingSetsParamsList grouping_sets_params = {})
 {
-    /// Merge-only constructor.
-    Aggregator::Params merge_only_params(
+    AggregationDescription description(
+        makeHeader(),
         Names{"a", "b"},
         AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
-    Aggregator::Params params = grouping_sets_params.empty()
-        ? std::move(merge_only_params)
-        : merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
-    params.top_k = std::move(top_k);
+        grouping_sets_params,
+        /// A merge-only step with grouping sets is rejected on read before its top-K is looked at.
+        {.only_merge = grouping_sets_params.empty()},
+        {});
+    description.top_k = std::move(top_k);
+
+    AggregationSettings settings{
+        .max_block_size = 65536,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = 1,
+    };
 
     /// Input sorted by `a`, aggregated in order over `GROUP BY a, b`.
     SortDescription sort_description_for_merging;
@@ -89,16 +89,12 @@ std::unique_ptr<AggregatingStep> makeStep(
     }
 
     return std::make_unique<AggregatingStep>(
-        makeHeader(),
-        params,
-        grouping_sets_params,
-        /*final=*/false,
-        /*max_block_size=*/65536,
+        std::move(description),
+        std::move(settings),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         sort_description_for_merging,
         group_by_sort_description,
         /*should_produce_results_in_order_of_bucket_number=*/false,

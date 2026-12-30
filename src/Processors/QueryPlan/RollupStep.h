@@ -10,7 +10,7 @@ namespace DB
 class RollupStep : public ITransformingStep
 {
 public:
-    RollupStep(const SharedHeader & input_header_, const Aggregator::Params & params, bool final_, bool use_nulls_);
+    RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_);
 
     [[nodiscard]] String getName() const override { return "Rollup"; }
 

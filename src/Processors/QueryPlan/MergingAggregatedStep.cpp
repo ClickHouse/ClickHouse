@@ -65,32 +65,31 @@ static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_
 }
 
 MergingAggregatedStep::MergingAggregatedStep(
-    const SharedHeader & input_header_,
-    const Aggregator::Params & params,
-    const GroupingSetsParamsList & grouping_sets_params,
-    bool final_,
+    AggregationDescription description_,
+    AggregationSettings aggregation_settings_,
     bool memory_efficient_aggregation_,
     size_t memory_efficient_merge_threads_,
     bool should_produce_results_in_order_of_bucket_number_,
-    size_t max_block_size_,
     size_t memory_bound_merging_max_block_bytes_,
-    bool memory_bound_merging_of_aggregation_results_enabled_)
+    bool memory_bound_merging_of_aggregation_results_enabled_,
+    AggregationHints hints_)
     : ITransformingStep(
-          input_header_,
+          description_.input_header,
           /*output_header=*/nullptr, /// Made from the description below.
           getTraits(should_produce_results_in_order_of_bucket_number_))
-    , description(input_header_, params, grouping_sets_params, final_, /*group_by_use_nulls_=*/false)
-    , aggregation_settings(params)
-    , hints(params)
+    , description(std::move(description_))
+    , aggregation_settings(std::move(aggregation_settings_))
+    , hints(std::move(hints_))
     , memory_efficient_aggregation(memory_efficient_aggregation_)
     , memory_efficient_merge_threads(memory_efficient_merge_threads_)
     , memory_bound_merging_max_block_bytes(memory_bound_merging_max_block_bytes_)
     , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
     , memory_bound_merging_of_aggregation_results_enabled(memory_bound_merging_of_aggregation_results_enabled_)
 {
-    aggregation_settings.max_block_size = max_block_size_;
+    if (!description.only_merge)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The input of MergingAggregatedStep must have the states of the aggregates");
 
-    /// The parallel-replicas and distributed rewrites build this step from the params of an
+    /// The parallel-replicas and distributed rewrites build this step from an
     /// `AggregatingStep`, which may carry the top-K threshold merge set by the first optimization
     /// pass. The merging transforms go through `Aggregator::mergeBlocks` and never reach
     /// `Aggregator::mergeAndConvertOneBucketToChunk`, so it would be a silent no-op here. Drop it,
@@ -112,6 +111,29 @@ MergingAggregatedStep::MergingAggregatedStep(
         hints.bucket_top_k = {};
 
     output_header = makeOutputHeader();
+}
+
+std::unique_ptr<MergingAggregatedStep> MergingAggregatedStep::makeForPartialStates(
+    const AggregatingStep & aggregating_step,
+    SharedHeader input_header,
+    bool memory_efficient_aggregation,
+    bool should_produce_results_in_order_of_bucket_number,
+    bool memory_bound_merging_of_aggregation_results_enabled)
+{
+    AggregationDescription states_description = aggregating_step.getDescription();
+    states_description.rebindToStates(std::move(input_header));
+    /// The partial aggregation has already made the keys nullable.
+    states_description.group_by_use_nulls = false;
+
+    return std::make_unique<MergingAggregatedStep>(
+        std::move(states_description),
+        aggregating_step.getSettings(),
+        memory_efficient_aggregation,
+        aggregating_step.getTemporaryDataMergeThreads(),
+        should_produce_results_in_order_of_bucket_number,
+        aggregating_step.getMaxBlockSizeForAggregationInOrder(),
+        memory_bound_merging_of_aggregation_results_enabled,
+        aggregating_step.getHints().forAnotherInput());
 }
 
 void MergingAggregatedStep::applyOrder(const SortDescription & group_by_sort_description)
@@ -540,26 +562,27 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     const auto & settings = ctx.context->getSettingsRef();
 
-    Aggregator::Params params(
+    AggregationDescription description(
+        ctx.input_headers.front(),
         keys,
         aggregates,
-        overflow_row,
-        settings[Setting::max_threads],
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        methods.enable_packed_string_keys,
-        methods.enable_fixed_and_packed_string_keys);
-    params.hash_version = methods.hash_version;
+        grouping_sets_params,
+        {.final = final, .only_merge = true, .overflow_row = overflow_row},
+        methods);
+
+    AggregationSettings aggregation_settings{
+        .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
+        .min_hit_rate_to_use_consecutive_keys_optimization
+        = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .max_threads = settings[Setting::max_threads],
+    };
 
     auto merging_aggregated_step = std::make_unique<MergingAggregatedStep>(
-        ctx.input_headers.front(),
-        params,
-        grouping_sets_params,
-        final,
+        std::move(description),
+        std::move(aggregation_settings),
         memory_efficient_aggregation,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         should_produce_results_in_order_of_bucket_number,
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes],
         memory_bound_merging_of_aggregation_results_enabled);
 

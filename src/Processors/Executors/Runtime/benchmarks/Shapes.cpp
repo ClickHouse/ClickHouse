@@ -163,13 +163,17 @@ void addLimit(QueryPlan & plan, UInt64 limit)
 void addAggregatingStep(
     QueryPlan & plan, const String & key_name, size_t max_block_size, size_t max_threads, const SortDescription & order, size_t in_order_max_block_bytes)
 {
-    Aggregator::Params params(
-        Names{key_name}, AggregateDescriptions{}, /*overflow_row=*/ false, max_threads, max_block_size, 0.5f,
-        /*enable_packed_string_keys=*/ true, /*enable_fixed_and_packed_string_keys=*/ true);
+    AggregationDescription description(
+        plan.getCurrentHeader(), Names{key_name}, AggregateDescriptions{}, /*grouping_sets_=*/ {}, {.final = true, .only_merge = true}, {});
+    AggregationSettings settings{
+        .max_block_size = max_block_size,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = max_threads,
+    };
 
     plan.addStep(std::make_unique<AggregatingStep>(
-        plan.getCurrentHeader(), params, GroupingSetsParamsList{}, /*final=*/ true, max_block_size, in_order_max_block_bytes,
-        max_threads, max_threads, /*storage_has_evenly_distributed_read=*/ false, /*group_by_use_nulls=*/ false, order, order,
+        std::move(description), std::move(settings), in_order_max_block_bytes,
+        max_threads, max_threads, /*storage_has_evenly_distributed_read=*/ false, order, order,
         /*should_produce_results_in_order_of_bucket_number=*/ false, /*memory_bound_merging_of_aggregation_results_enabled=*/ false,
         /*explicit_sorting_required_for_aggregation_in_order=*/ false));
 }

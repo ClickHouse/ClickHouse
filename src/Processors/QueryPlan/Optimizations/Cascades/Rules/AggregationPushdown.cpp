@@ -596,59 +596,40 @@ std::optional<PushdownKeys> classifyPushdownKeys(
     return result;
 }
 
-/// The positional layout the `only_merge` reader expects on its input (see
-/// `calculateKeysPositions`): all `GROUP BY` keys in `params.keys` order, then the aggregate
-/// columns in `params.aggregates` order.
-bool headerIsKeysThenAggregates(const Block & header, const Aggregator::Params & params)
-{
-    if (header.columns() != params.keys.size() + params.aggregates.size())
-        return false;
-    for (size_t i = 0; i < params.keys.size(); ++i)
-        if (header.getByPosition(i).name != params.keys[i])
-            return false;
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
-        if (header.getByPosition(params.keys.size() + i).name != params.aggregates[i].column_name)
-            return false;
-    return true;
-}
-
 /// Builds variant A's merge-only `AggregatingStep` over the rebuilt join's output. A merge-only
 /// `AggregatingStep` rather than a `MergingAggregatedStep`: its `only_merge` consume path
 /// (`mergeOnBlock`) reads keys and states positionally and never requires `AggregatedChunkInfo`
-/// on input, so the rebuilt join's output needs no chunk annotation. The full `Params` copy
+/// on input, so the rebuilt join's output needs no chunk annotation. The copy of the settings
 /// keeps the spill and two-level settings alive for the merge. Input-LAYOUT properties of the
 /// original aggregation (the sort descriptions, the evenly-distributed-read flag) describe the
 /// ORIGINAL input and must not be carried onto a merge over rebuilt join output; behavior
 /// toggles are copied from the original step.
 std::unique_ptr<AggregatingStep> buildMergeStep(const AggregatingStep & agg_step, const SharedHeader & input_header)
 {
-    auto merge_params = agg_step.makeAggregatorParams();
-    merge_params.only_merge = true;
+    AggregationDescription description = agg_step.getDescription();
+    /// The `only_merge` reader is positional: `rebindToStates` checks that the header has the keys and then the states
+    /// (the caller's `check_header` compares names and types, not positions).
+    description.rebindToStates(input_header);
+
+    AggregationSettings settings = agg_step.getSettings();
     /// Same reasoning as the partial step's `setStatsCacheKey(0)` in the caller: this merge
     /// consumes post-join states of a different shape than the original aggregation the key was
     /// stamped for, so a shared key would cross-contaminate `HashTablesStatistics`.
-    merge_params.stats_collecting_params.setKey(0);
-
-    /// The `only_merge` reader is positional; only the caller's construction order guarantees
-    /// this layout (the caller's `check_header` compares names and types, not positions).
-    chassert(headerIsKeysThenAggregates(*input_header, merge_params));
+    settings.stats_collecting_params.setKey(0);
 
     auto merge_step = std::make_unique<AggregatingStep>(
-        input_header,
-        merge_params,
-        GroupingSetsParamsList{}, /// `checkPattern` bails on grouping sets
-        /*final_=*/true,
-        agg_step.getMaxBlockSize(),
+        std::move(description),
+        std::move(settings),
         agg_step.getMaxBlockSizeForAggregationInOrder(),
         agg_step.getMergeThreads(),
         agg_step.getTemporaryDataMergeThreads(),
         /*storage_has_evenly_distributed_read_=*/false,
-        agg_step.isGroupByUseNulls(),
         SortDescription{},
         SortDescription{},
         agg_step.shouldProduceResultsInBucketOrder(),
         agg_step.usingMemoryBoundMerging(),
-        /*explicit_sorting_required_for_aggregation_in_order_=*/false);
+        /*explicit_sorting_required_for_aggregation_in_order_=*/false,
+        agg_step.getHints().forAnotherInput());
     merge_step->setStepDescription(fmt::format("Merge: {}", agg_step.getStepDescription()), 200);
     return merge_step;
 }
@@ -754,7 +735,7 @@ GroupExpressionPtr AggregationPushdown::buildPushdownAlternative(
             return nullptr;
 
     /// The rebuilt join projects exactly the positional layout the merge expects (see
-    /// `headerIsKeysThenAggregates`), so this order is load-bearing for variant A; for
+    /// `AggregationDescription::only_merge`), so this order is load-bearing for variant A; for
     /// variant B (all columns from the pushed side) it equals the order of the output of the aggregation.
     Names output_names = group_by_keys;
     for (const auto & aggregate : aggregates)

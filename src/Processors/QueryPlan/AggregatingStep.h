@@ -56,21 +56,18 @@ public:
     };
 
     AggregatingStep(
-        const SharedHeader & input_header_,
-        const Aggregator::Params & params,
-        const GroupingSetsParamsList & grouping_sets_params,
-        bool final_,
-        size_t max_block_size_,
+        AggregationDescription description_,
+        AggregationSettings aggregation_settings_,
         size_t aggregation_in_order_max_block_bytes_,
         size_t merge_threads_,
         size_t temporary_data_merge_threads_,
         bool storage_has_evenly_distributed_read_,
-        bool group_by_use_nulls_,
         const SortDescription & sort_description_for_merging,
         const SortDescription & group_by_sort_description,
         bool should_produce_results_in_order_of_bucket_number_,
         bool memory_bound_merging_of_aggregation_results_enabled_,
-        bool explicit_sorting_required_for_aggregation_in_order_);
+        bool explicit_sorting_required_for_aggregation_in_order_,
+        AggregationHints hints_ = {});
 
     static Block appendGroupingColumn(const Block & aggregated_header, size_t keys_size, bool has_grouping, bool use_nulls);
 
@@ -95,7 +92,7 @@ public:
     [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
     [[nodiscard]] bool isFinal() const { return description.final; }
 
-    /// The parameters of the `Aggregator`, for the execution of the step and for another step made from this one.
+    /// The parameters of the `Aggregator`, for the execution of the step.
     [[nodiscard]] Aggregator::Params makeAggregatorParams() const { return DB::makeAggregatorParams(description, aggregation_settings, hints); }
 
     /// See `Aggregator::Params::threshold_top_k`; called by the plan optimization.
@@ -233,7 +230,6 @@ public:
     void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
     void rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys);
-    [[nodiscard]] size_t getMaxBlockSize() const noexcept { return aggregation_settings.max_block_size; }
     [[nodiscard]] size_t getMaxBlockSizeForAggregationInOrder() const noexcept { return aggregation_in_order_max_block_bytes; }
     [[nodiscard]] size_t getMergeThreads() const noexcept { return merge_threads; }
     [[nodiscard]] size_t getTemporaryDataMergeThreads() const noexcept { return temporary_data_merge_threads; }
@@ -303,10 +299,12 @@ private:
 class AggregatingProjectionStep : public IQueryPlanStep
 {
 public:
+    /// The first input is the one of `description_`, and the second one has the states from the projection.
     AggregatingProjectionStep(
-        SharedHeaders input_headers_,
-        const Aggregator::Params & params,
-        bool final,
+        AggregationDescription description_,
+        SharedHeader projection_header,
+        AggregationSettings aggregation_settings_,
+        AggregationHints hints_,
         size_t merge_threads_,
         size_t temporary_data_merge_threads_);
 

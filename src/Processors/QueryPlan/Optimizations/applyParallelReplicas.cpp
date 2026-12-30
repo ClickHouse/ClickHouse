@@ -640,14 +640,8 @@ public:
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(parent_step);
         if (aggregating_step)
         {
-            /// Params will be used by merge step
-            Aggregator::Params aggregator_params = aggregating_step->makeAggregatorParams();
-            GroupingSetsParamsList grouping_sets_params = aggregating_step->getGroupingSetsParamsList();
-
             const bool should_produce_results_in_order_of_bucket_number = aggregating_step->shouldProduceResultsInBucketOrder();
             const bool memory_bound_merging_of_aggregation_results_enabled = aggregating_step->usingMemoryBoundMerging();
-            const bool original_step_was_final
-                = aggregating_step->getFinal(); /// Save whether the original AggregatingStep was final or partial
 
             /// Merging the results of the replicas is the same as merging the results of the shards of a
             /// `Distributed` table, so it obeys the same setting. Note that this is not only about the memory:
@@ -655,7 +649,7 @@ public:
             /// node above cannot merge memory efficiently.
             /// Grouping sets are not supported by the memory efficient merging, see `MergingAggregatedStep`.
             const bool memory_efficient_aggregation = optimization_settings.distributed_aggregation_memory_efficient
-                && grouping_sets_params.empty() && !aggregating_step->getOutputHeader()->has("__grouping_set");
+                && !aggregating_step->isGroupingSets() && !aggregating_step->getOutputHeader()->has("__grouping_set");
 
             /// The memory-efficient merge consumes each input as a stream of buckets in ascending
             /// order, so the partial aggregation must produce its result in bucket order.
@@ -687,17 +681,11 @@ public:
             new_split_node.children = {&partial_aggregation_node};
 
             /// Replace original aggregation step with MergingAggregated step
-            aggregator_params.only_merge = true; /// Merge partial aggregation results
-            QueryPlanStepPtr final_aggregation_step = std::make_unique<MergingAggregatedStep>(
+            QueryPlanStepPtr final_aggregation_step = MergingAggregatedStep::makeForPartialStates(
+                *aggregating_step,
                 new_split_node.step->getOutputHeader(),
-                aggregator_params,
-                grouping_sets_params,
-                /* final */ original_step_was_final,
                 memory_efficient_aggregation,
-                aggregating_step->getTemporaryDataMergeThreads(),
                 should_produce_results_in_order_of_bucket_number,
-                aggregating_step->getMaxBlockSize(),
-                aggregating_step->getMaxBlockSizeForAggregationInOrder(),
                 memory_bound_merging_of_aggregation_results_enabled);
 
             final_aggregation_step->setStepDescription("merge");

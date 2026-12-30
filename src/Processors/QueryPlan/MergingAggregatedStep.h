@@ -6,6 +6,7 @@
 namespace DB
 {
 
+class AggregatingStep;
 struct AggregatingTransformParams;
 using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
@@ -14,16 +15,23 @@ class MergingAggregatedStep : public ITransformingStep
 {
 public:
     MergingAggregatedStep(
-        const SharedHeader & input_header_,
-        const Aggregator::Params & params,
-        const GroupingSetsParamsList & grouping_sets_params,
-        bool final_,
+        AggregationDescription description_,
+        AggregationSettings aggregation_settings_,
         bool memory_efficient_aggregation_,
         size_t memory_efficient_merge_threads_,
         bool should_produce_results_in_order_of_bucket_number_,
-        size_t max_block_size_,
         size_t memory_bound_merging_max_block_bytes_,
-        bool memory_bound_merging_of_aggregation_results_enabled_);
+        bool memory_bound_merging_of_aggregation_results_enabled_,
+        AggregationHints hints_ = {});
+
+    /// The step that merges the partial states of `aggregating_step` into its results. `input_header` has the columns of
+    /// the output of the partial aggregation.
+    static std::unique_ptr<MergingAggregatedStep> makeForPartialStates(
+        const AggregatingStep & aggregating_step,
+        SharedHeader input_header,
+        bool memory_efficient_aggregation,
+        bool should_produce_results_in_order_of_bucket_number,
+        bool memory_bound_merging_of_aggregation_results_enabled);
 
     [[nodiscard]] String getName() const override { return "MergingAggregated"; }
 

@@ -427,18 +427,11 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
     /// not final. Uses MergingAggregatedStep which natively expects intermediate state types
     /// (e.g. AggregateFunction(count)) in the input header, unlike AggregatingStep with
     /// requestOnlyMergeForAggregateProjection which adapts them to finalized types.
-    auto merge_params = agg_step->makeAggregatorParams();
-    merge_params.only_merge = true;
-    auto merge_step_ptr = std::make_unique<MergingAggregatedStep>(
+    auto merge_step_ptr = MergingAggregatedStep::makeForPartialStates(
+        *agg_step,
         partial_step->getOutputHeader(),
-        merge_params,
-        agg_step->getGroupingSetsParamsList(),
-        agg_step->getFinal(),
         memory_efficient_merge,
-        agg_step->getTemporaryDataMergeThreads(),
         agg_step->shouldProduceResultsInBucketOrder(),
-        agg_step->getMaxBlockSize(),
-        agg_step->getMaxBlockSizeForAggregationInOrder(),
         agg_step->usingMemoryBoundMerging());
     merge_step_ptr->setStepDescription(fmt::format("Merge: {}", agg_step->getStepDescription()), 200);
 

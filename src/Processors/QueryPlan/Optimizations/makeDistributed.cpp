@@ -877,19 +877,8 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     const AggregatingStep & aggregating_step, const SharedHeader & input_header, bool memory_efficient_merge,
     bool produce_results_in_bucket_order, bool memory_bound_merging)
 {
-    Aggregator::Params aggregator_params = aggregating_step.makeAggregatorParams();
-    aggregator_params.only_merge = true;
-    auto merge_step = std::make_unique<MergingAggregatedStep>(
-        input_header,
-        aggregator_params,
-        aggregating_step.getGroupingSetsParamsList(),
-        /* final */ aggregating_step.getFinal(),
-        memory_efficient_merge,
-        aggregating_step.getTemporaryDataMergeThreads(),
-        produce_results_in_bucket_order,
-        aggregating_step.getMaxBlockSize(),
-        aggregating_step.getMaxBlockSizeForAggregationInOrder(),
-        memory_bound_merging);
+    auto merge_step = MergingAggregatedStep::makeForPartialStates(
+        aggregating_step, input_header, memory_efficient_merge, produce_results_in_bucket_order, memory_bound_merging);
     merge_step->setStepDescription("merge");
     return merge_step;
 }

@@ -164,26 +164,26 @@ static AggregateDescription makeCountOfDistinctValues(
 static std::unique_ptr<AggregatingStep> makeAggregation(
     const AggregatingStep & source_step, const SharedHeader & input_header, const Names & keys, const AggregateDescriptions & aggregates)
 {
-    auto params = source_step.makeAggregatorParams().cloneWithKeysAndAggregates(keys, aggregates);
+    AggregationDescription description = source_step.getDescription();
+    description.rebind(input_header, keys, aggregates);
+
+    AggregationSettings settings = source_step.getSettings();
     /// The key of the source step is for the size of its own hash table.
-    params.stats_collecting_params.setKey(0);
+    settings.stats_collecting_params.setKey(0);
 
     return std::make_unique<AggregatingStep>(
-        input_header,
-        params,
-        GroupingSetsParamsList{},
-        /*final_=*/true,
-        source_step.getMaxBlockSize(),
+        std::move(description),
+        std::move(settings),
         source_step.getMaxBlockSizeForAggregationInOrder(),
         source_step.getMergeThreads(),
         source_step.getTemporaryDataMergeThreads(),
         /*storage_has_evenly_distributed_read_=*/false,
-        source_step.isGroupByUseNulls(),
         SortDescription{},
         SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
         source_step.usingMemoryBoundMerging(),
-        /*explicit_sorting_required_for_aggregation_in_order_=*/false);
+        /*explicit_sorting_required_for_aggregation_in_order_=*/false,
+        source_step.getHints().forAnotherInput());
 }
 
 bool DistinctAggregationSplit::checkPattern(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, const Memo & memo) const

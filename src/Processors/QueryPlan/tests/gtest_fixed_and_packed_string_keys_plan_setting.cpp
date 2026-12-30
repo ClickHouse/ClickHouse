@@ -39,19 +39,26 @@ constexpr UInt64 pre_hash_version_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VE
 constexpr std::string_view fixed_and_packed_setting = "enable_fixed_and_packed_string_keys_in_aggregation";
 constexpr std::string_view nullable_setting = "enable_nullable_fixed_and_packed_string_keys_in_aggregation";
 
-Aggregator::Params makeParams(const Names & keys, bool enable_fixed_and_packed_string_keys, size_t group_by_two_level_threshold = 100000)
+AggregationDescription makeDescription(
+    const Block & header, const Names & keys, bool enable_fixed_and_packed_string_keys, bool only_merge, bool final = true)
 {
-    Aggregator::Params params(
+    return AggregationDescription(
+        std::make_shared<const Block>(header),
         keys,
         AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        enable_fixed_and_packed_string_keys);
-    params.group_by_two_level_threshold = group_by_two_level_threshold;
-    return params;
+        /*grouping_sets=*/{},
+        {.final = final, .only_merge = only_merge},
+        {.enable_fixed_and_packed_string_keys = enable_fixed_and_packed_string_keys});
+}
+
+AggregationSettings makeSettings(size_t group_by_two_level_threshold)
+{
+    return {
+        .max_block_size = 65536,
+        .group_by_two_level_threshold = group_by_two_level_threshold,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = 1,
+    };
 }
 
 /// Whether the name appears in the settings stream written by `QueryPlanSerializationSettings::write`.
@@ -70,20 +77,16 @@ QueryPlanSerializationSettings aggregatingStepSettings(
     size_t group_by_two_level_threshold = 100000,
     bool final = true)
 {
-    auto params = makeParams(keys, enable_fixed_and_packed_string_keys, group_by_two_level_threshold);
-    params.group_by_two_level_threshold_bytes = 50000000;
+    auto aggregation_settings = makeSettings(group_by_two_level_threshold);
+    aggregation_settings.group_by_two_level_threshold_bytes = 50000000;
 
     AggregatingStep step(
-        std::make_shared<const Block>(header),
-        params,
-        GroupingSetsParamsList{},
-        final,
-        /*max_block_size=*/65536,
+        makeDescription(header, keys, enable_fixed_and_packed_string_keys, /*only_merge=*/false, final),
+        std::move(aggregation_settings),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         /*sort_description_for_merging=*/SortDescription{},
         /*group_by_sort_description=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number=*/false,
@@ -115,16 +118,12 @@ bool mergingAggregatedStepCarriesSetting(
     std::string_view setting = fixed_and_packed_setting)
 {
     MergingAggregatedStep step(
-        std::make_shared<const Block>(header),
-        /// The planner builds merge params with the short `Params` constructor, which leaves both two-level
-        /// thresholds at `0`: they say nothing about the bucket layout of this step's input.
-        makeParams(keys, enable_fixed_and_packed_string_keys, /*group_by_two_level_threshold=*/0),
-        GroupingSetsParamsList{},
-        /*final=*/true,
+        makeDescription(header, keys, enable_fixed_and_packed_string_keys, /*only_merge=*/true),
+        /// The planner leaves both two-level thresholds of the merge at `0`: they say nothing about the bucket layout of this step's input.
+        makeSettings(/*group_by_two_level_threshold=*/0),
         /*memory_efficient_aggregation=*/false,
         /*memory_efficient_merge_threads=*/1,
         /*should_produce_results_in_order_of_bucket_number=*/false,
-        /*max_block_size=*/65536,
         /*memory_bound_merging_max_block_bytes=*/0,
         /*memory_bound_merging_of_aggregation_results_enabled=*/false);
 
@@ -142,10 +141,8 @@ bool rollupLikeStepCarriesSetting(
     std::string_view setting = fixed_and_packed_setting)
 {
     Step step(
-        std::make_shared<const Block>(header),
-        makeParams(keys, enable_fixed_and_packed_string_keys, /*group_by_two_level_threshold=*/0),
-        /*final=*/true,
-        /*use_nulls=*/false);
+        makeDescription(header, keys, enable_fixed_and_packed_string_keys, /*only_merge=*/true),
+        makeSettings(/*group_by_two_level_threshold=*/0));
 
     QueryPlanSerializationSettings settings;
     step.serializeSettings(settings, version);

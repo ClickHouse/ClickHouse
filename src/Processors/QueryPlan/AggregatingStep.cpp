@@ -248,29 +248,26 @@ Block AggregatingStep::appendGroupingColumn(const Block & aggregated_header, siz
 }
 
 AggregatingStep::AggregatingStep(
-    const SharedHeader & input_header_,
-    const Aggregator::Params & params,
-    const GroupingSetsParamsList & grouping_sets_params,
-    bool final_,
-    size_t max_block_size_,
+    AggregationDescription description_,
+    AggregationSettings aggregation_settings_,
     size_t aggregation_in_order_max_block_bytes_,
     size_t merge_threads_,
     size_t temporary_data_merge_threads_,
     bool storage_has_evenly_distributed_read_,
-    bool group_by_use_nulls_,
     const SortDescription & sort_description_for_merging,
     const SortDescription & group_by_sort_description,
     bool should_produce_results_in_order_of_bucket_number_,
     bool memory_bound_merging_of_aggregation_results_enabled_,
-    bool explicit_sorting_required_for_aggregation_in_order_)
+    bool explicit_sorting_required_for_aggregation_in_order_,
+    AggregationHints hints_)
     : ITransformingStep(
-        input_header_,
+        description_.input_header,
         /*output_header=*/nullptr, /// Made from the description below.
         getTraits(should_produce_results_in_order_of_bucket_number_),
         false)
-    , description(input_header_, params, grouping_sets_params, final_, group_by_use_nulls_)
-    , aggregation_settings(params)
-    , hints(params)
+    , description(std::move(description_))
+    , aggregation_settings(std::move(aggregation_settings_))
+    , hints(std::move(hints_))
     , explicit_sorting_required_for_aggregation_in_order(explicit_sorting_required_for_aggregation_in_order_)
     , aggregation_in_order_max_block_bytes(aggregation_in_order_max_block_bytes_)
     , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
@@ -279,7 +276,6 @@ AggregatingStep::AggregatingStep(
     , temporary_data_merge_threads(temporary_data_merge_threads_)
     , storage_has_evenly_distributed_read(storage_has_evenly_distributed_read_)
 {
-    aggregation_settings.max_block_size = max_block_size_;
     output_header = makeOutputHeader();
     setKeyOrder(sort_description_for_merging, group_by_sort_description);
 }
@@ -1337,13 +1333,14 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
     /// The projection pipeline never runs the adaptive admission and never creates the
     /// adaptive shared state, so the flag it receives must not claim otherwise: its aggregators
     /// would only prepare record formats that nothing stages.
-    auto params_without_adaptive = makeAggregatorParams();
-    params_without_adaptive.enable_adaptive_aggregator = false;
+    AggregationSettings settings_without_adaptive = aggregation_settings;
+    settings_without_adaptive.enable_adaptive_aggregator = false;
 
     auto aggregating_projection = std::make_unique<AggregatingProjectionStep>(
-        SharedHeaders{input_headers.front(), input_header},
-        params_without_adaptive,
-        description.final,
+        description,
+        input_header,
+        std::move(settings_without_adaptive),
+        hints.forAnotherInput(),
         merge_threads,
         temporary_data_merge_threads
     );
@@ -1374,20 +1371,21 @@ bool AggregatingStep::memoryBoundMergingWillBeUsed() const
 }
 
 AggregatingProjectionStep::AggregatingProjectionStep(
-    SharedHeaders input_headers_,
-    const Aggregator::Params & params,
-    bool final,
+    AggregationDescription description_,
+    SharedHeader projection_header,
+    AggregationSettings aggregation_settings_,
+    AggregationHints hints_,
     size_t merge_threads_,
     size_t temporary_data_merge_threads_)
-    : description(input_headers_.at(0), params, {}, final, /*group_by_use_nulls_=*/false)
+    : description(std::move(description_))
     , projection_description(description)
-    , aggregation_settings(params)
-    , hints(params)
+    , aggregation_settings(std::move(aggregation_settings_))
+    , hints(std::move(hints_))
     , merge_threads(merge_threads_)
     , temporary_data_merge_threads(temporary_data_merge_threads_)
 {
-    projection_description.rebindToStates(input_headers_.at(1));
-    updateInputHeaders(std::move(input_headers_));
+    projection_description.rebindToStates(projection_header);
+    updateInputHeaders({description.input_header, std::move(projection_header)});
 }
 
 VectorWithMemoryTracking<size_t> AggregatingProjectionStep::getStepGroups() const
@@ -1875,63 +1873,63 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         group_by_two_level_threshold_bytes = 0;
     }
 
-    Aggregator::Params params{
+    AggregationDescription description(
+        ctx.input_headers.front(),
         keys,
         aggregates,
-        overflow_row,
-        ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
-        ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
-        group_by_two_level_threshold,
-        group_by_two_level_threshold_bytes,
-        ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
-        ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
+        grouping_sets_params,
+        {.final = final, .only_merge = only_merge, .overflow_row = overflow_row, .group_by_use_nulls = group_by_use_nulls},
+        methods);
+    description.top_k = std::move(top_k);
+
+    /// `max_threads` stays zero: this server takes its own value in `transformPipeline`.
+    AggregationSettings settings{
+        .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
+        .max_rows_to_group_by = ctx.settings[QueryPlanSerializationSetting::max_rows_to_group_by],
+        .group_by_overflow_mode = ctx.settings[QueryPlanSerializationSetting::group_by_overflow_mode],
+        .group_by_two_level_threshold = group_by_two_level_threshold,
+        .group_by_two_level_threshold_bytes = group_by_two_level_threshold_bytes,
+        .max_bytes_before_external_group_by = ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
+        .min_bytes_before_external_group_by
+        = ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
             ? size_t(ctx.settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by])
             : size_t(ctx.context->getSettingsRef()[Setting::min_bytes_before_external_group_by]),
-        ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set],
-        Context::getGlobalContextInstance()->getTempDataOnDisk(),
-        0, //settings[QueryPlanSerializationSetting::max_threads],
-        ctx.settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data],
-        ctx.settings[QueryPlanSerializationSetting::compile_aggregate_expressions],
-        ctx.settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression],
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        ctx.settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation],
-        only_merge,
-        ctx.settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys],
-        ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        stats_collecting_params,
-        ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
-        ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
-        methods.enable_packed_string_keys,
-        methods.enable_fixed_and_packed_string_keys,
-        ctx.settings[QueryPlanSerializationSetting::enable_adaptive_aggregator],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
-        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
+        .min_free_disk_space = ctx.settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data],
+        .empty_result_for_aggregation_by_empty_set = ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set],
+        .compile_aggregate_expressions = ctx.settings[QueryPlanSerializationSetting::compile_aggregate_expressions],
+        .min_count_to_compile_aggregate_expression = ctx.settings[QueryPlanSerializationSetting::min_count_to_compile_aggregate_expression],
+        .enable_prefetch = ctx.settings[QueryPlanSerializationSetting::enable_software_prefetch_in_aggregation],
+        .optimize_group_by_constant_keys = ctx.settings[QueryPlanSerializationSetting::optimize_group_by_constant_keys],
+        .min_hit_rate_to_use_consecutive_keys_optimization
+        = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .stats_collecting_params = stats_collecting_params,
+        .enable_producing_buckets_out_of_order_in_aggregation
+        = ctx.settings[QueryPlanSerializationSetting::enable_producing_buckets_out_of_order_in_aggregation],
+        .enable_parallel_single_level_merge = ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge],
+        .enable_parallel_single_level_merge_by_index
+        = ctx.settings[QueryPlanSerializationSetting::enable_parallel_single_level_merge_by_index],
+        .enable_adaptive_aggregator = ctx.settings[QueryPlanSerializationSetting::enable_adaptive_aggregator],
+        .adaptive_aggregator_freeze_threshold = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
+        .adaptive_aggregator_freeze_threshold_bytes
+        = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
+        .adaptive_aggregator_disable_thaw = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
+        .adaptive_aggregator_combine_rows = ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
+        .use_aggregation_memory_tracker = ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        .tmp_data_scope = Context::getGlobalContextInstance()->getTempDataOnDisk(),
+    };
 
-    params.top_k = std::move(top_k);
-    params.hash_version = methods.hash_version;
-
-    auto aggregating_step = std::make_unique<AggregatingStep>(
-        ctx.input_headers.front(),
-        params,
-        grouping_sets_params,
-        final,
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
+    return std::make_unique<AggregatingStep>(
+        std::move(description),
+        std::move(settings),
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes],
         0, //merge_threads,
         0, //temporary_data_merge_threads,
         false, // storage_has_evenly_distributed_read, TODO: later
-        group_by_use_nulls,
         sort_description_for_merging,
         group_by_sort_description,
         ctx.settings[QueryPlanSerializationSetting::aggregation_sort_result_by_bucket_number],
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_memory_bound_merging],
         explicit_sorting_required);
-
-    return aggregating_step;
 }
 
 QueryPlanStepPtr AggregatingStep::clone() const

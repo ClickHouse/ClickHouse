@@ -30,15 +30,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-AggregationMethods aggregationMethodsOf(const Aggregator::Params & params)
-{
-    return {
-        .hash_version = params.hash_version,
-        .enable_packed_string_keys = params.enable_packed_string_keys,
-        .enable_fixed_and_packed_string_keys = params.enable_fixed_and_packed_string_keys,
-    };
-}
-
 void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out)
 {
     /// A reader at the gate of this format knows every hash version up to `AggregationHashVersion::Latest` of this
@@ -89,21 +80,18 @@ AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSe
 
 AggregationDescription::AggregationDescription(
     SharedHeader input_header_,
-    const Aggregator::Params & params,
+    const Names & key_names,
+    const AggregateDescriptions & named_aggregates,
     const GroupingSetsParamsList & grouping_sets_,
-    bool final_,
-    bool group_by_use_nulls_)
+    const Flags & flags,
+    const AggregationMethods & methods_)
     : input_header(std::move(input_header_))
-    , final(final_)
-    , only_merge(params.only_merge)
-    , overflow_row(params.overflow_row)
-    , group_by_use_nulls(group_by_use_nulls_)
-    , top_k(params.top_k)
-    , methods(aggregationMethodsOf(params))
+    , final(flags.final)
+    , only_merge(flags.only_merge)
+    , overflow_row(flags.overflow_row)
+    , group_by_use_nulls(flags.group_by_use_nulls)
+    , methods(methods_)
 {
-    if (top_k)
-        top_k->threshold_tracker = nullptr;
-
     grouping_sets.reserve(grouping_sets_.size());
     for (const auto & grouping_set : grouping_sets_)
     {
@@ -111,14 +99,14 @@ AggregationDescription::AggregationDescription(
         used_keys.reserve(grouping_set.used_keys.size());
         for (const auto & name : grouping_set.used_keys)
         {
-            const auto it = std::ranges::find(params.keys, name);
-            if (it == params.keys.end())
+            const auto it = std::ranges::find(key_names, name);
+            if (it == key_names.end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of a grouping set is not a key of the aggregation", name);
-            used_keys.push_back(it - params.keys.begin());
+            used_keys.push_back(it - key_names.begin());
         }
     }
 
-    bind(params.keys, params.aggregates);
+    bind(key_names, named_aggregates);
 }
 
 void AggregationDescription::bind(const Names & key_names, const AggregateDescriptions & named_aggregates)
@@ -163,6 +151,12 @@ void AggregationDescription::rebind(SharedHeader new_input_header)
 void AggregationDescription::rebind(SharedHeader new_input_header, const Names & key_names)
 {
     const auto named_aggregates = getAggregateDescriptions();
+    rebind(std::move(new_input_header), key_names, named_aggregates);
+}
+
+void AggregationDescription::rebind(
+    SharedHeader new_input_header, const Names & key_names, const AggregateDescriptions & named_aggregates)
+{
     input_header = std::move(new_input_header);
     bind(key_names, named_aggregates);
 }
@@ -172,8 +166,7 @@ void AggregationDescription::rebindToStates(SharedHeader new_input_header)
     const auto key_names = getKeyNames();
     const auto named_aggregates = getAggregateDescriptions();
     only_merge = true;
-    input_header = std::move(new_input_header);
-    bind(key_names, named_aggregates);
+    rebind(std::move(new_input_header), key_names, named_aggregates);
 }
 
 PositionalSortDescription AggregationDescription::bindKeyOrder(const SortDescription & sort_description) const
@@ -279,45 +272,15 @@ Block AggregationDescription::getAggregatedHeader() const
     return materializeBlock(res);
 }
 
-AggregationSettings::AggregationSettings(const Aggregator::Params & params)
-    : max_block_size(params.max_block_size)
-    , max_rows_to_group_by(params.max_rows_to_group_by)
-    , group_by_overflow_mode(params.group_by_overflow_mode)
-    , shared_kept_keys_for_overflow_any(params.shared_kept_keys_for_overflow_any)
-    , group_by_two_level_threshold(params.group_by_two_level_threshold)
-    , group_by_two_level_threshold_bytes(params.group_by_two_level_threshold_bytes)
-    , max_bytes_before_external_group_by(params.max_bytes_before_external_group_by)
-    , min_bytes_before_external_group_by(params.min_bytes_before_external_group_by)
-    , min_free_disk_space(params.min_free_disk_space)
-    , empty_result_for_aggregation_by_empty_set(params.empty_result_for_aggregation_by_empty_set)
-    , compile_aggregate_expressions(params.compile_aggregate_expressions)
-    , min_count_to_compile_aggregate_expression(params.min_count_to_compile_aggregate_expression)
-    , enable_prefetch(params.enable_prefetch)
-    , optimize_group_by_constant_keys(params.optimize_group_by_constant_keys)
-    , min_hit_rate_to_use_consecutive_keys_optimization(params.min_hit_rate_to_use_consecutive_keys_optimization)
-    , stats_collecting_params(params.stats_collecting_params)
-    , enable_producing_buckets_out_of_order_in_aggregation(params.enable_producing_buckets_out_of_order_in_aggregation)
-    , enable_parallel_single_level_merge(params.enable_parallel_single_level_merge)
-    , enable_parallel_single_level_merge_by_index(params.enable_parallel_single_level_merge_by_index)
-    , enable_adaptive_aggregator(params.enable_adaptive_aggregator)
-    , adaptive_aggregator_freeze_threshold(params.adaptive_aggregator_freeze_threshold)
-    , adaptive_aggregator_freeze_threshold_bytes(params.adaptive_aggregator_freeze_threshold_bytes)
-    , adaptive_aggregator_disable_thaw(params.adaptive_aggregator_disable_thaw)
-    , adaptive_aggregator_combine_rows(params.adaptive_aggregator_combine_rows)
-    , use_aggregation_memory_tracker(params.use_aggregation_memory_tracker)
-    , max_threads(params.max_threads)
-    , tmp_data_scope(params.tmp_data_scope)
+AggregationHints AggregationHints::forAnotherInput() const
 {
-}
-
-AggregationHints::AggregationHints(const Aggregator::Params & params)
-    : bucket_top_k(params.bucket_top_k)
-    , threshold_top_k(params.threshold_top_k)
-    , having_prefilter_op(params.having_prefilter_op)
-    , having_prefilter_threshold(params.having_prefilter_threshold)
-    , having_prefilter_count_index(params.having_prefilter_count_index)
-    , top_k_threshold_tracker(params.top_k ? params.top_k->threshold_tracker : nullptr)
-{
+    AggregationHints result = *this;
+    result.skip_merging = false;
+    result.limit = 0;
+    result.limit_prefix_columns = 0;
+    result.uniq_exact_in_order.reset();
+    result.order_decided_before_projections = false;
+    return result;
 }
 
 Aggregator::Params makeAggregatorParams(
@@ -370,14 +333,6 @@ Aggregator::Params makeAggregatorParams(
     params.having_prefilter_threshold = hints.having_prefilter_threshold;
     params.having_prefilter_count_index = hints.having_prefilter_count_index;
     return params;
-}
-
-AggregationDescription makeGroupByModifierDescription(
-    SharedHeader input_header, const Aggregator::Params & params, bool final, bool group_by_use_nulls)
-{
-    auto merging_params = params;
-    merging_params.only_merge = true;
-    return {std::move(input_header), merging_params, {}, final, group_by_use_nulls};
 }
 
 Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings)
