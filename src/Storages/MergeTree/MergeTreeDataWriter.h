@@ -160,7 +160,7 @@ public:
     static Block mergeBlock(
         Block && block,
         const StorageMetadataPtr & metadata_snapshot,
-        SortDescription sort_description,
+        const SortDescription & sort_description_by_names,
         IColumn::Permutation *& permutation,
         const MergeTreeData::MergingParams & merging_params);
 

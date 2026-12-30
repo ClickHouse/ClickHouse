@@ -59,15 +59,15 @@ How many merge units, runs of the partitions of a two-level bucket merged in one
 
 ### AdaptiveAggregationProbeBypasses {#adaptiveaggregationprobebypasses}
 
-How many threads stopped probing their frozen local table in the adaptive aggregation because almost no row hit it.
+How many times a thread stopped probing its frozen local table in the adaptive aggregation because too few rows hit it.
 
 ### AdaptiveAggregationPrunedRecords {#adaptiveaggregationprunedrecords}
 
-How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.
+How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups. This counts both staged records and groups from spilled local tables.
 
 ### AdaptiveAggregationPrunedUnits {#adaptiveaggregationprunedunits}
 
-How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
+How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
 
 ### AdaptiveAggregationSpilledBytes {#adaptiveaggregationspilledbytes}
 
@@ -163,7 +163,7 @@ Number of groups whose key columns were not materialized while a two-level bucke
 
 ### AggregationIndexedTables {#aggregationindexedtables}
 
-How many single-level aggregation hash tables had their cells indexed by partitions of the hashes, so that the merges read the cells of a part of a table without converting it to two-level or walking the whole table. The adaptive aggregation indexes the single-level table of each thread when the thread finishes.
+How many single-level aggregation hash tables were indexed by hash partition for merging or spilling. The index lets ClickHouse read one partition at a time without converting the table to two levels or scanning the whole table. A thread can index several tables during adaptive aggregation.
 
 ### AggregationOptimizedEqualRangesOfKeys {#aggregationoptimizedequalrangesofkeys}
 
@@ -3186,6 +3186,10 @@ Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggr
 ### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
 
 Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
+
+### GPUQueryMemoryPeakBytes {#gpuquerymemorypeakbytes}
+
+The most device memory that a query of the experimental GPU aggregation held at once. Of the server, the sum of those of its queries.
 
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
