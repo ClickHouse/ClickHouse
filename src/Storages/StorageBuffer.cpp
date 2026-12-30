@@ -775,7 +775,7 @@ void StorageBuffer::read(
         removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
 
         auto ast = queryNodeToSelectQuery(query_tree);
-        deduplicateProjectionAliasesRecursive(ast);
+        deduplicateProjectionAliasesIfFirstIsRead(ast);
 
         auto interpreter = InterpreterSelectQueryAnalyzer(ast, local_context, buffers_select_query_options, storage);
         interpreter.addStorageLimits(*query_info.storage_limits);

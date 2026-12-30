@@ -201,7 +201,7 @@ public:
                         if (!subquery_set)
                         {
                             auto executed_ast = subquery_to_execute->toAST({ .set_subquery_cte_name = false });
-                            deduplicateProjectionAliasesRecursive(executed_ast);
+                            deduplicateProjectionAliasesIfFirstIsRead(executed_ast);
                             subquery_set = sets.addFromSubquery(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute), settings);
                         }
 
@@ -214,7 +214,7 @@ public:
             }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-            deduplicateProjectionAliasesRecursive(ast);
+            deduplicateProjectionAliasesIfFirstIsRead(ast);
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();

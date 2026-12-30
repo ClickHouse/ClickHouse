@@ -389,8 +389,6 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
     }
 }
 
-}
-
 /// Apply `deduplicateProjectionAliases` to every `SELECT` in the AST, including
 /// nested subqueries. Each subquery is its own alias scope and the whole AST is
 /// re-analyzed on the remote replica, so the duplicate-alias conflict can occur at
@@ -405,6 +403,32 @@ void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
 
     for (const auto & child : ast->children)
         deduplicateProjectionAliasesRecursive(child);
+}
+
+/// Without a JOIN, a name that several columns of a subquery share can read a constant one instead of the first.
+bool readsFirstColumnWithName(const ASTTablesInSelectQuery & tables)
+{
+    const auto is_array_join = [](const ASTPtr & element) { return element->as<ASTTablesInSelectQueryElement &>().array_join != nullptr; };
+    return tables.children.size() > 1 && std::ranges::none_of(tables.children, is_array_join);
+}
+
+void deduplicateProjectionAliasesIfFirstIsRead(const ASTPtr & ast, bool is_first_read)
+{
+    auto * select_query = ast->as<ASTSelectQuery>();
+    if (select_query && is_first_read)
+        deduplicateProjectionAliases(*select_query);
+
+    const auto tables = select_query ? select_query->tables() : nullptr;
+    const bool is_first_read_from_tables = tables && readsFirstColumnWithName(tables->as<ASTTablesInSelectQuery &>());
+    for (const auto & child : ast->children)
+        deduplicateProjectionAliasesIfFirstIsRead(child, select_query ? child != tables || is_first_read_from_tables : is_first_read);
+}
+
+}
+
+void deduplicateProjectionAliasesIfFirstIsRead(const ASTPtr & ast)
+{
+    deduplicateProjectionAliasesIfFirstIsRead(ast, /*is_first_read=*/ true);
 }
 
 namespace

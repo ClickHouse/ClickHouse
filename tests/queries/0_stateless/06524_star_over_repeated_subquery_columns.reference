@@ -92,6 +92,8 @@ true	1
 0
 0
 0
+0
+1
 -- distributed, prefer_localhost_replica = 0
 0	0	0	0	0
 1	1	1	1	1
@@ -116,5 +118,7 @@ true	1
 0
 0
 0
+0
+1
 -- parallel replicas
 1	2	1
