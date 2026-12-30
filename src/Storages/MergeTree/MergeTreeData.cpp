@@ -2674,6 +2674,62 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
     }
 }
 
+void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
+{
+    /// ((position of the rule in `group_by_ttl`, Nested structure), (an assigned array, an array that is not assigned)).
+    /// An ALTER without `MODIFY TTL` keeps the rules and their order.
+    using Violations = VectorWithMemoryTracking<std::pair<std::pair<size_t, String>, std::pair<String, String>>>;
+    auto get_violations = [](const StorageInMemoryMetadata & metadata)
+    {
+        Violations violations;
+        const auto & table_ttl = metadata.table_ttl;
+        if (table_ttl.group_by_ttl.empty())
+            return violations;
+
+        /// A member that a `GROUP BY ... SET` does not assign gets the value of a row of the group, not the computed one.
+        MapWithMemoryTracking<String, VectorWithMemoryTracking<String>> arrays_by_nested;
+        for (const auto & column : metadata.columns.getAllPhysical())
+            if (const String nested_name = Nested::extractTableName(column.name); nested_name != column.name && isArray(column.type))
+                arrays_by_nested[nested_name].push_back(column.name);
+
+        for (size_t rule = 0; rule < table_ttl.group_by_ttl.size(); ++rule)
+        {
+            const auto & ttl = table_ttl.group_by_ttl[rule];
+            for (const auto & [nested_name, arrays] : arrays_by_nested)
+            {
+                const String * assigned = nullptr;
+                const String * not_assigned = nullptr;
+                for (const auto & name : arrays)
+                {
+                    const String *& found = std::ranges::contains(ttl.set_parts, name, &TTLAggregateDescription::column_name) ? assigned : not_assigned;
+                    if (!found)
+                        found = &name;
+                }
+                if (assigned && not_assigned)
+                    violations.push_back({{rule, nested_name}, {*assigned, *not_assigned}});
+            }
+        }
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
+    for (const auto & [key, arrays] : get_violations(new_metadata))
+    {
+        if (std::ranges::contains(old_violations, key, &Violations::value_type::first))
+            continue;
+
+        const String & nested_name = key.second;
+        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+            "The table TTL {} assigns {} in GROUP BY ... SET but not {}: the arrays of the Nested structure {} share their sizes "
+            "(setting 'share_nested_offsets'), so an aggregated row could get arrays of different sizes. "
+            "Assign all arrays of {} in SET with the same number of elements, or none of them. "
+            "To add an array to {}, use ADD COLUMN together with a MODIFY TTL that assigns it, in the same ALTER",
+            new_metadata.table_ttl.definition_ast->formatForErrorMessage(), backQuoteIfNeed(arrays.first),
+            backQuoteIfNeed(arrays.second), backQuoteIfNeed(nested_name), backQuoteIfNeed(nested_name),
+            backQuoteIfNeed(nested_name));
+    }
+}
+
 namespace
 {
 
@@ -8384,31 +8440,36 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// defaults (`changeSettings` rebuilds from `getDefaultSettings`), so a config default carrying a
     /// gated codec must not re-enter the table without the session opting in. The CREATE-time
     /// counterpart of this check lives in `registerStorageMergeTree`.
+    /// A changed setting is checked with the value it has after all commands: of several assignments, the last one is in effect.
     std::unique_ptr<MergeTreeSettings> default_settings;
-    for (const auto & command : commands)
+    const ASTPtr new_settings_ast = new_metadata.getSettingsChanges();
+    const SettingsChanges * new_settings_changes = new_settings_ast ? &new_settings_ast->as<const ASTSetQuery &>().changes : nullptr;
+    for (const auto * setting_name : {"marks_compression_codec", "primary_key_compression_codec", "default_compression_codec"})
     {
-        if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
+        const bool is_changed = std::any_of(commands.begin(), commands.end(), [&](const AlterCommand & command)
+        {
+            return (command.type == AlterCommand::MODIFY_SETTING && command.settings_changes.tryGet(setting_name))
+                || (command.type == AlterCommand::RESET_SETTING && command.settings_resets.contains(setting_name));
+        });
+        if (!is_changed)
             continue;
 
-        for (const auto * setting_name : {"marks_compression_codec", "primary_key_compression_codec", "default_compression_codec"})
+        String codec;
+        if (const Field * value = new_settings_changes ? new_settings_changes->tryGet(setting_name) : nullptr)
         {
-            String codec;
-            if (command.type == AlterCommand::MODIFY_SETTING)
-            {
-                Field value;
-                if (command.settings_changes.tryGet(setting_name, value))
-                    codec = value.safeGet<String>();
-            }
-            else if (command.settings_resets.contains(setting_name))
-            {
-                if (!default_settings)
-                    default_settings = getDefaultSettings();
-                codec = default_settings->get(setting_name).safeGet<String>();
-            }
-
-            if (!codec.empty())
-                CompressionCodecFactory::instance().validateCodecString(codec, CodecValidationSettings(settings));
+            codec = value->safeGet<String>();
         }
+        else
+        {
+            if (!default_settings)
+                default_settings = getDefaultSettings();
+            codec = default_settings->get(setting_name).safeGet<String>();
+        }
+
+        if (!codec.empty())
+            CompressionCodecFactory::instance().validateCodecString(
+                codec, is_initial_alter ? CodecValidationSettings(settings) : CodecValidationSettings::trusted(),
+                /*reject_type_specific_codecs=*/ std::string_view(setting_name) == "default_compression_codec");
     }
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *settings_from_storage);
@@ -9286,9 +9347,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
         checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
+    const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
+    if (!is_secondary_replay && share_nested_offsets)
+        checkTTLGroupBySetOfNestedArrays(new_metadata, modifies_ttl ? nullptr : &old_metadata);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
-    const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
     if (!is_secondary_replay && modifies_ttl && new_metadata.table_ttl.definition_ast)
     {
         const auto global_context = local_context->getGlobalContext();

@@ -144,8 +144,8 @@ void lowerArrayJoinFunctions(QueryPlan::Node & root, QueryPlan::Nodes & nodes, c
 /// Move LimitStep down if possible
 size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
 
-/// When an aggregation feeds ORDER BY <its lone count() output> LIMIT n, let every two-level
-/// bucket of the aggregation output materialize only its n best groups by that count.
+/// Pushes `ORDER BY` on an aggregate with `LIMIT` into the merge and conversion of each bucket.
+/// Additional sort keys require every group tied at the cutoff to reach the final sort.
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings);
 
 /// Split FilterStep into chain `ExpressionStep -> FilterStep`, where FilterStep contains minimal number of nodes.

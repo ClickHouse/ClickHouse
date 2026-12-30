@@ -177,7 +177,6 @@ TEST_F(DiskRootCreationFsyncTest, UnreadableParentDoesNotBreakTheDisk)
     EXPECT_TRUE(fs::is_directory(parent + "root"));
 }
 
-#if USE_SSL
 namespace
 {
 
@@ -285,4 +284,3 @@ TEST_F(DiskRootCreationFsyncTest, RemoteWrappedDiskIsNotProbed)
     EXPECT_EQ(directorySyncs() - before, 0);
     EXPECT_TRUE(fs::is_directory(base() + "nested/prefix"));
 }
-#endif

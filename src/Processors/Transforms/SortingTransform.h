@@ -32,7 +32,7 @@ public:
     /// The byte target is approximate and keeps at least `MIN_BYTE_SIZED_BLOCK_ROWS` rows. Zero disables
     /// byte-based sizing. `group_limit` applies to `Mode::LimitGroupRows` and must be positive.
     MergeSorter(
-        SharedHeader header, Chunks chunks_, const SortDescription & description,
+        SharedHeader header, Chunks chunks_, const PositionalSortDescription & description,
         size_t max_merged_block_size_, UInt64 limit_, Mode mode_ = Mode::PreserveRows, size_t preferred_block_bytes = 0,
         size_t group_limit_ = 1);
 
@@ -115,7 +115,7 @@ class MergeSorterSource final : public ISource
 {
 public:
     MergeSorterSource(
-        SharedHeader header, Chunks chunks, const SortDescription & description, size_t max_merged_block_size,
+        SharedHeader header, Chunks chunks, const PositionalSortDescription & description, size_t max_merged_block_size,
         UInt64 limit, MergeSorter::Mode mode = MergeSorter::Mode::PreserveRows, size_t preferred_block_bytes = 0,
         size_t group_limit = 1)
         : ISource(header)
@@ -144,7 +144,7 @@ class SortingTransform : public IProcessor
 public:
     /// A nonzero `limit_` allows returning only that many rows from the beginning of the sorted result.
     SortingTransform(SharedHeader header,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         size_t max_merged_block_size_,
         UInt64 limit_,
         bool increase_sort_description_compile_attempts);
@@ -160,7 +160,7 @@ protected:
     virtual void serialize();
     virtual Status prepareSerialize();
 
-    SortDescription description;
+    PositionalSortDescription description;
     size_t max_merged_block_size;
     const UInt64 limit;
 
@@ -171,6 +171,11 @@ protected:
 
     /// Marks columns that are constant in the input header and must be removed from incoming chunks.
     VectorWithMemoryTracking<bool> const_columns_to_remove;
+    /// The position in `header_without_constants` of each column of the input header that is not constant.
+    ColumnNumbers positions_without_constants;
+
+    /// Drops the constant columns and moves the others to their positions in `header_without_constants`.
+    [[nodiscard]] PositionalSortDescription removeConstantsFromDescription(PositionalSortDescription sort_description) const;
 
     void removeConstColumns(Chunk & chunk);
     void enrichChunkWithConstants(Chunk & chunk);
