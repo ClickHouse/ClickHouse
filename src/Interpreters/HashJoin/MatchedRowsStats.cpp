@@ -83,7 +83,7 @@ std::optional<UInt64> MatchedRowsStats::getMatchedRight(UInt64 right_rows_total)
                 return right_rows_flags->countMatched();
             return std::nullopt;
         case RightMatchedSource::NonJoinedComplement:
-            /// `getNonJoinedBlocks` opens no stream for an empty right side
+            /// `getNonJoinedChunks` opens no stream for an empty right side
             if (right_rows_total == 0)
                 return 0;
             if (!non_joined_finished.load(std::memory_order_relaxed))
