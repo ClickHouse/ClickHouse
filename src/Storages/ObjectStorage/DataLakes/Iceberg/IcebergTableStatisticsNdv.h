@@ -6,12 +6,11 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block_fwd.h>
-#include <DataTypes/IDataType_fwd.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context_fwd.h>
-#include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/threadPoolCallbackRunner.h>
+#include <Processors/Formats/Impl/Puffin/PuffinColumnSketches.h>
+#include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
 #include <Poco/JSON/Array.h>
@@ -35,34 +34,18 @@ struct IcebergStatisticsNdvPendingWrite;
 
 /// Theta sketches of the distinct values of the written columns, published per snapshot as the
 /// `apache-datasketches-theta-v1` blobs of an Iceberg Puffin statistics file.
-class IcebergColumnSketches
+class IcebergColumnSketches : public PuffinColumnSketches<PuffinColumnThetaSketch, Int32>
 {
 public:
     /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
     IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
-    ~IcebergColumnSketches();
 
     /// The field id of the column `name` in `schema_fields`, nothing if its type `type` has no theta sketch.
     static std::optional<Int32>
     sketchedFieldId(const String & name, const DataTypePtr & type, const Poco::JSON::Array::Ptr & schema_fields);
-
-    /// `columns` start with the columns of the header, in its order.
-    void update(const Columns & columns);
-
-    /// The serialized compact sketch of each column by field id, or nothing if an update failed.
-    using Finished = std::optional<std::map<Int32, String>>;
-    Finished finish();
-
-private:
-    struct ColumnSketch;
-
-    std::vector<ColumnSketch> sketches;
-    bool failed = false;
-    /// Declared after `sketches`, so its destructor waits for the tasks updating them first.
-    ThreadPoolCallbackRunnerLocal<void> runner;
 };
 
-using SketchByFieldId = std::map<Int32, PuffinColumnThetaSketch::Serialized>;
+using SketchByFieldId = std::map<Int32, PuffinSerializedSketch>;
 
 /// The NDV statistics file of a snapshot in the table metadata.
 class SnapshotStatisticsNdv
@@ -86,7 +69,7 @@ public:
         const std::vector<Int32> & exact_field_ids = {},
         IcebergStatisticsNdvPendingWrite * pending_write = nullptr);
     [[nodiscard]] bool hasExactSketches(const std::vector<Int32> & field_ids) const;
-    [[nodiscard]] std::map<Int32, String> readExactSketches(const std::vector<Int32> & field_ids) const;
+    [[nodiscard]] MapWithMemoryTracking<Int32, String> readExactSketches(const std::vector<Int32> & field_ids) const;
 
 private:
     [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> openStatisticsFile(const Poco::JSON::Object::Ptr & entry) const;

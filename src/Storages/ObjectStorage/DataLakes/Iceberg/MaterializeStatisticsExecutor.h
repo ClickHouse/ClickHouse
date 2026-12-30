@@ -82,7 +82,7 @@ private:
         Int64 snapshot_id;
         Int64 sequence_number;
         /// Serialized, by field id.
-        std::map<Int32, String> sketches;
+        MapWithMemoryTracking<Int32, String> sketches;
     };
 
     void checkSupported() const;

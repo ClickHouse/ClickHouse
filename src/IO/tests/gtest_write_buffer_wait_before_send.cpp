@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <IO/WriteBufferFromPocoSocket.h>
@@ -196,5 +192,3 @@ TEST_F(WriteBufferWaitBeforeSend, ReaderIsNotBlocked)
     EXPECT_EQ(reader.get(), 4);
     EXPECT_NO_THROW(writer.get());
 }
-
-#endif

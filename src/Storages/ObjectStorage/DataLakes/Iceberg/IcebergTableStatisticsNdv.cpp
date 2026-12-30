@@ -12,6 +12,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
@@ -49,15 +50,8 @@ namespace FailPoints
     extern const char iceberg_writes_lose_statistics_write_response[];
 }
 
-struct IcebergColumnSketches::ColumnSketch
-{
-    size_t position;
-    Int32 field_id;
-    PuffinColumnThetaSketch sketch;
-};
-
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
+    : PuffinColumnSketches(getLogger("IcebergTableStatisticsNdv"))
 {
     std::unordered_map<String, Int32> field_name_to_id;
     for (unsigned i = 0; i < schema_fields->size(); ++i)
@@ -68,10 +62,8 @@ IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::J
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
-        if (!PuffinColumnThetaSketch::isSupportedType(column.type))
-            continue;
         if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
-            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
+            addColumn(position, it->second, column.type);
     }
 }
 
@@ -87,46 +79,6 @@ IcebergColumnSketches::sketchedFieldId(const String & name, const DataTypePtr & 
             return field->getValue<Int32>(Iceberg::f_id);
     }
     return {};
-}
-
-IcebergColumnSketches::~IcebergColumnSketches() = default;
-
-void IcebergColumnSketches::update(const Columns & columns)
-{
-    /// One task per column, running while the writer goes on with the next chunk, which waits for them here.
-    /// A failure must not fail the write, so it only stops the sketches from being published.
-    try
-    {
-        runner.waitForAllToFinishAndRethrowFirstError();
-        if (failed)
-            return;
-        /// Makes the append in `enqueueAndKeepTrack` non-allocating, so a scheduled task is always tracked.
-        runner.reserve(sketches.size());
-        for (auto & column_sketch : sketches)
-        {
-            runner.enqueueAndKeepTrack([&column_sketch, column = columns[column_sketch.position]]
-            {
-                column_sketch.sketch.update(*column);
-            });
-        }
-    }
-    catch (...)
-    {
-        tryLogCurrentException(
-            getLogger("IcebergTableStatisticsNdv"), "Cannot update the column sketches, no statistics will be written");
-        failed = true;
-    }
-}
-
-IcebergColumnSketches::Finished IcebergColumnSketches::finish()
-{
-    runner.waitForAllToFinishAndRethrowFirstError();
-    if (failed)
-        return {};
-    std::map<Int32, String> result;
-    for (const auto & column : sketches)
-        result.emplace(column.field_id, column.sketch.serialize().bytes);
-    return result;
 }
 
 namespace
@@ -375,14 +327,14 @@ bool SnapshotStatisticsNdv::hasExactSketches(const std::vector<Int32> & field_id
 }
 
 /// The theta sketches of `field_ids` that are exact for the current types, serialized.
-std::map<Int32, String> SnapshotStatisticsNdv::readExactSketches(const std::vector<Int32> & field_ids) const
+MapWithMemoryTracking<Int32, String> SnapshotStatisticsNdv::readExactSketches(const std::vector<Int32> & field_ids) const
 {
     const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
     const auto entry = findStatisticsEntry(metadata, snapshot_id);
     const auto entry_fields = entrySketchFields(entry, snapshot_id);
     auto buf = openStatisticsFile(entry);
     PuffinReader reader(*buf);
-    std::map<Int32, String> sketches;
+    MapWithMemoryTracking<Int32, String> sketches;
     for (const auto & blob : reader.getBlobs())
     {
         if (!isSnapshotSketch(blob, snapshot_id, entry_fields) || std::ranges::find(field_ids, blob.fields[0]) == field_ids.end())
@@ -507,7 +459,7 @@ IcebergColumnSketches::Finished unionSketchesByField(const VectorWithMemoryTrack
             sketches_by_field[field_id].push_back(bytes);
     }
 
-    std::map<Int32, String> result;
+    MapWithMemoryTracking<Int32, String> result;
     for (const auto & [field_id, sketches] : sketches_by_field)
         result.emplace(field_id, unionThetaSketches(sketches).bytes);
     return result;
