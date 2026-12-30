@@ -73,6 +73,11 @@ struct AggregatingTransformParams
     [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
 
     [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+
+    /// Only a merge of aggregation states needs `AggregatedChunkInfo`, so the chunks that leave a final aggregation do
+    /// not have it, and later steps can combine them like any other rows. With an overflow row every chunk keeps the
+    /// info, because `TotalsHavingTransform` requires it.
+    [[nodiscard]] bool resultNeedsAggregatedChunkInfo() const { return !final || params.overflow_row; }
 };
 
 struct ManyAggregatedData
@@ -199,7 +204,11 @@ private:
 
     size_t getGeneratingStepGroup() const;
 
-    /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
+    /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
+    /// the table in it between blocks.
+    [[nodiscard]] AggregatedDataVariantsPtr & activeTable() const { return many_data->variants[variant_index]; }
+
+    /// Rebuilds the active table with the shared kept keys (see `ManyAggregatedData::SharedKeptKeys`).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the
     /// kept key set first unless another stream has already frozen it.
     void applySharedKeptKeysCutoff(bool may_freeze);
@@ -227,8 +236,6 @@ private:
     bool no_more_keys = false;
 
     ManyAggregatedDataPtr many_data;
-    AggregatedDataVariants & variants;
-    /// Index of `variants` in `many_data->variants` (for `SharedKeptKeys::applied`).
     size_t variant_index = 0;
 
     /// Per-transform context of the adaptive aggregation, created when the shared state exists
