@@ -11,7 +11,6 @@ SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size 
 SELECT count(), sum(k) FROM (SELECT toUInt32(number % 65536) AS k FROM numbers_mt(3145728) GROUP BY k)
 SETTINGS log_comment = '06523 keys';
 
--- A spill limit makes it worthwhile to combine even short count records.
 -- Each key occurs more times than a single count byte can hold.
 SELECT count(), min(c), max(c), sum(c)
 FROM (SELECT intHash64(number % 32768) AS k, count() AS c FROM numbers_mt(16777216) GROUP BY k)

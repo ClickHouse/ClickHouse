@@ -22,7 +22,7 @@ SETTINGS log_comment = '06524 bitmap';
 SELECT count(), min(c), max(c), sum(c), sumIf(c, k IN (0, 72057594037927936))
 FROM
 (
-    SELECT if(number >= 9437184 AND number % 16384 = 0, 0, 72057594037927936 + number % 16384) AS k,
+    SELECT if(number >= 9437184 AND number % 16384 = 0, 0, 72057594037927936 + (number % 16384) * 65537) AS k,
            count() AS c
     FROM numbers_mt(12582912) GROUP BY k
 )
@@ -38,7 +38,7 @@ FROM
 )
 SETTINGS log_comment = '06524 wide';
 
--- An occasional adjacent pair must add both rows to a packed count.
+-- An occasional adjacent pair must add both rows to the counter of a dense key.
 SELECT count(), min(c), max(c), sum(c)
 FROM
 (
