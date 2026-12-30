@@ -26,7 +26,7 @@ void buildStreamingPlan(
     const QueryAnalysisResult & query_analysis_result,
     const OrderedMaterializedCTEs & materialized_ctes)
 {
-    validateStreamingQueryNode(query_tree, query_processing_info);
+    validateStreamingQueryNode(query_tree, query_processing_info, select_query_options);
 
     const auto & query_node = query_tree->as<QueryNode &>();
     auto & projection = expression_analysis_result.getProjection();

@@ -12,6 +12,7 @@
 #include <Analyzer/traverseQueryTree.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/SelectQueryOptions.h>
 
 #include <DataTypes/IDataType.h>
 
@@ -73,7 +74,10 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
 
 }
 
-void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const PlannerQueryProcessingInfo & query_processing_info)
+void validateStreamingQueryNode(
+    const QueryTreeNodePtr & query_tree,
+    const PlannerQueryProcessingInfo & query_processing_info,
+    const SelectQueryOptions & select_query_options)
 {
     const auto & query_node = query_tree->as<QueryNode &>();
     const auto & join_tree = query_node.getJoinTreeNode();
@@ -104,7 +108,7 @@ void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const Plann
     rejectIf(has_negative_or_fractional_limit, "A negative or fractional LIMIT or OFFSET");
 
     rejectIf(query_node.hasLimit() && settings[Setting::exact_rows_before_limit], "LIMIT with the setting exact_rows_before_limit");
-    rejectIf(settings[Setting::extremes], "The setting extremes");
+    rejectIf(settings[Setting::extremes] && !select_query_options.only_analyze, "The setting extremes");
     rejectIf(settings[Setting::use_query_cache], "The setting use_query_cache");
     rejectIf(query_processing_info.getFromStage() != QueryProcessingStage::FetchColumns, "A read up to a stage other than FetchColumns");
     rejectIf(query_processing_info.getToStage() != QueryProcessingStage::Complete, "A processing stage other than Complete");

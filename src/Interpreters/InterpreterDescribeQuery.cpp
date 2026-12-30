@@ -199,9 +199,6 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             /// `SHOW COLUMNS` on the view but without direct grants on the inner tables can still describe
             /// a `SQL SECURITY DEFINER` view.
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
-            Settings view_settings = view_context->getSettingsCopy();
-            StorageView::disableResultSettings(view_settings);
-            view_context->setSettings(view_settings);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
             if (current_context->hasQueryContext())

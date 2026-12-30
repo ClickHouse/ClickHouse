@@ -3842,9 +3842,6 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             create.set(create.sql_security, sql_security);
 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-            Settings view_settings = view_context->getSettingsCopy();
-            StorageView::disableResultSettings(view_settings);
-            view_context->setSettings(view_settings);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
             if (hasQueryContext())
@@ -4141,9 +4138,6 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     create.set(create.sql_security, sql_security);
 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-    Settings view_settings = view_context->getSettingsCopy();
-    StorageView::disableResultSettings(view_settings);
-    view_context->setSettings(view_settings);
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
     if (hasQueryContext())

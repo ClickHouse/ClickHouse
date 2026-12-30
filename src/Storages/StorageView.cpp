@@ -411,7 +411,9 @@ ContextMutablePtr getViewContext(
             view_settings[Setting::allow_experimental_parallel_reading_from_replicas] = Field{0};
     }
 
-    StorageView::disableResultSettings(view_settings);
+    view_settings[Setting::max_result_rows] = 0;
+    view_settings[Setting::max_result_bytes] = 0;
+    view_settings[Setting::extremes] = false;
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
@@ -1194,13 +1196,6 @@ bool StorageView::supportsStreaming(const StreamSettings & stream_settings) cons
     return stream_settings == StreamSettings{};
 }
 
-void StorageView::disableResultSettings(Settings & settings)
-{
-    settings[Setting::max_result_rows] = 0;
-    settings[Setting::max_result_bytes] = 0;
-    settings[Setting::extremes] = false;
-}
-
 void StorageView::drop()
 {
     const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
@@ -1362,7 +1357,9 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
     Settings view_settings = view_context->getSettingsCopy();
-    disableResultSettings(view_settings);
+    view_settings[Setting::max_result_rows] = 0;
+    view_settings[Setting::max_result_bytes] = 0;
+    view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
     /// The inlined view body is the inner query of the view, just like in `getViewContext`:
     /// e.g. it must read the table itself, not the inserted block of a materialized view.
