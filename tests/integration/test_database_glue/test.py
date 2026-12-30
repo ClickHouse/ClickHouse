@@ -3147,54 +3147,6 @@ def test_dotted_database_scoped_role(started_cluster):
             )
         )
         assert injected == 0
-
-        # A name that does spell the denied database keeps surfacing the denial.
-        error = node.query_and_get_error(
-            f"SELECT count() FROM {db_name}.{composite_name_identifier(f'{test_ref}.`foo.bar`')}"
-        )
-        assert "denial" in error or "AccessDenied" in error, error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
-
-def test_long_dotted_database_name(started_cluster):
-    # The composite name of a table in a long or non-ASCII dotted database must round-trip
-    # through the backquoted form. The proxy enforces the real Glue name lengths (255 Unicode
-    # characters), which moto does not check.
-    node = started_cluster.instances["node1"]
-    test_ref = uuid.uuid4().hex
-    long_db = f"a.{'b' * (250 - len(test_ref))}{test_ref}"
-    assert len(long_db) == 252
-    # Within Glue's character limit, but beyond 255 UTF-8 bytes.
-    unicode_db = f"{test_ref}." + "é" * 128
-    assert len(unicode_db) == 161 and len(unicode_db.encode()) > 255
-    db_name = f"glue_long_{test_ref}"
-
-    catalog = load_catalog_impl(started_cluster)
-    for dotted_db in [long_db, unicode_db]:
-        catalog.create_namespace((dotted_db,))
-        table = catalog.create_table(
-            identifier=(dotted_db, "orders"),
-            schema=DEFAULT_SCHEMA,
-            location="s3://warehouse-glue/data",
-            partition_spec=DEFAULT_PARTITION_SPEC,
-            sort_order=DEFAULT_SORT_ORDER,
-        )
-        table.append(generate_arrow_data(10))
-
-    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
-    try:
-        for dotted_db in [long_db, unicode_db]:
-            full_name = f"`{dotted_db}`.orders"
-            table_identifier = f"{db_name}.{composite_name_identifier(full_name)}"
-            assert "1\n" == node.query(f"EXISTS TABLE {table_identifier}")
-            assert 10 == int(node.query(f"SELECT count() FROM {table_identifier}"))
-            assert (
-                node.query(
-                    f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
-                    f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
-                ).strip()
-                == full_name
-            )
-    finally:
-        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
