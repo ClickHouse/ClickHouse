@@ -2590,6 +2590,8 @@ protected:
     bool outdated_data_parts_loading_canceled TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
     /// The load starts after a delay and loads one part at a time, until a query waits for the parts.
     mutable bool outdated_data_parts_loading_postponed TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
+    /// Stays set when a query ends the delay.
+    bool outdated_data_parts_loading_was_postponed TSA_GUARDED_BY(outdated_data_parts_mutex) = false;
 
     mutable std::mutex unexpected_data_parts_mutex;
     mutable std::condition_variable unexpected_data_parts_cv;

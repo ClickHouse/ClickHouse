@@ -18,6 +18,8 @@ public:
     /// a full interval after the manual cleanup done in startup().
     void start();
 
+    void wakeupAfterLoadingParts();
+
 private:
     StorageMergeTree & storage;
 

@@ -336,14 +336,16 @@ def test_outdated_parts_are_loaded_later(started_cluster):
         "o_wait": 3600,
         "o_check": 3600,
         "o_cleanup": 5,
+        "o_wait_cleanup": 3600,
     }
     outdated = {}
     for table, delay in delays.items():
         node.query(
             f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY x "
             f"{'UNIQUE KEY x' if table == 'o_unique' else ''} "
-            f"SETTINGS old_parts_lifetime = {1 if table == 'o_cleanup' else 3600}, "
+            f"SETTINGS old_parts_lifetime = {1 if 'cleanup' in table else 3600}, "
             "cleanup_delay_period = 3600, max_cleanup_delay_period = 3600, "
+            f"merge_tree_clear_old_parts_interval_seconds = {20 if table == 'o_wait_cleanup' else 1}, "
             f"delay_outdated_parts_loading_after_startup_seconds = {delay}",
             settings={"enable_unique_key": 1},
         )
@@ -361,6 +363,9 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     ).strip()
 
     node.restart_clickhouse()
+
+    # The query runs before the first interval between two removals of parts has passed.
+    node.query("SYSTEM WAIT LOADING PARTS o_wait_cleanup", timeout=120)
 
     # An INSERT does not start the load. A merge would add its own outdated parts.
     node.query("SYSTEM STOP MERGES o_insert")
@@ -386,6 +391,8 @@ def test_outdated_parts_are_loaded_later(started_cluster):
     # The parts are removed right after the load, not by the next periodic run of the cleanup thread.
     wait_log_time("o_cleanup", "Loaded .* outdated data parts")
     wait_outdated_parts("o_cleanup", "0\n")
+    # Also when a query started the load.
+    wait_outdated_parts("o_wait_cleanup", "0\n")
 
     # Tables with the same delay start at different moments between one and two delays.
     delays_ms = {

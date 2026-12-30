@@ -4,6 +4,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageMergeTree.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -11,6 +13,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
+    extern const MergeTreeSettingsUInt64 max_cleanup_delay_period;
     extern const MergeTreeSettingsUInt64 merge_tree_clear_old_parts_interval_seconds;
     extern const MergeTreeSettingsUInt64 merge_tree_clear_old_temporary_directories_interval_seconds;
     extern const MergeTreeSettingsSeconds temporary_directories_lifetime;
@@ -27,6 +30,15 @@ void MergeTreeCleanupThread::start()
     time_after_previous_cleanup_parts.restart();
     time_after_previous_cleanup_temporary_directories.restart();
     IMergeTreeCleanupThread::start();
+}
+
+void MergeTreeCleanupThread::wakeupAfterLoadingParts()
+{
+    auto storage_settings = storage.getSettings();
+    /// An iteration that starts before this interval has passed since the previous one skips the parts,
+    /// and the thread then sleeps for `max_cleanup_delay_period`.
+    const UInt64 interval_seconds = (*storage_settings)[MergeTreeSetting::merge_tree_clear_old_parts_interval_seconds];
+    task->scheduleAfter(std::min<UInt64>(interval_seconds, (*storage_settings)[MergeTreeSetting::max_cleanup_delay_period]) * 1000);
 }
 
 Float32 MergeTreeCleanupThread::iterate()

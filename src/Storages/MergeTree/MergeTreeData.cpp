@@ -5650,7 +5650,7 @@ try
     outdated_data_parts_cv.notify_all();
     /// Transactional merges and mutations wait for the outdated parts to be loaded.
     triggerBackgroundOperations();
-    if (outdated_data_parts_loading_postponed)
+    if (outdated_data_parts_loading_was_postponed)
         onPostponedOutdatedPartsLoaded();
 }
 catch (...)
@@ -5777,6 +5777,7 @@ void MergeTreeData::startOutdatedAndUnexpectedDataPartsLoadingTask(UInt64 outdat
     {
         std::lock_guard lock(outdated_data_parts_mutex);
         outdated_data_parts_loading_postponed = outdated_parts_delay_ms != 0;
+        outdated_data_parts_loading_was_postponed = outdated_data_parts_loading_postponed;
         outdated_data_parts_loading_task->activate();
         if (outdated_data_parts_loading_postponed)
         {
