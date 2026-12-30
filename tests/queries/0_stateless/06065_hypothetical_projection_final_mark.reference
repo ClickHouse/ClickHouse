@@ -1,0 +1,21 @@
+-- adaptive marks
+marks: 20
+rows: 2000
+With p (normal projection, hypothetical):
+marks: 2
+rows: 200
+real: 2 marks, 200 rows
+-- fixed granularity
+marks: 20
+rows: 2000
+With p (normal projection, hypothetical):
+marks: 3
+rows: 300
+real: 3 marks, 300 rows
+-- adaptive marks, aggregate projection
+marks: 20
+rows: 2000
+With p (aggregate projection, hypothetical):
+marks: 2
+rows: 200
+real: 2 marks, 200 rows
