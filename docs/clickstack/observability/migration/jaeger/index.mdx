@@ -33,7 +33,7 @@ Jaeger v2 can send the spans it receives to any OTLP endpoint. Point its OTLP HT
 </Tab>
 <Tab title="Self-managed" id="self-managed">
 
-Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header.
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
 
 </Tab>
 </Tabs>
