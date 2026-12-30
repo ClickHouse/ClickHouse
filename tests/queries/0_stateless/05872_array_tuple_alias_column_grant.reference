@@ -1,3 +1,14 @@
+-- a grant on the alias alone
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+-- the column behind the alias, with a grant on the alias alone
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
 -- tupleElement over the alias
 ['b1','b2']
 ['b3']
@@ -18,7 +29,3 @@ b2
 b3
 -- only the row count
 3
--- the column behind the alias is still denied
-ACCESS_DENIED
-ACCESS_DENIED
-ACCESS_DENIED

@@ -28,9 +28,13 @@ EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, name FROM t ORDER BY id S
 -- the policy reads an ALIAS that the query reaches through another ALIAS; the reader may not select that ALIAS
 ALTER TABLE t ADD COLUMN secret_tag String ALIAS concat(secret_head, '#');
 GRANT SELECT(secret, secret_tag) ON t TO {CLICKHOUSE_DATABASE:Identifier};
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT secret_head FROM t SETTINGS parallel_replicas_plan_based = 0; -- { serverError ACCESS_DENIED }
+-- secret_tag reads secret_head, so it needs the grant on it
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, secret_tag FROM t ORDER BY id SETTINGS parallel_replicas_plan_based = 0; -- { serverError ACCESS_DENIED }
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, secret_tag FROM t ORDER BY id SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id'; -- { serverError ACCESS_DENIED }
+GRANT SELECT(secret_head) ON t TO {CLICKHOUSE_DATABASE:Identifier};
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, secret_tag FROM t ORDER BY id SETTINGS parallel_replicas_plan_based = 0;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, secret_tag FROM t ORDER BY id SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id';
-EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT secret_head FROM t SETTINGS parallel_replicas_plan_based = 0; -- { serverError ACCESS_DENIED }
 DROP ROW POLICY pa ON t;
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
 DROP TABLE t;
