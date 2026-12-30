@@ -2396,6 +2396,64 @@ def test_postgres_delete_predicate_pushed_down(started_cluster):
     cursor.execute("DROP TABLE test_delete_pushdown")
 
 
+def test_postgres_delete_constant_conditions(started_cluster):
+    # An integer constant where a condition is expected (the whole predicate, or an argument of
+    # AND / OR / NOT) is true when nonzero, as in ClickHouse's own `ALTER TABLE ... DELETE`, whatever
+    # its sign or width up to 64 bits. PostgreSQL takes no bare integer as a condition, so each one
+    # must reach it as `1 = 1` / `1 = 0`, while integers compared with a column stay as they are.
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_const")
+    cursor.execute("CREATE TABLE test_delete_const (id integer NOT NULL)")
+    node1.query(
+        f"CREATE TABLE test.pg_delete_const (id Int32) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_const', 'postgres', '{pg_pass}')"
+    )
+
+    syntaxes = {
+        "delete": "DELETE FROM test.pg_delete_const WHERE {}",
+        "alter": "ALTER TABLE test.pg_delete_const DELETE WHERE {}",
+    }
+    # (predicate, ids left of 1, 2, 3).
+    cases = [
+        ("2", []),
+        ("-1", []),
+        ("toInt64(1)", []),
+        ("toUInt64(18446744073709551615)", []),
+        ("toInt64(0)", [1, 2, 3]),
+        ("NOT 2", [1, 2, 3]),
+        ("NOT toInt64(0)", []),
+        ("id = 1 AND 2", [2, 3]),
+        ("id = 1 AND -1", [2, 3]),
+        ("id = 1 OR toInt64(0)", [2, 3]),
+        ("id = 1 AND 0", [1, 2, 3]),
+        ("id = 2 OR NOT -3", [1, 3]),
+    ]
+    for predicate, expected in cases:
+        for syntax, template in syntaxes.items():
+            cursor.execute("TRUNCATE test_delete_const")
+            cursor.execute("INSERT INTO test_delete_const VALUES (1), (2), (3)")
+            query = template.format(predicate)
+            node1.query(query)
+            cursor.execute("SELECT id FROM test_delete_const ORDER BY id")
+            assert [row[0] for row in cursor.fetchall()] == expected, query
+
+    # ClickHouse refuses a 128- or 256-bit integer as a condition (its mutation validation usually
+    # does, before the pushdown, which refuses it too); nothing is deleted.
+    cursor.execute("TRUNCATE test_delete_const")
+    cursor.execute("INSERT INTO test_delete_const VALUES (1), (2), (3)")
+    for predicate in ["toUInt128(2)", "id = 1 AND toInt256(-3)", "NOT toInt128(0)"]:
+        for template in syntaxes.values():
+            query = template.format(predicate)
+            error = node1.query_and_get_error(query)
+            reasons = ["as a condition", "Illegal type", "simple numeric type"]
+            assert any(reason in error for reason in reasons), f"{query}: {error}"
+    cursor.execute("SELECT count(*) FROM test_delete_const")
+    assert cursor.fetchall() == [(3,)]
+
+    node1.query("DROP TABLE test.pg_delete_const")
+    cursor.execute("DROP TABLE test_delete_const")
+
+
 def test_postgres_delete_supported_type_predicates(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_types")

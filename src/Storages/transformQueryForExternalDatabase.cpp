@@ -191,6 +191,47 @@ bool isConstantCondition(const ASTFunction & function)
     return is_one_or_zero(arguments[0], false) && is_one_or_zero(arguments[1], true);
 }
 
+/// Rewrites every integer literal that stands where a condition is expected in a mutation predicate (the
+/// whole predicate, or an argument of `and` / `or` / `not`) as `1 = 1` or `1 = 0`, because the remote takes
+/// no bare integer as a condition. ClickHouse takes any nonzero integer as true there (`WHERE 2`,
+/// `WHERE toInt64(1)`, `x AND -1`). Operands of comparisons are not conditions and are left as they are.
+/// ClickHouse refuses a 128- or 256-bit integer as a condition, so that is an error here as well.
+void normalizeMutationConstantConditions(ASTPtr & node, const IAST & predicate)
+{
+    checkStackSize();
+
+    if (const auto * literal = node->as<ASTLiteral>())
+    {
+        const Field & value = literal->value;
+        switch (value.getType())
+        {
+            case Field::Types::UInt64:
+                node = makeConstantCondition(value.safeGet<UInt64>() != 0);
+                return;
+            case Field::Types::Int64:
+                node = makeConstantCondition(value.safeGet<Int64>() != 0);
+                return;
+            case Field::Types::UInt128:
+            case Field::Types::Int128:
+            case Field::Types::UInt256:
+            case Field::Types::Int256:
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "The mutation predicate '{}' uses a constant of type '{}' as a condition, which ClickHouse "
+                    "does not accept as a condition either",
+                    predicate.formatForErrorMessage(), String(value.getTypeName()));
+            default:
+                return;
+        }
+    }
+
+    if (auto * function = node->as<ASTFunction>();
+        function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
+    {
+        for (auto & argument : function->arguments->children)
+            normalizeMutationConstantConditions(argument, predicate);
+    }
+}
+
 class DropAliasesMatcher
 {
 public:
@@ -1997,18 +2038,9 @@ String transformMutationPredicateForExternalDatabase(
     replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false,
         /*unwrap_nullable_numbers=*/ true);
 
-    /// `x AND 1` -> `x AND 1 = 1`: a bare integer is not a boolean for the
-    /// remote.
-    ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
-    ReplaceLiteralToExprVisitor(replace_literal_to_expr_data).visit(where);
-
-    /// The same for the whole predicate being a bare `0` or `1` (`WHERE 1`).
-    if (const auto * literal = where->as<ASTLiteral>())
-    {
-        UInt64 value = 0;
-        if (literal->value.tryGet<UInt64>(value) && (value == 0 || value == 1))
-            where = makeASTOperator("equals", make_intrusive<ASTLiteral>(UInt64(1)), make_intrusive<ASTLiteral>(value));
-    }
+    /// `WHERE 2`, `x AND toInt64(1)`, `NOT 0` -> `1 = 1` / `1 = 0`: a bare
+    /// integer is not a condition for the remote; any nonzero one is true.
+    normalizeMutationConstantConditions(where, predicate);
 
     if (!isCompatible(where, literal_escaping_style, available_columns, RowValueContext::BooleanPredicate,
                       /*unsupported_functions=*/ {}, /*require_dialect_neutral_literals=*/ false,
