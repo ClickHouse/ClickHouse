@@ -74,6 +74,7 @@ def test_rabbitmq_drop_mv(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.drop_mv (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_mv',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_flush_interval_ms=1000,
@@ -170,6 +171,7 @@ def test_rabbitmq_flush_by_time(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_flush_by_time',
                      rabbitmq_queue_base = '{unique}_flush_by_time',
                      rabbitmq_max_block_size = 100,
@@ -266,6 +268,7 @@ def test_rabbitmq_handle_error_mode_stream(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbit (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_select',
                      rabbitmq_commit_on_select = 1,
                      rabbitmq_format = 'JSONEachRow',
@@ -358,6 +361,7 @@ def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.{table_name} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_flush_interval_ms=1000,
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
@@ -461,6 +465,7 @@ def rabbitmq_reject_broken_messages(
         CREATE TABLE {db}.rabbit (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_commit_on_select = 1,
                      rabbitmq_format = 'JSONEachRow',
@@ -586,6 +591,7 @@ def test_disable_message_queue_insertion(rabbitmq_cluster, db, unique, setting_n
             CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
                 ENGINE = RabbitMQ
                 SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                          rabbitmq_exchange_name = '{exchange}',
                          rabbitmq_format = 'JSONEachRow',
                          rabbitmq_flush_interval_ms = 1000,
@@ -686,6 +692,7 @@ def test_rabbitmq_reconnect_drops_stale_deliveries(rabbitmq_cluster, db, unique)
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}',
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -795,6 +802,7 @@ def test_rabbitmq_block_ends_when_prefetch_is_used_up(rabbitmq_cluster, db, uniq
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -846,6 +854,7 @@ def test_rabbitmq_view_acks_messages_a_select_left_unacked(rabbitmq_cluster, db,
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -877,6 +886,7 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -891,18 +901,22 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
 
 
 def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_cluster, db, unique):
-    # A rejected message is settled. When rejections still counted as unacked, after 65535 of them the prefetch window
-    # looked used up after every message, and each block ended after one row. The first message is good, so the first
-    # commit acks it below the rejected ones, which must stay settled after that ack. Without a flush interval a block
-    # ends only when the window is used up: two windows of messages are two blocks.
-    num_messages = 2 * 65535
-    bodies = [json.dumps({"key": 1})] + ["not json"] * (num_messages - 2) + [json.dumps({"key": 2})]
+    # A rejected message is settled. When rejections still counted as unacked, the prefetch window looked used up that
+    # many messages too early. Each window ends with rejected messages, so the commit acks the good ones below them, and
+    # they must stay settled after that ack. Without a flush interval a block ends only when the window is used up: two
+    # windows of messages are two blocks, and with a wrong count the last messages are never inserted.
+    # Only a few are broken: in an ASan build the parsing exception costs about 0.7 ms per message.
+    num_rejected = 100
+    window = [json.dumps({"key": i}) for i in range(65535 - num_rejected)] + ["not json"] * num_rejected
+    bodies = 2 * window
+    num_messages = len(bodies)
     _prequeue(rabbitmq_cluster, unique, bodies)
     instance.query(
         f"""
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -914,6 +928,10 @@ def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_c
         """
     )
     _attach_view_and_check(rabbitmq_cluster, db, unique, num_messages, f"SELECT count() FROM {db}.view")
+    # A consumer that forgets a rejection can ack that message. The broker then closes the channel, and after the
+    # reconnect the second window is delivered again, which hides the wrong count.
+    bad_acks = int(instance.count_in_log(f"({db}.rabbitmq).*unknown delivery tag"))
+    assert bad_acks == 0, f"{bad_acks} acks of a rejected message"
     instance.query("SYSTEM FLUSH LOGS")
     inserts = int(instance.query(
         f"SELECT count() FROM system.part_log WHERE database = '{db}' AND table = 'view' AND event_type = 'NewPart'"))
