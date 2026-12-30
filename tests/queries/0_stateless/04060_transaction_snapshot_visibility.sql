@@ -19,6 +19,8 @@ SYSTEM STOP MERGES t;
 -- stop an iteration already in flight; the pinned interval above keeps that one's parts pass shut.
 SYSTEM STOP CLEANUP t;
 SET throw_on_unsupported_query_inside_transaction=0;
+-- `COMMIT` returns before a new transaction can see the commit; the next transaction reads it.
+SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
 
 -- Non-transactional inserts land at creation_csn = NonTransactionalCSN = 1
 INSERT INTO t VALUES (1);

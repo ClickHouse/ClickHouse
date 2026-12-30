@@ -5,5 +5,11 @@
 \N	Nullable(Tuple(UInt32))
 (0)	Nullable(Tuple(UInt32))
 (1)	Nullable(Tuple(UInt32))
+\N
+{"a":1}
+([1,'x'])
+\N
+9
+0
 1
 0	UInt32	0	UInt32

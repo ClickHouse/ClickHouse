@@ -8,15 +8,15 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
-    : key_names(key_names_)
+    const ScatteredBlock & block, const VectorWithMemoryTracking<size_t> & key_positions,
+    std::optional<size_t> condition_position, bool keep_lowcardinality)
     /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
     /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
-    , materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
+    : materialized_keys_holder(keep_lowcardinality
+          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_positions)
+          : JoinCommon::materializeColumns(block.getSourceBlock(), key_positions))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), condition_position))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
