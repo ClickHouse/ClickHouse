@@ -68,6 +68,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
+#include <Functions/TypeMismatchStrictness.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -726,7 +727,19 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 MutationsInterpreter::Settings mutation_settings(false);
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
-                MutationsInterpreter(mutated_table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                {
+                    /// A queued mutation executes later with other settings, so it is validated under the strictest ones.
+                    /// Its partitions are resolved to ids with the session's settings when it is queued.
+                    MutationCommands validation_commands = *mutation_commands;
+                    std::optional<TypeMismatchStrictnessOverride> background_strictness;
+                    if (auto merge_tree = castStorage<MergeTreeData>(mutated_table, DeferredTable::Load); merge_tree && !isSecondaryDDLReplay(context))
+                    {
+                        /// `MergeTree` queues a mutation and executes it in the background, the other engines execute it in `mutate`.
+                        merge_tree->resolvePartitionIdsOfScopedCommands(validation_commands, validation_context);
+                        background_strictness.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+                    }
+                    MutationsInterpreter(mutated_table, metadata_snapshot, std::move(validation_commands), validation_context, mutation_settings).validate();
+                }
                 context->onQueryExecutionStarted();
                 mutated_table->mutate(*mutation_commands, context);
             }
@@ -1395,10 +1408,24 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
                 expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
             if (!columns_read.empty())
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+            if (mayReadAnyColumn(expressions, getContext()))
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
 
-        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
-            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+        /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after
+        /// `DROP COLUMN`. A `RENAME COLUMN` to an added name is not covered.
+        /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
+        {
+            const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;
+            const String first_part = name.substr(0, name.find('.'));
+            const bool is_new = !metadata->isVirtualColumn(first_part) && std::ranges::none_of(metadata->getColumns(), [&](const auto & column)
+            {
+                return column.name == first_part || column.name.starts_with(first_part + ".");
+            });
+            if (is_new)
+                columns_added_by_statement.insert(name);
+        }
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))

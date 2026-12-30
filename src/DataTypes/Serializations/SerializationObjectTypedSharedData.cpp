@@ -115,7 +115,10 @@ public:
             size_t begin = entries[i];
             size_t num_empty_granules = 0;
             if (i + 1 != entries.size() && (entries[i + 1] & MORE_GRANULES_FLAG))
-                num_empty_granules = entries[++i] & ~MORE_GRANULES_FLAG;
+            {
+                ++i;
+                num_empty_granules = entries[i] & ~MORE_GRANULES_FLAG;
+            }
             for (size_t granule = 0; granule != num_empty_granules; ++granule)
                 callback(begin, begin);
             callback(begin, i + 1 != entries.size() ? entries[i + 1] : data_size);

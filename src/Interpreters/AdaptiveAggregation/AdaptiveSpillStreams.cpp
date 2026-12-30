@@ -244,7 +244,8 @@ bool AdaptiveSpillStreams::PartitionStream::readBack(
         in->readStrict(records.data(), bytes);
         if (is_streamed)
         {
-            const size_t size = streamed_sizes[group++];
+            const size_t size = streamed_sizes[group];
+            ++group;
             LimitReadBuffer states(*in, {.read_no_less = size, .read_no_more = size});
             SpilledGroupStream streamed{states, size};
             if (!callback(kind, records, &streamed))

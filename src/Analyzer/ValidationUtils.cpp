@@ -594,6 +594,11 @@ void validateTreeSize(const QueryTreeNodePtr & node,
 void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
 {
     size_t traversal_size = 0;
+    validateTreeTraversalSize(node, max_size, traversal_size);
+}
+
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size, size_t & traversal_size)
+{
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{node.get()};
 
     /// A node that several nodes refer to is counted for every reference. So the loop makes at most max_size + 1 steps.
@@ -602,7 +607,8 @@ void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
         const auto * node_to_process = nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (++traversal_size > max_size)
+        ++traversal_size;
+        if (traversal_size > max_size)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Query tree is too big. Maximum: {}",
                 max_size);
