@@ -8915,7 +8915,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             };
 
             /// For structures with no prebuilt ExpressionActions (MATERIALIZED columns, projection group/WHERE keys).
-            /// Only a MATERIALIZED expression can read an EPHEMERAL column, so only its names are looked up among all columns.
+            /// Of these, only a MATERIALIZED expression can read an EPHEMERAL column.
             auto ast_uses_changed_subcolumn = [&](const ASTPtr & ast, GetColumnsOptions::Kind kind) -> bool
             {
                 return names_use_changed_subcolumn(expressionSourceColumns(ast, old_columns_desc, local_context), kind);
