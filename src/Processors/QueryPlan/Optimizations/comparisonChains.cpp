@@ -87,10 +87,10 @@ struct Link
 ///           < 300    < 500    comparisons with constants are bounds
 ///
 /// an upper bound passes to the left along the links, a lower bound to the right,
-/// and a column keeps only its tightest bound:
+/// in any order, and a column keeps only its tightest bound:
 ///
-///     b < 300  =>  a < 300    new, goes to the index analysis
 ///     c < 500  =>  b < 500    not tighter than b < 300, stops here
+///     b < 300  =>  a < 300    new, goes to the index analysis
 struct ComparisonChains
 {
     /// by the name of the input and the direction of the bound
