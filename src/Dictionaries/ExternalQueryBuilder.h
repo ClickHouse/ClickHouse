@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Core/QualifiedTableName.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Formats/FormatSettings.h>
@@ -34,6 +35,8 @@ struct ExternalQueryBuilder
 
     IdentifierQuotingStyle quoting_style;
 
+    /// PostgreSQL only: key columns of the type `bytea`, whose values are written as `bytea` constants.
+    NameSet bytea_key_columns;
 
     ExternalQueryBuilder(
         const DictionaryStructure & dict_struct_,
