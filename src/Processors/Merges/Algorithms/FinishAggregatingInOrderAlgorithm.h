@@ -39,10 +39,9 @@ class FinishAggregatingInOrderAlgorithm final : public IMergingAlgorithm
 {
 public:
     FinishAggregatingInOrderAlgorithm(
-        SharedHeader header_,
         size_t num_inputs_,
         AggregatingTransformParamsPtr params_,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         size_t limit_hint_ = 0);
@@ -74,7 +73,7 @@ private:
         /// Number of bytes in all columns + number of bytes in arena, related to current chunk.
         size_t total_bytes = 0;
 
-        State(const Chunk & chunk, const SortDescriptionWithPositions & description, Int64 total_bytes_);
+        State(const Chunk & chunk, const PositionalSortDescription & description, Int64 total_bytes_);
         State() = default;
 
         [[nodiscard]] bool isValid() const { return current_row < num_rows; }
@@ -82,7 +81,7 @@ private:
 
     size_t num_inputs;
     AggregatingTransformParamsPtr params;
-    SortDescriptionWithPositions description;
+    PositionalSortDescription description;
     size_t max_block_size_rows;
     size_t max_block_size_bytes;
 
