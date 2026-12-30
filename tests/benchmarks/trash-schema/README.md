@@ -12,8 +12,7 @@ There are two sets of queries:
 The data is the public ClickBench dataset, about 100 million rows in 100 Parquet files. This loads the first 10 files (10 million rows); use `hits_{0..99}.parquet` for the full dataset.
 
 ```bash
-clickhouse client --queries-file init.sql
-
+clickhouse client --queries-file init.sql &&
 clickhouse client --query "
     CREATE TABLE hits_flat ENGINE = MergeTree ORDER BY id AS
     SELECT
@@ -24,12 +23,20 @@ clickhouse client --query "
             toDateTime(LocalEventTime) AS LocalEventTime,
             toDate(EventDate) AS EventDate)
     FROM s3('s3://clickhouse-public-datasets/hits_compatible/athena_partitioned/hits_{0..9}.parquet', NOSIGN)
-    SETTINGS schema_inference_make_columns_nullable = 0"
-
-for column in $(clickhouse client --query "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'hits_flat' AND name != 'id'"); do
-    clickhouse client --query "INSERT INTO hits_${column} SELECT id, ${column} FROM hits_flat" || break
-done
+    SETTINGS schema_inference_make_columns_nullable = 0" &&
+clickhouse client --query "
+    SELECT format('INSERT INTO hits_{0} SELECT id, {0} FROM hits_flat;', name)
+    FROM system.columns
+    WHERE database = currentDatabase() AND table = 'hits_flat' AND name != 'id'
+    FORMAT TSVRaw" > /tmp/trash_schema_load.sql &&
+clickhouse client --queries-file /tmp/trash_schema_load.sql &&
+clickhouse client --query "
+    SELECT count(), min(total_rows), max(total_rows)
+    FROM system.tables
+    WHERE database = currentDatabase() AND startsWith(name, 'hits_')"
 ```
+
+The commands stop at the first error. The last one prints the number of tables and their smallest and largest number of rows, here 106, 10000000 and 10000000.
 
 `hits_flat` has the same data in one table. To compare with it, read from `hits_flat` instead of `hits` in `queries/`, and use `SELECT * EXCEPT (id)` in `query_24.sql`. Otherwise drop it.
 
