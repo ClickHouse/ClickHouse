@@ -802,15 +802,14 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     if (isSealed(*metadata_snapshot, context))
         return nullptr;
 
-    /// The query of such a view sees neither the current database nor the temporary tables of the reader, so a name without a
-    /// database is a different table here. Without both it does not resolve, and the view is read without parallel replicas.
-    /// Each replica repeats this check from its own session and has to get the same answer.
+    /// The query of such a view sees neither the current database nor the temporary tables of the reader, and each replica
+    /// repeats this check from its own session, so a name without a database must not resolve here.
     ContextPtr lookup_context = context;
     if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER || metadata_snapshot->sql_security_type == SQLSecurityType::NONE)
     {
         auto isolated_context = Context::createCopy(context);
-        /// A name that cannot exist: some lookups, like the one of the table function `loop`, do not accept an empty name.
-        /// It is a part of the key of the cache of access rights, so it has to be the same in every call.
+        /// Some lookups, like the one of the table function `loop`, do not accept an empty name.
+        /// The name is a part of the key of the cache of access rights, so it is the same in every call.
         static const String no_current_database = "_no_current_database_" + toString(UUIDHelpers::generateV4());
         isolated_context->setCurrentDatabaseUnchecked(no_current_database);
         /// Temporary tables are also looked up in the query context and in the session context.
