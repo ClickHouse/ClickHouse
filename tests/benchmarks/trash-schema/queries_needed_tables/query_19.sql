@@ -1,0 +1,1 @@
+SELECT UserID, extract(minute FROM EventTime) AS m, SearchPhrase, COUNT(*) FROM hits_EventTime JOIN hits_UserID USING (id) JOIN hits_SearchPhrase USING (id) GROUP BY UserID, m, SearchPhrase ORDER BY COUNT(*) DESC LIMIT 10;

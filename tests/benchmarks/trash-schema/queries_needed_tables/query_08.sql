@@ -1,0 +1,1 @@
+SELECT AdvEngineID, COUNT(*) FROM hits_AdvEngineID WHERE AdvEngineID <> 0 GROUP BY AdvEngineID ORDER BY COUNT(*) DESC;

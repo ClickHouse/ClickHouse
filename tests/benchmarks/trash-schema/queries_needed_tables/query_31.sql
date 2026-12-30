@@ -1,0 +1,1 @@
+SELECT SearchEngineID, ClientIP, COUNT(*) AS c, SUM(IsRefresh), AVG(ResolutionWidth) FROM hits_ClientIP JOIN hits_IsRefresh USING (id) JOIN hits_ResolutionWidth USING (id) JOIN hits_SearchEngineID USING (id) JOIN hits_SearchPhrase USING (id) WHERE SearchPhrase <> '' GROUP BY SearchEngineID, ClientIP ORDER BY c DESC LIMIT 10;

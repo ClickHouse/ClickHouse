@@ -1,0 +1,1 @@
+SELECT RegionID, SUM(AdvEngineID), COUNT(*) AS c, AVG(ResolutionWidth), COUNT(DISTINCT UserID) FROM hits_RegionID JOIN hits_UserID USING (id) JOIN hits_ResolutionWidth USING (id) JOIN hits_AdvEngineID USING (id) GROUP BY RegionID ORDER BY c DESC LIMIT 10;

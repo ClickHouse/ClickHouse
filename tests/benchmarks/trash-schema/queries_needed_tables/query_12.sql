@@ -1,0 +1,1 @@
+SELECT MobilePhone, MobilePhoneModel, COUNT(DISTINCT UserID) AS u FROM hits_UserID JOIN hits_MobilePhone USING (id) JOIN hits_MobilePhoneModel USING (id) WHERE MobilePhoneModel <> '' GROUP BY MobilePhone, MobilePhoneModel ORDER BY u DESC LIMIT 10;

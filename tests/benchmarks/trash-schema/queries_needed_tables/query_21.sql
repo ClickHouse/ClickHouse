@@ -1,0 +1,1 @@
+SELECT COUNT(*) FROM hits_URL WHERE URL LIKE '%google%';

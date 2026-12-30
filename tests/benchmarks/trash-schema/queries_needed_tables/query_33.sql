@@ -1,0 +1,1 @@
+SELECT WatchID, ClientIP, COUNT(*) AS c, SUM(IsRefresh), AVG(ResolutionWidth) FROM hits_WatchID JOIN hits_ClientIP USING (id) JOIN hits_IsRefresh USING (id) JOIN hits_ResolutionWidth USING (id) GROUP BY WatchID, ClientIP ORDER BY c DESC LIMIT 10;
