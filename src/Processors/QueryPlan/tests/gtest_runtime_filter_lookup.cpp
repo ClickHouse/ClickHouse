@@ -1,10 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <Core/DistributedExecutionFormats.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -439,6 +445,79 @@ TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
     expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 1});
 }
 
+TEST(RuntimeFilterLookup, ReplacementBloomFilterOfANullableKeySkipsTheNullRowsFromFirstRow)
+{
+    /// Row 0 is before `first_row`. The NULL rows keep the nested values 2 and 4, which are not keys.
+    tryRegisterFunctions();
+    const auto type = makeNullable(make_intrusive<DataTypeUInt64>());
+    auto make_keys = [](std::initializer_list<std::pair<UInt64, bool>> rows) -> ColumnPtr
+    {
+        auto nested = ColumnUInt64::create();
+        auto null_map = ColumnUInt8::create();
+        for (const auto & [value, is_null] : rows)
+        {
+            nested->insertValue(value);
+            null_map->insertValue(is_null);
+        }
+        return ColumnNullable::create(std::move(nested), std::move(null_map));
+    };
+    std::optional<size_t> rows_passed;
+
+    ApproximateSetRuntimeFilter bloom_filter(1_MiB, 3);
+    bloom_filter.insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}), /*first_row=*/1);
+    const ColumnWithTypeAndName probe(make_keys({{1, false}, {2, false}, {3, false}, {4, false}, {5, false}, {3, true}}), type, "k");
+    expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 0, 1, 0});
+    ASSERT_TRUE(rows_passed.has_value());
+    EXPECT_EQ(*rows_passed, 2);
+}
+
+TEST(RuntimeFilterLookup, DenseBitsetOfANullableKeySkipsTheNullRows)
+{
+    /// The NULL rows keep the nested values 2 and 4, which are not keys.
+    tryRegisterFunctions();
+    const auto type = makeNullable(make_intrusive<DataTypeUInt16>());
+    auto make_keys = [](std::initializer_list<std::pair<UInt16, bool>> rows) -> ColumnPtr
+    {
+        auto nested = ColumnUInt16::create();
+        auto null_map = ColumnUInt8::create();
+        for (const auto & [value, is_null] : rows)
+        {
+            nested->insertValue(value);
+            null_map->insertValue(is_null);
+        }
+        return ColumnNullable::create(std::move(nested), std::move(null_map));
+    };
+    const ColumnWithTypeAndName probe(make_keys({{1, false}, {2, false}, {3, false}, {4, false}, {5, false}, {3, true}}), type, "k");
+    std::optional<size_t> rows_passed;
+
+    /// Row 0 is before `first_row`.
+    DenseBitsetRuntimeFilter bitset_filter(type);
+    bitset_filter.insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}), /*first_row=*/1);
+    expectMask(bitset_filter.find(probe, rows_passed), {0, 0, 1, 0, 1, 0});
+    ASSERT_TRUE(rows_passed.has_value());
+    EXPECT_EQ(*rows_passed, 2);
+
+    /// The source overflows its exact set and switches to a dense bitset. The destination takes its keys as values of
+    /// the type of the filter when its own exact set is merged with it, and switches too.
+    auto make_filter = [&](size_t filters_to_merge)
+    {
+        return std::make_unique<RuntimeFilter>(
+            filters_to_merge,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::Adaptive(type, makeGeometry(1_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    };
+    auto source = make_filter(0);
+    source->insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}));
+    source->finishInsert();
+    auto destination = make_filter(1);
+    destination->insert(make_keys({{7, false}, {0, true}}));
+    destination->merge(*source);
+    destination->finishInsert();
+    EXPECT_EQ(destination->describe().kind, RuntimeFilterKind::DenseBitset);
+    expectMask(destination->find(probe), {1, 0, 1, 0, 1, 0});
+    expectMask(destination->find(ColumnWithTypeAndName(make_keys({{7, false}, {0, false}, {0, true}}), type, "k")), {1, 0, 0});
+}
+
 TEST(RuntimeFilterLookup, ExactSetReportsTheRowsItTookUntilItIsFull)
 {
     /// With a limit of 2 keys, the second block is taken up to the new key 7, which fills the set.
@@ -551,19 +630,147 @@ TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
     EXPECT_EQ(filter->getStats().rows_checked.load(), 3);
 }
 
+TEST(RuntimeFilterLookup, FindCountsTheRowsOfCompactColumns)
+{
+    const auto type = makeUInt64Type();
+    const auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(type);
+    auto make_low_cardinality_column = [&](std::initializer_list<UInt64> values)
+    {
+        auto column = low_cardinality_type->createColumn();
+        for (const auto value : values)
+            column->insert(value);
+        return ColumnPtr(std::move(column));
+    };
+
+    /// Each column has more rows than values that it stores.
+    auto check = [&](ColumnWithTypeAndName values, std::initializer_list<UInt8> expected_mask, Int64 expected_rows_passed)
+    {
+        RuntimeFilter filter(
+            /*filters_to_merge_=*/0,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::ExactContains(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/100));
+        filter.insert(makeUInt64Column({0, 7}));
+        filter.finishInsert();
+
+        SCOPED_TRACE(values.column->dumpStructure());
+        expectMask(filter.find(values), expected_mask);
+        EXPECT_EQ(filter.getStats().rows_checked.load(), static_cast<Int64>(expected_mask.size()));
+        EXPECT_EQ(filter.getStats().rows_passed.load(), expected_rows_passed);
+    };
+
+    check({ColumnConst::create(makeUInt64Column({7}), 4), type, "k"}, {1, 1, 1, 1}, 4);
+    check({ColumnConst::create(makeUInt64Column({9}), 3), type, "k"}, {0, 0, 0}, 0);
+
+    /// The dictionary is {0, 7, 9}: 0 is the default, which no row has.
+    check({make_low_cardinality_column({7, 9, 7, 7, 9}), low_cardinality_type, "k"}, {1, 0, 1, 1, 0}, 3);
+
+    /// The values are the default 0 and the values at the offsets 1 and 4.
+    check({ColumnSparse::create(makeUInt64Column({0, 7, 9}), makeUInt64Column({1, 4}), 6), type, "k"}, {1, 1, 1, 1, 0, 1}, 5);
+
+    check({ColumnReplicated::create(makeUInt64Column({7, 9}), makeUInt64Column({0, 0, 1, 0, 1})), type, "k"}, {1, 1, 0, 1, 0}, 3);
+
+    /// A `LowCardinality` column inside a constant and inside a replicated column.
+    check({ColumnConst::create(make_low_cardinality_column({9}), 2), low_cardinality_type, "k"}, {0, 0}, 0);
+    check(
+        {ColumnReplicated::create(make_low_cardinality_column({9, 7}), makeUInt64Column({1, 1, 0, 1})), low_cardinality_type, "k"},
+        {1, 1, 0, 1},
+        3);
+}
+
+TEST(RuntimeFilterLookup, ApplyFilterCountsTheRowsOfLowCardinalityKeys)
+{
+    tryRegisterFunctions();
+    auto lookup = createRuntimeFilterLookup();
+    auto query_context = Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+    query_context->setRuntimeFilterLookup(lookup);
+
+    std::optional<ThreadStatus> thread_status;
+    if (!CurrentThread::isInitialized())
+        thread_status.emplace();
+    auto thread_group = std::make_shared<ThreadGroup>(query_context, 0);
+    ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
+
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto type = make_intrusive<DataTypeLowCardinality>(string_type);
+    auto make_key = [&](std::initializer_list<const char *> values)
+    {
+        auto column = type->createColumn();
+        for (const auto * value : values)
+            column->insert(String(value));
+        return ColumnPtr(std::move(column));
+    };
+
+    auto filter = std::make_unique<RuntimeFilter>(
+        /*filters_to_merge_=*/0,
+        makeRuntimeFilterConfig(),
+        RuntimeFilter::ExactContains(type, /*bytes_limit_=*/1_MiB, /*exact_values_limit_=*/100));
+    filter->insert(make_key({"hit", "other"}));
+    lookup->add("runtime_filter", "runtime_filter", std::move(filter));
+    const auto registered_filter = lookup->find("runtime_filter");
+    ASSERT_TRUE(registered_filter);
+
+    /// The default implementation for `LowCardinality` would look up the dictionary {'', 'hit', 'miss'} instead.
+    auto check = [&](ColumnPtr key, std::initializer_list<UInt8> expected_mask)
+    {
+        const size_t rows = key->size();
+        ColumnsWithTypeAndName arguments{{string_type->createColumnConst(rows, "runtime_filter"), string_type, "filter_id"}, {key, type, "k"}};
+        auto apply_filter = FunctionFactory::instance().get("__applyFilter", query_context)->build(arguments);
+        EXPECT_EQ(apply_filter->getResultType()->getName(), "LowCardinality(UInt8)");
+
+        const auto result = apply_filter->execute(arguments, apply_filter->getResultType(), rows, /*dry_run=*/false);
+        const auto full_result = result->convertToFullColumnIfConst();
+        EXPECT_TRUE(typeid_cast<const ColumnLowCardinality *>(full_result.get())) << full_result->dumpStructure();
+        expectMask(full_result->convertToFullColumnIfLowCardinality(), expected_mask);
+    };
+
+    check(make_key({"hit", "hit", "miss", "hit", "hit"}), {1, 1, 0, 1, 1});
+    EXPECT_EQ(registered_filter->getStats().rows_checked.load(), 5);
+    EXPECT_EQ(registered_filter->getStats().rows_passed.load(), 4);
+
+    check(ColumnConst::create(make_key({"hit"}), 3), {1, 1, 1});
+    EXPECT_EQ(registered_filter->getStats().rows_checked.load(), 8);
+    EXPECT_EQ(registered_filter->getStats().rows_passed.load(), 7);
+}
+
+TEST(RuntimeFilterLookup, FilterIsSwitchedOffByTheRowsThatItFiltersOutPerLookup)
+{
+    auto is_switched_off = [](UInt64 rows_checked, UInt64 rows_passed, UInt64 values_looked_up)
+    {
+        RuntimeFilterEvaluationState state(
+            RuntimeFilterConfig{/*pass_ratio_threshold_for_disabling=*/0.7, /*blocks_to_skip_before_reenabling=*/1});
+        state.updateStats(rows_checked, rows_passed, values_looked_up);
+        return state.shouldSkip(1);
+    };
+
+    /// A plain key takes a lookup per row: the filter is switched off if more than 70% of the rows pass.
+    EXPECT_TRUE(is_switched_off(100, 71, 100));
+    EXPECT_FALSE(is_switched_off(100, 70, 100));
+
+    /// 11 lookups for 1000 rows: the filter stays on if it filters out more than 0.3 rows per lookup, which is 3.3 rows.
+    EXPECT_TRUE(is_switched_off(1000, 1000, 11));
+    EXPECT_TRUE(is_switched_off(1000, 997, 11));
+    EXPECT_FALSE(is_switched_off(1000, 996, 11));
+    EXPECT_FALSE(is_switched_off(1000, 0, 11));
+
+    /// One lookup for a constant key: all its rows pass, or none.
+    EXPECT_TRUE(is_switched_off(1000, 1000, 1));
+    EXPECT_FALSE(is_switched_off(1000, 0, 1));
+}
+
 TEST(RuntimeFilterLookup, SkipBudgetPreservesSerialExhaustionSemantics)
 {
     RuntimeFilterEvaluationState state(
         RuntimeFilterConfig{/*pass_ratio_threshold_for_disabling=*/0.5,
                             /*blocks_to_skip_before_reenabling=*/1});
 
-    state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100);
+    state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100, /*values_looked_up=*/100);
     EXPECT_TRUE(state.shouldSkip(60));
     EXPECT_FALSE(state.shouldSkip(60));
     EXPECT_EQ(state.getStats().blocks_skipped.load(), 1);
     EXPECT_EQ(state.getStats().rows_skipped.load(), 60);
 
-    state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100);
+    state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100, /*values_looked_up=*/100);
     EXPECT_FALSE(state.shouldSkip(100));
 }
 
@@ -591,7 +798,7 @@ TEST(RuntimeFilterLookup, SkipBudgetConsumptionIsLinearizable)
     size_t non_linearizable_iterations = 0;
     for (size_t iteration = 0; iteration < iterations; ++iteration)
     {
-        state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100);
+        state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100, /*values_looked_up=*/100);
         sync.arrive_and_wait();
         sync.arrive_and_wait();
         if (should_skip[0] == should_skip[1])
@@ -627,7 +834,7 @@ TEST(RuntimeFilterLookup, SkipBudgetDoesNotLoseConcurrentReplenishment)
             for (size_t iteration = 0; iteration < iterations; ++iteration)
             {
                 sync.arrive_and_wait();
-                state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100);
+                state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100, /*values_looked_up=*/100);
                 sync.arrive_and_wait();
             }
         });
@@ -635,7 +842,7 @@ TEST(RuntimeFilterLookup, SkipBudgetDoesNotLoseConcurrentReplenishment)
     size_t lost_replenishments = 0;
     for (size_t iteration = 0; iteration < iterations; ++iteration)
     {
-        state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100);
+        state.updateStats(/*rows_checked=*/100, /*rows_passed=*/100, /*values_looked_up=*/100);
         sync.arrive_and_wait();
         sync.arrive_and_wait();
         if (!state.shouldSkip(99))
@@ -1162,7 +1369,7 @@ TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout
     EXPECT_EQ(transported_description.kind, RuntimeFilterKind::BloomFilter);
     EXPECT_EQ(transported_description.bytes, 1000);
     WriteBufferFromOwnString out;
-    EXPECT_NO_THROW(transported.serialize(out));
+    EXPECT_NO_THROW(transported.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision()));
 }
 
 }

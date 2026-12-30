@@ -285,6 +285,26 @@ class Issue:
         result.set_label(Result.Label.ISSUE, link=self.url)
         return True
 
+    @staticmethod
+    def matches_like_pattern(pattern: str, name: str) -> bool:
+        """SQL `LIKE` with `%` only. An empty pattern matches any name."""
+        if not pattern:
+            return True
+        # Not a regex: a `.*` for each `%` backtracks without a bound
+        first, *rest = pattern.split("%")
+        if not rest:
+            return name == first
+        *middle, last = rest
+        if not name.startswith(first):
+            return False
+        pos = len(first)
+        for part in middle:
+            pos = name.find(part, pos)
+            if pos < 0:
+                return False
+            pos += len(part)
+        return len(name) - pos >= len(last) and name.endswith(last)
+
     def _check_infrastructure_match(
         self, result: Result, top_level_result_name: str
     ) -> bool:
@@ -298,17 +318,13 @@ class Issue:
             if any(not result.has_label(flag) for flag in self.failure_flags):
                 return False
 
-        # Check test_pattern (SQL style %name%) with result.name
-        if self.test_pattern and self.test_pattern != "%":
-            pattern_parts = [p for p in self.test_pattern.split("%") if p]
-            if not any(part in result.name for part in pattern_parts):
-                return False
+        # Check test_pattern (SQL `LIKE` with `%`) against result.name
+        if not self.matches_like_pattern(self.test_pattern, result.name):
+            return False
 
-        # Check job_pattern (SQL style %name%) with top level result name
-        if self.job_pattern and self.job_pattern != "%":
-            job_pattern_parts = [p for p in self.job_pattern.split("%") if p]
-            if not any(part in top_level_result_name for part in job_pattern_parts):
-                return False
+        # Check job_pattern (SQL `LIKE` with `%`) against top level result name
+        if not self.matches_like_pattern(self.job_pattern, top_level_result_name):
+            return False
 
         print(
             f"  Marking '{result.name}' as infrastructure issue (issue: #{self.number})"
@@ -388,6 +404,19 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
     name: str = "issue_catalog"
     active_test_issues: List[Issue] = field(default_factory=list)
     updated_at: float = 0.0
+
+    def add_issues(self, issues: List[Issue]) -> int:
+        """
+        Append the missing issues and return their count. By URL: issue numbers repeat across repositories.
+        """
+        existing_urls = {issue.url for issue in self.active_test_issues}
+        added = 0
+        for issue in issues:
+            if issue.url not in existing_urls:
+                self.active_test_issues.append(issue)
+                existing_urls.add(issue.url)
+                added += 1
+        return added
 
     @classmethod
     def file_name_static(cls, name):
@@ -538,14 +567,8 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
                 if catalog is None:
                     catalog = upstream
                 else:
-                    existing = {
-                        issue.number for issue in catalog.active_test_issues
-                    }
-                    added = 0
-                    for issue in upstream.active_test_issues:
-                        if issue.number not in existing:
-                            catalog.active_test_issues.append(issue)
-                            added += 1
+                    # Dedup by URL: issue numbers repeat across repositories.
+                    added = catalog.add_issues(upstream.active_test_issues)
                     print(
                         f"  Merged {added} issues from upstream catalog "
                         f"(total: {len(catalog.active_test_issues)})"
