@@ -9,6 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/isMetricNameUsed.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 #include <algorithm>
@@ -19,6 +20,10 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
+    /// An identifier can have only one set of tags in the query context, so the tags without `__name__` are registered for `(<scope>, id)`.
+    /// The scope is a random number because the same query can also use `timeSeriesSelector` with a `stored_tags_scope` chosen by the user.
+    constexpr UInt64 WITHOUT_METRIC_NAME_SCOPE = 4850558512853663185;
+
     ASTPtr isStaleMarker(ASTPtr value)
     {
         return makeASTFunction(
@@ -42,15 +47,15 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
-        const bool single_metric_name = std::ranges::any_of(
-            instant_selector_node->matchers,
-            [](const PrometheusQueryTree::Matcher & matcher)
-            {
-                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
-                    && !matcher.label_value.empty();
-            });
-        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
+
+        /// Series of multiple metrics can become the same series without the metric name, that must be detected.
+        const bool single_metric_name = selectsSingleMetric(instant_selector_node);
+        const bool stores_metric_name = !table_has_bucketed_samples || !single_metric_name || isMetricNameUsed(node);
+
+        if (!stores_metric_name)
+            res.metric_name_count = MetricNameCount::ZERO;
+        else
+            res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
@@ -60,13 +65,16 @@ namespace
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
         ///                         return_columns = 'id_timestamp_value', store_tags_in_context = true)
         ///
+        /// Without the metric name: `timeSeriesIdToGroup((<scope>, id))` and `stored_tags_scope = <scope>, remove_tags = ['__name__']`.
+        ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
         /// range of at least a bucket it also returns the rows with only histogram samples, with empty `samples`: they add no
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
+        ASTPtr id = stores_metric_name ? make_intrusive<ASTIdentifier>(ColumnNames::ID) : timeSeriesScopedIDToAST(WITHOUT_METRIC_NAME_SCOPE);
+        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", std::move(id)));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
         /// The samples keep the types they have in the table (see StoreMethod).
@@ -100,7 +108,7 @@ namespace
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
-        builder.from_table_function = makeASTFunction(
+        auto table_function = makeASTFunction(
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
@@ -110,6 +118,14 @@ namespace
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "id_samples" : "id_timestamp_value"})),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
+        if (!stores_metric_name)
+        {
+            auto & arguments = table_function->arguments->children;
+            arguments.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("stored_tags_scope"), make_intrusive<ASTLiteral>(WITHOUT_METRIC_NAME_SCOPE)));
+            arguments.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("remove_tags"), make_intrusive<ASTLiteral>(Array{kMetricName})));
+        }
+
+        builder.from_table_function = std::move(table_function);
         res.select_query = builder.getSelectQuery();
         return res;
     }
@@ -181,6 +197,18 @@ namespace
         vector_grid.select_query = filter_builder.getSelectQuery();
         return std::move(vector_grid);
     }
+}
+
+
+bool selectsSingleMetric(const PrometheusQueryTree::InstantSelector * instant_selector_node)
+{
+    return std::ranges::any_of(
+        instant_selector_node->matchers,
+        [](const PrometheusQueryTree::Matcher & matcher)
+        {
+            return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
+                && !matcher.label_value.empty();
+        });
 }
 
 

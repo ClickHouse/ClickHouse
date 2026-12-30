@@ -2347,6 +2347,9 @@ compares equal to every other. A partition expression can tell exactly those val
 one key can land in different partitions, and skipping the cross-partition merge would return all of them.
 The exclusion also applies when a float is nested inside a key column, for example `Tuple(Float64, UInt8)`
 or `Array(Float64)`.
+
+A partition expression that applies `assumeNotNull` to a `Nullable` column is excluded too: every `NULL` compares
+equal to every other, while `assumeNotNull` returns the value stored under each one.
 )", 0, \
         {"26.2", true, true, "New setting"}) \
     DECLARE(Bool, split_parts_ranges_into_intersecting_and_non_intersecting_final, true, R"(
@@ -2372,6 +2375,8 @@ once for the whole query, such as `currentUser()`, `now()` or the set of `IN (su
 optimization; the set of a `Set` table, which can change while the query runs, does. Floating-point columns
 or columns containing floating-point (such as `Tuple(Float64, ...)`, `Array(Float64)`, `Nullable(Float64)`, etc.)
 are excluded because `-0.0` and `0.0` deduplicate as one key while a policy condition can tell them apart.
+So is a policy that applies `assumeNotNull` to a `Nullable` column: every `NULL` deduplicates as one key, while
+`assumeNotNull` returns the value stored under each one.
 `GraphiteMergeTree` rolls up rows with different times into one row, so for it only the path column counts, and only
 when it is the first `ORDER BY` column.
 
@@ -2388,7 +2393,7 @@ and you want FINAL to select the winning row before filtering. When disabled, PR
 Note: PREWHERE is also deferred, regardless of this setting, whenever a row policy is deferred by
 `apply_row_policy_after_final`, because the row policy must be applied before PREWHERE. That happens when the
 policy expression is non-deterministic, or reads a column that is not in ORDER BY, or reads an ORDER BY column
-whose type is or contains a floating-point type.
+whose type is or contains a floating-point type, or applies `assumeNotNull` to a `Nullable` column.
 
 Possible values:
 
@@ -2409,8 +2414,15 @@ partition column, but is only correct when rows with the same primary key cannot
 in different partitions — e.g. event-log tables whose partition column is set at insert
 time and never changes.
 
-This setting only affects partitioned tables whose partition-key columns are not contained
-in the sorting key; for other tables partition pruning is always applied.
+This setting only affects partitioned tables where at least one of these is true:
+
+- The partition-key columns are not contained in the sorting key.
+- A partition-key column has a floating-point type, or a type that contains one. `-0.0` and `0.0` are equal
+  in the sorting key, but the partition expression can tell them apart.
+- The partition key applies `assumeNotNull` to a `Nullable` column. All `NULL`s are equal in the sorting key,
+  but `assumeNotNull` returns the value stored under each one.
+
+For other tables partition pruning is always applied.
 
 Possible values:
 
@@ -3652,16 +3664,17 @@ Determine which side of the join should be the build table (also called inner, t
 - 'true': Always swap tables (the left table is the build table).
 )", 0, \
         {"24.12", "false", "auto", "New setting. Right table was always chosen before."}) \
-DECLARE(UInt64, query_plan_optimize_join_order_limit, 10, R"(
+DECLARE(UInt64, query_plan_optimize_join_order_limit, 12, R"(
 Optimize the order of joins within the same subquery. Currently only supported for very limited cases.
 Value is the maximum number of tables to optimize.
 )", 0, \
+        {"27.1", 10, 12, "Reorder up to 12 tables of a join together, as many as the DPsub join order algorithm plans"}, \
         {"25.12", 1, 10, "Allow JOIN reordering with more tables by default"}, \
         {"25.9", 1, 1, "New setting"}) \
 DECLARE(UInt64, query_plan_optimize_join_order_max_searched_plans, 100000, R"(
 Maximum number of partial plans the join order optimizer may enumerate before giving up and falling back to the next algorithm in `query_plan_optimize_join_order_algorithm`.
 This bounds optimization time deterministically (independent of wall-clock) on dense join graphs such as cliques or stars, where the search space grows exponentially.
-Set to 0 to disable the limit. Has no effect on the default `query_plan_optimize_join_order_limit`, where the search always stays well below this bound.
+Set to 0 to disable the limit. It applies to the algorithms `dpsize` and `dphyp`.
 )", EXPERIMENTAL, \
         {"26.6", 0, 100000, "New setting to bound the number of partial plans the join order optimizer enumerates before falling back to the next algorithm."}) \
 DECLARE(UInt64, query_plan_optimize_join_order_randomize, 0, R"(
@@ -10091,6 +10104,9 @@ Since version 27.1, filters are not applied inside a view whose query contains a
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
 
+Since version 27.1, the query that a materialized view runs on an `INSERT` into its source does not apply the filters of the `INSERT` or of the session to the inserted rows.
+A filter on the source in the `SETTINGS` of the view's own query still applies to them.
+
 <Warning>
 `additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
 Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
@@ -12368,7 +12384,7 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
     DECLARE(Bool, use_ai_call_result_cache, true, R"(
-When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
+When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature`, and requests of `aiGenerate` and `aiTranslate` without `temperature`, are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
         {"26.12", false, true, "New setting"}) \
     \
@@ -12385,13 +12401,14 @@ Allows to use the `MaterializedPostgreSQL` table engine.
 Enables the experimental aggregate function `sequenceNextNode`, which is used for funnel analysis. If disabled, using `sequenceNextNode` throws an exception.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
-    DECLARE(Bool, allow_experimental_nlp_functions, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_nlp_functions, false, R"(
 Enable functions for natural language processing.
-)", BETA | FEATURE_GATE, \
-        {"27.1", false, false, "The natural language processing functions were moved to Beta."}) \
-    DECLARE(Bool, allow_experimental_hash_functions, false, R"(
+)", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}) \
+    DECLARE_WITH_ALIAS(Bool, allow_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-)", EXPERIMENTAL | FEATURE_GATE) \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_hash_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_hash_functions`."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -12805,14 +12822,15 @@ until a later run. Does nothing for a table of the format version 1.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_cleanup_old_data_files_compaction, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_cleanup_old_data_files_compaction`."}, \
         {"26.5", false, false, "New setting"}) \
-    DECLARE(Bool, allow_experimental_iceberg_compaction, false, R"(
-Allow to explicitly use 'OPTIMIZE' for iceberg tables.
-)", EXPERIMENTAL, \
+    DECLARE_WITH_ALIAS(Bool, allow_iceberg_compaction, false, R"(
+Allows explicit `OPTIMIZE` queries on `Iceberg` tables.
+)", EXPERIMENTAL, allow_experimental_iceberg_compaction, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_iceberg_compaction`."}, \
         {"25.8", 0, 0, "New setting"}) \
     DECLARE(UInt64, iceberg_manifest_min_count_to_compact, 100, R"(
 Minimum number of manifest files required to trigger manifest-only compaction via `OPTIMIZE TABLE ... MANIFEST`.
 If the current number of manifest files is less than or equal to this threshold, compaction is skipped.
-`OPTIMIZE TABLE ... MANIFEST` requires `allow_experimental_iceberg_compaction` to be enabled.
+`OPTIMIZE TABLE ... MANIFEST` requires `allow_iceberg_compaction` to be enabled.
 
 `INSERT` into an Iceberg table merges the small data manifest files of the current snapshot within the same commit when
 their number in the new snapshot would exceed this threshold, unless

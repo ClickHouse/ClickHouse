@@ -1,0 +1,30 @@
+-- the metric name is not used (in `e and p` only the one of `p`)
+rate(e[20s]) / rate(p[20s])	[({'d':'1'},1),({'d':'2'},1.875)]
+without the name:	1	all the tags:	0	removes tags:	0
+abs(e) + hour(e) + clamp_max(e, 12) + round(e, 20)	[({'d':'1'},92),({'d':'2'},167),({'d':'3'},40)]
+without the name:	1	all the tags:	0	removes tags:	0
+max_over_time(e[20s:10s]) - e offset 10s	[({'d':'1'},20),({'d':'2'},40),({'d':'3'},5)]
+without the name:	1	all the tags:	0	removes tags:	0
+e == bool p	[({'d':'1'},0),({'d':'2'},0)]
+without the name:	1	all the tags:	0	removes tags:	0
+sum by (d) (last_over_time(e[20s:10s]) > 7)	[({'d':'1'},40),({'d':'2'},75),({'d':'3'},10)]
+without the name:	1	all the tags:	0	removes tags:	1
+e and p	[({'__name__':'e','d':'1'},40),({'__name__':'e','d':'2'},75)]
+without the name:	1	all the tags:	1	removes tags:	1
+-- the metric name is used
+7 < last_over_time(e[20s:10s])	[({'__name__':'e','d':'1'},40),({'__name__':'e','d':'2'},75),({'__name__':'e','d':'3'},10)]
+e < p or e / p	[({'__name__':'e','d':'1'},40),({'d':'2'},1.3888888888888888)]
+e unless p	[({'__name__':'e','d':'3'},10)]
+e / on (__name__, d) p	[]
+e * on (d) group_left (__name__) p	[({'__name__':'p','d':'1'},1640),({'__name__':'p','d':'2'},4050)]
+label_replace(e, "m", "$1", "__name__", "(.+)") * 2	[({'d':'1','m':'e'},80),({'d':'2','m':'e'},150),({'d':'3','m':'e'},20)]
+sum by (d, __name__) (e > 7)	[({'__name__':'e','d':'1'},40),({'__name__':'e','d':'2'},75),({'__name__':'e','d':'3'},10)]
+topk(1, e)	[({'__name__':'e','d':'2'},75)]
+-- time series of different metrics which are equal without the metric name
+-- two PromQL queries in one statement, the first one uses the metric name and the second one does not
+{'__name__':'e','d':'1'}	40
+{'__name__':'e','d':'2'}	75
+{'__name__':'e','d':'3'}	10
+{'d':'1'}	80
+{'d':'2'}	150
+{'d':'3'}	20

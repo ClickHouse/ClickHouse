@@ -113,11 +113,11 @@ void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
         if (stream >= num_build_streams)
             break;
 
-        auto blocks = hash_join->releaseBuildStreamBlocks(stream);
-        while (!blocks.empty())
+        auto chunks = hash_join->releaseBuildStreamChunks(stream);
+        while (!chunks.empty())
         {
-            addChunkToExternalJoin(Chunk(blocks.front().getColumns(), blocks.front().rows()), context.callerChecksLimits());
-            blocks.pop_front();
+            addChunkToExternalJoin(std::move(chunks.front()), context.callerChecksLimits());
+            chunks.pop_front();
         }
     }
 }
@@ -255,7 +255,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
         auto res = grace_join->getMemoryStats();
         if (getMaxBuildThreads() > 1)
         {
-            /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamBlocks`.
+            /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamChunks`.
             res.spillable_memory_bytes += hash_join->getTotalByteCount();
         }
         return res;
@@ -264,7 +264,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = hash_join->getTotalByteCount();
     /// The switch opens a temporary file for each side of each bucket of the grace join. The maps are released before
-    /// the blocks are moved to the grace join, which covers the copies.
+    /// the chunks are moved to the grace join, which covers the copies.
     res.need_reserved_memory_bytes = std::max<size_t>(initial_num_buckets, 2) * 2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
     return res;
 }

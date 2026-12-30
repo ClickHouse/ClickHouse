@@ -72,3 +72,32 @@ FROM (SELECT number AS n, (toUInt64(number) + 16, toNullable(toUInt64(number) + 
              (id.1, toLowCardinality(id.2)) AS lc_id
       FROM numbers(2))
 ORDER BY n;
+
+-- Identifiers `(scope, id)`, where `id` has the default type of the column `id` of a TimeSeries table. The first identifier is all zeros.
+
+SELECT toTypeName(key), toTypeName(id), timeSeriesIdToTags(id)
+FROM (SELECT number AS n, (toUInt64(number), (toUInt64(number), reinterpretAsUUID(toUInt128(number)))) AS key,
+             timeSeriesStoreTags(key, [], '__name__', 'uint64_uint64_uuid', 'row', toString(number)) AS id
+      FROM numbers(2))
+ORDER BY n;
+
+-- Every component of the identifier matters: the identifiers below differ in one component only.
+
+SELECT id, timeSeriesIdToTags(id)
+FROM (SELECT number AS n, (toUInt64(20 + (number = 1)), (toUInt64(21 + (number = 2)), reinterpretAsUUID(toUInt128(22 + (number = 3))))) AS key,
+             timeSeriesStoreTags(key, [], '__name__', 'uint64_uint64_uuid', 'differs_in', toString(number)) AS id
+      FROM numbers(4))
+ORDER BY n;
+
+SELECT toTypeName(key), toTypeName(lc_id), timeSeriesIdToTags(lc_id)
+FROM (SELECT number AS n, (toUInt64(number) + 23, (toUInt64(number) + 24, reinterpretAsUUID(toUInt128(number) + 25))) AS key,
+             timeSeriesStoreTags(key, [], '__name__', 'uint64_uint64_lc_uuid', 'row', toString(number)) AS id,
+             (id.1, (id.2.1, toLowCardinality(id.2.2))) AS lc_id
+      FROM numbers(2))
+ORDER BY n;
+
+SELECT toTypeName(key), toTypeName(id), timeSeriesIdToTags(id)
+FROM (SELECT number AS n, (toUInt64(number) + 26, (toUInt64(number) + 27, toString(number))) AS key,
+             timeSeriesStoreTags(key, [], '__name__', 'uint64_uint64_string', 'row', toString(number)) AS id
+      FROM numbers(2))
+ORDER BY n;

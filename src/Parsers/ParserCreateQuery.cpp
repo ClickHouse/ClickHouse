@@ -2224,7 +2224,7 @@ ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table`, because the new table can read the data with those credentials. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned off (it is turned on by default since version 27.1), such a copy needs the `SELECT` privilege on `db.table` instead, and it is refused when a row policy applies to the user on `db.table`, because the new table would read the rows that the policy hides.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -3383,7 +3383,7 @@ Encryption codecs:
 These codecs use a fixed nonce and encryption is therefore deterministic. This makes it compatible with deduplicating engines such as [ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication) but has a weakness: when the same data block is encrypted twice, the resulting ciphertext will be exactly the same so an adversary who can read the disk can see this equivalence (although only the equivalence, without getting its content).
 
 <Note>
-Most engines including the "\*MergeTree" family create index files on disk without applying codecs. This means plaintext will appear on disk if an encrypted column is indexed.
+Most engines including the "\*MergeTree" family create index files on disk without applying codecs. This means plaintext will appear on disk if an encrypted column is indexed. The same holds for the columns of a projection that are computed from an encrypted column, such as an aggregate function state.
 </Note>
 
 <Note>
