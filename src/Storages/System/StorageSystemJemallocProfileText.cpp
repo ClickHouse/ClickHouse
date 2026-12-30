@@ -60,7 +60,7 @@ Pipe StorageSystemJemallocProfileText::read(
     [[maybe_unused]] const Names & column_names,
     [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & /*query_info*/,
-    [[maybe_unused]] ContextPtr context,
+    ContextPtr context,
     QueryProcessingStage::Enum /*processed_stage*/,
     [[maybe_unused]] const size_t max_block_size,
     const size_t /*num_streams*/)

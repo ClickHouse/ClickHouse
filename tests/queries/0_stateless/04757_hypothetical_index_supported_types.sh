@@ -46,12 +46,12 @@ echo "--- arguments the creator rejects fail at CREATE, not later ---"
 # sparse_grams tokenizer bounds are enforced by the creator; validate only checks arity
 $CLICKHOUSE_CLIENT -q "CREATE HYPOTHETICAL INDEX hi ON t_hypo_types (s) TYPE sparse_grams(2, 100, 512, 2, 0) GRANULARITY 1;" 2>&1 | grep -oE 'BAD_ARGUMENTS' | head -1
 
-echo "--- a schema change that invalidates the index degrades to not_applicable ---"
-# minmax rejects Dynamic columns, so after the ALTER the stored description no longer validates
+echo "--- a schema change that invalidates the index makes EXPLAIN WHATIF fail with the error of ADD INDEX ---"
+# minmax rejects Dynamic columns, so after the ALTER the stored definition no longer validates
 $CLICKHOUSE_CLIENT -q "
     CREATE HYPOTHETICAL INDEX hi_minmax ON t_hypo_types (s) TYPE minmax GRANULARITY 1;
     ALTER TABLE t_hypo_types MODIFY COLUMN s Dynamic SETTINGS mutations_sync = 2;
     EXPLAIN WHATIF SELECT count() FROM t_hypo_types WHERE s = 'x';
-" 2>&1 | grep -m1 -oE '^  status: +not_applicable' | awk '{$1=$1; print}'
+" 2>&1 | grep -m1 -oE 'BAD_ARGUMENTS'
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_hypo_types;"

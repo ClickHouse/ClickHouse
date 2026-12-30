@@ -6,6 +6,7 @@
 
 #include <Columns/ColumnVariant.h>
 #include <Core/Names.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/OutputFormatWithUTF8ValidationAdaptor.h>
 #include <Processors/Formats/RowOutputFormatWithExceptionHandlerAdaptor.h>
@@ -61,6 +62,7 @@ private:
         bool wrap_in_array = false; /// Emit one extra array level (a `Ring` -> a single-ring `Polygon`).
         size_t min_points = 0; /// Minimum points in each innermost array (a line or ring); 0 = no check.
         bool ring = false; /// The innermost array is a polygon ring (must have >= 4 points and be closed).
+        bool collection = false; /// A `GeometryCollection`: an array of geometries instead of coordinates.
     };
 
     /// The emission kind for a non-Variant geo type name, or nullopt if `type_name` is not one of
@@ -72,6 +74,8 @@ private:
     void writeProperties(const Columns & columns, size_t row_num);
 
     void writeGeometryObject(const GeometryKind & kind, const IColumn & column, size_t row_num);
+    /// Emit a row of a `GeometryCollection` column: the geometry objects of its members in the `geometries` array.
+    void writeGeometryCollection(const IColumn & column, size_t row_num);
     /// Recursively emit `depth` nested coordinate-array levels, bottoming out at a position `[x, y]`.
     /// `kind` carries the validation rules applied when `validate_geometry` is enabled.
     void writeCoordinates(const IColumn & column, size_t row_num, size_t depth, const GeometryKind & kind);
@@ -98,6 +102,8 @@ private:
     GeometryKind concrete_kind;
     /// For the `Geometry` Variant: emission kind per global discriminator (NULL handled separately).
     std::array<GeometryKind, ColumnVariant::MAX_NESTED_COLUMNS> variant_kind{};
+    /// For the members of a `GeometryCollection`: emission kind per discriminator of the member.
+    std::array<GeometryKind, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> collection_member_kind{};
 
     /// Columns forming `properties`. When `emit_properties_column_directly` is set there is exactly one such column,
     /// emitted directly as the properties object.

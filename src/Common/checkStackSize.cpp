@@ -59,7 +59,13 @@ struct StackBounds
 constinit thread_local StackBounds stack_bounds;
 
 /// Thread stacks use `STACK_SIZE_FREE_RATIO`, which leaves too little room on a 320 KiB coroutine stack.
+#if defined(__s390x__)
+/// The columns built by a too deep recursion are destroyed on the same stack, without checks. The ABI reserves
+/// 160 bytes in every frame, so here that takes up to twice as much stack as the recursion.
+constexpr size_t COROUTINE_STACK_RESERVE = 176 * 1024;
+#else
 constexpr size_t COROUTINE_STACK_RESERVE = 64 * 1024;
+#endif
 }
 
 /**

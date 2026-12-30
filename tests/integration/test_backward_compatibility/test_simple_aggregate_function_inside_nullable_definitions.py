@@ -73,3 +73,31 @@ def test_stored_nullable_simple_aggregate_function_in_definitions(start_cluster)
         )
         == "SimpleAggregateFunction(any, LowCardinality(Nullable(String)))\n"
     )
+
+    # `SHOW CREATE` spells the types as they are read, so that its output creates the same definition.
+    def create_from_show_create(kind, name, settings=None):
+        create = node.query(f"SHOW CREATE {kind} {name} FORMAT TSVRaw")
+        for spelling in [
+            "Nullable(SimpleAggregateFunction",
+            "LowCardinality(SimpleAggregateFunction",
+            "SimpleAggregateFunction(sum, UInt64) NULL",
+        ]:
+            assert spelling not in create, create
+        copy = create.replace(f"CREATE {kind} default.{name}\n", f"CREATE {kind} default.{name}_shown\n", 1)
+        assert copy != create
+        node.query(copy, settings={**time_series, **(settings or {})})
+
+    def describe(table):
+        return node.query(f"DESCRIBE TABLE {table}", settings=time_series)
+
+    create_from_show_create("DICTIONARY", "dict")
+    assert describe("dict_shown") == describe("dict")
+    create_from_show_create("TABLE", "ts")
+    for table in ["{}", "timeSeriesData({})", "timeSeriesTags({})"]:
+        assert describe(table.format("ts_shown")) == describe(table.format("ts"))
+    # `id`, a key column of the inner tables, is read as a `SimpleAggregateFunction`, which a new key accepts only with this setting.
+    create_from_show_create("TABLE", "ts_id", {"allow_suspicious_primary_key": 1})
+    for table in ["{}", "timeSeriesData({})", "timeSeriesTags({})"]:
+        assert describe(table.format("ts_id_shown")) == describe(table.format("ts_id"))
+    id_rows = [line for line in describe("timeSeriesTags(ts_id_shown)").splitlines() if line.startswith("id\t")]
+    assert [row.split("\t")[1] for row in id_rows] == ["SimpleAggregateFunction(any, LowCardinality(String))"]
