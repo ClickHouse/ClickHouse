@@ -58,10 +58,11 @@ namespace
         /// find non-const columns in DISTINCT
         const ColumnsWithTypeAndName & distinct_columns = distinct->getOutputHeader()->getColumnsWithTypeAndName();
         SetWithMemoryTracking<std::string_view> non_const_columns;
-        UnorderedSetWithMemoryTracking<std::string_view> column_names(cbegin(distinct->getColumnNames()), cend(distinct->getColumnNames()));
-        for (const auto & column : distinct_columns)
+        const auto & positions = distinct->getColumnPositions();
+        for (const auto position : positions)
         {
-            if (!isColumnConst(*column.column) && column_names.contains(column.name))
+            const auto & column = distinct_columns[position];
+            if (!isColumnConst(*column.column))
                 non_const_columns.emplace(column.name);
         }
         return non_const_columns;

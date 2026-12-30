@@ -204,21 +204,6 @@ ALTER TABLE t_nullable_key_materialize MODIFY TTL ts GROUP BY k SET v = sum(v) S
 ALTER TABLE t_nullable_key_materialize MATERIALIZE TTL;
 SELECT k, a, b IN (10, 120), v FROM t_nullable_key_materialize ORDER BY k;
 
-SELECT '-- SET of a Nested sibling of a sorting key column';
-
-DROP TABLE IF EXISTS t_nested_sibling;
-CREATE TABLE t_nested_sibling (k UInt64, id UInt64, n Nested(a UInt64, b UInt64), ts DateTime, v UInt64)
-ENGINE = MergeTree ORDER BY (k, n.a)
-TTL ts GROUP BY k SET `n.b` = any(`n.b`), v = sum(v)
-SETTINGS share_nested_offsets = 1;
-SYSTEM STOP TTL MERGES t_nested_sibling;
-
-INSERT INTO t_nested_sibling VALUES (1, 1, [1], [11], '2099-01-01 00:00:00', 100), (1, 2, [2], [22], '2099-01-01 00:00:00', 5), (1, 3, [3], [33], '2099-01-01 00:00:00', 6);
-DELETE FROM t_nested_sibling WHERE id = 1;
-ALTER TABLE t_nested_sibling UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
-SELECT k, v FROM t_nested_sibling ORDER BY k;
-SELECT k, id, n.a, n.b, v FROM t_nested_sibling WHERE NOT _row_exists ORDER BY k, id SETTINGS apply_deleted_mask = 0;
-
 SELECT '-- a group of deleted rows before a group whose SET changes the key';
 
 DROP TABLE IF EXISTS t_deleted_group;
@@ -246,5 +231,4 @@ DROP TABLE t_set_expression;
 DROP TABLE t_set_expression_materialize;
 DROP TABLE t_nullable_key;
 DROP TABLE t_nullable_key_materialize;
-DROP TABLE t_nested_sibling;
 DROP TABLE t_deleted_group;

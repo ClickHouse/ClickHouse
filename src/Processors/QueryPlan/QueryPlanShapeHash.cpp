@@ -426,6 +426,7 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
     hash.update(params.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
+    hash.update(params.bucket_top_k.keepsTies());
     hash.update(params.bucket_top_k.hasRank());
     if (params.bucket_top_k.hasRank())
     {
@@ -453,6 +454,11 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
             hash.update(nulls_direction);
         hash.update(params.top_k->threshold_tracker != nullptr);
     }
+
+    const auto & having = params.bucket_top_k.getHavingBound();
+    hash.update(having.has_value());
+    if (having)
+        hash.update(having->strict);
 
     hash.update(params.having_prefilter_op);
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)

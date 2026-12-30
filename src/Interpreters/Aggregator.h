@@ -203,7 +203,7 @@ public:
         /// Set by the planner after construction; 0, the default for merges and internal aggregations, disables it.
         UInt64 aggregation_direct_index_max_cells = 0;
 
-        /// The final conversion selects the best groups of each bucket for `ORDER BY <aggregate> LIMIT n`.
+        /// The final conversion selects the best groups of each bucket for `ORDER BY <aggregate> [, ...] LIMIT n`.
         /// The plan optimization derives this from the plan shape, so the selection stays off the wire.
         /// A deserialized plan can run without the optimization.
         BucketTopK bucket_top_k;
@@ -238,16 +238,12 @@ public:
             return enable_adaptive_aggregator && adaptive_aggregator_freeze_threshold && !top_k;
         }
 
-        /// Top-K threshold merge (Fagin's Threshold Algorithm), set by the same plan optimization
-        /// as `bucket_top_k` (never by users) when the plan proves this aggregation feeds
-        /// `ORDER BY <the output of a single aggregate with a declared MergedValueBound> LIMIT n`.
-        /// Instead of merging every group of a two-level bucket across the per-thread hash tables
-        /// and materializing all of them, the merge walks the tables in the order of the partial
-        /// values of that aggregate and stops as soon as no unseen group can rank among the
-        /// bucket's n best, so only the candidate groups are merged and materialized. Exact for
-        /// the same reason as `bucket_top_k`: a group outside its own bucket's best n has at
-        /// least n groups ahead of it globally. Kept out of the constructor and off the wire
-        /// deliberately, like `bucket_top_k`.
+        /// The plan can also use Fagin's Threshold Algorithm when the first sort key is an
+        /// aggregate with a suitable `MergedValueBound`. The merge walks the per-thread tables
+        /// in order of the partial values of that aggregate. It stops when every unseen group
+        /// ranks behind K groups in this bucket, so it also loses globally. The tie policy of
+        /// `bucket_top_k` determines whether an unseen group tied at the cutoff can still win.
+        /// Like `bucket_top_k`, the plan sets this after construction and keeps it off the wire.
         struct ThresholdTopKParams
         {
             size_t k = 0;
@@ -965,6 +961,17 @@ private:
     /// `AdaptiveMergeUnit::selectBestGroups`). A lone plain `count` uses the cell itself instead.
     bool ranks_by_count_state = false;
 
+    /// When the final cutoff ties too many groups in a sizeable bucket, leave later buckets
+    /// to the sort. A small bucket may have too few distinct ranks to represent the others.
+    mutable std::atomic<bool> dense_top_k_ties{false};
+
+    void recordDenseTopKTies(size_t groups) const
+    {
+        constexpr size_t min_sample = 4096;
+        if (groups >= min_sample)
+            dense_top_k_ties.store(true, std::memory_order_relaxed);
+    }
+
     /// Every other rank needs the result of its aggregate, including `count` of a `Nullable`
     /// argument and the distinct counts of `uniqExact` and `uniqExactIf`.
     bool bucketTopKRankNeedsFinalization() const { return !is_simple_count && !ranks_by_count_state; }
@@ -1229,6 +1236,9 @@ private:
     /// Skipping the merge of heavy states can justify a bucket merge for pruning alone, even if no
     /// producer froze or spilled a table (see `prepareAdaptiveMerge`).
     bool adaptiveTopKPrunesHeavyStates() const { return params.bucket_top_k.prunes() && has_heavy_states; }
+
+    /// Counts the rows of a learning table and uses its first sample to decide whether to collect count bins.
+    void accountAdaptiveLearningRows(const AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, size_t rows) const;
 
     /// Whether a learning table still slices its blocks to freeze exactly at the key-count threshold: until it has
     /// taken more than `adaptive_learning_slicing_row_multiple` times the threshold in rows.
@@ -1975,10 +1985,9 @@ private:
     /// when the Top-K conversion truncates the chunk.
     /// `keep_table_buffer` leaves the converted table empty but with its buffer, for a caller that fills it again
     /// (the adaptive merge's units), where an ordinary conversion releases the buffer at once.
-    /// `top_k_threshold` serves the Top-K conversion: a floor for a descending order, a ceiling for an
-    /// ascending one. The caller guarantees that a cell ranked worse than the threshold has `bucket_top_k`
-    /// groups ahead of it in the output of the aggregation's other conversions, so it cannot reach the top,
-    /// and the conversion drops it. The worst rank of the order trivially qualifies: no cell is ranked worse.
+    /// `top_k_threshold` is a floor for a descending order and a ceiling for an ascending one.
+    /// The caller guarantees that a worse group either fails `HAVING` or has K groups ahead of it.
+    /// Without an adaptive threshold, the conversion uses the `HAVING` bound alone.
     template <typename Method>
     AggregatedChunks convertOneBucketToChunks(
         AggregatedDataVariants & data_variants,
@@ -2025,13 +2034,12 @@ private:
         bool keep_table_buffer = false,
         std::optional<UInt64> top_k_threshold = std::nullopt) const;
 
-    /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
-    /// bucket's n best cells by their rank and destroys the rest, so the sorter
-    /// upstream receives at most n candidate rows of the bucket instead of every group. It also drops the cells
-    /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
+    /// Materializes the best groups of the bucket and destroys the rest. The adaptive threshold
+    /// can exclude more groups. Both conversions return no chunk and leave the table intact if
+    /// the ties at the final cutoff exceed the candidate limit.
     template <typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -2045,7 +2053,7 @@ private:
     /// share an instantiation. A third one per method would grow the binary for no faster scan.
     template <bool finalized_rank, typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkTopKImpl(
+    std::optional<AggregatedChunk> convertOneBucketToChunkTopKImpl(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -2057,7 +2065,7 @@ private:
     /// See `BucketTopK::usesResult`. Destroys the states of the groups it does not select.
     template <typename Method>
     requires MapAggregationMethod<Method>
-    AggregatedChunk convertOneBucketToChunkResultTopK(
+    std::optional<AggregatedChunk> convertOneBucketToChunkResultTopK(
         Method & method,
         Arena * arena,
         Arenas & pools_for_output,
@@ -2081,7 +2089,7 @@ private:
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
-    /// merge, only the groups that can rank among its k best.
+    /// merge, the groups visited before the threshold excludes every unseen group.
     AggregatedChunk mergeAndConvertOneBucketToChunk(
         ManyAggregatedDataVariants & variants,
         Arena * arena,
@@ -2092,8 +2100,8 @@ private:
         size_t * merged_group_count,
         std::atomic<int> * threshold_top_k_verdict = nullptr) const;
 
-    /// The top-K threshold merge (see `Params::threshold_top_k`): merges and materializes only
-    /// the groups that can rank among the bucket's k best by the ordering aggregate. Returns
+    /// The top-K threshold merge (see `Params::threshold_top_k`) materializes only the bucket's
+    /// best groups and any required ties on the leading aggregate. Returns
     /// nothing when it declines at run time (a method it does not serve, a bucket too small
     /// for the pruning to pay for the setup, or a value distribution the threshold cannot cut;
     /// the latter verdict is shared across the buckets through `threshold_top_k_verdict`), and
