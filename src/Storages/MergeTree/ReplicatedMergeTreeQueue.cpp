@@ -2079,16 +2079,20 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
         }
     }
 
-    /// A fetched part keeps its own metadata version, so it can be ahead of this replica's table until
+    /// A fetched or attached part keeps its own metadata version, so it can be ahead of this replica's table until
     /// this replica applies its own ALTER_METADATA. MergeFromLogEntryTask::prepare has the same rule.
-    if (entry.type == LogEntry::MUTATE_PART && !entry.source_parts.empty())
+    if (entry.type == LogEntry::MUTATE_PART || entry.type == LogEntry::MERGE_PARTS)
     {
-        if (auto part = data.getPartIfExists(entry.source_parts[0],
-            {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated}))
+        const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+        int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
+        for (const auto & source_part_name : entry.source_parts)
         {
-            const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+            auto part = data.getPartIfExists(source_part_name,
+                {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+            if (!part)
+                continue;
+
             int32_t part_metadata_version = part->getMetadataVersion();
-            int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
             if (part_metadata_version > table_metadata_version)
             {
                 constexpr auto fmt_string = "Not executing log entry {} of type {} for part {} because source part {} metadata version {} "

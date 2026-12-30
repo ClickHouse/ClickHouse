@@ -1,0 +1,7 @@
+dst	0
+src	1
+MERGE_PARTS	0	metadata version 1 is newer than the table metadata version 0
+0
+1
+1	10
+2	20
