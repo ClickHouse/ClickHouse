@@ -9,6 +9,9 @@
 -- and the following RESTORE would then take the already-exists path instead.
 SET ignore_drop_queries_probability = 0;
 
+-- The cases below need exact and current row counts.
+SET optimize_trivial_approximate_count_query = 0, use_query_cache = 0;
+
 DROP TABLE IF EXISTS 04401_rocksdb SYNC;
 
 CREATE TABLE 04401_rocksdb (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
@@ -149,14 +152,13 @@ DROP TABLE IF EXISTS 04401_rocksdb_rmv SYNC;
 
 CREATE MATERIALIZED VIEW 04401_rocksdb_rmv REFRESH EVERY 1 YEAR APPEND ENGINE = EmbeddedRocksDB PRIMARY KEY k EMPTY
     AS SELECT number AS k, toString(number) AS v FROM numbers(3);
-SYSTEM REFRESH VIEW 04401_rocksdb_rmv;
-SYSTEM WAIT VIEW 04401_rocksdb_rmv;
-SELECT count() FROM 04401_rocksdb_rmv;
+INSERT INTO 04401_rocksdb_rmv VALUES (10, 'x');
+SELECT count() FROM 04401_rocksdb_rmv WHERE k = 10;
 BACKUP TABLE 04401_rocksdb_rmv EXCEPT DATA FROM TABLE 04401_rocksdb_rmv TO Memory('04401_rocksdb_rmv_backup') FORMAT Null;
 DROP TABLE 04401_rocksdb_rmv SYNC;
 RESTORE TABLE 04401_rocksdb_rmv FROM Memory('04401_rocksdb_rmv_backup') FORMAT Null;
--- A refresh may run after the restore and append the rows again.
-SELECT count() IN (0, 3) FROM 04401_rocksdb_rmv;
+-- A refresh may run after the restore, but it does not add this row.
+SELECT count() FROM 04401_rocksdb_rmv WHERE k = 10;
 
 DROP TABLE 04401_rocksdb_rmv SYNC;
 
