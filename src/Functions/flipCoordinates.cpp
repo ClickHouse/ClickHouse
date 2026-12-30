@@ -5,6 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionFactory.h>
@@ -210,6 +211,12 @@ private:
         {
             result_nested = executeForArray(nested_column, nested_array);
         }
+        else if (const auto * nested_variant = checkAndGetDataType<DataTypeVariant>(nested_type.get());
+            nested_variant && array_type->getCustomName() && array_type->getCustomName()->getName() == "GeometryCollection")
+        {
+            /// The members of a `GeometryCollection` are a `Variant` of the other geometries: each of them is flipped.
+            result_nested = executeForVariant(nested_column, nested_variant);
+        }
         else
         {
             throw Exception(
@@ -230,9 +237,9 @@ REGISTER_FUNCTION(FlipCoordinates)
     FunctionDocumentation::Description description = R"(
 Flips the x and y coordinates of geometric objects. This operation swaps latitude and longitude, which is useful for converting between different coordinate systems or correcting coordinate order.
 
-For a Point, it swaps the x and y coordinates. For complex geometries (MultiPoint, LineString, Polygon, MultiPolygon, Ring, MultiLineString), it recursively applies the transformation to each coordinate pair.
+For a Point, it swaps the x and y coordinates. For complex geometries (MultiPoint, LineString, Polygon, MultiPolygon, Ring, MultiLineString, GeometryCollection), it recursively applies the transformation to each coordinate pair.
 
-The function supports both individual geometry types (Point, MultiPoint, Ring, Polygon, MultiPolygon, LineString, MultiLineString) and the Geometry variant type.
+The function supports both individual geometry types (Point, MultiPoint, Ring, Polygon, MultiPolygon, LineString, MultiLineString, GeometryCollection) and the Geometry variant type.
 )";
     FunctionDocumentation::Syntax syntax = "flipCoordinates(geometry)";
     FunctionDocumentation::Arguments arguments = {
