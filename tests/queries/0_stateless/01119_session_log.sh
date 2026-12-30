@@ -31,7 +31,7 @@ select * from url('http://127.0.0.1:8123/?query=select+1&user=+++', LineAsString
 
 select * from cluster('test_cluster_interserver_secret', system, one);
 
-$session_log_query_prefix and type != 'Logout' order by type, user, interface;
+$session_log_query_prefix and type in ('LoginFailure', 'LoginSuccess') order by type, user, interface;
 "
 
 # Wait for logout events.
