@@ -1123,6 +1123,89 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_shadowing_subcolumn_dep;
 
+-- the same for a column that is not stored at all: a default over `arr.size0` means the `EPHEMERAL` or `ALIAS` column
+DROP TABLE IF EXISTS t_proj_shadowing_ephemeral_dep;
+DROP TABLE IF EXISTS t_proj_shadowing_alias_dep;
+
+CREATE TABLE t_proj_shadowing_ephemeral_dep
+(
+    a UInt64,
+    f UInt64,
+    arr Array(UInt64),
+    `arr.size0` UInt64 EPHEMERAL f * 10,
+    c UInt64 ALIAS a + 1,
+    PROJECTION p (SELECT a, arr, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS deduplicate_merge_projection_mode = 'ignore';
+
+INSERT INTO t_proj_shadowing_ephemeral_dep (a, f, arr) VALUES (1, 10, [1, 2, 3]), (2, 20, [1]);
+
+ALTER TABLE t_proj_shadowing_ephemeral_dep ADD COLUMN d UInt64 DEFAULT `arr.size0` + 1;
+ALTER TABLE t_proj_shadowing_ephemeral_dep MODIFY COLUMN c UInt64 ALIAS d;
+
+SELECT 'shadowing-ephemeral-dep read', a, c FROM t_proj_shadowing_ephemeral_dep ORDER BY a;
+
+SELECT a, c FROM t_proj_shadowing_ephemeral_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+OPTIMIZE TABLE t_proj_shadowing_ephemeral_dep FINAL;
+
+SELECT 'shadowing-ephemeral-dep forced after merge', a, c FROM t_proj_shadowing_ephemeral_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+CREATE TABLE t_proj_shadowing_alias_dep
+(
+    a UInt64,
+    f UInt64,
+    arr Array(UInt64),
+    `arr.size0` UInt64 ALIAS f * 10,
+    c UInt64 ALIAS a + 1,
+    PROJECTION p (SELECT a, arr, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_shadowing_alias_dep (a, f, arr) VALUES (1, 10, [1, 2, 3]), (2, 20, [1]);
+
+ALTER TABLE t_proj_shadowing_alias_dep ADD COLUMN d UInt64 DEFAULT `arr.size0` + 1;
+ALTER TABLE t_proj_shadowing_alias_dep MODIFY COLUMN c UInt64 ALIAS d;
+
+SELECT a, c FROM t_proj_shadowing_alias_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_proj_shadowing_ephemeral_dep;
+DROP TABLE t_proj_shadowing_alias_dep;
+
+-- a query that reads `arr.size0` reads the sizes of `arr`, so only the default of `arr` matters, not that of the
+-- `EPHEMERAL` column: `p_g` can fill it, `p_f` cannot
+DROP TABLE IF EXISTS t_proj_shadowed_late_array;
+
+CREATE TABLE t_proj_shadowed_late_array
+(
+    a UInt64,
+    f UInt64,
+    g UInt64,
+    c Array(UInt64) ALIAS [a],
+    PROJECTION p_f (SELECT a, f, c ORDER BY a),
+    PROJECTION p_g (SELECT a, g, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_shadowed_late_array (a, f, g) VALUES (1, 7, 2), (2, 7, 3);
+
+ALTER TABLE t_proj_shadowed_late_array ADD COLUMN arr Array(UInt64) DEFAULT range(g);
+ALTER TABLE t_proj_shadowed_late_array ADD COLUMN `arr.size0` UInt64 EPHEMERAL f;
+ALTER TABLE t_proj_shadowed_late_array MODIFY COLUMN c Array(UInt64) ALIAS arr;
+
+SELECT 'shadowed-late-array forced', a, arr.size0 FROM t_proj_shadowed_late_array ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- only `p_f` is a candidate here
+SELECT a, arr.size0 FROM t_proj_shadowed_late_array ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, preferred_optimize_projection_name = 'p_f'; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_proj_shadowed_late_array;
+
 -- `MATERIALIZE PROJECTION` uses the same check as the merge, so it rebuilds a part with an unfillable default
 DROP TABLE IF EXISTS t_proj_materialize_default_drift;
 

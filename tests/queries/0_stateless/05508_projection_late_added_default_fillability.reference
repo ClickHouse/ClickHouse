@@ -131,6 +131,12 @@ shadowing-subcolumn-dep read	1	101
 shadowing-subcolumn-dep read	2	201
 shadowing-subcolumn-dep forced after merge	1	101
 shadowing-subcolumn-dep forced after merge	2	201
+shadowing-ephemeral-dep read	1	101
+shadowing-ephemeral-dep read	2	201
+shadowing-ephemeral-dep forced after merge	1	101
+shadowing-ephemeral-dep forced after merge	2	201
+shadowed-late-array forced	1	2
+shadowed-late-array forced	2	3
 materialize-default-drift forced	1	51
 materialize-default-drift parent	1	51
 materialize-default-drift forced	1	51

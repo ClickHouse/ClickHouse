@@ -77,9 +77,7 @@ bool canFillDefault(
 
     /// A subcolumn has no default of its own: it is extracted from the default of its column in storage.
     auto column_in_storage = parent_table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-    auto column_default = parent_table_columns.getDefault(column_name);
-    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
-        column_default = parent_table_columns.getDefault(column_in_storage->getNameInStorage());
+    auto column_default = parent_table_columns.getDefault(column_in_storage ? column_in_storage->getNameInStorage() : column_name);
 
     if (!column_default || !column_default->expression)
     {
@@ -101,6 +99,11 @@ bool canFillDefault(
     for (size_t i = 0; i < identifiers.size(); ++i)
     {
         const String identifier = identifiers[i];
+
+        /// In a default, the name of an `ALIAS` or `EPHEMERAL` column means that column, not a stored subcolumn of the
+        /// same name. The projection has no such columns.
+        if (parent_table_columns.has(identifier) && !parent_table_columns.hasPhysical(identifier))
+            return false;
 
         if (projection_part.tryGetColumnForTable(identifier, parent_table_columns)
             && projection_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier))
