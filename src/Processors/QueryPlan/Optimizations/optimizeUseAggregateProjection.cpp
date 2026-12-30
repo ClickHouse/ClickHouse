@@ -474,7 +474,7 @@ struct StatisticsAggregate
     /// min/max as Float64 for any column type; such values are rejected as potentially lossy.
     Field::Types::Which expected_field_type = Field::Types::Null;
 
-    const AggregateDescription * aggregate = nullptr;
+    AggregateDescription aggregate = {};
 
     /// The aggregates skip NULLs, so over a `Nullable` column a part is answered from the values of
     /// its non-NULL rows, and needs the NULL count that `basic` statistics record.
@@ -568,7 +568,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
         const bool is_count = typeid_cast<const AggregateFunctionCount *>(aggregate.function.get());
         if (is_count && aggregate.argument_names.empty())
         {
-            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = &aggregate});
+            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = aggregate});
             continue;
         }
 
@@ -676,7 +676,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
             .kind = kind,
             .column_name = column->name,
             .expected_field_type = expected_field_type,
-            .aggregate = &aggregate,
+            .aggregate = aggregate,
             .is_nullable = is_nullable,
             .counts_null_map = counts_null_map});
     }
@@ -1152,7 +1152,7 @@ static Block makeBlockFromStatistics(
     for (size_t i = 0; i < stats_aggregates.size(); ++i)
     {
         const auto & stats_aggregate = stats_aggregates[i];
-        const auto & function = stats_aggregate.aggregate->function;
+        const auto & function = stats_aggregate.aggregate.function;
 
         auto column = ColumnAggregateFunction::create(function);
         Arena & arena = column->createOrGetArena();
@@ -1185,8 +1185,8 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
-            stats_aggregate.aggregate->column_name));
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate.parameters),
+            stats_aggregate.aggregate.column_name));
     }
 
     return block;

@@ -9,9 +9,9 @@
 #include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 #include <fmt/ranges.h>
 
 namespace DB
@@ -146,7 +146,7 @@ void AggregationDescription::bind(const Names & key_names, const AggregateDescri
                     fmt::join(expected_names, ", "), input_header->dumpNames());
 
         keys.resize(key_names.size());
-        std::iota(keys.begin(), keys.end(), 0);
+        iota(keys.data(), keys.size(), size_t(0));
     }
     else
         keys = bindColumnNames(key_names, *input_header);
