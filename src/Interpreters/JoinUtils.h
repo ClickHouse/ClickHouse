@@ -9,6 +9,8 @@
 #include <Interpreters/IJoin.h>
 #include <base/FnTraits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -122,36 +124,39 @@ bool keyMatchesValuesEqualsRejects(const DataTypePtr & type);
 bool canBecomeNullable(const DataTypePtr & type);
 DataTypePtr convertTypeToNullable(const DataTypePtr & type);
 void convertColumnToNullable(ColumnWithTypeAndName & column);
-void convertColumnsToNullable(Block & block, size_t starting_pos = 0);
-void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_pos = 0);
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
-Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
+Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
 /// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
-Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
+Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
 ColumnRawPtrs getRawPointers(const Columns & columns);
 
-ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
+/// The key columns without their `Nullable` and sparse wrappers. The pointers are valid while `columns` hold the columns.
+ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions);
 
 Int64 getCurrentQueryMemoryUsage();
-/// `block` has the layout of `sample_block`.
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
-/// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
-Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
+/// Gives the columns of a right chunk the representation that a join stores for the columns of `sample_block`.
+/// `columns` has the columns of `right_header`, which has the layout of `sample_block`.
+Columns materializeRightColumns(Columns columns, const Block & right_header, const Block & sample_block);
+/// The same for some of the columns: `positions[i]` is the position in `columns` of column `i` of `sample_block`.
+void materializeRightColumns(
+    Columns & columns, const Block & right_header, const Block & sample_block, const VectorWithMemoryTracking<size_t> & positions);
 
 /// The type that the algorithms compare a key by: two keys match when they differ only in `Nullable` and `LowCardinality`.
 DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
 
 void createMissedColumns(Block & block);
-/// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
-void joinTotals(
-    Block left_totals,
-    Block right_totals,
+/// Returns one row with the columns of `result_header`. `sources[i]` is the column of the left or of the right totals
+/// that column `i` holds. The totals have the columns of the headers of the join specification. An input without
+/// totals has no columns, and its columns of the result get default values.
+Columns joinTotals(
+    const Columns & left_totals,
+    const Columns & right_totals,
     const JoinParameters & parameters,
     const VectorWithMemoryTracking<JoinColumnSource> & sources,
-    Block & out_block);
+    const Block & result_header);
 
 /// The single row of a totals column: `arrayJoin` in the totals expression can leave more or fewer rows than one.
 /// An empty column that is not constant gets the default of `type` where it differs from the column zero (an `Enum`'s smallest value).
@@ -159,7 +164,6 @@ ColumnPtr totalsColumnToSingleRow(const ColumnPtr & column, const DataTypePtr & 
 
 void addDefaultValues(IColumn & column, const DataTypePtr & type, size_t count);
 
-bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 
 /** Whether a JOIN on keys of these two types behaves like a plain equality of the key values.
   *
@@ -175,15 +179,14 @@ bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
-/// Without a position, every row passes.
-JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
+JoinMask getColumnAsMask(const ColumnPtr & column);
 
-/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the position in `sample_block`
-/// of each column of its block.
+/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the positions in `sample_block`
+/// of its columns.
 void splitAdditionalColumns(
     const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
     Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
-    Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions);
+    VectorWithMemoryTracking<size_t> & others_positions);
 
 template <Fn<size_t(size_t)> Sharder>
 IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)
@@ -196,7 +199,11 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
     return selector;
 }
 
-Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards);
+/// Splits the rows of `chunk` by the hash of the keys. The result has `num_shards` chunks.
+Chunks scatterChunkByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards);
+
+/// The bucket among `std::bit_floor(max_buckets)` that every row of `chunk` hashes to, if all rows agree. `chunk` has rows.
+std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t max_buckets);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {
@@ -228,7 +235,7 @@ public:
     class RightColumnsFiller
     {
     public:
-        /// Create empty block for right part
+        /// The header of the columns that `fillColumns` fills.
         virtual Block getEmptyBlock() = 0;
         /// Fill columns from right part of join with not joined rows
         virtual size_t fillColumns(MutableColumns & columns_right) = 0;
@@ -246,10 +253,10 @@ public:
 
 private:
     void extractColumnChanges(size_t right_pos, size_t result_pos);
-    void correctLowcardAndNullability(Block & block);
-    void addLeftColumns(Block & block, size_t rows_added) const;
-    void addRightColumns(Block & block, MutableColumns & columns_right) const;
-    void copySameKeys(Block & block) const;
+    void correctLowcardAndNullability(Columns & columns) const;
+    void addLeftColumns(Columns & columns, size_t rows_added) const;
+    void addRightColumns(Columns & columns, MutableColumns & columns_right) const;
+    void copySameKeys(Columns & columns) const;
 
     std::unique_ptr<RightColumnsFiller> filler;
 

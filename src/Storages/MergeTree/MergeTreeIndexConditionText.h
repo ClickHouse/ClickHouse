@@ -273,6 +273,12 @@ private:
         bool allow_direct_read = true,
         const RPNBuilderFunctionTreeNode * condition_node = nullptr) const;
 
+    /// Whether `JSONAllValues` can answer `function_name(node, value)`; `node` reads a JSON path, possibly under a cast.
+    [[nodiscard]] bool canSearchJSONAllValues(
+        const RPNBuilderTreeNode & node, const String & function_name, const DataTypePtr & value_type, const Field & value) const;
+    /// Whether the text of every value of a JSON path of type `path_type` that equals `needle` has the tokens of `needle`.
+    [[nodiscard]] bool equalValuesContainTokens(const IDataType & path_type, const String & needle) const;
+
     /// Answers a `LIKE` pattern by scanning the dictionary for matching tokens. A map key or value is tokenized on its own,
     /// so it works like a string. Returns false if the pattern, the tokenizer or the settings do not allow the scan.
     /// `allow_affix_patterns`: also accept patterns other than '%needle%', see `allow_arbitrary_patterns` of `stringLikeToPatterns`.

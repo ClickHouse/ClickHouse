@@ -667,6 +667,12 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 {
     const auto key_node = unwrapLosslessConversion(wrapped_key_node);
 
+    /// `LIKE` matches the string representation of the whole value. The index stores the raw bytes
+    /// of `IPv6` and the individual elements of `Array(String)`, so check the haystack before unwrapping arrays.
+    if ((function_name == "like" || function_name == "notLike")
+        && !isStringOrFixedString(removeLowCardinalityAndNullable(key_node.getDAGNode()->result_type)))
+        return false;
+
     /// Try JSON subcolumn detection early, before the string-type check.
     /// JSON path comparison values may not be strings (e.g., json.a.b = 1 where value is UInt8),
     /// but we tokenize the *path* string against the JSONAllPaths index, not the value.

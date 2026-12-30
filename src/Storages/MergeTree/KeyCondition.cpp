@@ -307,6 +307,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -315,6 +316,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -323,6 +325,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -331,6 +334,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -339,6 +343,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -347,6 +352,7 @@ const KeyCondition::AtomMap KeyCondition::atom_map
             [] (RPNElement & out, const Field &)
             {
                 out.function = RPNElement::FUNCTION_NOT_IN_SET;
+                out.null_is_ordinary_value = true;
                 return true;
             }
         },
@@ -2024,13 +2030,24 @@ Block KeyCondition::getBlockWithConstants(
     return result;
 }
 
-static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
+/// The nodes of the key DAG by their names for index analysis. A node whose value depends on the names of its arguments
+/// (see `getNamesDependingOnArgumentNames`) is left out: the same name does not give the same value.
+/// Several nodes can have the same name, e.g. an alias and its argument. They compute the same value, and a key column is preferred.
+static std::unordered_map<String, const ActionsDAG::Node *> getKeyNodesByIndexName(
+    const ActionsDAG & key_dag, const KeyCondition::ColumnIndices & key_columns, const NameSet & excluded_names, const ContextPtr & context)
 {
-    NameSet names;
-    for (const auto & action : key_expr.getActions())
-        names.insert(action.node->result_name);
+    std::unordered_map<String, const ActionsDAG::Node *> result;
+    for (const auto & node : key_dag.getNodes())
+    {
+        if (excluded_names.contains(node.result_name))
+            continue;
 
-    return names;
+        auto [it, inserted] = result.emplace(getKeyNodeNameForIndexAnalysis(node, context), &node);
+        if (!inserted && !key_columns.contains(it->second->result_name) && key_columns.contains(node.result_name))
+            it->second = &node;
+    }
+
+    return result;
 }
 
 std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
@@ -2060,27 +2077,33 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
 
 /// A filter names a column by its raw name and a key node by its expression, so a column
 /// named `f(x)` and the key node computing `f(x)` look the same.
-static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPushDown & filter_dag, const ExpressionActions & key_expr)
+static NameSet getColumnsNamedLikeKeyExpressions(
+    const ActionsDAGWithInversionPushDown & filter_dag, const std::unordered_map<String, const ActionsDAG::Node *> & key_nodes_by_index_name)
 {
     if (!filter_dag.dag)
         return {};
 
-    NameSet computed_names;
-    NameSet input_names;
-    for (const auto & node : key_expr.getActionsDAG().getNodes())
-    {
-        if (node.type == ActionsDAG::ActionType::INPUT)
-            input_names.insert(node.result_name);
-        else if (node.type != ActionsDAG::ActionType::COLUMN)
-            computed_names.insert(node.result_name);
-    }
-
     NameSet result;
     for (const auto * input : filter_dag.dag->getInputs())
-        if (computed_names.contains(input->result_name) && !input_names.contains(input->result_name))
+    {
+        auto it = key_nodes_by_index_name.find(input->result_name);
+        if (it != key_nodes_by_index_name.end()
+            && it->second->type != ActionsDAG::ActionType::INPUT && it->second->type != ActionsDAG::ActionType::COLUMN)
             result.insert(input->result_name);
+    }
 
     return result;
+}
+
+String KeyCondition::findKeyName(const BuildInfo & info, const std::optional<String> & index_name)
+{
+    if (!index_name)
+        return {};
+
+    auto it = info.key_nodes_by_index_name.find(*index_name);
+    if (it == info.key_nodes_by_index_name.end())
+        return {};
+    return it->second->result_name;
 }
 
 static bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names)
@@ -2141,10 +2164,18 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 }
             }
 
-            /// So far we only support the case of two arguments.
+            /// So far we only support the case of two arguments, both `UInt8`, `UInt16` or `UInt32` coordinates.
+            /// This rejects a range mask (`Tuple`) as the first argument, which makes the curve one-dimensional over
+            /// the second argument, and `UInt64`, `Dynamic` and `Variant` arguments, whose values can exceed 32 bits.
+            auto is_supported_coordinate = [](const DataTypePtr & type)
+            {
+                WhichDataType which(removeNullable(removeLowCardinality(type)));
+                return which.isNativeUInt() && !which.isUInt64();
+            };
+
             if (2 == curve.arguments.size()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[0].type))).isUInt64()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[1].type))).isUInt64())
+                && is_supported_coordinate(curve.arguments[0].type)
+                && is_supported_coordinate(curve.arguments[1].type))
                 key_space_filling_curves.push_back(std::move(curve));
         }
     }
@@ -2206,28 +2237,30 @@ KeyCondition::KeyCondition(
     }
 
     /// The same name of such a key expression does not give the same value, so no condition can use it.
-    NameSet key_subexpr_names = getAllSubexpressionNames(*key_expr_);
-    for (const auto & name : getNamesDependingOnArgumentNames(key_expr_->getActionsDAG()))
-    {
+    const NameSet names_depending_on_argument_names = getNamesDependingOnArgumentNames(key_expr_->getActionsDAG());
+    for (const auto & name : names_depending_on_argument_names)
         key_columns.erase(name);
-        key_subexpr_names.erase(name);
-    }
-
-    size_t max_key_name_size = 0;
-    for (const auto & name : key_subexpr_names)
-        max_key_name_size = std::max(max_key_name_size, name.size());
-    for (const auto & [name, _] : key_columns)
-        max_key_name_size = std::max(max_key_name_size, name.size());
 
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
         || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
+    /// The names are used only to match the filter by names (`findKeyName`). Building them is expensive: the name of each node is
+    /// built again from its children, and a large constant is hashed again for each node above it.
+    auto key_nodes_by_index_name = match_by_structure || !filter_dag.predicate
+        ? std::unordered_map<String, const ActionsDAG::Node *>{}
+        : getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
+    size_t max_key_name_size = 0;
+    for (const auto & [name, _] : key_nodes_by_index_name)
+        max_key_name_size = std::max(max_key_name_size, name.size());
+    /// A filter column matches only a key column with its name when the nodes match by structure.
+    /// It is computed before `key_nodes_by_index_name` is moved into `info`.
+    auto columns_named_like_key_expressions
+        = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, key_nodes_by_index_name);
     auto info = BuildInfo {
         .key_expr = key_expr_,
-        .key_subexpr_names = std::move(key_subexpr_names),
+        .key_nodes_by_index_name = std::move(key_nodes_by_index_name),
         .max_key_name_size = max_key_name_size,
         .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
-        /// A filter column matches only a key column with its name when the nodes match by structure.
-        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .columns_named_like_key_expressions = std::move(columns_named_like_key_expressions),
         .require_ready_sets = require_ready_sets_,
         .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
@@ -3283,16 +3316,16 @@ KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildI
     /// for such a match. For negative values, the substitution can filter more partitions than needed.
     if (!info.key_structure)
     {
-        auto expr_name = node.tryGetColumnName(info.max_key_name_size);
-        if (expr_name && info.key_subexpr_names.contains(*expr_name))
-            return KeySubexpression{.name = std::move(*expr_name), .nodes = {}};
+        String expr_name = findKeyName(info, node.tryGetColumnName(info.max_key_name_size));
+        if (!expr_name.empty())
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
 
         if (!allow_modulo_legacy)
             return {};
 
-        expr_name = node.tryGetColumnNameWithModuloLegacy(info.max_key_name_size);
-        if (expr_name && info.key_subexpr_names.contains(*expr_name))
-            return KeySubexpression{.name = std::move(*expr_name), .nodes = {}};
+        expr_name = findKeyName(info, node.tryGetColumnNameWithModuloLegacy(info.max_key_name_size));
+        if (!expr_name.empty())
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
 
         return {};
     }
@@ -3324,8 +3357,8 @@ String KeyCondition::findKeyColumnName(const RPNBuilderTreeNode & node, const Bu
 {
     if (!info.key_structure)
     {
-        auto name = node.tryGetColumnName(info.max_key_name_size);
-        return name && key_columns.contains(*name) ? *name : String{};
+        String name = findKeyName(info, node.tryGetColumnName(info.max_key_name_size));
+        return key_columns.contains(name) ? name : String{};
     }
 
     auto & key_structure = *info.key_structure;
@@ -7342,6 +7375,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
     {
         if (const_value.getType() == Field::Types::String)
         {
+            /// With `allow_implicit_string_conversion_in_like`, the haystack of a LIKE-family function
+            /// over a non-string key is cast to `String` at execution time. There is no monotonic mapping
+            /// from the key domain to the textual pattern, so such a condition is not analyzed.
+            if (!isStringOrFixedString(key_expr_type_not_null)
+                && (func_name == "like" || func_name == "notLike" || func_name == "ilike" || func_name == "notILike"))
+                return std::nullopt;
+
             /// These functions use the constant as a string pattern or prefix.
             /// For example, if column is `FixedString` type, then in `startsWith(column, 'ab')`
             /// and `column LIKE 'ab%'`, `'ab'` is used to build the prefix range `['ab', 'ac')`.
@@ -9399,9 +9439,15 @@ void pushAtomGroupMask(const KeyCondition::RPNElement & group, const ApplyElemen
 
 /// Whether the atom answers NULL - and hence "not true" to `WHERE` - for a NULL argument, instead of
 /// answering true or false as `IS NULL` and `IS NOT NULL` do.
-bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
+bool atomIsNullForNullArgument(const KeyCondition::RPNElement & element)
 {
-    switch (function)
+    /// Only for a bare key. A monotonic wrapper is not applied to the NULL stand-in bound, so the
+    /// range algebra cannot see that the wrapper redefines the predicate for a NULL row - or refuses
+    /// it, as a `CAST` to a non-Nullable type does.
+    if (element.null_is_ordinary_value && element.set_index && !element.set_index->hasMonotonicFunctionsChain())
+        return false;
+
+    switch (element.function)
     {
         case KeyCondition::RPNElement::FUNCTION_IN_RANGE:
         case KeyCondition::RPNElement::FUNCTION_NOT_IN_RANGE:
@@ -9433,13 +9479,15 @@ bool atomIsNullForNullArgument(KeyCondition::RPNElement::Function function)
 /// analysis is gone as soon as one such atom reads a `Nullable` key column whose range may hold a
 /// NULL, or a composite key column whose values may carry a nested `NULL` or `NaN`, which is the same
 /// "neither true nor false" at row level. `IS NULL` and `IS NOT NULL` are excluded: they answer true or false for a NULL as well, so
-/// the algebra describes them exactly. Only `can_be_false` is affected; `can_be_true`, and with it
-/// every pruning decision, is left alone.
+/// the algebra describes them exactly. A set-membership atom that compares a NULL as an ordinary
+/// element - `nullIn`, `has` and their siblings - answers definitely too, and is excluded for the
+/// same reason even though it shares an RPN function with `in`, but only over a bare key. Only
+/// `can_be_false` is affected; `can_be_true`, and with it every pruning decision, is left alone.
 bool KeyCondition::mayReadNullKeyValue(const Hyperrectangle & hyperrectangle, const DataTypes & key_types) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function))
+        if (!atomIsNullForNullArgument(element))
             continue;
 
         for (size_t key_column : element.key_columns)
@@ -9454,7 +9502,7 @@ bool KeyCondition::mayClaimNestedNullOrNaN(const DataTypes & key_types) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function) || !atomMayClaimNestedNullOrNaN(element))
+        if (!atomIsNullForNullArgument(element) || !atomMayClaimNestedNullOrNaN(element))
             continue;
 
         for (size_t key_column : element.key_columns)
@@ -9473,7 +9521,7 @@ bool KeyCondition::mayReadNullKeyValue(
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function))
+        if (!atomIsNullForNullArgument(element))
             continue;
 
         for (size_t key_column : element.key_columns)

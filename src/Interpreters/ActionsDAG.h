@@ -752,6 +752,14 @@ public:
     /// Same, in the written order, the order `and` evaluates them.
     static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
 
+    /// Whether the condition uses a join runtime filter. The mark it looks for is not serialized, so it is always `false`
+    /// for the conditions of a deserialized plan.
+    static bool dependsOnJoinRuntimeFilter(const Node * condition);
+
+    /// Removes the conjuncts that use a join runtime filter from the filter column, the output `filter_output`.
+    /// Returns whether there are no other conjuncts: the filter column is unchanged then, and the step must not filter anymore.
+    bool removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter);
+
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -
     /// column names and prepared-set values - so the result identifies what the DAG computes rather
