@@ -795,13 +795,11 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
     return hash.get64();
 }
 
-/// Mixes the limit of the top-K pruning into the key of a step whose adaptive aggregation prunes its merge by
-/// it. The pruning changes when the frozen tables thaw (see `Aggregator::adaptiveTopKPruningFreesStaging`),
-/// and with it the verdict that a run stores in the statistics (see `Aggregator::adaptiveStagingVerdict`).
-/// The limit sets the count that the pruning compares with, so both depend on it. Such a step then keeps
-/// statistics of its own: the same aggregation without the pruning, or with another limit, neither follows
-/// its verdict nor overwrites it. The key omits the limit for `max`, `min`, `avg`, `sum`, `countIf` and
-/// `sumIf` because `adaptiveTopKPruningFreesStaging` never weighs these ranks.
+/// Separates the cached thaw verdicts of aggregations with different count pruning rules
+/// (see `Aggregator::adaptiveStagingVerdict`). The limit determines which counts the pruning can skip.
+/// A tie breaker without a `HAVING` bound also lets the producer skip collecting count bins.
+/// Neither decision affects the key for `max`, `min`, `avg`, `sum`, `countIf` or `sumIf` because
+/// `Aggregator::adaptiveTopKPruningFreesStaging` never weighs these ranks.
 static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating, UInt64 key)
 {
     const auto & params = aggregating.getParams();
@@ -811,6 +809,7 @@ static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating,
     SipHash hash;
     hash.update(key);
     hash.update(params.bucket_top_k.getLimit());
+    hash.update(params.bucket_top_k.maySkipCountBins());
     return hash.get64();
 }
 

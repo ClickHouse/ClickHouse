@@ -202,7 +202,7 @@ public:
     [[nodiscard]] size_t getLimitHint() const { return limit_hint; }
     [[nodiscard]] const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override;
+    [[nodiscard]] SortDescription getSortDescription() const override;
 
     [[nodiscard]] bool canUseProjection() const;
     /// Returns nullptr when the adaptive aggregator can engage, and otherwise a short reason

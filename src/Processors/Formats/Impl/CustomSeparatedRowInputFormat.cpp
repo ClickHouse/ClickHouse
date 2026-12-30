@@ -1,4 +1,5 @@
 #include <Common/assert_cast.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Processors/Formats/Impl/CustomSeparatedRowInputFormat.h>
 #include <Processors/Formats/Impl/TemplateRowInputFormat.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -442,7 +443,7 @@ void CustomSeparatedFormatReader::setDataTypes(const DataTypes & types)
 {
     null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 bool CustomSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String &, size_t column_index)

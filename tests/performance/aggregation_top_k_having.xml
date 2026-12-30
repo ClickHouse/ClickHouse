@@ -1,8 +1,4 @@
 <test>
-    <settings>
-        <max_rows_to_group_by>0</max_rows_to_group_by>
-    </settings>
-
     <!-- The nullable maximum leaves fewer groups than the limit, so the merge can only prune by
          the bound in `HAVING`. For the sum, the tenth group tightens the bound during the merge.
          The ascending count keeps only the rank because the qualifying groups tie.
