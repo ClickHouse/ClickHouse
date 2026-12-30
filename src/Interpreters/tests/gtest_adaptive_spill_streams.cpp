@@ -47,8 +47,8 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     using StringMethod = decltype(AggregatedDataVariants::key_packed_string_two_level)::element_type;
     const auto string_key = stagedKeyRecordFormat<StringMethod, /*with_count=*/false>(0, false);
     const SpilledGroupRecord string_format{string_key, {/*with_rank=*/false}};
-    std::string truncated(string_key.bytesForKey(2, 0) - 1, '\0');
-    string_key.writeHeader(truncated.data(), /*routing_hash=*/0, /*key_size=*/2, /*count=*/0);
+    std::string truncated(decltype(string_key)::bytesForKey(2, 0) - 1, '\0');
+    decltype(string_key)::writeHeader(truncated.data(), /*routing_hash=*/0, /*key_size=*/2, /*count=*/0);
     EXPECT_THROW((void)string_format.checkedEnd(truncated), DB::Exception);
 
     using PackedMethod = decltype(AggregatedDataVariants::keys32_packed_string_two_level)::element_type;
