@@ -305,7 +305,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     auto matches = [&](const FunctionCall & other)
     {
         if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size()
-            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type)))
+            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type))
+            || !haveSameImplicitTimeZones(*other.result_type, *call.result_type))
             return false;
 
         bool same_types = isSameType(*other.result_type, *call.result_type);
@@ -389,7 +390,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
 
     size_t position = 0;
     for (const auto & argument : capture.lambda_arguments)
-        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position++, argument.type, scope.keep));
+    {
+        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position, argument.type, scope.keep));
+        ++position;
+    }
 
     /// The nodes of the body have classes only in this lambda, because the same body can capture other columns elsewhere.
     NodeClassMap body_classes;
@@ -426,7 +430,9 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgum
 
 ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::createClass()
 {
-    return next_class++;
+    const ClassId result = next_class;
+    ++next_class;
+    return result;
 }
 
 }

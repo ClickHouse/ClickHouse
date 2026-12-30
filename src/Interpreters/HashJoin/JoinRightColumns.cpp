@@ -155,7 +155,8 @@ ColumnPtr buildAdditionalFilter(
             break;
         }
 
-        if (!added_columns.additional_filter_expression)
+        const auto * mixed_condition = added_columns.mixed_condition;
+        if (!mixed_condition)
         {
             auto filter = ColumnUInt8::create();
             filter->insertMany(1, selected_rows.size());
@@ -163,68 +164,48 @@ ColumnPtr buildAdditionalFilter(
             break;
         }
 
-        const auto & required_cols = added_columns.additional_filter_expression->getRequiredColumnsWithTypes();
-        if (required_cols.empty())
+        if (mixed_condition->sources.empty())
         {
             Block block;
-            added_columns.additional_filter_expression->execute(block);
+            mixed_condition->actions->execute(block);
             result_column = block.getByPosition(0).column->cloneResized(selected_rows.size());
             break;
         }
 
-        ColumnsWithTypeAndName required_columns;
-        required_columns.reserve(required_cols.size());
-        auto rhs_pos_it = added_columns.additional_filter_required_rhs_pos.begin();
-        auto req_cols_it = required_cols.begin();
-        for (size_t pos = 0; pos < required_cols.size(); ++pos, ++req_cols_it)
+        /// The inputs of the condition in the order of its required columns: one row per selected pair.
+        Columns inputs;
+        inputs.reserve(mixed_condition->sources.size());
+        for (const auto & source : mixed_condition->sources)
         {
-            if (rhs_pos_it != added_columns.additional_filter_required_rhs_pos.end() && pos == rhs_pos_it->first)
+            if (source.side == JoinTableSide::Right)
             {
-                const auto & req_col = *req_cols_it;
-                required_columns.emplace_back(nullptr, req_col.type, req_col.name);
-
-                auto col = req_col.type->createColumn();
+                auto col = mixed_condition->input_header.getByPosition(inputs.size()).type->createColumn();
                 for (const UInt64 selected_row : selected_rows)
                 {
                     const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
-                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), rhs_pos_it->second);
+                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), source.position);
                     col->insertFrom(*src_col, row_pos);
                 }
-                required_columns[pos].column = std::move(col);
-                ++rhs_pos_it;
+                inputs.push_back(std::move(col));
             }
             else
             {
-                const auto & col_name = req_cols_it->name;
-                const auto * src_col = added_columns.left_block.findByName(col_name);
-                if (!src_col)
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "required columns: [{}], but not found any in left table. left table: {}, required column: {}",
-                        required_cols.toString(),
-                        added_columns.left_block.dumpNames(),
-                        col_name);
-
-                auto new_col = src_col->column->cloneEmpty();
+                const auto & src_col = added_columns.left_block.getByPosition(source.position).column;
+                auto new_col = src_col->cloneEmpty();
                 for (size_t i = 0; i < row_replicate_offset.size(); ++i)
                 {
                     size_t rows = row_replicate_offset[i] - row_replicate_offset[static_cast<ssize_t>(i) - 1];
                     if (rows)
-                        new_col->insertManyFrom(*src_col->column, first_row + i, rows);
+                        new_col->insertManyFrom(*src_col, first_row + i, rows);
                 }
-                required_columns.push_back({std::move(new_col), src_col->type, col_name});
+                inputs.push_back(std::move(new_col));
             }
         }
 
-        Block executed_block(std::move(required_columns));
-
-        for (const auto & col : executed_block.getColumnsWithTypeAndName())
-            if (!col.column || !col.type)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal nullptr column in input block: {}", executed_block.dumpStructure());
-
-        added_columns.additional_filter_expression->execute(executed_block);
-        result_column = executed_block.getByPosition(0).column->convertToFullColumnIfConst();
-        executed_block.clear();
+        size_t num_rows = selected_rows.size();
+        Columns condition = mixed_condition->actions->executeOnColumns(
+            std::move(inputs), mixed_condition->input_header, mixed_condition->input_positions, num_rows);
+        result_column = condition.front()->convertToFullColumnIfConst();
     } while (false);
 
     result_column = result_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
