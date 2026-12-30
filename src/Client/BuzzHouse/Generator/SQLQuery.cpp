@@ -1,5 +1,6 @@
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
+#include <Core/ProtocolDefines.h>
 #include <Common/iota.h>
 
 namespace BuzzHouse
@@ -619,12 +620,10 @@ String StatementGenerator::getNextRandomServerAddresses(RandomGenerator & rg, co
     return address;
 }
 
-String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secure)
+static String getNextHTTPParameters(RandomGenerator & rg)
 {
-    const auto & servers = secure ? fc.https_servers : fc.http_servers;
-    String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
-                                                    : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
-    ret += "/?";
+    String ret;
+
     if (rg.nextSmallNumber() < 4)
     {
         ret += "compress=1&";
@@ -651,6 +650,49 @@ String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secur
         ret += "http_write_exception_in_output_format=" + std::to_string(static_cast<uint32_t>(rg.nextBool())) + "&";
     }
     return ret;
+}
+
+String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secure)
+{
+    const auto & servers = secure ? fc.https_servers : fc.http_servers;
+    const String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
+                                                          : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
+    return ret + "/?" + getNextHTTPParameters(rg);
+}
+
+/// The comment that makes the client send a statement over HTTP. It has the URL parameters and then the headers to
+/// use, separated by spaces, so a replay of the log sends the same request
+String StatementGenerator::getNextHTTPPrefix(RandomGenerator & rg)
+{
+    String ret = "/*HTTP ?" + getNextHTTPParameters(rg);
+
+    if (rg.nextSmallNumber() < 4)
+    {
+        ret += "session_id=s" + std::to_string(rg.randomInt<uint32_t>(0, 2)) + "&";
+    }
+    if (rg.nextSmallNumber() < 4)
+    {
+        /// Changes what the `Native` format writes
+        ret += "client_protocol_version=" + std::to_string(rg.randomInt<uint32_t>(54400, DB::DBMS_TCP_PROTOCOL_VERSION)) + "&";
+    }
+    if (rg.nextSmallNumber() < 2)
+    {
+        /// The client leaves without waiting for the response. The server cancels only `readonly` queries then
+        ret += "readonly=2&cancel_http_readonly_queries_on_client_close=1& Connection:close";
+    }
+    if (rg.nextSmallNumber() < 8)
+    {
+        /// Overrides the `FORMAT` of the query, so rows are sent even with `FORMAT Null`
+        ret += " X-ClickHouse-Format:" + fc.pickFormat(rg, fc.out_formats);
+    }
+    TableFunction tf;
+    addRandomHTTPHeaders(rg, true, &tf);
+    for (const auto & header : tf.http_headers())
+    {
+        ret += " " + header.name() + ":" + header.value();
+    }
+    /// Without the space, a value ending with `/` would start a nested comment
+    return ret + " */ ";
 }
 
 

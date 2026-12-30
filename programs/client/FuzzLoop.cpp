@@ -37,6 +37,10 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/QueryOracle.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
+#include <IO/HTTP/HTTPClientIO.h>
+#include <IO/HTTPCommon.h>
+#include <IO/ReadHelpers.h>
+#include <base/find_symbols.h>
 #include <Common/re2.h>
 namespace BuzzHouse
 {
@@ -54,6 +58,7 @@ extern const SettingsDialect dialect;
 namespace ErrorCodes
 {
 extern const int CANNOT_PARSE_TEXT;
+extern const int NETWORK_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int SYNTAX_ERROR;
 extern const int MEMORY_LIMIT_EXCEEDED;
@@ -561,6 +566,84 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
 
 #if USE_BUZZHOUSE
 
+/// Statements starting with this comment are sent over HTTP, see `getNextHTTPPrefix`
+static const String & http_prefix = "/*HTTP ?";
+
+/// Sends also settings the client changed, as the native protocol does with every query
+void Client::processBuzzHouseHTTPQuery(const String & full_query)
+{
+    /// The URL parameters, and then the headers
+    Strings options;
+    const size_t options_start = http_prefix.size() - 1;
+    splitInto<' '>(options, std::string_view(full_query).substr(options_start, full_query.find(" */") - options_start));
+
+    client_exception.reset();
+    server_exception.reset();
+
+    try
+    {
+        Poco::URI uri;
+        uri.setScheme("http");
+        uri.setHost(connection_parameters.host);
+        uri.setPort(static_cast<UInt16>(fuzz_config->http_port));
+        uri.setPath("/");
+        /// The server accepts 1000 parameters, see `http_max_fields`. With more changes, each statement sends other ones
+        const auto changes = client_context->getSettingsRef().changes();
+        for (size_t i = 0; i < std::min<size_t>(changes.size(), 900); i++)
+        {
+            const auto & change = changes[(full_query.size() + i) % changes.size()];
+            uri.addQueryParameter(change.name, Settings::valueToStringUtil(change.name, change.value));
+        }
+        uri.setRawQuery(fmt::format("{}&{}", uri.getRawQuery(), options[0].substr(1)));
+
+        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
+        request.setHost(uri.getHost(), uri.getPort());
+        request.setContentLength64(static_cast<Poco::Int64>(full_query.size()));
+        request.set("X-ClickHouse-User", connection_parameters.user);
+        request.set("X-ClickHouse-Key", connection_parameters.password);
+        for (size_t i = 1; i < options.size(); i++)
+        {
+            const size_t colon = options[i].find(':');
+            request.set(options[i].substr(0, colon), options[i].substr(colon + 1));
+        }
+
+        auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, connection_parameters.timeouts);
+        auto request_body = sendHTTPRequest(*session, request);
+        request_body->write(full_query.data(), full_query.size());
+        request_body->finalize();
+        if (!request.getKeepAlive())
+        {
+            /// Leave without waiting for the response. The query is `readonly`, so it's fine to count it as failed
+            have_error = true;
+            return;
+        }
+
+        Poco::Net::HTTPResponse response;
+        auto response_body = receiveHTTPResponse(session, response);
+        /// With `send_progress_in_http_headers`, a failed query can have the status 200
+        if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK || response.has("X-ClickHouse-Exception-Code"))
+        {
+            have_error = true;
+            error_code = parse<int>(response.get("X-ClickHouse-Exception-Code"));
+            /// Marked as remote, otherwise a `LOGICAL_ERROR` of the server would abort the client
+            server_exception = std::make_unique<Exception>(Exception::createDeprecated(
+                fmt::format("Received exception over HTTP: {} ({})", error_code, ErrorCodes::getName(error_code)), error_code, true));
+            fmt::print(stderr, "{}\n", server_exception->message());
+        }
+        response_body->ignoreAll();
+    }
+    catch (...)
+    {
+        /// Either the server died, or a query failed after it sent a part of the result. Reconnect to find out
+        client_exception = std::make_unique<Exception>(
+            Exception(ErrorCodes::NETWORK_ERROR, "Error while sending a query over HTTP: {}", getCurrentExceptionMessage(false)));
+        fmt::print(stderr, "{}\n", client_exception->message());
+        have_error = true;
+        error_code = ErrorCodes::NETWORK_ERROR;
+        connection->disconnect();
+    }
+}
+
 bool Client::processBuzzHouseQuery(const String & full_query)
 {
     static constexpr size_t max_query_bytes = 1 << 20;
@@ -573,6 +656,10 @@ bool Client::processBuzzHouseQuery(const String & full_query)
         have_error = true;
         error_code = ErrorCodes::CANNOT_PARSE_TEXT;
         LOG_WARNING(fuzz_config->log, "Skipping oversized query ({} bytes, limit {})", full_query.size(), max_query_bytes);
+    }
+    else if (startsWith(full_query, http_prefix))
+    {
+        processBuzzHouseHTTPQuery(full_query);
     }
     else if (!processQueryText(full_query))
     {
@@ -1271,6 +1358,12 @@ bool Client::buzzHouse()
                      {
                          gen.generateNextStatement(rg, sq1);
                          BuzzHouse::SQLQueryToString(full_query, sq1);
+                         /// A transaction belongs to the native session
+                         if (connection_parameters.security == Protocol::Secure::Disable && sq1.single_query().has_explain()
+                             && rg.nextMediumNumber() < 6)
+                         {
+                             full_query.insert(0, gen.getNextHTTPPrefix(rg));
+                         }
                          fuzz_config->outf << full_query << std::endl;
                          server_up &= processBuzzHouseQuery(full_query);
                          gen.updateGenerator(sq1, *external_integrations, !have_error);
