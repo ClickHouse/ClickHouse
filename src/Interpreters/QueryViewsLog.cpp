@@ -3,12 +3,11 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -90,60 +89,70 @@ void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType()); // event_date
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-    columns[i++]->insert(view_duration_ms);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType()); // event_date
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
+    columns[i]->insert(view_duration_ms);
+    ++i;
 
-    columns[i++]->insertData(initial_query_id.data(), initial_query_id.size());
-    columns[i++]->insertData(view_name.data(), view_name.size());
-    columns[i++]->insert(view_uuid);
-    columns[i++]->insert(view_type);
-    columns[i++]->insertData(view_query.data(), view_query.size());
-    columns[i++]->insertData(view_target.data(), view_target.size());
+    columns[i]->insertData(initial_query_id.data(), initial_query_id.size());
+    ++i;
+    columns[i]->insertData(view_name.data(), view_name.size());
+    ++i;
+    columns[i]->insert(view_uuid);
+    ++i;
+    columns[i]->insert(view_type);
+    ++i;
+    columns[i]->insertData(view_query.data(), view_query.size());
+    ++i;
+    columns[i]->insertData(view_target.data(), view_target.size());
+    ++i;
 
-    columns[i++]->insert(read_rows);
-    columns[i++]->insert(read_bytes);
-    columns[i++]->insert(written_rows);
-    columns[i++]->insert(written_bytes);
-    columns[i++]->insert(peak_memory_usage);
+    columns[i]->insert(read_rows);
+    ++i;
+    columns[i]->insert(read_bytes);
+    ++i;
+    columns[i]->insert(written_rows);
+    ++i;
+    columns[i]->insert(written_bytes);
+    ++i;
+    columns[i]->insert(peak_memory_usage);
+    ++i;
 
     if (profile_counters)
     {
-        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i]);
+        ++i;
     }
     else
     {
-        columns[i++]->insertDefault();
+        columns[i]->insertDefault();
+        ++i;
     }
 
-    {
-        /// Write into the subcolumns directly, as `QueryLogElement::appendToBlock` does for its `Settings`.
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
-        auto & offsets = column_map.getNestedColumn().getOffsets();
-        auto & tuple_column = column_map.getNestedData();
-        auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
-        auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
+    if (view_settings)
+        Settings::insertPackedStringIntoMapColumn(*view_settings, *columns[i]);
+    else
+        typeid_cast<ColumnMap &>(*columns[i]).insertDefault();
+    ++i;
 
-        if (view_settings)
-        {
-            view_settings->forEach([&](std::string_view name, std::string_view value)
-            {
-                key_column.insertData(name.data(), name.size());
-                value_column.insertData(value.data(), value.size());
-            });
-        }
-
-        offsets.push_back(offsets.back() + (view_settings ? view_settings->size() : 0));
-    }
-
-    columns[i++]->insert(status);
-    columns[i++]->insert(exception_code);
-    columns[i++]->insertData(exception.data(), exception.size());
-    columns[i++]->insertData(stack_trace.data(), stack_trace.size());
+    columns[i]->insert(status);
+    ++i;
+    columns[i]->insert(exception_code);
+    ++i;
+    columns[i]->insertData(exception.data(), exception.size());
+    ++i;
+    columns[i]->insertData(stack_trace.data(), stack_trace.size());
+    ++i;
 }
 
 }

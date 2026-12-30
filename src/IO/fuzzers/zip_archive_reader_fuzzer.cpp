@@ -87,7 +87,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             try
             {
                 size_t current_index = 0;
-                auto in = reader->readFile([&](const std::string &) { return current_index++ == file_index; }, /* throw_on_not_found= */ true);
+                auto in = reader->readFile([&](const std::string &)
+                {
+                    const bool res = current_index == file_index;
+                    ++current_index;
+                    return res;
+                }, /* throw_on_not_found= */ true);
 
                 if (with_seeks)
                 {
