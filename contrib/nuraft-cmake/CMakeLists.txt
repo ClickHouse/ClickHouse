@@ -1,9 +1,4 @@
-set(ENABLE_NURAFT_DEFAULT ${ENABLE_LIBRARIES})
-if (OS_FREEBSD)
-    set(ENABLE_NURAFT_DEFAULT OFF)
-    message (STATUS "Using internal NuRaft library on FreeBSD and Darwin is not supported")
-endif()
-option(ENABLE_NURAFT "Enable NuRaft" ${ENABLE_NURAFT_DEFAULT})
+option(ENABLE_NURAFT "Enable NuRaft" ${ENABLE_LIBRARIES})
 
 if (NOT ENABLE_NURAFT)
     message(STATUS "Not using NuRaft")
@@ -46,11 +41,7 @@ set(SRCS
 add_library(_nuraft ${SRCS})
 
 
-if(NOT TARGET OpenSSL::Crypto)
-    target_compile_definitions(_nuraft PRIVATE USE_BOOST_ASIO=1 BOOST_ASIO_STANDALONE=1 SSL_LIBRARY_NOT_FOUND=1)
-else()
-    target_compile_definitions(_nuraft PRIVATE USE_BOOST_ASIO=1 BOOST_ASIO_STANDALONE=1)
-endif()
+target_compile_definitions(_nuraft PRIVATE USE_BOOST_ASIO=1 BOOST_ASIO_STANDALONE=1)
 
 target_link_libraries (_nuraft PRIVATE clickhouse_common_io)
 # We must have it PUBLIC here because some headers which depend on it directly
@@ -63,9 +54,7 @@ target_include_directories (_nuraft SYSTEM PRIVATE "${ClickHouse_SOURCE_DIR}/con
 
 target_link_libraries (_nuraft PRIVATE boost::headers_only boost::coroutine)
 
-if(TARGET OpenSSL::Crypto)
-    target_link_libraries (_nuraft PRIVATE OpenSSL::Crypto OpenSSL::SSL)
-endif()
+target_link_libraries (_nuraft PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 
 target_include_directories (_nuraft SYSTEM PUBLIC "${LIBRARY_DIR}/include")
 

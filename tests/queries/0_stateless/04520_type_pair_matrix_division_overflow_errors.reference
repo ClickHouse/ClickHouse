@@ -1,6 +1,6 @@
 -- division of the minimal signed number by minus one, wide and narrow dividends
--- positiveModulo by the most negative divisor value
--- positiveModuloOrNull does not suppress the most negative divisor error
+-- positiveModulo and positiveModuloOrNull by the most negative divisor value return the remainder
+28	28	28	28	28	28	28	28
 -- OrZero and OrNull variants of the same exceptional cases do not throw, vector/vector
 0	\N	0	\N	0	\N	0	\N	0	\N	0	\N	0	\N	0	\N
 -- the same in the left-const shape
