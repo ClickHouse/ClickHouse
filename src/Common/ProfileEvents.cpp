@@ -1741,6 +1741,7 @@ The server successfully detected this situation and will download merged part fr
     M(InterfacePrometheusSendBytes, "Number of bytes sent through Prometheus interfaces", ValueType::Bytes) \
     M(InterfacePrometheusReceiveBytes, "Number of bytes received through Prometheus interfaces", ValueType::Bytes) \
     M(PrometheusRemoteWriteHistograms, "Number of native histogram samples received through the Prometheus remote-write protocol, including the dropped ones", ValueType::Number) \
+    M(PrometheusRemoteWriteKnownTimeSeries, "Number of time series of remote-write requests queued without their labels, because the tags deduplication cache had them.", ValueType::Number) \
     M(PrometheusRemoteWriteDroppedHistograms, "Number of native histogram samples received through the Prometheus remote-write protocol and dropped because the TimeSeries table stores no histograms (its version predates them)", ValueType::Number) \
     M(TimeSeriesGroupArrayHistogramsAppendOnlyMerges, "Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by appending input arrays that do not overlap in time, in the order of their timestamps, without sorting their samples.", ValueType::Number) \
     M(TimeSeriesGroupArrayHistogramsSortedMerges, "Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by sorting and deduplicating the samples of the input arrays that overlap in time.", ValueType::Number) \

@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using namespace DB;
@@ -163,4 +164,37 @@ TEST(TimeSeriesDeduplicationCache, OneSecondPeriodExpiresWithinASecond)
 
     f.now += std::chrono::seconds(1);
     EXPECT_EQ(f.toWrite({"a"}), std::vector<String>{"a"});
+}
+
+TEST(TimeSeriesDeduplicationCache, FindWrittenKeys)
+{
+    Fixture f;
+    f.write({"a", "b"});
+
+    const auto find = [&](const Block & block, std::vector<size_t> key_column_indices)
+    {
+        const auto found = f.cache.findWrittenKeys(block, key_column_indices);
+        return std::vector<int>(found.begin(), found.end());
+    };
+
+    EXPECT_EQ(find(makeBlock({"a", "x", "b"}), {0}), (std::vector<int>{1, 0, 1}));
+    /// Keys which were only looked up aren't written.
+    EXPECT_EQ(find(makeBlock({"x"}), {0}), std::vector<int>{0});
+
+    const auto make_two_columns = [](const std::vector<String> & first, const std::vector<String> & second)
+    {
+        Block block = makeBlock(first);
+        auto column = makeBlock(second).getByPosition(0);
+        column.name = "key2";
+        block.insert(std::move(column));
+        return block;
+    };
+    TimeSeriesDeduplicationCache::PendingRows pending_rows;
+    f.cache.filterOutWrittenRows(make_two_columns({"a", "b"}, {"1", "2"}), std::pair<size_t, size_t>{0, 1}, pending_rows);
+    EXPECT_EQ(find(make_two_columns({"a"}, {"1"}), {0, 1}), std::vector<int>{0});
+    f.cache.markRowsAsWritten(std::move(pending_rows));
+    EXPECT_EQ(find(make_two_columns({"a", "a", "b"}, {"1", "2", "2"}), {0, 1}), (std::vector<int>{1, 0, 1}));
+
+    f.now += std::chrono::seconds(Fixture::EXPIRATION_SECONDS);
+    EXPECT_EQ(find(makeBlock({"a"}), {0}), std::vector<int>{0});
 }

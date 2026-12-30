@@ -86,13 +86,21 @@ public:
     void flush(const std::vector<StorageID> & tables);
 
     PushResult pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context);
+
+    /// Called by the flush before it adds the rows of a queued block to its chunk, where they will start at `first_row`.
+    /// Can attach infos to the chunk. If it returns false, the block is left out and its insert succeeds with no rows.
+    using OnFlush = std::function<bool(Chunk::ChunkInfoCollection & chunk_infos, size_t first_row)>;
+
     /// `on_success` is called by the flush once the block is stored.
+    /// `omitted_bytes` counts as data in the check against `async_insert_max_data_size` only.
     PushResult pushQueryWithBlock(
         ASTPtr query,
         Block && block,
         ContextPtr query_context,
         std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr,
-        std::function<void()> on_success = {});
+        std::function<void()> on_success = {},
+        OnFlush on_flush = {},
+        size_t omitted_bytes = 0);
     size_t getPoolSize() const { return pool_size; }
 
     /// This method should be called manually because it's not flushed automatically in dtor
@@ -236,6 +244,7 @@ private:
             NameToNameMap query_parameters;
             /// Called once by the flush after the entry's data is stored, before the flush is logged.
             std::function<void()> on_success;
+            OnFlush on_flush;
 
             Entry(
                 DataChunk && chunk_,
@@ -303,6 +312,7 @@ private:
         std::promise<void>  ready_promise;
         std::shared_future<void> ready_future;
         size_t size_in_bytes = 0;
+        size_t omitted_bytes = 0;
         Milliseconds timeout_ms = Milliseconds::zero();
         std::atomic<size_t> * in_flight_flushes = nullptr;
     };
@@ -390,7 +400,9 @@ private:
         DataChunk && chunk,
         ContextPtr query_context,
         std::unique_ptr<MemoryTracker> queued_data_tracker,
-        std::function<void()> on_success = {});
+        std::function<void()> on_success = {},
+        OnFlush on_flush = {},
+        size_t omitted_bytes = 0);
 
     Milliseconds getBusyWaitTimeoutMs(
         const Settings & settings,

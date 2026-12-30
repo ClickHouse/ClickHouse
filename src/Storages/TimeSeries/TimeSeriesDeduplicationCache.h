@@ -74,6 +74,10 @@ public:
     Block filterOutWrittenRows(
         const Block & block, std::pair<size_t, size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter = {});
 
+    /// Returns 1 for each row of `block` whose key was written by an earlier insert and hasn't expired. The other values of the rows
+    /// aren't compared, so this is for keys which determine the whole row.
+    PaddedPODArray<UInt8> findWrittenKeys(const Block & block, std::span<const size_t> key_column_indices);
+
     /// Moves the pending rows to the cache, so that `filterOutWrittenRows` skips them next time, and leaves `pending_rows` empty.
     /// Called after the pending rows have been written to the table.
     void markRowsAsWritten(PendingRows && pending_rows);
@@ -118,6 +122,9 @@ private:
     /// to `pending_rows`, which is then trimmed to the capacity of the cache. Returns the number of rows passing the filter.
     size_t excludeWrittenRowsFromFilter(
         const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
+
+    /// Calculates the hash of the key of a row.
+    static KeyHash hashKey(const Block & block, std::span<const size_t> key_column_indices, size_t row);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.
     static HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter);

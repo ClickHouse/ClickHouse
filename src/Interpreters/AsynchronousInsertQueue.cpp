@@ -351,12 +351,14 @@ void AsynchronousInsertQueue::InsertData::Entry::resetChunk()
         MemoryTrackerSwitcher switcher(queued_data_tracker.get());
         chunk = {};
         query_parameters.clear();
+        on_flush = {};
         return;
     }
 
     ServerOwnedMemoryScope queued_data_not_charged_to_the_flush;
     chunk = {};
     query_parameters.clear();
+    on_flush = {};
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::runOnSuccess()
@@ -738,7 +740,9 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
     Block && block,
     ContextPtr query_context,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    std::function<void()> on_success,
+    OnFlush on_flush,
+    size_t omitted_bytes)
 {
     /// The flush copies queued blocks into full columns with `insertRangeFrom`, whose `assert_cast` would misread a
     /// wrapped column (`Sparse`, `Replicated`, ...) at any nesting depth. Every producer materializes before queuing.
@@ -754,7 +758,13 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
     query = query->clone();
     preprocessInsertQuery(query, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+        std::move(query),
+        std::move(block),
+        std::move(query_context),
+        std::move(queued_data_tracker),
+        std::move(on_success),
+        std::move(on_flush),
+        omitted_bytes);
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -770,7 +780,9 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     DataChunk && chunk,
     ContextPtr query_context,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    std::function<void()> on_success,
+    OnFlush on_flush,
+    size_t omitted_bytes)
 {
     const auto & settings = query_context->getSettingsRef();
     validateSettings(settings, log);
@@ -798,6 +810,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         insert_query.format,
         std::move(queued_data_tracker));
     entry->on_success = std::move(on_success);
+    entry->on_flush = std::move(on_flush);
 
     /// If data is parsed on client we don't care of format which is written
     /// in INSERT query. Replace it to put all such queries into one bucket in queue.
@@ -929,6 +942,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         }
 
         data->size_in_bytes += entry_data_size;
+        data->omitted_bytes += omitted_bytes;
         progress_future = entry->getFuture();
 
         LOG_TRACE(log, "Have {} pending inserts in shard {} with total {} bytes of data",
@@ -936,7 +950,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         LOG_TEST(log, "Have {} pending inserts in shard {} with total {} bytes of data for the async insert queries '{}'",
             data->entries.size(), size_t(shard_num), data->size_in_bytes, fmt::join(getInsertQueryIds(*data), ", "));
 
-        bool has_enough_bytes = data->size_in_bytes >= (*key.settings)[Setting::async_insert_max_data_size];
+        bool has_enough_bytes = data->size_in_bytes + data->omitted_bytes >= (*key.settings)[Setting::async_insert_max_data_size];
         bool has_enough_queries
             = data->entries.size() >= (*key.settings)[Setting::async_insert_max_query_number] && isDeduplicationEnabledForInsert(*key.settings);
 
@@ -1855,6 +1869,7 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
 {
     size_t total_rows = 0;
     auto deduplication_info = DeduplicationInfo::create(/*async_insert=*/true);
+    Chunk::ChunkInfoCollection chunk_infos;
     auto result_columns = header.cloneEmptyColumns();
 
     for (const auto & entry : data->entries)
@@ -1876,6 +1891,13 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
         {
             if (!isCompatibleHeader(block_to_insert, header))
                 convertBlockToHeader(block_to_insert, header, context_);
+
+            if (entry->on_flush && !entry->on_flush(chunk_infos, total_rows))
+            {
+                add_to_async_insert_log(entry, /*exception=*/ "", /*num_rows=*/ 0, /*num_bytes=*/ 0);
+                entry->resetChunk();
+                continue;
+            }
         }
         catch (...)
         {
@@ -1904,6 +1926,7 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
     LOG_DEBUG(logger, "Processed {} preprocessed rows for {} entries", total_rows, data->entries.size());
 
     Chunk chunk(std::move(result_columns), total_rows);
+    chunk.setChunkInfos(std::move(chunk_infos));
     chunk.getChunkInfos().add(std::move(deduplication_info));
     return chunk;
 }
