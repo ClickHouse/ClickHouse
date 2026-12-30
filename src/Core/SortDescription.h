@@ -184,6 +184,10 @@ PositionalSortDescription bindSortDescription(const SortDescription & descriptio
 /// The opposite: takes the names from `header`. The names do not find the same columns if several columns have one name.
 SortDescription getNamedSortDescription(const PositionalSortDescription & description, const Block & header);
 
+/// Takes the names from `old_header`, and finds them in `new_header` as `bindSortDescription` does.
+PositionalSortDescription
+rebindSortDescription(const PositionalSortDescription & description, const Block & old_header, const Block & new_header);
+
 NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header);
 
 /// Returns a copy of lhs containing only the prefix of columns matching rhs's columns.

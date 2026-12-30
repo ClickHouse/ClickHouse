@@ -446,7 +446,7 @@ StepAnalyzer AggregatingStep::makeAnalyzer() const
     return analyzer;
 }
 
-const SortDescription & AggregatingStep::getSortDescription() const
+SortDescription AggregatingStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed())
         return group_by_sort_description;
