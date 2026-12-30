@@ -55,11 +55,7 @@ void TypoCorrection::collectTableExpressionValidIdentifiers(
     for (const auto & [_, column_node] : table_expression_data.getColumnNodeMap())
     {
         /// The real name: the key of the map can be lower-cased.
-        const auto & column_name = column_node->getColumnName();
-        if (table_expression_data.isHiddenColumnName(column_name))
-            continue;
-
-        Identifier column_identifier(column_name);
+        Identifier column_identifier(column_node->getColumnName());
         if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
             valid_identifiers_result.insert(column_identifier);
 

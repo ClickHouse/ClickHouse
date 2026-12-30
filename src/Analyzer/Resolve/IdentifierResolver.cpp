@@ -218,9 +218,6 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         if (table_expression_data.subcolumn_names.contains(column_name))
             continue;
 
-        if (table_expression_data.isHiddenColumnName(column_name))
-            continue;
-
         Identifier column_identifier(column_name);
         IdentifierView suffix(column_identifier);
         size_t prefix_size = identifier.getPartsSize();
@@ -967,7 +964,7 @@ ColumnOrSubcolumn tryGetColumnOrSubcolumn(
 
     if (!table_expression_data.lower_case_column_keys)
     {
-        if (auto column_node = !table_expression_data.isHiddenColumnName(name) ? table_expression_data.tryGetColumnNode(name) : nullptr)
+        if (auto column_node = table_expression_data.tryGetColumnNode(name))
             return {.node = std::move(column_node)};
         return {.node = make_exact_subcolumn()};
     }
