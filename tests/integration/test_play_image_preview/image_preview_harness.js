@@ -1273,6 +1273,53 @@ async function main() {
             && res.afterIoBarrier.io < 5000, res);
     }
 
+    /// Contract 9: `submitDownload` must run the query that is in the editor. A browser turns every
+    /// line break of a form field into CRLF, and `FormData` of Node.js does the same, so send the
+    /// field of the real form this way and compare with the result of the query sent verbatim.
+    if (/^https?:/.test(src)) {
+        const request = async (body) => {
+            const resp = await fetch(new URL('/?default_format=JSONEachRow', src), { method: 'POST', body });
+            return await resp.text();
+        };
+        const page = await bootPage(js);
+        const submittedQuery = async (query, wasm) => JSON.parse(await page.run(`(async () => {
+            const savedCreateElement = document.createElement;
+            const savedTokenizeOrNull = tokenizeOrNull;
+            if (!${wasm}) tokenizeOrNull = async () => null;
+            let submitted = null;
+            document.createElement = (tag) => Object.assign(savedCreateElement(tag), {
+                submit() { submitted = this.children.find(field => field.name === 'query').value; },
+            });
+            await submitDownload('http://example.test/', ${JSON.stringify(query)}, () => {});
+            document.createElement = savedCreateElement;
+            tokenizeOrNull = savedTokenizeOrNull;
+            return JSON.stringify(submitted);
+        })()`));
+        for (const wasm of [true, false]) {
+            for (const [name, query] of [
+                ['a string literal', "SELECT hex('a\nit''s\\\\\nb\\\nc') AS h -- it's\n, 1 AS x"],
+                ['a heredoc', "SELECT * FROM format(TSV, 's String', $t$it's\n\\\\ $$\n$t$)"],
+                ['a quoted identifier', 'SELECT 1 AS "a\nb", 2 AS `c\nd`'],
+                /// Only the real lexer knows these quotes.
+                ...(wasm ? [['Unicode quotes', 'SELECT hex(\u2018a\nit\'s \\n\u2019) AS \u201Cb\n`\\n\u201D']] : []),
+            ]) {
+                const body = new FormData();
+                body.append('query', await submittedQuery(query, wasm));
+                const actual = await request(body);
+                const expected = await request(query);
+                check('download-line-breaks', `line breaks in ${name} are kept, WASM lexer: ${wasm}`,
+                    actual === expected && !expected.includes('DB::Exception'), { actual, expected });
+            }
+            const between_tokens = 'SELECT \u2018it\'s\u2019 AS x,\n 1 AS y';
+            check('download-line-breaks', `a line break after Unicode quotes is left as is, WASM lexer: ${wasm}`,
+                await submittedQuery(between_tokens, wasm) === between_tokens);
+            const insert = "INSERT INTO FUNCTION null('s String') FORMAT TSV\nit's\nthat's\n";
+            const submitted = await submittedQuery(insert, wasm);
+            check('download-line-breaks', `inline data of an INSERT is left as is, WASM lexer: ${wasm}`,
+                submitted === insert, submitted);
+        }
+    }
+
     if (failures === 0) {
         console.log('All scenarios passed');
         process.exit(0);
