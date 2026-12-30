@@ -663,7 +663,7 @@ def test_table_engine(sftp):
             settings=lenient,
         )
         node.query(
-            f"CREATE TABLE sftp_table_from_function AS sftp({arguments})",
+            f"CREATE TABLE sftp_table_from_function (id UInt32, name String) AS sftp({arguments})",
             settings=lenient,
         )
         assert (

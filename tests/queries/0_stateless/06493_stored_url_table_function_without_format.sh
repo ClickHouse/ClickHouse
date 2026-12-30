@@ -24,10 +24,10 @@ function expect_error()
 
 create_src="CREATE TABLE src (x UInt64) ENGINE = Memory AS SELECT number + 1 FROM numbers(2)"
 
-# The columns of `t_lazy` differ from its structure, so it is built on first use.
+# A column list keeps the table function in the definition. The columns of `t_lazy` differ from its structure, so it is built on first use.
 ${CLICKHOUSE_CLIENT} --query "
     ${create_src};
-    CREATE TABLE t_static AS url('${url}', 'auto', 'x UInt64');
+    CREATE TABLE t_static (x UInt64) AS url('${url}', 'auto', 'x UInt64');
     CREATE TABLE t_lazy (x Nullable(UInt64)) AS url('${url}', 'auto', 'x UInt64');
     SELECT 't_static', * FROM t_static ORDER BY ALL;
     SELECT 't_lazy', * FROM t_lazy ORDER BY ALL;
