@@ -54,6 +54,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(const String & index_na
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
+        has_runtime_typed_type.push_back(hasRuntimeTypedType(type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -70,6 +71,7 @@ MergeTreeIndexGranuleMinMax::MergeTreeIndexGranuleMinMax(
     {
         const DataTypePtr & type = index_sample_block.getByPosition(i).type;
         serializations.push_back(type->getDefaultSerialization());
+        has_runtime_typed_type.push_back(hasRuntimeTypedType(type));
     }
     datatypes = index_sample_block.getDataTypes();
 }
@@ -157,6 +159,14 @@ void MergeTreeIndexGranuleMinMax::deserializeBinary(ReadBuffer & istr, MergeTree
 
         normalizeBoolFields(min_ref);
         normalizeBoolFields(max_ref);
+
+        /// The bounds of values whose type is known only at runtime may not cover the rows of the granule: `getExtremes`
+        /// orders such values by type name, or ignores them, and `Range` orders the resulting `Field`s by type tag.
+        if (has_runtime_typed_type[i])
+        {
+            min_ref = NEGATIVE_INFINITY;
+            max_ref = POSITIVE_INFINITY;
+        }
 
         if (update_in_place)
         {
@@ -419,6 +429,9 @@ ExpressionActionsPtr tryBuildMinMaxActions(
     for (size_t i = 0; i < index_data_types.size(); ++i)
     {
         if (hasTypeThatCanContainNulls(index_data_types[i]))
+            return nullptr;
+        /// `MergeTreeIndexGranuleMinMax::deserializeBinary` discards the bounds of such types, this path would use them.
+        if (hasRuntimeTypedType(index_data_types[i]))
             return nullptr;
         /// A `LowCardinality` input would make every comparison node return `LowCardinality(UInt8)`,
         /// and `can_be_true` is consumed as a plain `ColumnUInt8`. The bounds are read as full columns

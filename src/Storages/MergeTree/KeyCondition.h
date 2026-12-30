@@ -424,6 +424,11 @@ public:
         /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
         bool under_not = false;
 
+        /// Set for a set-membership atom that compares a NULL as an ordinary element (`nullIn`,
+        /// `notNullIn`, their `global` forms, `has`, `notHas`), so it answers true or false for a
+        /// NULL key value rather than NULL.
+        bool null_is_ordinary_value = false;
+
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
 
@@ -688,8 +693,12 @@ private:
         /// rewrite passes give them), or nullptr. The paths that match key subexpressions against
         /// filter expressions by name search it in addition to `key_expr`.
         const ExpressionActionsPtr alternative_key_expr;
-        /// All intermediate columns are used to calculate key_expr (and alternative_key_expr).
-        const NameSet key_subexpr_names;
+        /// The nodes of `key_expr` (and of `alternative_key_expr`) by their names for index analysis (see `getKeyNodeNameForIndexAnalysis`). A predicate node
+        /// with the same name (`RPNBuilderTreeNode::getColumnName`) computes the same value. The DAG names a node otherwise,
+        /// e.g. `plus(x, 1_UInt8)`, and the key columns have the names from the AST, so the rest of the analysis uses the name
+        /// of the node in the DAG, see `findKeyName`.
+        /// Empty if `key_structure` is set or if there is no filter.
+        const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
         /// Set if the filter matches the key by structure, not by names.
         const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
@@ -794,6 +803,10 @@ private:
     /// A bare numeric column used directly as a boolean condition (`WHERE flag`) is analyzed as
     /// the comparison `flag != 0`, which may produce several atoms, including for derived keys.
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
+
+    /// The name in the key DAG of the key node with the name `index_name` for index analysis, or an empty string if there is none.
+    static String findKeyName(const BuildInfo & info, const String & index_name);
+    /// The same for `node`, also by its `moduloLegacy` spelling.
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a
     /// predicate whose constant is not one of the function arguments as written (`LIKE

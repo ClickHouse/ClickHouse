@@ -42,6 +42,9 @@
             toLowCardinality(toString(number % 100)) AS lc
         FROM numbers(10000000);
     </create_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE distinct_high_cardinality_lc FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE distinct_low_cardinality_lc FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>
         SELECT DISTINCT lc
