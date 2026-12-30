@@ -52,9 +52,14 @@ ColumnsDescription TableFunctionView::getActualTableStructure(ContextPtr context
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
+    auto view_context = Context::createCopy(context);
+    Settings view_settings = view_context->getSettingsCopy();
+    StorageView::disableResultSettings(view_settings);
+    view_context->setSettings(view_settings);
+
     /// The query argument is a part of the calling query, unless the call creates a table.
     SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
+        create.children[0], view_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
 
     return ColumnsDescription(sample_block->getNamesAndTypesList());
 }
