@@ -906,11 +906,13 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         if (query_status)
             query_status->throwIfKilled();
 
-        /// Lock the relation against DDL for the transaction: `ACCESS SHARE`
+        /// Lock the relation against DDL for the transaction: `ROW EXCLUSIVE`
         /// conflicts with the `ACCESS EXCLUSIVE` an `ALTER` takes, so the
-        /// validated types/collations can't change under the delete. Taken
+        /// validated types/collations can't change under the delete. It is the
+        /// mode `DELETE` itself takes, so the `DELETE` privilege suffices; before
+        /// PostgreSQL 16 `ACCESS SHARE` required table-wide `SELECT`. Taken
         /// before the catalog read; a missing relation -> `42P01`.
-        tx.exec("LOCK TABLE " + quoted_table + " IN ACCESS SHARE MODE");
+        tx.exec("LOCK TABLE " + quoted_table + " IN ROW EXCLUSIVE MODE");
 
         /// Translate the predicate against the column types/collations read in
         /// THIS transaction, so the validated schema is the one the delete runs

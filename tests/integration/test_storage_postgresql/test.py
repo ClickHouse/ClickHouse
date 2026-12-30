@@ -2606,7 +2606,7 @@ def test_postgres_delete_cancellation_during_lock(started_cluster):
     )
 
     # Hold an ACCESS EXCLUSIVE lock on the remote table from a second connection so the delete's own
-    # ACCESS SHARE lock blocks. `max_execution_time` must still interrupt that wait (the cancel watcher
+    # ROW EXCLUSIVE lock blocks. `max_execution_time` must still interrupt that wait (the cancel watcher
     # is armed before the lock is taken) rather than hang until the blocker releases.
     blocker = get_postgres_conn(
         started_cluster.postgres_ip, started_cluster.postgres_port, database=False, auto_commit=False
