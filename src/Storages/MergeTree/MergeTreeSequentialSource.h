@@ -77,4 +77,7 @@ void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings &
 /// The context's read settings with a merge's cache policy and the merges throttler.
 ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings);
 
+/// The context's read settings with a mutation's cache policy and the mutations throttler.
+ReadSettings getMutationReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings);
+
 }

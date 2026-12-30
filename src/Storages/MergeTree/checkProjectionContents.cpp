@@ -244,7 +244,7 @@ private:
         MergeTreeData::MergingParams merging_params;
         merging_params.mode = MergeTreeData::MergingParams::Aggregating;
         merged = MergeTreeDataWriter::mergeBlock(
-            std::move(block), projection.metadata, std::move(sort_description), permutation_ptr, merging_params);
+            std::move(block), projection.metadata, sort_description, permutation_ptr, merging_params);
 
         if (max_groups != 0 && merged.rows() > max_groups)
         {

@@ -147,7 +147,7 @@ constexpr static double DISK_USAGE_COEFFICIENT_TO_RESERVE = 1.1;
 namespace CompactionStatistics
 {
 
-UInt64 estimateNeededDiskSpace(
+UInt64 estimateNeededDiskSpaceForMerge(
     const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted, time_t current_time)
 {
     size_t bytes_size = 0;
@@ -156,9 +156,10 @@ UInt64 estimateNeededDiskSpace(
 
     for (const MergeTreeData::DataPartPtr & part : source_parts)
     {
-        /// Exclude expired parts
-        time_t part_max_ttl = part->ttl_infos.part_max_ttl;
-        if (part_max_ttl && part_max_ttl <= current_time)
+        /// Exclude the parts that a merge drops entirely.
+        const auto metadata_snapshot = part->storage.getInMemoryMetadataPtr(part->storage.getContext(), false);
+        const time_t drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL());
+        if (drop_ttl && drop_ttl <= current_time)
             continue;
 
         if (account_for_deleted)
@@ -168,6 +169,11 @@ UInt64 estimateNeededDiskSpace(
     }
 
     return static_cast<UInt64>(static_cast<double>(bytes_size) * DISK_USAGE_COEFFICIENT_TO_RESERVE);
+}
+
+UInt64 estimateNeededDiskSpaceForMutation(const MergeTreeDataPartPtr & source_part)
+{
+    return static_cast<UInt64>(static_cast<double>(source_part->getBytesOnDisk()) * DISK_USAGE_COEFFICIENT_TO_RESERVE);
 }
 
 namespace

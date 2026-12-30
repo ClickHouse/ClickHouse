@@ -756,13 +756,26 @@ void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings &
 #endif
 }
 
-ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+static ReadSettings getMergeOrMutationReadSettings(
+    const ContextPtr & context, const MergeTreeSettings & storage_settings, const ThrottlerPtr & throttler)
 {
     ReadSettings read_settings = context->getReadSettings();
     setMergeCachePolicy(read_settings, storage_settings, storage_settings[MergeTreeSetting::force_read_through_cache_for_merges]);
-    addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
-    addThrottler(read_settings.local_throttler, context->getMergesThrottler());
+    /// Like the column reads of merges and mutations: a read through `mmap` does not pass the throttler.
+    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    addThrottler(read_settings.remote_throttler, throttler);
+    addThrottler(read_settings.local_throttler, throttler);
     return read_settings;
+}
+
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    return getMergeOrMutationReadSettings(context, storage_settings, context->getMergesThrottler());
+}
+
+ReadSettings getMutationReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    return getMergeOrMutationReadSettings(context, storage_settings, context->getMutationsThrottler());
 }
 
 }
