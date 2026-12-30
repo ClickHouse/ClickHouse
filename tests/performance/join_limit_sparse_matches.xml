@@ -15,6 +15,8 @@
     <query>SELECT v FROM join_limit_probe AS p INNER JOIN join_limit_build AS b ON p.k = b.k INNER JOIN join_limit_dense AS d ON p.k2 = d.k LIMIT 1000 FORMAT Null SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0, query_plan_optimize_join_order_limit = 0</query>
     <!-- 10000 matches -->
     <query>SELECT v FROM join_limit_probe AS p INNER JOIN join_limit_build AS b ON p.k3 = b.k LIMIT 9000 FORMAT Null SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0</query>
+    <!-- 10000 matches, 1000 of them pass the filter -->
+    <query>SELECT v FROM join_limit_probe AS p INNER JOIN join_limit_build AS b ON p.k3 = b.k WHERE (toUInt64(p.v) + length(b.s)) % 10000 = 8 LIMIT 900 FORMAT Null SETTINGS hash_join_layout = 'parallel', enable_join_runtime_filters = 0, query_plan_min_columns_for_join_lazy_indexing = 0</query>
     <query>SELECT v FROM join_limit_probe AS p INNER JOIN join_limit_build AS b ON p.k = b.k LIMIT 100000000 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS join_limit_probe</drop_query>

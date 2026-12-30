@@ -78,9 +78,6 @@ public:
     Status prepare() override;
     void work() override;
 
-    /// The transform counts its output rows in the hint.
-    void setLimitHint(JoinLimitHintPtr limit_hint_) { limit_hint = std::move(limit_hint_); }
-
     /// What this stream contributes to the probe side of the step's `EXPLAIN ANALYZE` report: the
     /// rows it pulled, and how many of them matched at least one build row - `nullopt` where the walk
     /// does not record that, which `matches = 1` is what turns on.
@@ -90,8 +87,6 @@ public:
     const BlockNestedLoopJoinData & getJoinData() const { return *data; }
 
 private:
-    JoinLimitHintPtr limit_hint;
-
     /// A maximal group of accumulated pairs that share a stored build block. An output chunk can
     /// span several blocks, and the build side of each group is gathered from its own block, which
     /// the run keeps alive - the walk may have moved on, and a compressed or spilled block would

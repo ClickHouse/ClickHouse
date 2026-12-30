@@ -5,7 +5,6 @@
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/ISource.h>
-#include <Processors/Transforms/JoinLimitHint.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/SetSpillable.h>
 
@@ -94,9 +93,6 @@ public:
 
     OutputPort & getFinishedSignal();
 
-    /// The transform counts its output rows in the hint.
-    void setLimitHint(JoinLimitHintPtr limit_hint_) { limit_hint = std::move(limit_hint_); }
-
     InputPort & addDelayedBlocksInput();
 
     Status prepare() override;
@@ -141,7 +137,6 @@ private:
     size_t max_block_size;
 
     RightRowsMatchCounterPtr match_counter;
-    JoinLimitHintPtr limit_hint;
     std::optional<size_t> matched_right_rows = 0;
 
     /// The next part of the result of `chunk`, or nothing when its result has no more parts.

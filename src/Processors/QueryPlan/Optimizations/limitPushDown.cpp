@@ -257,16 +257,20 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
 void pushLimitIntoJoin(const Stack & stack)
 {
     IQueryPlanStep * step = stack.back().node->step.get();
-    if (auto * join = typeid_cast<JoinStep *>(step))
-    {
-        if (const auto limit = getEarlyStopLimit(stack))
-            join->setLimitAbove(*limit);
-    }
-    else if (auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step))
-    {
-        if (const auto limit = getEarlyStopLimit(stack))
-            nested_loop_join->setLimitAbove(*limit);
-    }
+    auto * join = typeid_cast<JoinStep *>(step);
+    auto * nested_loop_join = typeid_cast<BlockNestedLoopJoinStep *>(step);
+    if (!join && !nested_loop_join)
+        return;
+
+    LimitStep * limit_step = nullptr;
+    if (!canStopReadingEarly(stack, &limit_step))
+        return;
+
+    auto limit_progress = limit_step ? limit_step->getProgress() : std::make_shared<LimitProgress>(/*limit_=*/ 0);
+    if (join)
+        join->setLimitProgress(std::move(limit_progress));
+    else
+        nested_loop_join->setLimitProgress(std::move(limit_progress));
 }
 
 }

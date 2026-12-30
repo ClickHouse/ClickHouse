@@ -269,8 +269,6 @@ IProcessor::Status BlockNestedLoopProbeTransform::prepare()
 
     if (output_chunk)
     {
-        if (limit_hint)
-            limit_hint->addJoinedRows(output_chunk->getNumRows());
         output.push(std::move(*output_chunk));
         output_chunk.reset();
         return Status::PortFull;

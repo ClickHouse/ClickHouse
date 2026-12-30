@@ -4,9 +4,9 @@
 #include <Interpreters/Squashing.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/IInflatingTransform.h>
+#include <Processors/LimitProgress.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Transforms/ApplySquashingTransform.h>
-#include <Processors/Transforms/JoinLimitHint.h>
 
 namespace DB
 {
@@ -43,11 +43,11 @@ public:
     /// The byte bound is an estimate: it sums the input chunks, and concatenation can change a column's representation.
     /// With `pass_first_rows_` the first chunk with rows passes at once, for a consumer that waits for a row before it starts.
     /// With `pass_replicated_and_sparse_` a chunk with a replicated or sparse column passes as it is: its compact size is not what is materialized.
-    /// With `limit_hint_` the rows are also released when the hint asks for them; with `count_joined_rows_` they are counted in it.
+    /// With `limit_progress_` it holds at most the rows that the `LIMIT` above probably needs from it, see `getMinRowsForLimit`.
     explicit SimpleSquashingChunksTransform(
         SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
         size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool pass_first_rows_ = false,
-        bool pass_replicated_and_sparse_ = false, JoinLimitHintPtr limit_hint_ = nullptr, bool count_joined_rows_ = false);
+        bool pass_replicated_and_sparse_ = false, LimitProgressPtr limit_progress_ = nullptr);
 
     String getName() const override { return "SimpleSquashingTransform"; }
 
@@ -70,11 +70,12 @@ private:
     Chunk passed_chunk;
     bool pass_first_rows;
 
-    const JoinLimitHintPtr limit_hint;
-    const bool count_joined_rows;
+    const LimitProgressPtr limit_progress;
     size_t released_rows = 0;
 
-    void countReleasedRows(size_t rows);
+    /// At most as many rows as it has released, so the blocks still grow under a `LIMIT` that is never reached. Steps in between
+    /// can drop or add rows, so the rows that the `LIMIT` still needs are scaled by how many it received for the released ones.
+    size_t getMinRowsForLimit() const;
 };
 
 /// Like `SimpleSquashingChunksTransform`, but for a consumer that takes the rows as they come:

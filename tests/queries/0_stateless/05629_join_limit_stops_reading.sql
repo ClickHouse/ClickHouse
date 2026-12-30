@@ -117,6 +117,21 @@ SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threa
     log_comment = '05629_join_limit_stops_reading_dense_first_input';
 SELECT v FROM t_dense_first AS p LEFT JOIN t_build AS b ON p.k < b.k WHERE p.k = 7 LIMIT 16000 FORMAT Null
 SETTINGS max_threads = 1, log_comment = '05629_join_limit_stops_reading_dense_first_nested_loop';
+-- the same when a filter, a DISTINCT or another join drops nine joined rows in ten, or when one probe row joins ten build rows;
+-- lazily read columns would change how many bytes the squashing holds
+SELECT v FROM t_dense_first AS p INNER JOIN t_build AS b ON p.k = b.k WHERE (toUInt64(p.v) + length(b.s)) % 100 = 8 LIMIT 1600 FORMAT Null
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threads = 1, query_plan_optimize_lazy_materialization = 0,
+    log_comment = '05629_join_limit_stops_reading_dense_first_filter';
+SELECT DISTINCT intDiv(toUInt64(p.v), 100) FROM t_dense_first AS p INNER JOIN t_build AS b ON p.k = b.k LIMIT 1600 FORMAT Null
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threads = 1,
+    log_comment = '05629_join_limit_stops_reading_dense_first_distinct';
+SELECT v FROM t_dense_first AS p INNER JOIN t_build AS b ON p.k = b.k INNER JOIN t_build AS c ON toUInt64(p.v) % 100 = c.k
+WHERE p.k = 7 LIMIT 1600 FORMAT Null
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 0, max_threads = 1, query_plan_optimize_join_order_limit = 0,
+    query_plan_optimize_lazy_materialization = 0, log_comment = '05629_join_limit_stops_reading_dense_first_chain';
+SELECT v FROM t_dense_first AS p INNER JOIN (SELECT 7 AS k FROM numbers(10)) AS b ON p.k = b.k LIMIT 170000 FORMAT Null
+SETTINGS hash_join_layout = 'serial', enable_join_runtime_filters = 1, max_threads = 1,
+    log_comment = '05629_join_limit_stops_reading_dense_first_multiply';
 -- a block nested loop join reads its right input till the end, so a join there squashes its input as without a LIMIT
 SELECT min(bs) > 100 FROM
 (

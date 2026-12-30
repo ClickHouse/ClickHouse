@@ -181,11 +181,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
 
-    const bool squash_output = join->supportParallelJoin() && (min_block_size_rows > 0 || min_block_size_bytes > 0);
-    JoinLimitHintPtr limit_hint;
-    if (limit_above)
-        limit_hint = std::make_shared<JoinLimitHint>(*limit_above, std::max(pipelines[0]->getNumStreams(), max_streams), squash_output);
-
     if (!use_sharding)
     {
         if (join->pipelineType() == JoinPipelineType::YShaped)
@@ -204,7 +199,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 max_block_size,
                 min_block_size_rows,
                 min_block_size_bytes,
-                limit_hint,
+                limit_progress,
                 max_streams,
                 this,
                 left_pipeline_order != LeftPipelineOrder::None,
@@ -230,7 +225,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 max_block_size,
                 min_block_size_rows,
                 min_block_size_bytes,
-                limit_hint,
+                limit_progress,
                 primary_key_sharding.shard_streams,
                 /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
@@ -254,7 +249,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         });
     }
 
-    if (squash_output)
+    if (join->supportParallelJoin() && (min_block_size_rows > 0 || min_block_size_bytes > 0))
     {
         const auto & parameters = join->getParameters();
         const size_t max_rows = parameters.settings.max_joined_block_size_rows;
@@ -264,7 +259,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
             {
                 return tag_tail(std::make_shared<SimpleSquashingChunksTransform>(
                     header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes,
-                    /*pass_first_rows_=*/ false, /*pass_replicated_and_sparse_=*/ false, limit_hint, /*count_joined_rows_=*/ true));
+                    /*pass_first_rows_=*/ false, /*pass_replicated_and_sparse_=*/ false, limit_progress));
             });
     }
     else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))
