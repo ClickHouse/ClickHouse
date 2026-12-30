@@ -2396,6 +2396,7 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
     const std::optional<TopKFilterInfo> & top_k_filter_info,
     bool allow_top_k_prewhere_query_condition_cache,
     bool use_sampling,
+    const ActionsDAG::Node * condition_cache_hint,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ReadFromMergeTree::Indexes & indexes,
     const ContextPtr & context,
@@ -2548,7 +2549,7 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         /// consults them. See getSkipIndexProfiledConditionHash and issue #108519.
         UInt64 profiled_condition_hash
             = getSkipIndexProfiledConditionHash(condition_hash, indexes, settings[Setting::distributed_index_analysis]);
-        const bool probe_profiled_condition_hash = profiled_condition_hash != condition_hash;
+        const bool probe_profiled_condition_hash = !condition_cache_hint && profiled_condition_hash != condition_hash;
         const bool also_probe_topk_reuse_predicate_only_hash = has_topk_reuse_predicate_only_hash;
         const UInt64 topk_reuse_predicate_only_profiled_hash = also_probe_topk_reuse_predicate_only_hash
             ? getSkipIndexProfiledConditionHash(
@@ -2574,6 +2575,11 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         for (auto it = parts_with_ranges.begin(); it != parts_with_ranges.end();)
         {
             auto & part_with_ranges = *it;
+            if (condition_cache_hint && !part_with_ranges.read_hints.can_use_condition_cache_hint)
+            {
+                ++it;
+                continue;
+            }
             stats.total_granules += part_with_ranges.getMarksCount();
 
             const auto & data_part = part_with_ranges.data_part;
@@ -2695,6 +2701,19 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
 
         return stats;
     };
+
+    if (condition_cache_hint)
+    {
+        /// Neither the full `PREWHERE` nor the `WHERE` is part of the requested key.
+        auto stats = drop_mark_ranges(condition_cache_hint, /*apply_top_k_salt=*/false, /*prewhere_top_k_salt=*/false);
+        LOG_DEBUG(
+            log,
+            "Query condition cache has dropped {}/{} granules for {}.",
+            stats.granules_dropped,
+            stats.total_granules,
+            condition_cache_hint->result_name);
+        return;
+    }
 
     if (const auto & prewhere_info = prewhere_info_for_cache)
     {

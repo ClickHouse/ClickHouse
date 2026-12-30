@@ -380,7 +380,20 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
         if (step->actions)
             set_spillables.add(step->actions->getActionsDAG());
 
-    if (prewhere_info && reader_settings.use_query_condition_cache)
+    if (prewhere_info && reader_settings.use_query_condition_cache && reader_settings.condition_cache_hint_hash)
+    {
+        /// A fused reader cannot identify which conjunct dropped a granule, and a lazy read
+        /// only sees the requested rows. Plan rewrites must also preserve the original prefix.
+        const auto * hint = getLeadingConditionCacheHint(*prewhere_info);
+        if (hint && !lazy_materializing_rows && std::ranges::any_of(prewhere_actions.steps, &PrewhereExprStep::ends_condition_cache_hint)
+            && queryConditionCacheHash(hint->getHash(), reader_settings.query_condition_cache_settings_salt)
+                == *reader_settings.condition_cache_hint_hash)
+        {
+            prewhere_condition_for_query_condition_cache.emplace(*reader_settings.condition_cache_hint_hash, hint->result_name);
+            prewhere_query_condition_cache_records_dropped_marks = true;
+        }
+    }
+    else if (prewhere_info && reader_settings.use_query_condition_cache)
     {
         prewhere_condition_for_query_condition_cache = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings);
 
@@ -601,7 +614,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             /// into the QueryConditionCache. Skip attaching them when on-fly mutations run ahead of
             /// the filter, otherwise a mutation-filtered mark would poison the cache for a later
             /// apply_mutations_on_fly = 0 query.
-            if (!current_task.appliesMutationsBeforePrewhere())
+            if (!reader_settings.condition_cache_hint_hash && !current_task.appliesMutationsBeforePrewhere())
             {
                 String part_name
                     = data_part_info->isProjectionPart() ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName()) : data_part_info->getPartName();
@@ -746,6 +759,8 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                 /// to the PREWHERE predicate (a later query without the policy would skip rows it should see).
                 if (reader_settings.use_query_condition_cache && task && prewhere_info
                     && prewhere_condition_for_query_condition_cache
+                    && (!reader_settings.condition_cache_hint_hash
+                        || (task->getInfo().read_hints.can_use_condition_cache_hint && !task->getPrewhereUnmatchedMarks().empty()))
                     && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                     && !task->appliesMutationsBeforePrewhere()
                     && !row_level_filter

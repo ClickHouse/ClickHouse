@@ -24,6 +24,31 @@ This function returns the argument you pass to it, which is useful for debugging
     factory.registerFunction("identity", [](ContextPtr){ return FunctionIdentityBase::create({}, "identity", true); }, documentation);
 }
 
+REGISTER_FUNCTION(ConditionCacheHint)
+{
+    FunctionDocumentation::Description description = R"(
+Marks the first condition of a `MergeTree` `PREWHERE` for reuse in the [query condition cache](/concepts/features/performance/caches/query-condition-cache#condition-cache-hint).
+The argument still filters rows. Later conditions can change between queries without creating new cache entries.
+Use a single hint around a deterministic condition or conjunction with `use_query_condition_cache` and `enable_multiple_prewhere_read_steps` enabled.
+)";
+    FunctionDocumentation::Syntax syntax = "conditionCacheHint(predicate)";
+    FunctionDocumentation::Arguments arguments = {{"predicate", "The condition to reuse.", {"Any"}}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the argument unchanged.", {"Any"}};
+    FunctionDocumentation::Examples examples
+        = {{"Read a page of matching events",
+            R"(
+CREATE TABLE events (id UInt64, service String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO events VALUES (1, 'api'), (2, 'web'), (3, 'api');
+SELECT id FROM events PREWHERE conditionCacheHint(service = 'api') AND id < 3 ORDER BY id DESC LIMIT 1;
+)",
+            "1"}};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+    factory.registerFunction(
+        "conditionCacheHint", [](ContextPtr) { return FunctionIdentityBase::create({}, "conditionCacheHint", false); }, documentation);
+}
+
 REGISTER_FUNCTION(ScalarSubqueryResult)
 {
     factory.registerFunction("__scalarSubqueryResult", [](ContextPtr){ return FunctionIdentityBase::create({}, "__scalarSubqueryResult", false); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS);

@@ -8,6 +8,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -98,7 +99,7 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
     {
         const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
         collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
-            && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere.has_value();
+            && (reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere || reader_settings.condition_cache_hint_hash);
     }
 }
 
@@ -385,13 +386,18 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     /// predicate alone empties it. We can assert that only if no synthesized dynamic filter (a top-K threshold
     /// filter, a join runtime filter) removed any of its rows: once a dynamic filter has thinned a granule, a
     /// user step that empties the remnant is not emptying the granule -- most of it was already gone -- so the
-    /// drop cannot be attributed to PREWHERE (fail-closed). `dynamic_touched[g]` records that a dynamic filter
+    /// drop cannot be attributed to PREWHERE (fail-closed). `dynamic_touched` records that a dynamic filter
     /// reduced g's survivors anywhere in the chain, including a top-K filter that runs before the first user
     /// step; the final verdict also requires g to be empty after the last user step. Row-level policies, on-fly
     /// mutations and lightweight deletes are not dynamic filters and do not contaminate: they run before PREWHERE
     /// and are excluded via the `entering` snapshot instead.
+    struct GranuleFlags
+    {
+        bool dynamic_touched = false;
+        bool survived_hint = false;
+    };
+    VectorWithMemoryTracking<GranuleFlags> prewhere_flags;
     std::vector<size_t> prewhere_prev_surviving; /// survivors per granule after the previously tracked step
-    std::vector<char> prewhere_dynamic_touched;  /// a synthesized dynamic filter removed rows from this granule
     bool prewhere_tracking_started = false;
 
     /// Fold one chain step into the per-granule attribution above. Called for every reader up to the last
@@ -407,7 +413,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         {
             /// Survivors before the first reader are the raw rows read.
             prewhere_prev_surviving = read_result.raw_rows_per_granule;
-            prewhere_dynamic_touched.assign(surviving.size(), 0);
+            prewhere_flags.resize(surviving.size());
             prewhere_tracking_started = true;
         }
 
@@ -419,7 +425,13 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         if (is_dynamic_filter_step)
             for (size_t granule = 0; granule < surviving.size(); ++granule)
                 if (surviving[granule] < prewhere_prev_surviving[granule])
-                    prewhere_dynamic_touched[granule] = 1;
+                    prewhere_flags[granule].dynamic_touched = true;
+
+        /// A later conjunct may empty a granule that matched the hint. If an earlier step
+        /// emptied the block, or the hint is the last step, the final verdict already suffices.
+        if (collect_prewhere_dropped_marks && step && step->ends_condition_cache_hint && step_index < last_query_prewhere_reader_index)
+            for (size_t granule = 0; granule < surviving.size(); ++granule)
+                prewhere_flags[granule].survived_hint = surviving[granule] > 0;
 
         prewhere_prev_surviving = std::move(surviving);
     };
@@ -475,8 +487,8 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
 
     applyPatchesAfterReader(read_result, range_readers.size() - 1);
 
-    /// Account the granules this block read and dropped by PREWHERE. For each granule, feed three flags to the
-    /// mark combiner: whether rows reached the user predicate (`read`), whether any survived it (`survived`),
+    /// Account the granules this block read and dropped by PREWHERE. The profile events depend on three
+    /// flags: whether rows reached the user predicate (`read`), whether any survived it (`survived`),
     /// and whether a synthesized dynamic filter removed rows from it (`contaminated`). `read` is `entering > 0`
     /// -- the survivors reaching the first query-PREWHERE reader, or the raw rows read when PREWHERE is first --
     /// so marks pruned before PREWHERE and granules emptied by an earlier mutation/row-policy filter are not
@@ -506,15 +518,15 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             /// the mark even when no row of this fragment reached the user predicate).
             std::vector<size_t> visit(entering.size(), 0);
             for (size_t granule = 0; granule < visit.size(); ++granule)
-                if (entering[granule] > 0 || prewhere_dynamic_touched[granule])
+                if (entering[granule] > 0 || prewhere_flags[granule].dynamic_touched)
                     visit[granule] = 1;
 
             read_result.forEachGranuleMark(visit, [&](size_t mark, size_t granule)
             {
                 const bool read = entering[granule] > 0;
                 const bool survived = read && prewhere_prev_surviving[granule] > 0;
-                const bool contaminated = prewhere_dynamic_touched[granule] != 0;
-                feedPrewhereGranuleMark(mark, read, survived, contaminated);
+                const auto & flags = prewhere_flags[granule];
+                feedPrewhereGranuleMark(mark, read, survived, flags.dynamic_touched, flags.survived_hint);
             });
         }
 
@@ -531,7 +543,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     return read_result;
 }
 
-void MergeTreeReadersChain::feedPrewhereGranuleMark(size_t mark, bool was_read, bool survived, bool contaminated)
+void MergeTreeReadersChain::feedPrewhereGranuleMark(size_t mark, bool was_read, bool survived, bool contaminated, bool survived_hint)
 {
     /// Marks arrive in non-decreasing order across the whole part read. The only repeat is the trailing
     /// granule of one block continuing as the leading granule of the next, so an equal mark means the same
@@ -544,6 +556,7 @@ void MergeTreeReadersChain::feedPrewhereGranuleMark(size_t mark, bool was_read, 
         prewhere_pending_read |= was_read;
         prewhere_pending_survived |= survived;
         prewhere_pending_contaminated |= contaminated;
+        prewhere_pending_survived_hint |= survived_hint;
         return;
     }
 
@@ -555,6 +568,7 @@ void MergeTreeReadersChain::feedPrewhereGranuleMark(size_t mark, bool was_read, 
     prewhere_pending_read = was_read;
     prewhere_pending_survived = survived;
     prewhere_pending_contaminated = contaminated;
+    prewhere_pending_survived_hint = survived_hint;
 
     /// Count the granule as read as soon as PREWHERE touches it, so an early-terminating query still reports
     /// the granules it read; whether it is also dropped is decided once the granule is complete. A fragment a
@@ -571,7 +585,7 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
     {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
-        if (collect_prewhere_dropped_marks)
+        if (collect_prewhere_dropped_marks && !prewhere_pending_survived_hint)
         {
             const size_t mark = *prewhere_pending_mark;
             if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
@@ -585,6 +599,7 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     prewhere_pending_read = false;
     prewhere_pending_survived = false;
     prewhere_pending_contaminated = false;
+    prewhere_pending_survived_hint = false;
 }
 
 void MergeTreeReadersChain::executeActionsBeforePrewhere(

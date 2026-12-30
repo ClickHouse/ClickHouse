@@ -22,6 +22,11 @@ namespace ErrorCodes
 namespace
 {
 
+bool isConditionCacheHint(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "conditionCacheHint";
+}
+
 /// Stores the list of columns required to compute a node in the DAG.
 struct NodeInfo
 {
@@ -137,6 +142,7 @@ struct ConditionGroup
 {
     ActionsDAG::NodeRawConstPtrs nodes;
     bool needs_filtered_input;
+    bool ends_cache_hint = false;
 };
 
 using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
@@ -147,7 +153,8 @@ void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
     const NodesInfo & info,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr,
+    size_t hinted_atoms = 0)
 {
     for (size_t i = 0; i < nodes.size(); ++i)
     {
@@ -161,12 +168,15 @@ void appendGroups(
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
         const bool may_throw = current.may_throw && !prewhereConditionCannotThrow(node);
-        const bool starts_step = step_starts && step_starts->contains(node);
+        /// The first unmarked condition needs its own verdict even if it uses the same columns.
+        const bool starts_step = i == hinted_atoms || (step_starts && step_starts->contains(node));
 
         if (same_columns && !may_throw && !crosses_dynamic_filter_boundary && !starts_step)
             groups.back().nodes.push_back(node);
         else
             groups.push_back({{node}, may_throw});
+        if (i + 1 == hinted_atoms)
+            groups.back().ends_cache_hint = true;
     }
 }
 
@@ -272,6 +282,7 @@ public:
             const size_t first = refined.size();
             appendGroups(refined, atoms, nodes_info);
             refined[first].needs_filtered_input |= group.needs_filtered_input;
+            refined.back().ends_cache_hint = group.ends_cache_hint;
         }
         groups.swap(refined);
     }
@@ -478,6 +489,22 @@ const ActionsDAG::Node & addFunction(
 
 }
 
+bool hasConditionCacheHint(const SelectQueryInfo & query_info)
+{
+    return (query_info.prewhere_info && std::ranges::any_of(query_info.prewhere_info->prewhere_actions.getNodes(), isConditionCacheHint))
+        || (query_info.filter_actions_dag && std::ranges::any_of(query_info.filter_actions_dag->getNodes(), isConditionCacheHint));
+}
+
+const ActionsDAG::Node * getLeadingConditionCacheHint(const PrewhereInfo & prewhere, const ActionsDAG * full_filter)
+{
+    const auto & root = prewhere.prewhere_actions.findInOutputs(prewhere.prewhere_column_name);
+    const auto * first = root.function_base && root.function_base->getName() == "and" ? root.children.front() : &root;
+    if (!isConditionCacheHint(*first) || std::ranges::count_if(prewhere.prewhere_actions.getNodes(), isConditionCacheHint) != 1
+        || (full_filter && std::ranges::count_if(full_filter->getNodes(), isConditionCacheHint) > 1))
+        return nullptr;
+    return first;
+}
+
 bool isDynamicRuntimePrewhereFilter(const ActionsDAG::Node * node)
 {
     if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
@@ -561,16 +588,27 @@ bool tryBuildPrewhereSteps(
     const auto & condition_root = prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name);
     ConjunctionSplitter splitter(*prewhere_info, actions_settings);
     const auto * conjunction = splitter.getConjunction(&condition_root, true);
-    if (!conjunction)
+    const auto * hint = getLeadingConditionCacheHint(*prewhere_info);
+    if (!conjunction && !hint)
         return false;
 
     ActionsDAG::NodeRawConstPtrs condition_nodes;
-    if (conjunction != &condition_root)
-        condition_nodes.push_back(&condition_root);
-    else
+    if (hint)
     {
-        for (const auto * child : conjunction->children)
-            splitter.flatten(child, condition_nodes, false);
+        /// Keep the original wrapper for hashing. Split a marked conjunction into the same
+        /// steps as an unwrapped one and keep the boundary when refining aliases below.
+        if (splitter.getConjunction(hint->children.front(), false))
+            splitter.flatten(hint->children.front(), condition_nodes, false);
+        else
+            condition_nodes.push_back(hint);
+    }
+    const size_t hinted_atoms = condition_nodes.size();
+    if (conjunction && conjunction != &condition_root)
+        condition_nodes.push_back(&condition_root);
+    else if (conjunction)
+    {
+        for (size_t i = hint ? 1 : 0; i < conjunction->children.size(); ++i)
+            splitter.flatten(conjunction->children[i], condition_nodes, false);
     }
 
     /// 2. Collect the set of columns that are used in the condition
@@ -604,7 +642,7 @@ bool tryBuildPrewhereSteps(
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
     std::vector<ConditionGroup> condition_groups;
-    appendGroups(condition_groups, condition_nodes, nodes_info, step_starts);
+    appendGroups(condition_groups, condition_nodes, nodes_info, step_starts, hinted_atoms);
     splitter.splitAliases(condition_groups, nodes_info);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
@@ -766,6 +804,7 @@ bool tryBuildPrewhereSteps(
                 /// A split step that is not entirely a user predicate carries a synthesized dynamic filter: the
                 /// only non-user conjuncts the splitter sees come from the query predicate's dynamic filters.
                 .is_synthesized_dynamic_filter = !step_is_query_prewhere,
+                .ends_condition_cache_hint = condition_groups[step_index].ends_cache_hint,
             };
 
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));

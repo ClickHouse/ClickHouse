@@ -56,7 +56,7 @@ public:
     /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
     [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
-    /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
+    /// Granules dropped by the cacheable part of `PREWHERE` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
 
 private:
@@ -133,7 +133,7 @@ private:
     NameSet columns_computed_by_mutation_steps;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
-    /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user
+    /// Each granule is fed in mark order from each block. Three flags govern the events: `was_read` (rows reached the user
     /// predicate), `survived` (a row survived the user predicate), and `contaminated` (a synthesized dynamic
     /// filter removed rows from it). `GranulesReadByPrewhereReaders` is incremented as soon as a granule is
     /// first seen read, so a query that stops early (e.g. a LIMIT) still counts the granules it read. The
@@ -142,8 +142,9 @@ private:
     /// `GranulesSkippedByPrewhereReaders` -- the unread remainder of a granule cut off by early termination is
     /// never declared dropped. A granule split across blocks repeats with the same mark; its flags are OR-ed, so
     /// a fragment a dynamic filter emptied before the user step still contaminates the mark even though no row
-    /// of that fragment reached the user predicate, and the granule is counted once.
-    void feedPrewhereGranuleMark(size_t mark, bool was_read, bool survived, bool contaminated);
+    /// of that fragment reached the user predicate, and the granule is counted once. `survived_hint` only
+    /// controls whether a dropped granule can be recorded under the prefix's cache key.
+    void feedPrewhereGranuleMark(size_t mark, bool was_read, bool survived, bool contaminated, bool survived_hint);
     void finalizeCompletedPrewhereGranule();
 
     bool prewhere_granule_stats_enabled = false;
@@ -160,6 +161,8 @@ private:
     bool prewhere_pending_read = false;
     bool prewhere_pending_survived = false;
     bool prewhere_pending_contaminated = false;
+    /// A later conjunct can empty a granule that still had matches at the cache boundary.
+    bool prewhere_pending_survived_hint = false;
     bool collect_prewhere_dropped_marks = false;
     MarkRanges prewhere_dropped_marks;
 

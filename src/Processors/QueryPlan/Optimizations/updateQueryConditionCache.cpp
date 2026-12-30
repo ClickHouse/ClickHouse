@@ -8,6 +8,7 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/VirtualColumnUtils.h>
 
 #include <boost/functional/hash.hpp>
@@ -103,7 +104,7 @@ void updateQueryConditionCache(const Stack & stack, const QueryPlanOptimizationS
 
     const auto & query_info = read_from_merge_tree->getQueryInfo();
     const auto & filter_actions_dag = query_info.filter_actions_dag;
-    if (!filter_actions_dag || query_info.isFinal())
+    if (!filter_actions_dag || query_info.isFinal() || hasConditionCacheHint(query_info))
         return;
 
     /// The read step neither consults nor populates the cache for such filters (see the comment at

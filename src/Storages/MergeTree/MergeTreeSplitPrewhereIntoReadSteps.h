@@ -18,6 +18,10 @@ namespace DB
 struct IndexReadTask;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
+/// Any hint opts the scan out of automatic cache keys. Only a single leading hint can supply its own key.
+bool hasConditionCacheHint(const SelectQueryInfo & query_info);
+const ActionsDAG::Node * getLeadingConditionCacheHint(const PrewhereInfo & prewhere, const ActionsDAG * full_filter = nullptr);
+
 /// `step_conditions`, if set, receives for each step the conditions it runs: conditions of the flattened conjunction, or conjuncts
 /// of an alias of an `and` that the split expanded. A condition in `step_starts` always starts a new step. Both hold nodes of the
 /// DAG of `prewhere_info`.

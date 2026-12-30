@@ -34,6 +34,7 @@
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cluster.h>
@@ -65,6 +66,7 @@
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -4825,6 +4827,58 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     if (MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(parts, mutations_snapshot))
         reader_settings.use_query_condition_cache = false;
 
+    const bool has_condition_cache_hint = hasConditionCacheHint(query_info_);
+    const ActionsDAG::Node * condition_cache_hint = nullptr;
+    if (has_condition_cache_hint)
+    {
+        const auto & prewhere = query_info_.prewhere_info;
+        condition_cache_hint = prewhere ? getLeadingConditionCacheHint(*prewhere, query_info_.filter_actions_dag.get()) : nullptr;
+        if (!reader_settings.use_query_condition_cache)
+            result.condition_cache_hint_rejection = "query condition cache disabled";
+        else if (!reader_settings.enable_multiple_prewhere_read_steps)
+            result.condition_cache_hint_rejection = "multiple PREWHERE read steps disabled";
+        else if (!condition_cache_hint)
+            result.condition_cache_hint_rejection = "expected one hint at the start of PREWHERE";
+        else if (!prewhere->need_filter || prewhere->prewhere_actions.hasInputNameShadowedByComputedNode())
+            result.condition_cache_hint_rejection = "cannot isolate the PREWHERE prefix";
+        else if (
+            !VirtualColumnUtils::isDeterministic(condition_cache_hint)
+            || QueryPlanOptimizations::hasRowDependentFunctions(prewhere->prewhere_actions))
+            result.condition_cache_hint_rejection = "non-deterministic prefix or stateful PREWHERE";
+        else if (
+            query_info_.isFinal() || result.sampling.use_sampling || query_info_.row_level_filter
+            || data.hasEnabledMaskingPolicies(context_))
+            result.condition_cache_hint_rejection = "FINAL, sampling or access policy";
+        else if (top_k_filter_info || vector_search_parameters || projection_parts_exist)
+            result.condition_cache_hint_rejection = "TopK, vector search or projection";
+        else if (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts())
+            result.condition_cache_hint_rejection = "pending mutations or patches";
+        else
+        {
+            /// A metadata-only change to a `DEFAULT` expression can change a missing column
+            /// without changing the part name. Only the inputs of the hint have to be stored.
+            ActionsDAG::NodeRawConstPtrs inputs;
+            visitReachableNodes(
+                {condition_cache_hint},
+                [&](const ActionsDAG::Node * node)
+                {
+                    if (node->type == ActionsDAG::ActionType::INPUT)
+                        inputs.push_back(node);
+                    return VisitResult::Continue;
+                });
+            for (auto & part : res_parts)
+            {
+                part.read_hints.can_use_condition_cache_hint = std::ranges::all_of(inputs, [&](const auto * input)
+                {
+                    const auto column = part.data_part->tryGetColumnForTable(input->result_name, metadata_snapshot->getColumns());
+                    return column && column->type->equals(*input->result_type);
+                });
+            }
+            result.condition_cache_hint_hash
+                = queryConditionCacheHash(condition_cache_hint->getHash(), reader_settings.query_condition_cache_settings_salt);
+        }
+    }
+
     MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
     {
         .data = data,
@@ -4864,7 +4918,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     /// A distributed worker reads the marks the coordinator selected, after it had applied the query condition cache.
     if (!index_analysis_already_done && !table_has_unique_key && !filter_depends_on_non_deterministic_virtuals
-        && allow_query_condition_cache_)
+        && allow_query_condition_cache_ && !result.condition_cache_hint_rejection)
     {
         auto filter_by_query_condition_cache = [&](RangesInDataParts & parts_to_filter)
         {
@@ -4875,6 +4929,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 top_k_filter_info,
                 allow_top_k_prewhere_query_condition_cache_,
                 result.sampling.use_sampling,
+                condition_cache_hint,
                 mutations_snapshot,
                 *indexes,
                 context_,
@@ -5055,10 +5110,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         }
 
         std::optional<size_t> condition_hash;
-        if (reader_settings.use_query_condition_cache && query_info_.filter_actions_dag && !query_info_.isFinal()
-                && !vector_search_parameters.has_value() /// Vector search filters through the ORDER BY, so excluded ranges are not described by the WHERE DAG hash alone.
-                && !result.sampling.use_sampling)        /// SAMPLE-ing narrows the marks too, but the query condition cache cache key encodes only the WHERE predicate.
-                                                         /// Avoid that SAMPLE-narrowed entries poison the cache (later non-SAMPLE-ing queries would return wrong results).
+        /// The automatic key describes the full filter. It cannot identify marks dropped by the hint alone,
+        /// by a vector search in `ORDER BY`, or by sampling.
+        if (reader_settings.use_query_condition_cache && !has_condition_cache_hint && query_info_.filter_actions_dag
+            && !query_info_.isFinal() && !vector_search_parameters && !result.sampling.use_sampling)
         {
             const auto & outputs = query_info_.filter_actions_dag->getOutputs();
             /// The query condition cache for `ORDER BY ... LIMIT N` (TopK) reads is gated behind the
@@ -6994,7 +7049,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
 
     auto query_id_holder = result.checkLimits(*context, data, *data_settings);
 
-    if (!canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
+    reader_settings.condition_cache_hint_hash = result.condition_cache_hint_hash;
+    if (result.condition_cache_hint_rejection || !canRecordInQueryConditionCache(result.parts_with_ranges, result.sampling.use_sampling))
         reader_settings.use_query_condition_cache = false;
 
     /// For a TopK read, granules fully filtered by the dynamic `__topKFilter` PREWHERE may be
@@ -7017,7 +7073,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     if (top_k_filter_info)
         reader_settings.top_k_filter_rows_equal_to_threshold_dropped = top_k_filter_info->rows_equal_to_threshold_dropped;
 
-    if (reader_settings.use_query_condition_cache && !top_k_filter_info)
+    if (reader_settings.use_query_condition_cache && !top_k_filter_info && !reader_settings.condition_cache_hint_hash)
         reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
             = getQueryConditionCacheKeyForRuntimeFilteredPrewhere(*this, reader_settings.query_condition_cache_settings_salt);
 
@@ -7572,6 +7628,9 @@ void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
     std::string prefix = format_settings.detail_prefix;
     std::string_view read_type_label = format_settings.pretty ? "Read type: " : "ReadType: ";
     format_settings.out << prefix << read_type_label << readTypeToString(result.read_type) << '\n';
+    if (result.condition_cache_hint_hash || result.condition_cache_hint_rejection)
+        format_settings.out << prefix << "Condition cache hint: "
+                            << (result.condition_cache_hint_rejection ? result.condition_cache_hint_rejection : "PREWHERE prefix") << '\n';
 
     if (isQueryWithFinal())
         format_settings.out << prefix << "FINAL: 1\n";
@@ -7698,6 +7757,8 @@ void ReadFromMergeTree::describeActions(JSONBuilder::JSONMap & map) const
 {
     const auto & result = getAnalysisResult();
     map.add("Read Type", readTypeToString(result.read_type));
+    if (result.condition_cache_hint_hash || result.condition_cache_hint_rejection)
+        map.add("Condition cache hint", result.condition_cache_hint_rejection ? result.condition_cache_hint_rejection : "PREWHERE prefix");
     if (isQueryWithFinal())
         map.add("FINAL", true);
     if (!result.index_stats.empty())
