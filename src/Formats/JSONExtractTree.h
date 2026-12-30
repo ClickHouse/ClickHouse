@@ -6,6 +6,7 @@ namespace DB
 {
 
 struct FormatSettings;
+struct JSONInheritedSkipRules;
 
 struct JSONExtractInsertSettings
 {
@@ -45,6 +46,9 @@ struct JSONExtractInsertSettings
     /// If true, `Bool` accepts only JSON booleans, not numbers or numeric strings.
     /// Used inside `VariantNode` so that `Variant(Bool, IntT)` keeps `2` as `IntT` instead of `true`.
     bool no_number_to_bool_conversion = false;
+    /// SKIP and SKIP REGEXP rules of the JSON object whose array is being inserted, nullptr if there are none.
+    /// The type inferred for objects inside arrays does not contain these rules.
+    const JSONInheritedSkipRules * inherited_skip_rules = nullptr;
 };
 
 template <typename JSONParser>
