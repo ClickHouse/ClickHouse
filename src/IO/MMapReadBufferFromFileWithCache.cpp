@@ -4,9 +4,15 @@
 #include <Common/ErrnoException.h>
 #include <Common/filesystemHelpers.h>
 #include <base/getPageSize.h>
+#include <fcntl.h>
 
 #include <fmt/format.h>
 
+
+namespace ProfileEvents
+{
+    extern const Event MMappedFileCacheHits;
+}
 
 namespace DB
 {
@@ -32,39 +38,37 @@ void MMapReadBufferFromFileWithCache::init()
 }
 
 
-MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(
-    MMappedFileCache & cache, const std::string & file_name, size_t offset, size_t length_hint)
+/// The cache can hold a mapping of another file with the same path and size, so the key has the version of the file.
+static UInt128 mmapKey(const std::string & file_name, const PlatformFileVersion & version)
 {
-    mapped = cache.getOrSet(MMappedFileCache::hash(file_name, offset, length_hint), [&]
-    {
-        return std::make_shared<MMappedFile>(file_name, offset);
-    });
-
-    init();
+    return MMappedFileCache::hash(fmt::format("{}:{}", file_name, computeFileCacheVersionToken(version)), 0);
 }
 
-MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(
-    MMappedFileCache & cache, const std::string & file_name, size_t offset)
-{
-    mapped = cache.getOrSet(MMappedFileCache::hash(file_name, offset, -1), [&]
-    {
-        return std::make_shared<MMappedFile>(file_name, offset);
-    });
-
-    init();
-}
-
-MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const OpenedFile & file)
+void MMapReadBufferFromFileWithCache::map(MMappedFileCache & cache, const OpenedFile & file)
 {
     const std::string file_name = file.getFileName();
     PlatformFileVersion version;
     if (0 != platformFileVersionOfDescriptor(file.getFD(), version))
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, file_name, "Cannot fstat file {}", file_name);
+    mapped = cache.getOrSet(mmapKey(file_name, version), [&] { return std::make_shared<MMappedFile>(file); });
+}
 
-    /// The cache can hold a mapping of another file with the same path and size, so the key has the version of the file.
-    const std::string key = fmt::format("{}:{}", file_name, computeFileCacheVersionToken(version));
-    mapped = cache.getOrSet(MMappedFileCache::hash(key, 0), [&] { return std::make_shared<MMappedFile>(file); });
+MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const OpenedFile & file)
+{
+    map(cache, file);
+    init();
+}
 
+MMapReadBufferFromFileWithCache::MMapReadBufferFromFileWithCache(MMappedFileCache & cache, const std::string & file_name)
+{
+    PlatformFileVersion version;
+    if (0 == platformFileVersion(file_name, version))
+        mapped = cache.get(mmapKey(file_name, version));
+    if (mapped)
+        ProfileEvents::increment(ProfileEvents::MMappedFileCacheHits);
+    else
+        /// The key comes from the opened file: another file can take the path after `stat`.
+        map(cache, OpenedFile(file_name, O_RDONLY | O_CLOEXEC));
     init();
 }
 

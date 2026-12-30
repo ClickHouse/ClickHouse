@@ -59,14 +59,10 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBufferFromFileBase(
     {
         try
         {
-            std::unique_ptr<MMapReadBufferFromFileWithCache> res;
-            if (opened_file)
-                res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, *opened_file);
-            else if (file_size)
-                res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, filename, 0, *file_size);
-            else
-                res = std::make_unique<MMapReadBufferFromFileWithCache>(*settings.local_fs_settings.mmap_cache, filename, 0);
-
+            auto & mmap_cache = *settings.local_fs_settings.mmap_cache;
+            auto res = opened_file
+                ? std::make_unique<MMapReadBufferFromFileWithCache>(mmap_cache, *opened_file)
+                : std::make_unique<MMapReadBufferFromFileWithCache>(mmap_cache, filename);
             ProfileEvents::increment(ProfileEvents::CreatedReadBufferMMap);
             return res;
         }
