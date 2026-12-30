@@ -5,7 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The segmentation engines of `LineAsString`, `Regexp`, `TSV` and `TSKV` count rows ending with '\n' 64 bytes at a time
-# (`RowSkipper`) and fall back to their per-row search at escapes and '\r'. The data and the row numbers must not depend on it,
+# (`RowSkipper`) and fall back to their per-row search at "\n\r" and at the ends of buffers and segments. An escape or a '\r'
+# can change where a row ends in `TSV`, `TSVRaw` and `TSKV`. The data and the row numbers must not depend on the bulk counting,
 # wherever these characters fall relative to the 64-byte blocks and the segment ends.
 
 # With `min_chunk_bytes_for_parallel_parsing` of a few bytes, parallel parsing passes thousands of tiny segments between

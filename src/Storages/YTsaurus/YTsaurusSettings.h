@@ -1,6 +1,5 @@
 #pragma once
 
-#if USE_YTSAURUS
 #include <Core/BaseSettingsFwdMacros.h>
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
@@ -54,5 +53,3 @@ private:
     std::unique_ptr<YTsaurusSettingsImpl> impl;
 };
 }
-
-#endif

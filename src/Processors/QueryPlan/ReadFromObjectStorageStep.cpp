@@ -384,7 +384,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             group.addTransform(std::make_shared<MergingSortedTransform>(
                 group.getSharedHeader(),
                 group.numOutputPorts(),
-                sort_description,
+                bindSortDescription(sort_description, group.getHeader()),
                 max_block_size,
                 /*max_block_size_bytes=*/ 0,
                 /*max_dynamic_subcolumns=*/ std::nullopt,

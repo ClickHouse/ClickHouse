@@ -1,6 +1,6 @@
 -- A new `Distributed`, `Remote` or `RemoteSecure` table fills the `background_insert_*` settings its definition leaves
 -- out from the `distributed_background_insert_*` settings of the global context, not of the session. So
--- `system.engine_settings` reports these four settings with the server's values, and a `SET` in this session does not
+-- `system.engine_settings` reports these settings with the server's values, and a `SET` in this session does not
 -- move them. `changed` is that of the `distributed` section of the server configuration, which sets none of them here.
 
 -- Before any `SET`, the session's settings are the server's.

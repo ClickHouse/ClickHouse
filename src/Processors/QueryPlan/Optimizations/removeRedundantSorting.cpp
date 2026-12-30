@@ -1,8 +1,9 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -234,14 +235,22 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
-            else
+            else if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step); logical_join)
             {
-                const auto * trans = dynamic_cast<const ITransformingStep *>(step);
-                if (!trans)
-                    break;
-
-                if (!trans->getDataStreamTraits().preserves_sorting)
-                    break;
+                if (logical_join->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            /// The optimization runs again when the joins are already physical, see `optimizeTreeSecondPass`
+            else if (const auto * join = typeid_cast<const JoinStep *>(step); join)
+            {
+                const auto & condition = join->getJoin()->getJoinSpec().mixed;
+                if (condition && condition->actions->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(step); nested_loop_join)
+            {
+                if (nested_loop_join->getCondition().hasStatefulFunctions())
+                    return false;
             }
         }
 
@@ -265,7 +274,7 @@ private:
 
             /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
             if (const auto * join_step = typeid_cast<const JoinStep *>(step);
-                join_step && join_step->getJoin()->getTableJoin().kind() == JoinKind::Paste)
+                join_step && join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
                 return false;
 
             if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step);

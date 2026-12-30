@@ -18,6 +18,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool distributed_background_insert_batch;
+    extern const SettingsUInt64 distributed_background_insert_max_retries;
     extern const SettingsMilliseconds distributed_background_insert_max_sleep_time_ms;
     extern const SettingsMilliseconds distributed_background_insert_sleep_time_ms;
     extern const SettingsBool distributed_background_insert_split_batch_on_failure;
@@ -44,6 +45,7 @@ namespace ErrorCodes
     DECLARE_WITH_ALIAS(UInt64, background_insert_split_batch_on_failure, 0, "Default - distributed_background_insert_split_batch_on_failure", 0, monitor_split_batch_on_failure) \
     DECLARE_WITH_ALIAS(Milliseconds, background_insert_sleep_time_ms, 0, "Default - distributed_background_insert_sleep_time_ms", 0, monitor_sleep_time_ms) \
     DECLARE_WITH_ALIAS(Milliseconds, background_insert_max_sleep_time_ms, 0, "Default - distributed_background_insert_max_sleep_time_ms", 0, monitor_max_sleep_time_ms) \
+    DECLARE_WITH_ALIAS(UInt64, background_insert_max_retries, 0, "Default - distributed_background_insert_max_retries", 0, monitor_max_retries) \
     DECLARE(Bool, flush_on_detach, true, "Flush data to remote nodes on DETACH/DROP/server shutdown", 0) \
 
 DECLARE_SETTINGS_TRAITS(DistributedSettingsTraits, LIST_OF_DISTRIBUTED_SETTINGS, DISTRIBUTED_SETTINGS_SUPPORTED_TYPES)
@@ -125,6 +127,8 @@ void DistributedSettings::applyBackgroundInsertDefaults(const Settings & query_s
     if (!(*this)[DistributedSetting::background_insert_max_sleep_time_ms].changed)
         (*this)[DistributedSetting::background_insert_max_sleep_time_ms]
             = query_settings[Setting::distributed_background_insert_max_sleep_time_ms];
+    if (!(*this)[DistributedSetting::background_insert_max_retries].changed)
+        (*this)[DistributedSetting::background_insert_max_retries] = query_settings[Setting::distributed_background_insert_max_retries];
 }
 
 bool DistributedSettings::hasBuiltin(std::string_view name)
