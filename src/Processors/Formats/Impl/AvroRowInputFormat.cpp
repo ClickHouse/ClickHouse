@@ -1213,12 +1213,15 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     if (header.has(current_path) && !absent_columns.contains(current_path))
     {
         auto target_column_idx = header.getPositionByName(current_path);
+        if (column_bound[target_column_idx])
+            return AvroDeserializer::Action(createSkipFn(node));
         const auto & column = header.getByPosition(target_column_idx);
         try
         {
             current_column_name = column.name;
             AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type));
             column_found[target_column_idx] = true;
+            column_bound[target_column_idx] = true;
             return action;
         }
         catch (Exception & e)
@@ -1230,33 +1233,59 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     else if (node->type() == avro::AVRO_RECORD)
     {
         VectorWithMemoryTracking<AvroDeserializer::Action> field_actions(node->leaves());
-        for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
+        /// The name a field is read as: for top-level fields it may be remapped (e.g. by Iceberg field id), and fields without a mapping are skipped.
+        auto read_name_at = [&](int i) -> const String *
         {
-            const auto & field_node = node->leafAt(i);
-            const auto * field_name = &node->nameAt(i);
+            const auto & name = node->nameAt(i);
             if (current_path.empty() && top_level_read_names)
             {
-                auto read_name = top_level_read_names->find(*field_name);
+                auto read_name = top_level_read_names->find(name);
                 if (read_name == top_level_read_names->end())
+                    return nullptr;
+                return &read_name->second;
+            }
+            return &name;
+        };
+        /// A top-level field named like a column is read for it, not a nested path of the same name: a column shadows a subcolumn.
+        auto shadows_nested_paths = [&](int i)
+        {
+            const auto * read_name = read_name_at(i);
+            return current_path.empty() && read_name && header.has(*read_name);
+        };
+        for (bool shadowing_fields : {true, false})
+        {
+            for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
+            {
+                if (shadows_nested_paths(i) != shadowing_fields)
+                    continue;
+                const auto & field_node = node->leafAt(i);
+                const auto * field_name = read_name_at(i);
+                if (!field_name)
                 {
                     field_actions[i] = AvroDeserializer::Action(createSkipFn(field_node));
                     continue;
                 }
-                field_name = &read_name->second;
+                field_actions[i] = createAction(header, field_node, concatPath(current_path, *field_name));
             }
-            field_actions[i] = createAction(header, field_node, concatPath(current_path, *field_name));
         }
         return AvroDeserializer::Action::recordAction(field_actions);
     }
     else if (node->type() == avro::AVRO_UNION)
     {
+        /// Only one branch is read per row, so each one starts from the columns bound before the union.
+        const auto bound_before_union = column_bound;
+        auto bound_in_any_branch = column_bound;
         VectorWithMemoryTracking<AvroDeserializer::Action> branch_actions(node->leaves());
         for (int i = 0; i < static_cast<int>(node->leaves()); ++i)
         {
+            column_bound = bound_before_union;
             const auto & branch_node = node->leafAt(i);
             const auto & branch_name = nodeName(branch_node);
             branch_actions[i] = createAction(header, branch_node, concatPath(current_path, branch_name));
+            for (size_t j = 0; j < column_bound.size(); ++j)
+                bound_in_any_branch[j] = bound_in_any_branch[j] || column_bound[j];
         }
+        column_bound = std::move(bound_in_any_branch);
         return AvroDeserializer::Action::unionAction(branch_actions);
     }
     else if (node->type() == avro::AVRO_ARRAY)
@@ -1264,7 +1293,9 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         /// If header doesn't have column with current_path name and node is Array(Record),
         /// check if we have a flattened Nested table with such name.
         Names nested_names = Nested::getAllNestedColumnsForTable(header, current_path);
-        std::erase_if(nested_names, [&](const String & name) { return absent_columns.contains(name); });
+        std::erase_if(
+            nested_names,
+            [&](const String & name) { return absent_columns.contains(name) || column_bound[header.getPositionByName(name)]; });
         auto nested_avro_node = node->leafAt(0);
         if (nested_names.empty() || nested_avro_node->type() != avro::AVRO_RECORD)
             return AvroDeserializer::Action(createSkipFn(node));
@@ -1302,6 +1333,8 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
             column_found[nested_column_index] = true;
         }
 
+        for (size_t index : nested_indexes)
+            column_bound[index] = true;
         return AvroDeserializer::Action(std::move(nested_indexes), std::move(nested_field_actions));
     }
     else
@@ -1322,6 +1355,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
     column_types = header.getDataTypes();
     column_found.resize(header.columns());
+    column_bound.resize(header.columns());
     row_action = createAction(header, schema_root, column_name);
     // fail on missing fields when allow_missing_fields = false
     if (!allow_missing_fields)
@@ -1364,13 +1398,16 @@ AvroDeserializer::AvroDeserializer(
             const auto & column = header.getByPosition(i);
             if (!absent_columns.contains(column.name) || absent_columns_without_default.contains(column.name))
                 continue;
-            if (auto value = column_mapper->getIcebergInitialDefault(column_mapper->getIcebergFieldPath(column.name), column.name, column.type))
+            /// A column of the header, or the field that has it as a subcolumn.
+            if (auto value = column_mapper->getIcebergInitialDefault(
+                    column_mapper->getIcebergFieldPath(column.name), column.name, column.type, ColumnMapper::IcebergPathKind::Column))
                 absent_column_defaults[i] = std::move(*value);
         }
     }
 
     column_types = header.getDataTypes();
     column_found.resize(header.columns());
+    column_bound.resize(header.columns());
     row_action = createAction(header, schema_root);
     // fail on missing fields when allow_missing_fields = false
     if (!allow_missing_fields)
@@ -1589,17 +1626,20 @@ NameSet getColumnsAbsentFromIcebergFile(
         if (!isAbsentFromIcebergAvroFile(field, column_mapper, records, file_field_ids))
             continue;
         result.insert(column.name);
-        for (String parent = column_mapper.getIcebergParentPath(field); !parent.empty(); parent = column_mapper.getIcebergParentPath(parent))
+        String child = field;
+        for (String parent = column_mapper.getIcebergParentPath(child); !parent.empty(); parent = column_mapper.getIcebergParentPath(child))
         {
             auto parent_id = storage_encoding.find(parent);
             if (parent_id == storage_encoding.end() || file_field_ids.contains(parent_id->second))
                 break;
-            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent);
+            /// The struct is the one that has the field `child`, not a column that has its dot-joined name.
+            const Field * parent_default = column_mapper.getIcebergInitialDefault(parent, column_mapper.getIcebergParentKind(child));
             if (!parent_default || parent_default->getType() != Field::Types::Tuple)
             {
                 columns_without_default.insert(column.name);
                 break;
             }
+            child = parent;
         }
     }
     return result;

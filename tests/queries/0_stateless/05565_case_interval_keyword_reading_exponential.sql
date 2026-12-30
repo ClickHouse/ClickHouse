@@ -24,3 +24,9 @@ SELECT formatQuery('SELECT ' || repeat(repeat('interval - 1 * ', 4) || 'interval
 SELECT formatQuery('SELECT interval - 1 year * ' || repeat('x * ', 600) || '('); -- { serverError SYNTAX_ERROR }
 SELECT formatQuery('SELECT case when 1 then 1 end * ' || repeat('x * ', 600) || '('); -- { serverError SYNTAX_ERROR }
 SELECT formatQuerySingleLine('SELECT interval - 1 year * (interval - 1 year * [interval - 1 year], f(interval - 1 year)), x[1], interval - 1 year * (interval)');
+
+-- SOME and ALL over brackets that do not hold one expression.
+SELECT formatQuery('SELECT ' || repeat('1 < ALL(', 20) || '1') SETTINGS max_parser_backtracks = 10000; -- { serverError SYNTAX_ERROR }
+SELECT formatQuery('SELECT * FROM f(' || repeat('1 LIKE SOME(', 20) || '1') SETTINGS max_parser_backtracks = 10000; -- { serverError SYNTAX_ERROR }
+SELECT length(formatQuery('SELECT ' || repeat('1 < ALL(', 20) || '1' || repeat(', 2)', 20))) > 0 SETTINGS max_parser_backtracks = 10000;
+SELECT formatQuerySingleLine('SELECT 1 < ALL([2, 3]), 1 < ALL(2, 3), 1 < ALL(1 < ALL([2]), 3), 1 < ALL(1 < ALL(2, 3)), 1 LIKE SOME(1 LIKE SOME(x AS y), z)');

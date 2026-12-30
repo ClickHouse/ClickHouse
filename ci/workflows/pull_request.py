@@ -374,11 +374,6 @@ workflow = Workflow.Config(
         "build": "Build (amd_release)",
     },
     runs_on_label_prefix="pr-",
-    ai_orchestrator=Workflow.OrchestratorAI.Config(
-        enabled=False,
-        provider="bedrock",
-        model="global.anthropic.claude-sonnet-5",
-    ),
 )
 
 # `should_skip_job` skips these builds together with the stress tests that use them, so
