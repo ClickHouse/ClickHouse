@@ -1,5 +1,6 @@
 ---
 sidebarTitle: 'dbt OSS, v2 and Platform (Beta)'
+slug: /integrations/dbt/dbt-core-v2-fusion-and-platform
 description: 'Status of the ClickHouse adapter in dbt OSS, dbt v2 and the dbt platform'
 keywords: ['dbt', 'dbt v2', 'dbt platform', 'dbt oss', 'dbt fusion', 'dbt core v2']
 title: 'dbt OSS, v2 and Platform (Beta)'
@@ -69,7 +70,7 @@ The tables below compare the features available in `dbt-clickhouse` (v1) with th
 | `materialized_view` | ClickHouse MV that transforms at insert time. | <Badge color="green">Supported</Badge> | |
 | `dictionary` | ClickHouse dictionary for key lookups and joins. | <Badge color="green">Supported</Badge> | |
 | `snapshot` | Type 2 slowly changing dimensions. | <Badge color="green">Supported</Badge> | |
-| `seed` | Load CSVs as tables. | <Badge color="yellow">Partial</Badge> | Numeric column types are inferred as `Int64`/`Float64` instead of `Int32`/`Float32`; use `column_types` to set them explicitly. Rows are loaded with batched `INSERT ... VALUES` statements instead of a single `insert ... format CSV`. `query_settings` set on a seed is ignored ([ClickHouse/dbt-clickhouse#812](https://github.com/ClickHouse/dbt-clickhouse/issues/812)). |
+| `seed` | Load CSVs as tables. | <Badge color="yellow">Partial</Badge> | Column types inferred from the CSV are wider than in v1: `Int64`/`Float64` instead of `Int32`/`Float32` and `DateTime64(6)` instead of `DateTime`; use `column_types` to set them explicitly. Rows are loaded with batched `INSERT ... VALUES` statements instead of a single `insert ... format CSV`. `query_settings` set on a seed is ignored ([ClickHouse/dbt-clickhouse#812](https://github.com/ClickHouse/dbt-clickhouse/issues/812)). |
 | `ephemeral` | Inline CTE, no object created. | <Badge color="green">Supported</Badge> | |
 | `distributed_table`, `distributed_incremental` | Sharded tables behind a Distributed engine. | <Badge color="green">Supported</Badge> | Self-managed clusters with `cluster` set in the profile, as in v1. |
 
@@ -109,12 +110,12 @@ The tables below compare the features available in `dbt-clickhouse` (v1) with th
 
 | Feature | What it does | dbt v2 | Notes |
 |---------|--------------|--------|-------|
-| S3 table function macro | `clickhouse_s3source()` reads S3 directly in a model. | <Badge color="green">Supported</Badge> | |
+| S3 table function macro | `clickhouse_s3source()` reads S3 directly in a model. | <Badge color="yellow">Partial</Badge> | Reads the configuration dictionary from `vars` or from explicit macro arguments, as in v1. Setting the dictionary in the model config (`taxi_s3:` in yml or `config(taxi_s3=...)`) fails at parse time with `UnusedConfigKey (dbt1060)`, because v2 rejects unknown config keys. Move it to `vars` or pass the values as arguments until the macro reads it from `config.meta` ([ClickHouse/dbt-clickhouse#839](https://github.com/ClickHouse/dbt-clickhouse/issues/839)). |
 | Cross-database macros | Helpers such as those in `dbt-utils`. | <Badge color="green">Supported</Badge> | |
 | Grants | `GRANT` statements from model config. | <Badge color="green">Supported</Badge> | |
 | `dbt clone` | Zero-copy `CLONE AS` between environments. | <Badge color="green">Supported</Badge> | MergeTree tables, seeds, snapshots and incrementals are cloned with `CLONE AS`; views and other engines fall back to views, as in v1. |
 | Query ID in run results | `query_id` in `adapter_response` for `system.query_log` correlation. | <Badge color="green">Supported</Badge> | |
-| Source freshness with `loaded_at_field` or `loaded_at_query` | `dbt source freshness` from a timestamp column or a custom query. | <Badge color="red">Not yet</Badge> | Fails with `should have a timestamp type, but got UInt32`. A source with neither setting stops the whole command instead of failing on its own as in v1. Tracked in [ClickHouse/dbt-clickhouse#813](https://github.com/ClickHouse/dbt-clickhouse/issues/813). |
+| Source freshness with `loaded_at_field` or `loaded_at_query` | `dbt source freshness` from a timestamp column or a custom query. | <Badge color="red">Not yet</Badge> | Fails with `should have a timestamp type, but got UInt32`. A source with neither setting stops the whole command instead of failing on its own as in v1. Tracked in [ClickHouse/dbt-clickhouse#813](https://github.com/ClickHouse/dbt-clickhouse/issues/813), fix in review in [dbt-labs/dbt#17391](https://github.com/dbt-labs/dbt/pull/17391). |
 
 #### Connectivity and auth {#parity-connectivity-and-auth}
 
@@ -147,8 +148,8 @@ dbt v2 adds capabilities that have no equivalent in dbt Core 1.x. They are outsi
 | Static analysis | Compile-time SQL validation and type checking without querying the warehouse. | <Badge color="red">Not yet</Badge> | Forced to `off` for ClickHouse projects until the dialect exists. |
 | Column-level lineage in the dbt platform | Column lineage view built from the run artifacts. | <Badge color="yellow">Partial</Badge> | Renders only with identifier quoting disabled in `dbt_project.yml`; the platform's fallback parser rejects backtick-quoted names ([dbt-labs/dbt#16646](https://github.com/dbt-labs/dbt/issues/16646)). |
 | Column-level lineage from the engine | Lineage written by `dbt docs generate` for the local docs site. | <Badge color="red">Not yet</Badge> | Needs static analysis. |
-| LSP and VS Code extension | Dialect-aware autocomplete and column awareness while editing. | <Badge color="yellow">Partial</Badge> | Projects open and run in the official [dbt VS Code extension](https://marketplace.visualstudio.com/items?itemName=dbtLabsInc.dbt), but its LSP features (autocomplete, column awareness...) are not available for ClickHouse yet. |
+| LSP and VS Code extension | Dialect-aware autocomplete and column awareness while editing. | <Badge color="yellow">Partial</Badge> | Projects open and run in the official [dbt VS Code extension](https://marketplace.visualstudio.com/items?itemName=dbtLabsInc.dbt), but the [extension features](https://docs.getdbt.com/docs/dbt-extension-features) that need static analysis are not available for ClickHouse yet. This includes Preview CTE, hover over `select *` to see the expanded columns, column types on hover and SQL type and schema diagnostics. |
 | Source freshness from table metadata | `dbt source freshness` for sources with neither `loaded_at_field` nor `loaded_at_query`, from the table's last modification time. | <Badge color="blue">In progress</Badge> | Being implemented ([ClickHouse/dbt-clickhouse#814](https://github.com/ClickHouse/dbt-clickhouse/issues/814)). |
-| Semantic Layer / MetricFlow | Metrics defined in dbt and queried through the Semantic Layer. | <Badge color="red">Not yet</Badge> | ClickHouse support is merged in MetricFlow; we are working with dbt Labs to enable it in the Semantic Layer. |
+| Hosted Semantic Layer | Metrics defined in dbt and queried through the dbt platform's Semantic Layer APIs. | <Badge color="blue">In progress</Badge> | We are working with dbt Labs to enable ClickHouse in the hosted Semantic Layer. For running MetricFlow on ClickHouse, see [MetricFlow](/integrations/connectors/data-ingestion/etl-tools/dbt/index#metricflow). |
 | Record and replay of adapter calls | `--fs-record` / `--fs-replay` re-run a job without a warehouse. | <Badge color="yellow">Partial</Badge> | ClickHouse catalog details (`ON CLUSTER`, `EXCHANGE`, MV links) are not recorded, so a replay can render different DDL. |
 | More authentication methods in the dbt platform | How the platform connects to ClickHouse. | <Badge color="yellow">Partial</Badge> | Username and password only today; more methods are planned. |

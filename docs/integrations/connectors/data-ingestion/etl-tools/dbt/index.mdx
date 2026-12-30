@@ -1,4 +1,5 @@
 ---
+slug: /integrations/dbt
 description: 'You can transform and model your data in ClickHouse using dbt'
 title: 'Integrating dbt and ClickHouse'
 keywords: ['dbt', 'data transformation', 'analytics engineering', 'SQL modeling', 'ELT pipeline']
@@ -214,6 +215,30 @@ The current ClickHouse adapter for dbt has several limitations you should be awa
 - The adapter currently materializes models as tables using an [INSERT INTO SELECT](/reference/statements/insert-into#inserting-the-results-of-select). This effectively means data duplication if the run is executed again. Very large datasets (PB) can result in extremely long run times, making some models unviable. To improve performance, use ClickHouse Materialized Views by implementing the view as `materialized: materialization_view`. Additionally, aim to minimize the number of rows returned by any query by utilizing `GROUP BY` where possible. Prefer models that summarize data over those that simply transform while maintaining row counts of the source.
 - The adapter doesn't manage cluster creation. The cluster used by distributed materializations must already be defined on the server.
 - When dbt creates a relation (table/view) in a database, it usually creates it as: `{{ database }}.{{ schema }}.{{ table/view id }}`. ClickHouse has no notion of schemas. The adapter therefore uses `{{schema}}.{{ table/view id }}`, where `schema` is the ClickHouse database.
+
+## MetricFlow {#metricflow}
+
+[MetricFlow](https://docs.getdbt.com/docs/build/about-metricflow?version=2) is dbt's semantic layer engine: it lets developers define business metrics and users reliably query them.
+
+**MetricFlow v1** has had experimental ClickHouse support since [0.214.0](https://github.com/dbt-labs/metricflow/releases/tag/v0.214.0).
+Install it with `dbt-clickhouse` with `pip install "dbt-metricflow[dbt-clickhouse]>=0.16.0"`, and define semantic models and metrics as in [dbt's documentation](https://docs.getdbt.com/docs/build/about-metricflow).
+
+**MetricFlow v2** adds a semantic SQL interface, more ways to define and query metrics, and MetricFlow models in dbt (see the [announcement](https://github.com/dbt-labs/dbt/discussions/17558)).
+It writes ClickHouse SQL through [sqlglot](https://sqlglot.com/sqlglot.html)'s ClickHouse dialect.
+It runs with dbt v1 or dbt v2, and converts a project's v1 semantic models and metrics automatically: follow MetricFlow's [getting started](https://github.com/dbt-labs/metricflow/blob/v2/docs/getting_started.md) and [migrating from v1](https://github.com/dbt-labs/metricflow/blob/v2/docs/from_v1.md) guides.
+
+### MetricFlow constraints {#metricflow-constraints}
+
+MetricFlow sets `join_use_nulls = 1` on every query (v1 since `metricflow` 0.214.0, v2 since `metricflow-sql` 0.9.1), and v2 also sets `group_by_use_nulls = 1` and, since `metricflow-sql` 0.9.2, `aggregate_functions_null_for_empty = 1`, so outer joins, grouping sets and aggregates over no rows return NULL, as standard SQL does.
+
+**ClickHouse version (v2)**: use ClickHouse 26.8 or later.
+Before 26.8, ClickHouse rejects cumulative metrics with a `window`, e.g. a trailing 7-day total, which MetricFlow compiles to a `RANGE` frame with an `INTERVAL` offset.
+Before 26.6, ClickHouse also rejects the `grouping` function under `group_by_use_nulls = 1` with `Argument ... of GROUPING function is not a part of GROUP BY clause`, which fails some MetricFlow v2 queries, e.g. metrics through one-to-many relationships and `ROLLUP` over several facts.
+
+**Readonly users**: dbt's ClickHouse connections change settings, so [`readonly = 1`](/reference/settings/session-settings/other#readonly) users can't run dbt commands; use `readonly = 2`, which still prevents writes and DDL but allows changing settings.
+
+**Engines that merge rows**: MetricFlow doesn't read tables with `FINAL`, so on engines like `ReplacingMergeTree` it counts rows that aren't merged yet.
+Read such a table with `FINAL` in the dataset's SQL source, e.g. `SELECT ... FROM orders FINAL`, or set [`final = 1`](/reference/settings/session-settings/other#final) in a dedicated settings profile or dbt target to apply it to every table.
 
 ## Fivetran {#fivetran}
 

@@ -1,5 +1,6 @@
 ---
 sidebarTitle: 'Materialization: materialized_view'
+slug: /integrations/dbt/materialization-materialized-view
 description: 'Specific documentation for the materialized_view materialization'
 keywords: ['clickhouse', 'dbt', 'materialized_view', 'refreshable', 'Materialized Views', 'catchup']
 title: 'Materialized views'
@@ -304,7 +305,7 @@ Possible reasons:
 
 #### Data loss during active ingestion after a `dbt run --full-refresh` is executed {#data-loss-active-ingestion}
 Some rows from the source table are missing in the target table after a `dbt run --full-refresh` is executed.
-ClickHouse materialized views act as insert triggers — they only capture data while they exist. During a full refresh, there is a brief window where the MV is dropped and recreated (the "blind window"). Any rows inserted into the source table during this window are not captured. Check the [Behavior during active ingestion](#behavior-during-active-ingestion) section for more details.
+ClickHouse materialized views act as insert triggers — they only capture data while they exist. During a full refresh, there is a brief window where the MV is dropped and recreated (the "blind window"). Any rows inserted into the source table during this window are not captured. In addition, when the target table is rebuilt with a backfill (implicit target with `catchup=True`, or `repopulate_from_mvs_on_full_refresh=True`), rows inserted while the backfill is running are written to the old target table and are discarded when the tables are exchanged, so the window is as long as the backfill takes. Check the [Behavior during active ingestion](#behavior-during-active-ingestion) section for more details.
 
 ### Debugging techniques {#debugging-techniques}
 
@@ -421,7 +422,7 @@ The following table summarizes the safety of each operation when inserts are act
 |-----------|------------------|------------------------------------|
 | First `dbt run` | 1. Create target table<br/>2. Insert data (if `catchup=True`)<br/>3. Create materialized views | ⚠️ **Materialized view is blind between steps 1 and 3.** Any rows inserted into the source during this window are not captured. |
 | Subsequent `dbt run` | `ALTER TABLE ... MODIFY QUERY` | ✅ Safe. The materialized view is updated atomically. |
-| `dbt run --full-refresh` | 1. Create backup table<br/>2. Insert data (if `catchup=True`)<br/>3. Drop materialized views<br/>4. Exchange tables<br/>5. Recreate materialized views | ⚠️ **Materialized view is blind during recreation.** Data inserted into the source between steps 3 and 5 will not appear in the new target table. |
+| `dbt run --full-refresh` | 1. Create backup table<br/>2. Insert data (if `catchup=True`)<br/>3. Drop materialized views<br/>4. Exchange tables<br/>5. Recreate materialized views | ⚠️ **Data inserted into the source between steps 2 and 5 will not appear in the new target table.** During the backfill (step 2), the existing materialized views keep writing to the old target table, which is discarded after the exchange. Between steps 3 and 5 the materialized views don't exist (they are "blind"). The window is therefore at least as long as the backfill takes. |
 
 Refreshable materialized views follow the same steps but have no insert trigger, so the "blind" windows above do not apply to them. Their initial data is described in [Initial data](#refreshable-initial-data).
 
