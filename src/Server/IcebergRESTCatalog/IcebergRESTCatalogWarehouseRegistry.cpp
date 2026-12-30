@@ -145,7 +145,7 @@ void IcebergRESTCatalogWarehouseRegistry::validateServerCredentialLocation(const
         return;
 
     static constexpr auto section = "iceberg_rest_catalog.server_credentials_allowed_locations";
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(section, keys);

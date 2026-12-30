@@ -2,18 +2,7 @@
 
 #include "config.h"
 #include <base/types.h>
-
-namespace DB::Instrumentation
-{
-
-enum class EntryType : UInt8
-{
-    ENTRY,
-    EXIT,
-    ENTRY_AND_EXIT
-};
-
-}
+#include <Parsers/InstrumentationTypes.h>
 
 #if USE_XRAY
 
@@ -43,8 +32,6 @@ namespace Instrumentation
 
 EntryType fromXRayEntryType(XRayEntryType entry_type);
 String entryTypeToString(EntryType entry_type);
-
-struct All {};
 
 }
 

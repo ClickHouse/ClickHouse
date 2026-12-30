@@ -60,6 +60,7 @@ void TraceCollector::run()
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/TraceLog.h>
+#include <Common/AllocationTrace.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/Exception.h>
@@ -213,6 +214,8 @@ TraceCollector::~TraceCollector()
 
 void TraceCollector::run()
 {
+    MemorySamplingBlockerInThread block_memory_samples;
+
     [[maybe_unused]] MemoryTrackerUntrackedAllocationsBlockerInThread blocker;
 
     DB::setThreadName(ThreadName::TRACE_COLLECTOR);
@@ -362,7 +365,8 @@ void TraceCollector::flush()
     }
 
     /// The markers reach the pipe in the order of their numbers, and the collector reads the pipe in order.
-    const UInt64 marker = ++TraceSender::flush_requested;
+    ++TraceSender::flush_requested;
+    const UInt64 marker = TraceSender::flush_requested;
     constexpr auto timeout = std::chrono::seconds(180);
     if (!TraceSender::flush_cv.wait_for(lock, timeout, [&] { return TraceSender::flush_completed >= marker; }))
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded ({} s) while waiting for the trace collector", timeout.count());

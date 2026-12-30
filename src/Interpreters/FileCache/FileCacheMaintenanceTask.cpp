@@ -1,7 +1,7 @@
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
 
 #include <Core/BackgroundSchedulePool.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 

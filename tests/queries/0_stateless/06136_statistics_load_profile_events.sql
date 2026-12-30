@@ -1,3 +1,6 @@
+-- Tags: no-parallel
+-- Tag no-parallel: the test counts loads of statistics from disk, and a concurrent `CREATE TABLE ... UUID` clears the server-wide statistics cache.
+
 -- Every load of the column statistics of a data part from disk is reported by the profile events
 -- `LoadedPartStatistics` (number of loads) and `LoadedPartStatisticsMicroseconds`, whatever needs
 -- the statistics: part pruning by statistics, answering `min`, `max` and `count` from statistics,

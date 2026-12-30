@@ -25,6 +25,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool function_locate_has_mysql_compatible_argument_order;
+    extern const SettingsBool allow_implicit_string_conversion_in_like;
     extern const SettingsBool compile_regular_expressions;
     extern const SettingsUInt64 min_count_to_compile_regular_expression;
     extern const SettingsBool compile_regular_expressions_to_bitstreams;
@@ -74,6 +75,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 enum class ExecutionErrorPolicy : uint8_t
@@ -197,24 +199,39 @@ private:
     };
 
     ArgumentOrder argument_order = ArgumentOrder::HaystackNeedle;
+    bool allow_implicit_string_conversion = false;
 
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
     /// Whether `match` may use the bit stream matcher, see `getRegexpBitstreamMatcher`.
     bool regexp_jit_bitstream = false;
 
+    /// The signature of `LIKE` accepts `Any` regardless of the setting. Enforce strict mode during type analysis.
+    void checkHaystackType(const DataTypePtr & type) const
+    {
+        if constexpr (ImplIsLike<Impl>::value)
+        {
+            if (!allow_implicit_string_conversion && !isStringOrFixedString(type) && !isEnum(type))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of first argument of function {} with allow_implicit_string_conversion_in_like = 0. "
+                    "Expected String, FixedString or Enum", type->getName(), getName());
+        }
+    }
+
 public:
     static constexpr auto name = Impl::name;
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionsStringSearch>(context); }
 
-    explicit FunctionsStringSearch([[maybe_unused]] ContextPtr context)
+    explicit FunctionsStringSearch(ContextPtr context)
     {
         if constexpr (haystack_needle_order_is_configurable == HaystackNeedleOrderIsConfigurable::Yes)
         {
             if (context->getSettingsRef()[Setting::function_locate_has_mysql_compatible_argument_order])
                 argument_order = ArgumentOrder::NeedleHaystack;
         }
+        if constexpr (ImplIsLike<Impl>::value)
+            allow_implicit_string_conversion = context && context->getSettingsRef()[Setting::allow_implicit_string_conversion_in_like];
 
         /// When JIT compilation of simple regular expressions is enabled, the impl receives the
         /// compile-count threshold; otherwise it gets a sentinel that disables the JIT path.
@@ -265,9 +282,10 @@ public:
         const String ret = (execution_error_policy == ExecutionErrorPolicy::Null)
             ? ("Nullable(" + elem + ")")
             : elem;
+        const String haystack_types = ImplIsLike<Impl>::value ? "Any" : "StringOrFixedString | Enum";
         const String haystack = (argument_order == ArgumentOrder::HaystackNeedle)
-            ? "StringOrFixedString | Enum, String"
-            : "String, StringOrFixedString | Enum";
+            ? haystack_types + ", String"
+            : "String, " + haystack_types;
         if constexpr (ImplSupportsEscape<Impl>::value)
             /// The optional 3rd argument for LIKE / SIMILAR TO is the ESCAPE character. `executeImpl`
             /// requires it to be a `ColumnConst`, so it is a constant option.
@@ -276,6 +294,20 @@ public:
             return "(" + haystack + ", [UInt]) -> " + ret;
         else
             return "(" + haystack + ") -> " + ret;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        auto result_type = IFunction::getReturnTypeImpl(arguments);
+        checkHaystackType(arguments[0]);
+        return result_type;
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        auto result_type = IFunction::getReturnTypeImpl(arguments);
+        checkHaystackType(arguments[0].type);
+        return result_type;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -351,7 +383,8 @@ public:
         PaddedPODArray<UInt32> enum_value_to_index;
         ColumnPtr enum_source_column;
 
-        if (isEnum(haystack_argument.type))
+        const WhichDataType haystack_type(haystack_argument.type);
+        if (haystack_type.isEnum())
         {
             /// The ESCAPE rewrite below preserves the constness of the needle,
             /// so the decision can be made on the original needle column.
@@ -416,10 +449,10 @@ public:
                         try_transform(*enum16, col_enum16->getData());
                 }
             }
-
-            if (!enum_needs_transform)
-                column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
         }
+
+        if (!enum_needs_transform && !haystack_type.isStringOrFixedString())
+            column_haystack = castColumn(haystack_argument, make_intrusive<DataTypeString>());
 
         ColumnPtr column_needle_rewritten;
 
@@ -492,7 +525,8 @@ public:
             return {};
         };
 
-        if constexpr (!Impl::use_default_implementation_for_constants)
+        /// The default implementation for constants needs all arguments constant, so a column start_pos still reaches here.
+        if constexpr (!Impl::use_default_implementation_for_constants || Impl::supports_start_pos)
         {
             if (col_haystack_const && col_needle_const)
             {

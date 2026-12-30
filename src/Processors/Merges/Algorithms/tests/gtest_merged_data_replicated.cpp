@@ -419,8 +419,8 @@ TEST(MergedDataReplicated, MergingSortedAlgorithmRaisesHintOnLateReplicatedChunk
     header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "value"));
     auto shared_header = std::make_shared<const Block>(header);
 
-    SortDescription description;
-    description.emplace_back(SortColumnDescription("key", 1, 1));
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     MergingSortedAlgorithm algorithm(
         shared_header,
@@ -527,8 +527,8 @@ TEST(MergedDataReplicated, BatchQueueByteLimitAfterLateReplicatedChunk)
         header.insert(ColumnWithTypeAndName(ColumnInt64::create(), DB::make_intrusive<DataTypeInt64>(), "key"));
         header.insert(ColumnWithTypeAndName(ColumnString::create(), DB::make_intrusive<DataTypeString>(), "value"));
 
-        SortDescription description;
-        description.emplace_back(SortColumnDescription("key", 1, 1));
+        PositionalSortDescription description;
+        description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
         MergingSortedAlgorithm algorithm(
             std::make_shared<const Block>(header),
