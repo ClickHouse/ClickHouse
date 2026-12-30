@@ -7,20 +7,21 @@
 namespace DB
 {
 
-/// Table function timeSeriesSelector('mydb', 'my_ts_table', 'instant_selector', min_time, max_time, return_columns) reads the time
-/// series of a TimeSeries table matching an instant selector in PromQL syntax, e.g. 'http_requests{job="prometheus"}', with timestamps
-/// in [min_time, max_time]. The table is given as 'mydb', 'my_ts_table', or mydb.my_ts_table, or just 'my_ts_table'.
-/// `return_columns` names the columns besides `id`: 'samples' returns the column `samples` (an array of (timestamp, value) sorted by
-/// timestamp; a series can come in several rows, e.g. one per bucket of the samples table), 'histograms' the column `histograms` of
-/// a table storing native histograms (the stored tuples, see TimeSeriesHistogramsColumns), 'samples_and_histograms' both of the same
-/// rows, 'timestamp_and_value' the columns `timestamp` and `value` with one float sample per row. Returned rows have samples in
-/// the range, of a returned kind for a range shorter than a bucket. The samples are converted when the table stores them the other way.
+/// Table function timeSeriesSelector([database, ]table, selector[, min_time = ...][, max_time = ...][, return_columns = ...]
+/// [, store_tags_in_context = ...][, tag_name = ...][, stored_tags_scope = ..., remove_tags = ...])
+/// reads the time series of a TimeSeries table matching an instant selector in PromQL syntax,
+/// e.g. 'http_requests{job="prometheus"}', or at least one of an array of such selectors:
+/// their samples with timestamps in [min_time, max_time], their tags (return_columns = 'id_tags', the default),
+/// the names of their tags (return_columns = 'tag_name') or the values of their tag `tag_name` (return_columns = 'tag_value').
+/// The arguments are described in the documentation of the function.
 class TableFunctionTimeSeriesSelector : public ITableFunction
 {
 public:
     static constexpr auto name = "timeSeriesSelector";
 
     String getName() const override { return name; }
+
+    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
 private:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;

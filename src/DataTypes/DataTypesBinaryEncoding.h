@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/SerializationVersions.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -201,8 +202,13 @@ Aggregate function parameter binary encoding (binary encoding of a Field, see sr
 |------------------------|------------------------------------------------------------------------------------------------------------------------------|
 */
 
+/// Encode a type with the last version of the encoding (`DBMS_DATA_TYPE_BINARY_ENCODING_VERSION`). For data that stays
+/// in this binary or is stored on disk.
 String encodeDataType(const DataTypePtr & type);
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf);
+/// Encode a type for a reader that decodes the `version` of the encoding. A change of the encoding must keep the bytes of
+/// every version that a container still writes.
+void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, DataTypeBinaryEncodingVersion version);
 
 /// Special version of type encoding that is used for generic hash calculation.
 /// It can skip serializing some data types parameters.
@@ -213,6 +219,8 @@ void encodeDataTypeForHashCalculation(const DataTypePtr & type, WriteBuffer & bu
 /// receiveQueryPlan) pass the effective `input_format_binary_max_type_complexity` to guard against malicious
 /// input; callers decoding already-stored server data (columns, shared-data) use the default (unlimited).
 DataTypePtr decodeDataType(ReadBuffer & buf, size_t max_complexity = 0);
+/// Decode the type of a stored column, reading older spellings like `getStoredDataType`.
+DataTypePtr decodeStoredDataType(ReadBuffer & buf, size_t max_complexity = 0);
 
 /// Resolve the effective input_format_binary_max_type_complexity from a context, to pass to decodeDataType.
 /// Reads the setting once (not per type node), so it does not reintroduce per-value context contention.

@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Introspection Functions'
 sidebarTitle: 'Introspection'
-slug: /sql-reference/functions/introspection
 title: 'Introspection Functions'
 doc_type: 'reference'
 ---
@@ -510,6 +509,7 @@ SETTINGS max_block_size = 3, max_threads = 1
 Introduced in: v25.6.0
 
 Function which checks if the part of the first argument is covered by the part of the second argument.
+Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     
 
 **Syntax**
@@ -587,6 +587,7 @@ SELECT logTrace('logTrace message');
 Introduced in: v25.6.0
 
 Function that helps to cut the useful values out of the `MergeTree` part name.
+Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     
 
 **Syntax**
@@ -601,7 +602,7 @@ mergeTreePartInfo(part_name)
 
 **Returned value**
 
-Returns a Tuple with subcolumns: `partition_id`, `min_block`, `max_block`, `level`, `mutation`. [`Tuple`](/reference/data-types/tuple)
+Returns a Tuple with subcolumns: `partition_id`, `prefix`, `suffix`, `min_block`, `max_block`, `level`, `mutation`. [`Tuple`](/reference/data-types/tuple)
 
 **Examples**
 

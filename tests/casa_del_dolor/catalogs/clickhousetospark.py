@@ -47,6 +47,9 @@ class ClickHouseTypeMapper:
         self.logger = logging.getLogger(__name__)
         # Whether wide integers may map to a DECIMAL holding values outside `Int64`
         self.wide_ints_as_decimal = True
+        # Set when a tuple element gets a name in Spark that it does not have in ClickHouse,
+        # or when a tuple has no elements and maps to a string
+        self.tuple_unreadable_in_avro = False
         # Basic type mappings from ClickHouse to Spark SQL strings
         self.field_id = 1
         self.clickhouse_to_spark_map: Dict[
@@ -71,6 +74,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "UInt512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Int8": ("TINYINT", sp.ByteType(), it.IntegerType()),  # or 'BYTE'
             "Int16": ("SMALLINT", sp.ShortType(), it.IntegerType()),  # or 'SHORT'
             "Int32": ("INT", sp.IntegerType(), it.IntegerType()),  # or 'INTEGER'
@@ -85,6 +93,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "Int512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Float32": ("FLOAT", sp.FloatType(), it.FloatType()),  # or 'REAL'
             "Float64": (
                 "DOUBLE",
@@ -243,12 +256,14 @@ class ClickHouseTypeMapper:
                     # fails to re-parse on Delta write operations.
                     if not (cname[0].isalpha() or cname[0] == "_"):
                         cname = f"col_{cname}"
+                        self.tuple_unreadable_in_avro = True
                     next_tp, next_null, next_spark = self.clickhouse_to_spark(
                         elem_type, False, mapping
                     )
                     spark_elements.append(f"{cname}: {next_tp}")
                 else:
                     cname = f"col{i + 1}"
+                    self.tuple_unreadable_in_avro = True
                     next_tp, next_null, next_spark = self.clickhouse_to_spark(
                         elem, False, mapping
                     )
@@ -275,6 +290,7 @@ class ClickHouseTypeMapper:
                         else module.StructType(*struct_fields)
                     ),
                 )
+            self.tuple_unreadable_in_avro = True
             return ("STRING", False, module.StringType())
 
         # Handle Map types
@@ -440,9 +456,10 @@ class ClickHouseTypeMapper:
                 return ("BINARY", inside_nullable, module.BinaryType())
 
         # Sometimes map wide integers to DECIMAL instead of always clamping to BIGINT,
-        # so the unsigned/128/256-bit boundary is exercised
+        # so the unsigned/128/256/512-bit boundary is exercised
         if (
-            ch_type in ("UInt64", "UInt128", "UInt256", "Int128", "Int256")
+            ch_type
+            in ("UInt64", "UInt128", "UInt256", "UInt512", "Int128", "Int256", "Int512")
             and self.wide_ints_as_decimal
             and random.randint(1, 3) == 1
         ):

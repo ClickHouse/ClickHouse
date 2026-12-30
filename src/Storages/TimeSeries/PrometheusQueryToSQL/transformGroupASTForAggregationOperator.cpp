@@ -2,6 +2,8 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperatorQuantile.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <algorithm>
 
@@ -61,6 +63,26 @@ ASTPtr transformGroupASTForAggregationOperator(
         "timeSeriesRemoveTags",
         std::move(group),
         make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
+}
+
+
+bool aggregationOperatorKeepsMetricName(const PrometheusQueryTree::AggregationOperator * operator_node)
+{
+    const auto & labels = operator_node->labels;
+    return operator_node->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end());
+}
+
+
+const PrometheusQueryTree::AggregationOperator * getParentAggregationOperator(const Node * node)
+{
+    const auto * parent = node->parent;
+    if (!parent || (parent->node_type != NodeType::AggregationOperator))
+        return nullptr;
+    const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(parent);
+    if (!isOneArgumentAggregationOperator(aggregation->operator_name) && !isAggregationOperatorQuantile(aggregation->operator_name))
+        return nullptr;
+    /// The first argument of `quantile` is its parameter.
+    return (aggregation->getArguments().back() == node) ? aggregation : nullptr;
 }
 
 }

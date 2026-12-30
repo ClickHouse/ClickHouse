@@ -94,7 +94,7 @@ public:
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::aiSimilarity);
-        FunctionBaseAI::throwIfNotAllowed(context);
+        FunctionBaseAI::throwIfNotAllowed(context, name);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
@@ -114,6 +114,10 @@ public:
     /// Handle Nullable cols explicitly, since setting this to true may call func with arbitrary input values
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    /// The dictionary of a `LowCardinality` argument also holds values of filtered, hidden and deleted rows.
+    /// Run only on the values that the rows use, the others must not be sent to the provider.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -146,7 +150,12 @@ public:
         /// Shared with the submitted requests so each one is self-contained and nothing dangles
         /// even if this call stops waiting for a future it handed out.
         std::shared_ptr<IAIProvider> provider = createAIProvider(
-            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+            getContext(),
+            params.collection.provider,
+            params.collection.endpoint,
+            params.collection.api_key,
+            params.collection.api_version,
+            params.collection.headers);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);

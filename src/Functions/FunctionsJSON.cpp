@@ -862,7 +862,7 @@ public:
         hash.update(allow_simdjson);
         hash.update(format_settings.date_time_input_format);
         hash.update(format_settings.json.extract_named_tuples_as_objects);
-        hash.update(getFormatSettingsHash(context->getSettingsRef()));
+        hash.update(format_settings.source_settings_hash.value());
         settings_hash = hash.get64();
     }
 
@@ -1771,7 +1771,8 @@ private:
                     if (build_paths)
                     {
                         path += '[';
-                        path += std::to_string(index++);
+                        path += std::to_string(index);
+                        ++index;
                         path += ']';
                     }
                     walkValue(array_element, path, dest, format_settings);

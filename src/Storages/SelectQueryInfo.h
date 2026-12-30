@@ -60,7 +60,7 @@ struct PrewhereInfo
 
     [[nodiscard]] PrewhereInfo clone() const;
 
-    void serialize(QueryPlanStepSerialization & ctx, ActionsDAG::IndexHintActions index_hint_actions) const;
+    void serialize(QueryPlanStepSerialization & ctx) const;
     static PrewhereInfo deserialize(QueryPlanStepDeserialization & ctx);
 };
 
@@ -73,7 +73,7 @@ struct FilterDAGInfo
 
     [[nodiscard]] std::string dump() const;
 
-    void serialize(QueryPlanStepSerialization & ctx, ActionsDAG::IndexHintActions index_hint_actions) const;
+    void serialize(QueryPlanStepSerialization & ctx) const;
     static FilterDAGInfo deserialize(QueryPlanStepDeserialization & ctx);
 };
 

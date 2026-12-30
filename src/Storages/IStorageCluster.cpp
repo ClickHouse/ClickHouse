@@ -5,7 +5,6 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>
-#include <Functions/indexHint.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -89,9 +88,6 @@ bool isSerializableFilterNode(const ActionsDAG::Node & node, const UnorderedMapW
         return false;
     if (!node.isDeterministic() || node.is_runtime_filter_id)
         return false;
-    /// The predicate of `indexHint` is a separate DAG that this check does not walk; on rows the hint is always true.
-    if (FunctionIndexHint::tryGet(node.function_base))
-        return false;
     if (node.type == ActionsDAG::ActionType::INPUT)
         return replica_columns.contains(node.result_name);
     if (node.type == ActionsDAG::ActionType::COLUMN)
@@ -128,7 +124,7 @@ String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const Unor
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    filter->serialize(out, registry, ActionsDAG::IndexHintActions::Refuse);
+    filter->serialize(out, ActionsDAGSerializationVersion(0), registry);
     QueryPlan::serializeReadySets(registry, out);
     return base64Encode(out.str());
 }
@@ -274,6 +270,7 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
     ProfileEvents::increment(ProfileEvents::Shards, max_replicas_to_use);
 
     const auto table_read_on_replicas = storage->getTableReadOnReplicas();
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
 
     for (const auto & shard_info : cluster->getShardsInfo())
     {
@@ -315,7 +312,9 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
             connection = std::move(try_results.front());
         }
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        min_worker_protocol_version = std::min(min_worker_protocol_version, connection->getWorkerClusterFunctionProtocolVersion());
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
 
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             std::vector<IConnectionPool::Entry>{std::move(connection)},
@@ -352,6 +351,9 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
 
     if (pipes.empty())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot connect to any replica for query execution");
+
+    if (extension->min_worker_cluster_function_protocol_version)
+        extension->min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     for (const auto & processor : pipe.getProcessors())

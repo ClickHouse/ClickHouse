@@ -39,7 +39,7 @@ $CLICKHOUSE_CLIENT --glob_expansion_max_elements 4 --query "SELECT count() FROM 
 
 # The HTTP index pages path expands the same way; the limit is crossed by the second shard, but the
 # reported number covers all four of them: 4 * 2.
-$CLICKHOUSE_CLIENT --glob_expansion_max_elements 3 --query "SELECT * FROM url('http://localhost{1,2}-{1|2},localhost{3,4}-{1|2}/**/part.tsv', TSV, 'x UInt8') SETTINGS allow_experimental_url_wildcard_from_index_pages = 1" 2>&1 \
+$CLICKHOUSE_CLIENT --glob_expansion_max_elements 3 --query "SELECT * FROM url('http://localhost{1,2}-{1|2},localhost{3,4}-{1|2}/**/part.tsv', TSV, 'x UInt8')" 2>&1 \
     | grep -oF -e "Table function 'url'" -e "too many result addresses: 8, while at most 3 are allowed" \
     | head -n 2
 

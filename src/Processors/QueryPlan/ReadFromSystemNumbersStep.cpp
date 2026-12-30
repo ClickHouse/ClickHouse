@@ -3,7 +3,7 @@
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Planner/Utils.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -603,14 +603,11 @@ QueryPlanStepPtr ReadFromSystemNumbersStep::deserialize(Deserialization & ctx)
 void registerReadFromSystemNumbersStep(QueryPlanStepRegistry & registry);
 void registerReadFromSystemNumbersStep(QueryPlanStepRegistry & registry)
 {
-    /// Declared with the version that introduced the step rather than the default "since version 0":
-    /// an older peer does not know the name, so the registry must not write it into a stream below
-    /// that version. Version 1 carries the column identifiers of the read.
+    /// Version 1 carries the column identifiers of the read.
     registry.registerStep(
         "ReadFromSystemNumbers",
         &ReadFromSystemNumbersStep::deserialize,
-        {{0, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SYSTEM_SOURCE_STEPS},
-         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS}});
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_INDEX_HINT_ACTIONS}});
 }
 
 Pipe ReadFromSystemNumbersStep::makePipe()
