@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
@@ -768,10 +769,18 @@ PreparedJoinStorage tryGetStorageInTableJoin(const QueryTreeNodePtr & table_expr
     }
 
     result.storage_key_value = castStorage<IKeyValueEntity>(storage, DeferredTable::Load);
-    if (result.storage_key_value)
-        return result;
+    if (!result.storage_key_value)
+        return {};
 
-    return {};
+    /// A lookup finds both zeros of a floating-point key, but a key with `n` zeros inside, like a `Tuple`, equals `2^n` stored keys.
+    const Block sample_block = result.storage_key_value->getSampleBlock({});
+    for (const auto & key_name : result.storage_key_value->getPrimaryKey())
+    {
+        const auto key_type = removeLowCardinalityAndNullable(sample_block.getByName(key_name).type);
+        if (!isFloat(key_type) && hasTypeThatCanContainFloat(key_type))
+            return {};
+    }
+    return result;
 }
 
 }
