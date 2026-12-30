@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <span>
+#include <type_traits>
 
 #include <Common/PODArray.h>
 #include <Common/SharedMutex.h>
@@ -24,31 +26,63 @@ public:
     AdaptiveSharedCombiner(size_t producers_, size_t spill_threshold);
     ~AdaptiveSharedCombiner();
 
-    /// The writer records the positions of a counted batch. A table can retire during the write, so
-    /// only the generation that requested these positions can take them.
+    /// Each retained record can supply the count of one slot. A table can retire during the write,
+    /// so only the generation that requested the positions can take them.
     class PendingCounts
     {
         friend class AdaptiveSharedCombiner;
 
-        PaddedPODArray<char *> positions;
         PaddedPODArray<UInt32> slots;
         UInt64 generation = 0;
     };
 
-    /// Filters a batch of fixed-width keys after the closed tails have watched it. Returns where
-    /// the writer should put the positions of the retained records, or null without pending counts.
-    [[nodiscard]] char ** combine(
+    enum class Result : UInt8
+    {
+        Skipped,
+        Filtered,
+        PublishCounts,
+    };
+
+    /// Filters a batch of fixed-width keys after the closed tails have watched it. On `PublishCounts`,
+    /// the writer must report the positions of the retained records with `publish`.
+    [[nodiscard]] Result combine(
         AdaptiveAggregationProducer & producer, size_t key_size, const AdaptiveRowSelection * selection, bool simple_count);
 
+    /// Probes a column of numeric keys when the shared table is active. The caller guarantees
+    /// that the local probe is bypassed and the tails are closed. Only runs that need writing
+    /// enter the batch. On `Skipped` the caller stages the block as usual.
+    template <typename Key>
+    [[nodiscard]] Result tryCombineDirect(
+        AdaptiveAggregationProducer & producer, std::span<const Key> keys, size_t first_row, bool simple_count)
+    {
+        static_assert(std::is_same_v<Key, UInt32> || std::is_same_v<Key, UInt64>);
+        const DirectInput input{reinterpret_cast<const char *>(keys.data()), keys.size(), first_row};
+        return process(producer, sizeof(Key), nullptr, simple_count, input);
+    }
+
     /// Makes the counts of the written records available to other producers.
-    void publish(const PendingCounts & batch, size_t count_offset);
+    void publish(const PendingCounts & batch, std::span<char * const> positions, size_t count_offset);
 
     /// Applies outstanding counts and forgets all record positions. The caller does this before
     /// reading or freeing any of the producers' records.
     void reset();
 
 private:
-    struct Table;
+    struct Generation;
+
+    struct DirectInput
+    {
+        const char * keys;
+        size_t rows;
+        size_t first_row;
+    };
+
+    Result process(
+        AdaptiveAggregationProducer & producer,
+        size_t width,
+        const AdaptiveRowSelection * selection,
+        bool simple_count,
+        DirectInput direct);
 
     /// The caller holds the exclusive lock, so all producers have stopped using this table.
     void discardTable();
@@ -56,7 +90,7 @@ private:
     const size_t producers;
     const size_t spill_share;
     SharedMutex mutex;
-    std::unique_ptr<Table> table;
+    std::unique_ptr<Generation> state;
     UInt64 generation = 0;
 };
 

@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <memory>
+#include <span>
 
 #include <base/defines.h>
 #include <base/types.h>
-#include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/ProfileEvents.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveMissBatch.h>
@@ -144,6 +144,13 @@ public:
     /// `AdaptiveTailsGate::addClosedMisses`).
     void addClosedMisses(size_t missed_rows) { gate.addClosedMisses(missed_rows); }
 
+    /// Direct combining leaves no descriptors for hits, so the gate watches the original runs.
+    template <typename Data>
+    void watchClosedRuns(std::span<const RecordKey> keys, const Data & data)
+    {
+        gate.watchClosedRuns(keys, data);
+    }
+
     /// The tail of the partition when it is a record of `key` with `hash`, or null. The key of a pending tail
     /// is compared only when `pending_keys_comparable`: a kernel whose key views do not outlive their row
     /// keeps no pending keys.
@@ -208,30 +215,26 @@ public:
         tail.descriptor = descriptor;
     }
 
-    /// Starts the writing of `batch`, whose records the writer appends in staging order. Open tails follow
-    /// their records: the result is where the writer puts the positions of the batch's records, which
-    /// `recordsWritten` then reads. Closed tails hold no record, so they follow none: the gate watches the
-    /// batch instead (see `AdaptiveTailsGate::watchClosedBatch`), and the result is null.
-    [[nodiscard]] char ** startBatch(const AdaptiveMissBatch & batch)
+    /// Returns whether the tails will follow the written records. Closed tails watch the original
+    /// misses, including those the shared combiner may remove.
+    [[nodiscard]] bool startBatch(const AdaptiveMissBatch & batch)
     {
-        if (!gate.isOpen())
-        {
-            const AdaptiveRecordRepeats record_repeats{.source_rows = batch.getSourceRows().data(), .row_arguments = compared_arguments};
-            gate.watchClosedBatch(batch.getHashes().data(), batch.size(), record_repeats);
-            return nullptr;
-        }
-        positions.resize(batch.size());
-        return positions.data();
+        if (gate.isOpen())
+            return true;
+        const AdaptiveRecordRepeats record_repeats{.source_rows = batch.getSourceRows().data(), .row_arguments = compared_arguments};
+        gate.watchClosedBatch(batch.getHashes().data(), batch.size(), record_repeats);
+        return false;
     }
 
-    /// Turns every pending tail into the record that the writer appended for its descriptor in `format`, at
-    /// the position it put where `startBatch` told it. A count record keeps its rows in its count, which the
+    /// Turns every pending tail into the record that the writer appended for its descriptor in `format`.
+    /// The positions follow staging order. A count record keeps its rows in its count, which the
     /// format grows (see `addToCount`), and the record of a row selection that counts rows in its
     /// multiplicity (see `StagedRecordMultiplicity`). The states take a byte per partition, so a pass over
     /// all of them costs less than keeping a list of the pending ones in the kernel.
     template <typename Format>
-    void recordsWritten(const Format & format)
+    void recordsWritten(const Format & format, std::span<char * const> positions)
     {
+        chassert(isOpen());
         if constexpr (Format::with_count)
             add_to_count = &Format::addToCount;
         for (size_t partition = 0; partition < num_partitions; ++partition)
@@ -277,7 +280,7 @@ private:
     std::unique_ptr<State[]> states;
     std::unique_ptr<Tail[]> tails;
     std::unique_ptr<Int64[]> ranks;
-    PaddedPODArray<char *> positions;
+
     /// The `addToCount` of the format of count records, which `recordsWritten` takes from the format.
     bool (*add_to_count)(char * record, UInt32 rows) = nullptr;
 };

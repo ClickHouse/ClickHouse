@@ -662,6 +662,11 @@ struct AdaptiveAggregationProducer
     /// The current block's misses.
     AdaptiveMissBatch misses;
 
+    /// Writes fixed-width keys with their optional counts. Open tails follow their records.
+    /// With closed tails, `publish_counts` requests their positions for the shared table.
+    template <typename Key, bool with_count>
+    AdaptiveStagedBytes appendFixedKeyRecords(const StagedFixedKeyRecord<Key, with_count> & format, bool publish_counts);
+
     /// The counts this producer will publish in the session's combiner after writing the batch.
     AdaptiveSharedCombiner::PendingCounts pending_counts;
 

@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <span>
 
 #include <base/types.h>
+#include <Common/PODArray.h>
 #include <Interpreters/AdaptiveAggregation/AdaptivePartitionLayout.h>
 
 namespace DB
@@ -144,6 +146,29 @@ public:
     /// Counts `missed_rows` misses staged while the tails are closed toward the next try.
     void addClosedMisses(size_t missed_rows) { closed_misses += missed_rows; }
 
+    /// Each run of equal keys would have started one record. Walk backwards to recover just
+    /// the hashes of the watched runs, then compare them in staging order as for a batch.
+    template <typename Key, typename Data>
+    void watchClosedRuns(std::span<const Key> keys, const Data & data)
+    {
+        const size_t limit = std::min(keys.size(), watchRecords());
+        run_hashes.resize(limit);
+        size_t begin = limit;
+        size_t row = keys.size();
+        while (row && begin)
+        {
+            --row;
+            --begin;
+            const auto key = keys[row];
+            run_hashes[begin] = data.hash(key);
+            while (row && keys[row - 1] == key)
+                --row;
+        }
+        if (row)
+            watched_seen.reset();
+        watchClosedBatch(run_hashes.data() + begin, limit - begin, {});
+    }
+
     /// Watches a batch of `records` records with `hashes`, in staging order, that the writer is about to
     /// append while the tails are closed. Of the last records of the batch, those that go to the watched
     /// partitions are compared with the previous record of their partition: a repeat by `record_repeats` is a
@@ -153,6 +178,10 @@ public:
     void watchClosedBatch(const UInt64 * hashes, size_t records, const AdaptiveRecordRepeats & record_repeats);
 
 private:
+    /// One record in `partitionsPerBucket` goes to a watched partition. Its first record
+    /// has none to compare with, so take that many more to get about `watch_window` comparisons.
+    [[nodiscard]] size_t watchRecords() const { return (watch_window + watched_hashes.size()) * layout.partitionsPerBucket(); }
+
     /// The credit of windows with exactly the hit rate that keeps the tails open: each takes a quarter away
     /// and adds `window / min_hit_rate_inverse` hits.
     static constexpr size_t credit_floor = 4 * window / min_hit_rate_inverse;
@@ -195,6 +224,7 @@ private:
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_hashes{};
     std::array<UInt32, ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_records{};
     std::bitset<ADAPTIVE_AGGREGATION_NUM_BUCKETS> watched_seen;
+    PODArray<UInt64> run_hashes;
 };
 
 }

@@ -80,7 +80,99 @@ namespace
             }
         }
     }
+
+    /// Open tails follow their records. With closed tails, only shared counts need the positions.
+    /// Compile both loops because every extra instruction limits the cache misses the appends can overlap.
+    template <typename RecordKey, typename Record, typename Append>
+    ALWAYS_INLINE void appendRecords(
+        AdaptiveAggregationProducer & producer, const Record & format, bool publish_counts, const Append & append)
+    {
+        auto * tails = producer.tryGetTails<RecordKey>();
+        const bool track_tails = tails && tails->isOpen();
+        chassert(!track_tails || !publish_counts);
+        if (!track_tails && !publish_counts)
+        {
+            append(std::false_type{}, nullptr);
+            return;
+        }
+
+        const auto positions = producer.misses.prepareRecordPositions();
+        append(std::true_type{}, positions.data());
+        if (track_tails)
+            tails->recordsWritten(format, positions);
+        else if constexpr (requires { format.multiplicityOffset(); })
+            producer.session->combiner.publish(producer.pending_counts, positions, format.multiplicityOffset());
+        else
+            UNREACHABLE();
+    }
 }
+
+/// A count or key-only record of a fixed-width key has one size for the query. Read the inputs
+/// through copies that the loop keeps in registers (see `PartitionedRecordBuffer::appendFixed`).
+/// A count past `max_count` continues in further records of the key. Only the last can grow.
+template <typename RecordKey, bool with_count>
+AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(
+    const StagedFixedKeyRecord<RecordKey, with_count> & format, bool publish_counts)
+{
+    using Record = StagedFixedKeyRecord<RecordKey, with_count>;
+    const size_t total = misses.size();
+    const size_t bytes = format.bytesForKey(0, 0);
+    const UInt64 * const record_hashes = misses.getHashes().data();
+    const char * const record_keys = misses.getKeys().data();
+    const AdaptivePartitionLayout record_layout = session->layout;
+    const UInt32 * const counts = with_count ? misses.getMultiplicities().data() : nullptr;
+    const auto write = [=](size_t i, char * record, UInt32 count) ALWAYS_INLINE
+    {
+        const char * key = record_keys + i * sizeof(RecordKey);
+        memcpy(Record::writeHeader(record, 0, 0, count), key, sizeof(RecordKey));
+        chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(key));
+        chassert(format.bytes(record) == bytes);
+    };
+
+    size_t extra_records = 0;
+    const auto append = [&]<bool with_positions>(std::bool_constant<with_positions>, char ** positions)
+    {
+        partitions->appendFixed(
+            total,
+            bytes,
+            adaptive_append_prefetch_distance,
+            [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
+            [=](size_t i, char * record) ALWAYS_INLINE
+            {
+                write(i, record, with_count ? counts[i] : 0);
+                if constexpr (with_positions)
+                    positions[i] = record;
+            },
+            [counts](size_t i) ALWAYS_INLINE { return with_count && counts[i] > Record::max_count; },
+            [&](size_t i, size_t partition)
+            {
+                if constexpr (with_count)
+                {
+                    char * record = nullptr;
+                    for (UInt32 rest = counts[i]; rest;)
+                    {
+                        const UInt32 count = std::min(rest, Record::max_count);
+                        record = partitions->append(partition, bytes);
+                        write(i, record, count);
+                        rest -= count;
+                        if (rest)
+                            ++extra_records;
+                    }
+                    if constexpr (with_positions)
+                        positions[i] = record;
+                }
+            });
+    };
+    appendRecords<RecordKey>(*this, format, publish_counts, append);
+
+    return {.key_bytes = (total + extra_records) * format.keyBytes(0), .record_bytes = (total + extra_records) * bytes};
+}
+
+/// Direct probes of a numeric column call the writer from `Producer.cpp`.
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, false> &, bool);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, true> &, bool);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, false> &, bool);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, true> &, bool);
 
 template <typename Method, typename State>
 AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
@@ -97,16 +189,16 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     if (misses.empty())
         return {};
 
-    /// Open tails follow their records (see `AdaptivePartitionTails::recordsWritten`). Closed tails
-    /// watch the batch before the shared combiner filters it, so they see when local combining would pay.
-    /// Only open tails and shared counts need the positions. The loops compile with and without them
-    /// because every extra instruction reduces the number of cache misses the appends can overlap.
-    auto * tails = adaptive.tryGetTails<RecordKey>();
-    char ** record_positions = tails ? tails->startBatch(misses) : nullptr;
-    if constexpr (!adaptive_key_stages_bytes<RecordKey>)
+    /// Closed tails watch the batch before the shared combiner filters it, so they see when
+    /// local combining would pay.
+    bool publish_counts = false;
+    if (auto * tails = adaptive.tryGetTails<RecordKey>(); tails && !tails->startBatch(misses))
     {
-        if (tails && !tails->isOpen())
-            record_positions = adaptive.session->combiner.combine(adaptive, sizeof(RecordKey), adaptive_row_selection.get(), is_simple_count);
+        if constexpr (!adaptive_key_stages_bytes<RecordKey>)
+        {
+            const auto result = adaptive.session->combiner.combine(adaptive, sizeof(RecordKey), adaptive_row_selection.get(), is_simple_count);
+            publish_counts = result == AdaptiveSharedCombiner::Result::PublishCounts;
+        }
     }
 
     const size_t total = misses.size();
@@ -191,73 +283,9 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     size_t key_bytes = 0;
     size_t record_bytes = 0;
 
-    const auto append_key_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
+    const auto append_key_records = [&]<typename Record, bool with_positions>(
+        const Record & format, std::bool_constant<with_positions>, char ** record_positions) ALWAYS_INLINE
     {
-        if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
-        {
-            /// A count or key-only record of a fixed-width key has one size for the query. The loop reads its inputs
-            /// through copies that it keeps in registers (see `PartitionedRecordBuffer::appendFixed`), instead of the
-            /// variables that the lambdas above capture by reference, which it would load again after every record.
-            /// A count past `max_count` continues in further records of the key, as in the loop below.
-            const size_t bytes = format.bytesForKey(0, 0);
-            const UInt64 * const record_hashes = hashes;
-            const char * const record_keys = staged_keys;
-            const AdaptivePartitionLayout record_layout = layout;
-            char ** const positions = record_positions;
-            const UInt32 * const counts = Record::with_count ? misses.getMultiplicities().data() : nullptr;
-            size_t extra_records = 0;
-            partitions.appendFixed(
-                total,
-                bytes,
-                adaptive_append_prefetch_distance,
-                [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
-                [=](size_t i, char * record) ALWAYS_INLINE
-                {
-                    UInt32 count = 0;
-                    if constexpr (Record::with_count)
-                        count = counts[i];
-                    else
-                        (void)counts;
-                    memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
-                    chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
-                    chassert(format.bytes(record) == bytes);
-                    if constexpr (with_positions)
-                        positions[i] = record;
-                    else
-                        (void)positions;
-                },
-                [counts](size_t i) ALWAYS_INLINE
-                {
-                    if constexpr (Record::with_count)
-                        return counts[i] > Record::max_count;
-                    else
-                        return (void)counts, (void)i, false;
-                },
-                [&](size_t i, size_t partition)
-                {
-                    if constexpr (Record::with_count)
-                    {
-                        char * record = nullptr;
-                        for (UInt32 rest = counts[i]; rest;)
-                        {
-                            const UInt32 count = std::min(rest, Record::max_count);
-                            record = partitions.append(partition, bytes);
-                            memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
-                            chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
-                            chassert(format.bytes(record) == bytes);
-                            rest -= count;
-                            if (rest)
-                                ++extra_records;
-                        }
-                        if constexpr (with_positions)
-                            positions[i] = record;
-                    }
-                });
-            key_bytes += (total + extra_records) * format.keyBytes(0);
-            record_bytes += (total + extra_records) * bytes;
-            return;
-        }
-
         for (size_t i = 0; i < total; ++i)
         {
             prefetch_append(i);
@@ -302,7 +330,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    const auto append_argument_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
+    const auto append_argument_records = [&]<typename Record, bool with_positions>(
+        const Record & format, std::bool_constant<with_positions>, char ** record_positions) ALWAYS_INLINE
     {
         const auto & argument_layout = *adaptive_argument_layout;
         /// The multiplicities of the batch, or null when every record of the batch stands for one row (see
@@ -409,39 +438,34 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    visitStagedRecordFormat<Method>(
+    const auto written = visitStagedRecordFormat<Method>(
         adaptive_argument_layout.get(),
         is_simple_count,
         adaptive_packed_key_bytes,
         has_nullable_keys,
-        [&]<typename Record>(const Record & format) ALWAYS_INLINE
+        [&]<typename Record>(const Record & format) ALWAYS_INLINE -> AdaptiveStagedBytes
         {
-            const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
-            {
-                if constexpr (Record::with_arguments)
-                    append_argument_records(format, positions);
-                else
-                    append_key_records(format, positions);
-            };
-            if (record_positions)
-            {
-                append(std::true_type{});
-                if (tails->isOpen())
-                    tails->recordsWritten(format);
-                else if constexpr (requires { format.multiplicityOffset(); })
-                    adaptive.session->combiner.publish(adaptive.pending_counts, format.multiplicityOffset());
-                else
-                    UNREACHABLE();
-            }
+            if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
+                return adaptive.appendFixedKeyRecords(format, publish_counts);
             else
-                append(std::false_type{});
+            {
+                appendRecords<RecordKey>(adaptive, format, publish_counts, [&](auto with_positions, char ** positions) ALWAYS_INLINE
+                {
+                    if constexpr (Record::with_arguments)
+                        append_argument_records(format, with_positions, positions);
+                    else
+                        append_key_records(format, with_positions, positions);
+                });
+                return {.key_bytes = key_bytes, .record_bytes = record_bytes};
+            }
         });
+
     /// The kernel and the writer decide on keeping the key bytes from the same state, and every kept byte belongs to
     /// exactly one record, or to all the records of a constant key.
     chassert(!batch_keeps_key_bytes
         || misses.getKeys().size() == (keys_are_const ? key_size_of(0) : static_cast<size_t>(kept_key_bytes - staged_keys)));
 
-    return {.key_bytes = key_bytes, .record_bytes = record_bytes};
+    return written;
 }
 
 #define M(NAME) \
