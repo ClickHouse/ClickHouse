@@ -31,3 +31,10 @@ SELECT 'few repeated keys', count(), sum(length(r.v)) FROM (SELECT 0 AS k) AS l 
     SELECT number % 30000 AS k, repeat('x', 4000) AS v FROM numbers(100000)
 ) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_block_size = 1000;
+
+-- `max_bytes_in_join` makes the join split its buckets. The files of too many buckets take more than the memory limit.
+SELECT 'size limit that spills', count(), sum(l.k) FROM (SELECT number AS k FROM numbers(10)) AS l LEFT SEMI JOIN
+(
+    SELECT number % 1000 AS k FROM numbers(1000000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', legacy_join_size_limits_trigger_spilling = 1, max_bytes_in_join = 100000;
