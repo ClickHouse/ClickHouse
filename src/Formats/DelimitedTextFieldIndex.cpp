@@ -352,7 +352,7 @@ ALWAYS_INLINE DelimitedTextFieldIndex::SkippedRows skipRows(Scanner & scanner, c
     bool pending = false;
 
     const char * pos = begin;
-    for (; res.rows < max_rows && pos + BLOCK_SIZE <= end; pos += BLOCK_SIZE)
+    for (; res.rows < max_rows && static_cast<size_t>(end - pos) >= BLOCK_SIZE; pos += BLOCK_SIZE)
     {
         const BlockMasks masks = scanner.scan(pos);
 
@@ -456,7 +456,7 @@ size_t DelimitedTextFieldIndex::build(Scanner & scanner, const char * begin, con
     UInt32 anomaly_offset = std::numeric_limits<UInt32>::max();
 
     const char * pos = begin;
-    for (; pos + BLOCK_SIZE <= end && num_fields < max_fields; pos += BLOCK_SIZE)
+    for (; static_cast<size_t>(end - pos) >= BLOCK_SIZE && num_fields < max_fields; pos += BLOCK_SIZE)
     {
         const BlockMasks masks = scanner.scan(pos);
         const UInt32 offset = static_cast<UInt32>(pos - begin);
@@ -498,7 +498,10 @@ size_t DelimitedTextFieldIndex::build(Scanner & scanner, const char * begin, con
         }
 
         for (UInt64 newlines = masks.newlines; newlines; newlines = clearLowestBit(newlines))
-            row_ends[num_row_ends++] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+        {
+            row_ends[num_row_ends] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+            ++num_row_ends;
+        }
 
         num_fields += count;
 

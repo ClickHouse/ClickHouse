@@ -14,10 +14,12 @@ inline ALWAYS_INLINE size_t putVarint(uint8_t * p, uint64_t v) noexcept
     size_t n = 0;
     while (v >= 0x80)
     {
-        p[n++] = static_cast<uint8_t>(v | 0x80u);
+        p[n] = static_cast<uint8_t>(v | 0x80u);
+        ++n;
         v >>= 7;
     }
-    p[n++] = static_cast<uint8_t>(v);
+    p[n] = static_cast<uint8_t>(v);
+    ++n;
     return n;
 }
 
@@ -29,7 +31,8 @@ inline ALWAYS_INLINE size_t getVarint(const uint8_t * p, uint64_t & v) noexcept
     uint8_t b = 0;
     do
     {
-        b = p[n++];
+        b = p[n];
+        ++n;
         v |= static_cast<uint64_t>(b & 0x7Fu) << shift;
         shift += 7;
     } while (b & 0x80u);
@@ -46,7 +49,8 @@ inline ALWAYS_INLINE const uint8_t * getVarintChecked(const uint8_t * p, const u
     {
         if (p >= end || shift >= 64)
             return nullptr;
-        const uint8_t b = *p++;
+        const uint8_t b = *p;
+        ++p;
         // 10th byte (shift == 63) holds only bit 63: payload must be 0 or 1 with no continuation, else the value exceeds 64 bits.
         if (shift == 63 && b > 1)
             return nullptr;
@@ -108,19 +112,30 @@ inline size_t bulkEncode(const T * in, size_t n, Delta mode, uint8_t * out) noex
 }
 
 // With non-null `end`, a corrupt block makes blockDecode return 0, propagated as a 0 return here so the caller can report CORRUPTED_DATA.
-template <typename T>
-inline size_t bulkDecode(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
+// So does a block out of the order of `mode`, with or without `end`.
+template <typename T, DecodeMode mode>
+inline size_t bulkDecode(const uint8_t * in, size_t count, T * out, const uint8_t * end, T prev) noexcept
 {
     if (count == 0)
         return 0;
+
     const uint8_t * p = in;
     for (size_t s = 0; s < count; s += BLOCK)
     {
         const unsigned cnt = static_cast<unsigned>((count - s < BLOCK) ? (count - s) : BLOCK);
         // blockDecode reconstructs delta in-place, threading the running carry through `prev`.
-        const size_t bytes = blockDecode<T>(p, cnt, out + s, mode, prev, end);
+        const size_t bytes = blockDecode<T, mode>(p, cnt, out + s, prev, end);
         if (bytes == 0)
             return 0;
+
+        /// A block of `d0_strict` lets its first value equal the last value of the block before it, which only the first
+        /// block of the stream may do.
+        if constexpr (mode == DecodeMode::d0_strict)
+        {
+            if (s != 0 && out[s] == out[s - 1])
+                return 0;
+        }
+
         p += bytes;
     }
     return static_cast<size_t>(p - in);

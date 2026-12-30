@@ -3,6 +3,7 @@
 #include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/memcpySmall.h>
 #include <Common/checkStackSize.h>
 #include <Formats/FormatSettings.h>
@@ -17,7 +18,6 @@
 #include <cstdlib>
 #include <bit>
 #include <utility>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <base/simd.h>
 
@@ -475,7 +475,7 @@ static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffe
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](const char * message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](const char * message, int code)
     {
         if constexpr (throw_exception)
             throw Exception::createDeprecated(message, code);
@@ -541,12 +541,19 @@ bool parseComplexEscapeSequence(String & s, ReadBuffer & buf)
     return parseComplexEscapeSequence<String, bool>(s, buf);
 }
 
+/// Whether all four characters are hexadecimal digits. `unhex` maps any other character to `0xff`,
+/// so this costs four table lookups and a single comparison, without a branch per character.
+static inline bool isHex4(const char * data)
+{
+    return ((unhex(data[0]) | unhex(data[1]) | unhex(data[2]) | unhex(data[3])) & 0xF0) == 0;
+}
+
 template <typename Vector, typename ReturnType>
 static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool keep_bad_sequences)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](const char * message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](const char * message, int code)
     {
         if constexpr (throw_exception)
             throw Exception::createDeprecated(message, code);
@@ -599,7 +606,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             {
                 for (size_t i = 0; i != 4; ++i)
                 {
-                    if (buf.eof() || *buf.position() == '"')
+                    if (buf.eof() || unhex(*buf.position()) > 0xF)
                     {
                         /// Save initial data without parsing of escape sequence.
                         s.push_back('\\');
@@ -615,10 +622,10 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
-                if (4 != buf.read(hex_code, 4))
+                if (4 != buf.read(hex_code, 4) || !isHex4(hex_code))
                     return error(
-                        "Cannot parse escape sequence: less than four bytes after \\u. In JSON input formats you can disable setting "
-                        "input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                        "Cannot parse escape sequence: less than four hexadecimal digits after \\u. In JSON input formats you can "
+                        "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
                         ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
             }
 
@@ -642,17 +649,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
+                auto restore_first_unicode = [&]()
+                {
+                    s.push_back('\\');
+                    s.push_back('u');
+                    for (char & c : hex_code)
+                        s.push_back(c);
+                };
+
                 /// Surrogate pair.
                 if (code_point >= 0xD800 && code_point <= 0xDBFF)
                 {
-                    auto restore_first_unicode = [&]()
-                    {
-                        s.push_back('\\');
-                        s.push_back('u');
-                        for (char & c : hex_code)
-                            s.push_back(c);
-                    };
-
                     if (keep_bad_sequences)
                     {
                         if (buf.eof() || *buf.position() != '\\')
@@ -685,7 +692,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     {
                         for (size_t i = 0; i != 4; ++i)
                         {
-                            if (buf.eof() || *buf.position() == '"')
+                            if (buf.eof() || unhex(*buf.position()) > 0xF)
                             {
                                 /// Save initial data without parsing of escape sequence.
                                 restore_first_unicode();
@@ -702,11 +709,11 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     }
                     else
                     {
-                        if (4 != buf.read(second_hex_code, 4))
+                        if (4 != buf.read(second_hex_code, 4) || !isHex4(second_hex_code))
                             return error(
-                                "Cannot parse escape sequence: less than four bytes after \\u of second part of surrogate pair. In JSON "
-                                "input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape "
-                                "sequences as is",
+                                "Cannot parse escape sequence: less than four hexadecimal digits after \\u of second part of surrogate "
+                                "pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to "
+                                "save bad escape sequences as is",
                                 ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
                     }
 
@@ -737,6 +744,17 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                             s.push_back(c);
                         return ReturnType(true);
                     }
+                }
+                else if (code_point >= 0xDC00 && code_point <= 0xDFFF)
+                {
+                    if (!keep_bad_sequences)
+                        return error(
+                            "Cannot parse escape sequence: missing first part of surrogate pair. In JSON input formats you can "
+                            "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
+                            ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE);
+
+                    /// Save initial data without parsing of escape sequence.
+                    restore_first_unicode();
                 }
                 else
                 {
@@ -1165,7 +1183,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 auto rc = _mm_set1_epi8('\r');
                 auto nc = _mm_set1_epi8('\n');
                 auto dc = _mm_set1_epi8(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
                     __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(next_pos));
                     auto eq = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(bytes, rc), _mm_cmpeq_epi8(bytes, nc)), _mm_cmpeq_epi8(bytes, dc));
@@ -1180,7 +1198,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
                 const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
                 const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
                     UInt8x16 bytes = simdLoad16(next_pos);
                     UInt8x16 eq = simdEqual(bytes, rc) | simdEqual(bytes, nc) | simdEqual(bytes, dc);
@@ -1215,22 +1233,20 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 }
             }
 
-            if constexpr (WithResize<Vector>)
-            {
-                if (settings.trim_whitespaces) [[likely]]
-                {
-                    /** CSV format can contain insignificant spaces and tabs.
-                    * Usually the task of skipping them is for the calling code.
-                    * But in this case, it will be difficult to do this, so remove the trailing whitespace by ourself.
-                    */
-                    size_t size = s.size();
-                    while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
-                        --size;
+            break;
+        }
 
-                    s.resize(size);
-                }
+        /// Trim the unquoted field whether it ended at a delimiter, a line ending, or EOF.
+        if constexpr (WithResize<Vector>)
+        {
+            if (settings.trim_whitespaces) [[likely]]
+            {
+                size_t size = s.size();
+                while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
+                    --size;
+
+                s.resize(size);
             }
-            return;
         }
     }
 }
@@ -1328,7 +1344,7 @@ ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](FormatStringHelper<> message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](FormatStringHelper<> message, int code)
     {
         if constexpr (throw_exception)
             throw Exception(code, std::move(message));
@@ -1384,13 +1400,15 @@ template bool readJSONStringInto<PaddedPODArray<UInt8>, bool>(PaddedPODArray<UIn
 template void readJSONStringInto<NullOutput>(NullOutput & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template void readJSONStringInto<String>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template bool readJSONStringInto<String, bool>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+template void readJSONStringInto<StringWithMemoryTracking>(StringWithMemoryTracking & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+template bool readJSONStringInto<StringWithMemoryTracking, bool>(StringWithMemoryTracking & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 
 template <typename Vector, typename ReturnType, char opening_bracket, char closing_bracket>
 ReturnType readJSONObjectOrArrayPossiblyInvalid(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](FormatStringHelper<> message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](FormatStringHelper<> message, int code)
     {
         if constexpr (throw_exception)
             throw Exception(code, std::move(message));
@@ -2686,19 +2704,37 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
+namespace
+{
+
+/// Whether `pos` starts `%2E` or `%25`, the two sequences that unescapeDotInJSONKey decodes.
+bool isEscapeInJSONKey(const char * pos, const char * end)
+{
+    return end - pos >= 3 && pos[0] == '%' && pos[1] == '2' && (pos[2] == 'E' || pos[2] == '5');
+}
+
+}
+
 void escapeDotInJSONKey(String & out, std::string_view key)
 {
-    size_t pos = 0;
+    /// `.` -> `%2E`, and `%` -> `%25` where it starts `%2E` or `%25`, so the result has no dots and decodes back
+    /// to the same key. A key without `.`, `%2E` and `%25` is its own escaped form.
+    const char * pos = key.data();
+    const char * const end = key.data() + key.size();
     while (true)
     {
-        size_t dot = key.find('.', pos);
-        if (dot == std::string_view::npos)
+        const char * special = find_first_symbols<'.', '%'>(pos, end);
+        out.append(pos, special);
+        if (special == end)
             break;
-        out.append(key.substr(pos, dot - pos));
-        out.append("%2E");
-        pos = dot + 1;
+        if (*special == '.')
+            out.append("%2E");
+        else if (isEscapeInJSONKey(special, end))
+            out.append("%25");
+        else
+            out.push_back('%');
+        pos = special + 1;
     }
-    out.append(key.substr(pos));
 }
 
 String escapeDotInJSONKey(const String & key)
@@ -2710,7 +2746,20 @@ String escapeDotInJSONKey(const String & key)
 
 String unescapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, "%2E", ".");
+    /// `%2E` -> `.` and `%25` -> `%`; any other `%` is kept as is.
+    String result;
+    result.reserve(key.size());
+    for (size_t i = 0; i < key.size(); ++i)
+    {
+        if (isEscapeInJSONKey(key.data() + i, key.data() + key.size()))
+        {
+            result += key[i + 2] == 'E' ? '.' : '%';
+            i += 2;
+        }
+        else
+            result += key[i];
+    }
+    return result;
 }
 
 namespace
