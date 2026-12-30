@@ -29,13 +29,13 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
-#include <Processors/Transforms/NestedElementsValidationTransform.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CountAffectedRowsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -803,6 +803,19 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
     return part && part->hasBrokenProjection(name);
 }
 
+bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    if (!part || !part->hasStaleProjection(projection, table_columns))
+        return false;
+
+    /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
+    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    {
+        return part->tryGetColumnForTable(name, table_columns)
+            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    });
+}
+
 bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) const
 {
     return part && part->hasUnloadedProjection(name);
@@ -1059,88 +1072,6 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     return res;
 }
 
-static std::optional<String> getNestedGroupOfMember(const ColumnsDescription & columns, const String & name)
-{
-    auto column = columns.tryGetPhysical(name);
-    if (!column || !isArray(column->type))
-        return {};
-
-    auto [group, member] = Nested::splitName(name);
-    if (member.empty())
-        return {};
-
-    return group;
-}
-
-/// Prefer a member's `size0` subcolumn (it reads only the offsets), unless a table column of that name would be read instead.
-static String chooseNestedSizesReference(const Names & members, const ColumnsDescription & columns)
-{
-    for (const auto & member : members)
-    {
-        auto sizes = member + ".size0";
-        if (!columns.has(sizes))
-            return sizes;
-    }
-
-    return members.front();
-}
-
-bool MutationsInterpreter::isStoredAsArrayInSourcePart(const String & name) const
-{
-    const auto & part = source.getMergeTreeDataPart();
-    if (!part)
-        return false;
-
-    const auto & alter_conversions = source.getAlterConversions();
-    String name_in_part = name;
-    if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
-        name_in_part = alter_conversions->getColumnOldName(name_in_part);
-
-    auto column_in_part = part->getColumnsDescription().tryGetPhysical(name_in_part);
-    if (!column_in_part || !isArray(column_in_part->type))
-        return false;
-
-    bool share_nested = (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::share_nested_offsets];
-    return !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested));
-}
-
-/// `Nested` members share array sizes on disk only with `share_nested_offsets`; mutations applied on the fly write nothing.
-bool MutationsInterpreter::checksNestedSizesOnWrite() const
-{
-    const auto * data = source.getMergeTreeData();
-    return data && (*data->getSettings())[MergeTreeSetting::share_nested_offsets] && source.isMutatingDataPart()
-        && !settings.apply_on_fly_for_read;
-}
-
-Names MutationsInterpreter::getStoredNestedMembers(const String & group, const NameSet & excluded) const
-{
-    const auto & columns_desc = metadata_snapshot->getColumns();
-    Names members;
-    for (const auto & column : columns_desc.getAllPhysical())
-    {
-        if (!excluded.contains(column.name) && getNestedGroupOfMember(columns_desc, column.name) == group
-            && isStoredAsArrayInSourcePart(column.name))
-            members.push_back(column.name);
-    }
-
-    return members;
-}
-
-/// A stored member written by an `UPDATE` is already compared with its old value by `validateNestedArraySizes`.
-std::set<String> MutationsInterpreter::getNestedGroupsToCheck(const NameSet & written) const
-{
-    const auto & columns_desc = metadata_snapshot->getColumns();
-    std::set<String> groups;
-    for (const auto & name : written)
-    {
-        auto group = getNestedGroupOfMember(columns_desc, name);
-        if (group && (!isStoredAsArrayInSourcePart(name) || nested_written_without_size_check.contains(name)))
-            groups.insert(*group);
-    }
-
-    return groups;
-}
-
 void MutationsInterpreter::prepare(bool dry_run)
 {
     auto component_guard = Coordination::setCurrentComponent("MutationsInterpreter");
@@ -1200,12 +1131,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         /// The _row_exists mask is handled by APPLY_DELETED_MASK, not as a data column.
         if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch
             && command.column_name != RowExistsColumn::name)
-        {
             patch_updated_columns.insert(command.column_name);
-            /// A patch may carry a `MATERIALIZED` member recomputed without a size check.
-            if (getNestedGroupOfMember(columns_desc, command.column_name))
-                nested_written_without_size_check.insert(command.column_name);
-        }
 
         auto alter = command.ast();
         if (alter && alter->update_assignments)
@@ -1397,8 +1323,6 @@ void MutationsInterpreter::prepare(bool dry_run)
                     type_literal);
 
                 stages.back().column_to_updated.emplace(column.name, materialized_column);
-                if (getNestedGroupOfMember(columns_desc, column.name))
-                    nested_written_without_size_check.insert(column.name);
             }
         }
     };
@@ -1605,20 +1529,10 @@ void MutationsInterpreter::prepare(bool dry_run)
                     auto nested_update_exprs = getExpressionsOfUpdatedNestedSubcolumns(column_name, affected_materialized, all_columns, column_to_update);
                     if (!nested_update_exprs)
                     {
-                        /// The old value of a member not stored as an array is its DEFAULT or a conversion,
-                        /// whose sizes may differ from the stored members'.
-                        String sizes_reference = column_name;
-                        if (!isStoredAsArrayInSourcePart(column_name))
-                        {
-                            auto stored_members = getStoredNestedMembers(Nested::splitName(column_name).first, {});
-                            if (!stored_members.empty())
-                                sizes_reference = stored_members.front();
-                        }
-
                         function = makeASTFunction("validateNestedArraySizes",
                             validation_condition,
                             update_expr->clone(),
-                            make_intrusive<ASTIdentifier>(sizes_reference));
+                            make_intrusive<ASTIdentifier>(column_name));
                     }
                     else if (nested_update_exprs->size() > 1)
                     {
@@ -1667,6 +1581,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 stages.back().column_to_updated.emplace(column_name, updated_column);
             }
+            stages.back().has_command_assignments = true;
 
             emit_materialized_recompute_stages(affected_materialized, command.mutation_version);
 
@@ -1698,8 +1613,6 @@ void MutationsInterpreter::prepare(bool dry_run)
                 "_CAST", column.default_desc.expression->clone(), make_intrusive<ASTLiteral>(column.type->getName()));
 
             stages.back().column_to_updated.emplace(column.name, materialized_column);
-            if (getNestedGroupOfMember(columns_desc, column.name))
-                nested_written_without_size_check.insert(column.name);
         }
         else if (command.type == MutationCommand::MATERIALIZE_INDEX)
         {
@@ -1783,9 +1696,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 /// Skipped only while executing, so an already-queued mutation drains instead of
                 /// retrying forever. Validation still reaches the throw below.
-                if (!dry_run && columns_desc.has(stat_column_name) && !columns_desc.hasPhysical(stat_column_name))
+                if (!dry_run && (!columns_desc.hasPhysical(stat_column_name) || columns_desc.get(stat_column_name).statistics.empty()))
                 {
-                    LOG_WARNING(logger, "Column {} is not physically stored, skipping statistics materialization", stat_column_name);
+                    LOG_WARNING(logger, "Column {} does not exist, is not physically stored or has no statistics, skipping statistics materialization", stat_column_name);
                     continue;
                 }
 
@@ -1805,7 +1718,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 continue;
             }
             const auto & projection = projections_desc.get(command.projection_name);
-            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
+            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name)
+                || source.shouldRebuildStaleProjection(projection, columns_desc))
             {
                 for (const auto & column : projection.required_columns)
                     dependencies.emplace(column, ColumnDependency::PROJECTION);
@@ -2195,9 +2109,13 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
             return {};
 
-        auto stored_members = getStoredNestedMembers(table, clear_column_names);
-        if (!stored_members.empty())
-            return stored_members.front();
+        for (const auto & sizes_source : getNestedSizesSourcesInPart(
+                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 /*share_nested_offsets=*/ true))
+        {
+            if (!clear_column_names.contains(sizes_source.name))
+                return sizes_source.name;
+        }
 
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {
@@ -2379,27 +2297,6 @@ void MutationsInterpreter::prepare(bool dry_run)
             columns_written_by_stages.insert(column_name);
     }
 
-    /// Read the array sizes of an unwritten stored member for `getNestedSizesChecks`.
-    if (checksNestedSizesOnWrite())
-    {
-        Stage * sizes_stage = nullptr;
-        for (const auto & group : getNestedGroupsToCheck(columns_written_by_stages))
-        {
-            auto unwritten_members = getStoredNestedMembers(group, columns_written_by_stages);
-            if (unwritten_members.empty())
-                continue;
-
-            if (!sizes_stage)
-            {
-                sizes_stage = &stages.emplace_back(context);
-                sizes_stage->is_readonly = true;
-            }
-
-            auto reference = chooseNestedSizesReference(unwritten_members, columns_desc);
-            sizes_stage->column_to_updated.emplace(reference, make_intrusive<ASTIdentifier>(reference));
-        }
-    }
-
     for (const auto & column : metadata_snapshot->getColumns())
     {
         if (column.statistics.empty())
@@ -2544,6 +2441,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             break;
         }
     }
+    /// A part read skips the optimizer's text index transforms; a validation applies them too, so that `ALTER` rejects what they reject.
+    const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
 
     /// Now, calculate the chain of actions for each stage except the first.
     /// Do it backwards to propagate information about columns required as input for a stage to the previous stage.
@@ -2775,6 +2674,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             dag_outputs.push_back(expression_nodes[0]);
 
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
+            if (text_index_table)
+                QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(filter_actions)));
         }
@@ -2878,6 +2779,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 stage.affected_rows_counting.updating_command_index_column_name = updating_command_index_dag_node->result_name;
             }
 
+            if (text_index_table && stage.has_command_assignments)
+                QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(update_actions)));
         }
@@ -3523,7 +3426,7 @@ QueryPipelineBuilder MutationsInterpreter::execute()
         {
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<CheckSortedTransform>(header, *sort_desc);
+                return std::make_shared<CheckSortedTransform>(header, bindSortDescription(*sort_desc, *header));
             });
         }
     }
@@ -3597,43 +3500,6 @@ Block MutationsInterpreter::getUpdatedHeader() const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "getUpdatedHeader called before execute. It is a bug");
 
     return *updated_header;
-}
-
-VectorWithMemoryTracking<NestedSizesCheck> MutationsInterpreter::getNestedSizesChecks(const Names & written, const Block & header) const
-{
-    if (!checksNestedSizesOnWrite())
-        return {};
-
-    const auto & columns_desc = metadata_snapshot->getColumns();
-    NameSet written_set(written.begin(), written.end());
-
-    VectorWithMemoryTracking<NestedSizesCheck> checks;
-    for (const auto & group : getNestedGroupsToCheck(written_set))
-    {
-        NestedSizesCheck check;
-        for (const auto & column : columns_desc.getAllPhysical())
-        {
-            if (written_set.contains(column.name) && getNestedGroupOfMember(columns_desc, column.name) == group)
-                check.columns.push_back(column.name);
-        }
-
-        auto unwritten_members = getStoredNestedMembers(group, written_set);
-        if (!unwritten_members.empty())
-        {
-            check.reference = chooseNestedSizesReference(unwritten_members, columns_desc);
-            if (!header.has(*check.reference))
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Column {} with the array sizes of Nested '{}' is not read by the mutation", *check.reference, group);
-        }
-        else if (check.columns.size() < 2)
-        {
-            continue;
-        }
-
-        checks.push_back(std::move(check));
-    }
-
-    return checks;
 }
 
 const ColumnDependencies & MutationsInterpreter::getColumnDependencies() const

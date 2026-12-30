@@ -45,7 +45,6 @@
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
-#include <Processors/Transforms/NestedElementsValidationTransform.h>
 #include <Processors/Transforms/TTLCalcTransform.h>
 #include <Processors/Transforms/TTLTransform.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
@@ -54,6 +53,7 @@
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -69,6 +69,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -363,7 +364,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
             || (commands[i].max_parser_depth && commands[i].max_parser_depth < DBMS_DEFAULT_MAX_PARSER_DEPTH)
             || (commands[i].max_parser_backtracks && commands[i].max_parser_backtracks < DBMS_DEFAULT_MAX_PARSER_BACKTRACKS))
         {
-            result.push_back(commands[i++]);
+            result.push_back(commands[i]);
+            ++i;
             continue;
         }
 
@@ -966,7 +968,13 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet dropped_columns;
-        NameSet extra_columns_for_indices_and_projections;
+        NameSet extra_columns_for_rebuild;
+        auto addColumnIfMissingInPart = [&](const String & column)
+        {
+            auto column_in_storage = getColumnNameInStorage(column);
+            if (column_in_storage && !part_columns.has(*column_in_storage))
+                extra_columns_for_rebuild.emplace(*column_in_storage);
+        };
 
         if (clears_block_columns)
         {
@@ -1051,13 +1059,8 @@ static void splitAndModifyMutationCommands(
                     {
                         if (index.name == command.index_name)
                         {
-                            auto required_columns = index.expression->getRequiredColumns();
-                            for (const auto & column : required_columns)
-                            {
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-                            }
+                            for (const auto & column : index.expression->getRequiredColumns())
+                                addColumnIfMissingInPart(column);
                             break;
                         }
                     }
@@ -1081,9 +1084,7 @@ static void splitAndModifyMutationCommands(
                                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                                     continue;
 
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                                addColumnIfMissingInPart(column);
                             }
                             break;
                         }
@@ -1182,7 +1183,13 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        /// Packed parts rebuild stored indices/projections and must read absent dependencies.
+        /// Packed parts rebuild the primary index, the partition min-max index and stored indices/projections,
+        /// and must read absent dependencies.
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPrimaryKey())
+            addColumnIfMissingInPart(column);
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPartitionKey())
+            addColumnIfMissingInPart(column);
+
         NameSet indices_being_dropped;
         for (const auto & command : commands)
             if (command.type == MutationCommand::Type::DROP_INDEX)
@@ -1196,11 +1203,7 @@ static void splitAndModifyMutationCommands(
                 continue;
 
             for (const auto & column : index.expression->getRequiredColumns())
-            {
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-            }
+                addColumnIfMissingInPart(column);
         }
 
         NameSet projections_being_dropped;
@@ -1226,9 +1229,7 @@ static void splitAndModifyMutationCommands(
                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                     continue;
 
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                addColumnIfMissingInPart(column);
             }
         }
 
@@ -1292,12 +1293,9 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        for (const auto & column_name : extra_columns_for_indices_and_projections)
+        for (const auto & column_name : extra_columns_for_rebuild)
         {
             if (mutated_columns.contains(column_name))
-                continue;
-
-            if (column_name == "_part_offset")
                 continue;
 
             auto data_type = metadata_snapshot->getColumns().getColumn(
@@ -1318,6 +1316,10 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet extra_columns_for_indices;
+        /// Renamed earlier in the batch: new name -> (name stored in the part, index of its RENAME_COLUMN in `for_file_renames`).
+        UnorderedMapWithMemoryTracking<String, std::pair<String, size_t>> renamed_in_batch;
+        /// Missing-column markers renamed earlier in the batch: new name -> marker name in the part.
+        UnorderedMapWithMemoryTracking<String, String> renamed_markers_in_batch;
 
 
         for (const auto & command : commands)
@@ -1423,19 +1425,45 @@ static void splitAndModifyMutationCommands(
             else if (part_columns.has(command.column_name))
             {
                 if (command.type == MutationCommand::Type::RENAME_COLUMN)
+                {
+                    String stored_name = command.column_name;
+                    if (auto it = renamed_in_batch.find(command.column_name); it != renamed_in_batch.end())
+                    {
+                        stored_name = it->second.first;
+                        renamed_in_batch.erase(it);
+                    }
+                    renamed_in_batch[command.rename_to] = {std::move(stored_name), for_file_renames.size()};
                     part_columns.rename(command.column_name, command.rename_to);
+                }
 
                 /// CLEAR COLUMN must also go to the interpreter, because we might have projections/indexes/materialized
                 /// columns that depend on this column and should be rebuilt.
                 if (command.type == MutationCommand::Type::DROP_COLUMN && command.clear)
+                {
                     for_interpreter.push_back(command);
 
+                    /// Clear the stored column instead of renaming it.
+                    if (auto it = renamed_in_batch.find(command.column_name); it != renamed_in_batch.end())
+                    {
+                        for_file_renames[it->second.second] = {.type = MutationCommand::Type::DROP_COLUMN, .column_name = it->second.first, .clear = true};
+                        renamed_in_batch.erase(it);
+                        continue;
+                    }
+                }
+
                 for_file_renames.push_back(command);
+            }
+            /// Transitive renames are refused, so the source of a RENAME is the name the part stores.
+            else if (command.type == MutationCommand::Type::RENAME_COLUMN)
+            {
+                if (part->getSerializationInfos().isMissingColumn(command.column_name))
+                    renamed_markers_in_batch[command.rename_to] = command.column_name;
             }
             else if (command.type == MutationCommand::Type::DROP_COLUMN)
             {
                 /// Marker-only DROP/CLEAR has the same logical effect as physical data.
-                String marker_name = nameInPart(command.column_name);
+                auto renamed_marker = renamed_markers_in_batch.find(command.column_name);
+                String marker_name = renamed_marker != renamed_markers_in_batch.end() ? renamed_marker->second : nameInPart(command.column_name);
                 if (part->getSerializationInfos().isMissingColumn(marker_name))
                 {
                     if (command.clear)
@@ -1594,6 +1622,7 @@ getColumnsForNewDataPart(
     NameSet removed_columns;
     NameToNameMap renamed_columns_to_from;
     NameToNameMap renamed_columns_from_to;
+    UnorderedSetWithMemoryTracking<String> renamed_from_absent_columns;
     ColumnsDescription part_columns(source_part->getColumns());
     NamesAndTypesList system_columns;
 
@@ -1632,6 +1661,8 @@ getColumnsForNewDataPart(
                     renamed_columns_to_from.emplace(command.rename_to, command.column_name);
                     renamed_columns_from_to.emplace(command.column_name, command.rename_to);
                 }
+                else
+                    renamed_from_absent_columns.insert(command.rename_to);
             }
             continue;
         }
@@ -1657,6 +1688,13 @@ getColumnsForNewDataPart(
         if (serialization_infos.isMissingColumn(original_name))
             removed_columns.insert(command.column_name);
     }
+
+    /// In the new part, a name that a column is renamed to is that column, not the source part's column of that name.
+    auto is_rename_target = [&](const String & name)
+    {
+        return renamed_columns_to_from.contains(name) || renamed_from_absent_columns.contains(name);
+    };
+    auto is_removed_from_new_part = [&](const String & name) { return removed_columns.contains(name) && !is_rename_target(name); };
 
     for (const auto & [name, type] : persistent_virtuals)
     {
@@ -1733,10 +1771,12 @@ getColumnsForNewDataPart(
     for (const auto & [name, old_info] : serialization_infos)
     {
         auto it = renamed_columns_from_to.find(name);
-        auto new_name = it == renamed_columns_from_to.end() ? name : it->second;
+        bool is_renamed = it != renamed_columns_from_to.end();
+        auto new_name = is_renamed ? it->second : name;
 
-        /// Column can be removed only in this data part by CLEAR COLUMN query.
-        if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name))
+        /// Column can be removed only in this data part by CLEAR COLUMN query. A renamed column's data moves
+        /// to `new_name`, so a removal under its old or new name removes another column.
+        if (!storage_columns_set.contains(new_name) || (!is_renamed && removed_columns.contains(name)))
             continue;
 
         /// In compact part we read all columns and all of them are in @updated_header.
@@ -1807,9 +1847,11 @@ getColumnsForNewDataPart(
         for (const auto & mc : serialization_infos.getMissingColumns())
         {
             auto it = renamed_columns_from_to.find(mc.name);
-            auto new_name = it == renamed_columns_from_to.end() ? mc.name : it->second;
+            bool is_renamed = it != renamed_columns_from_to.end();
+            auto new_name = is_renamed ? it->second : mc.name;
 
-            if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name))
+            if (!storage_columns_set.contains(new_name) || removed_columns.contains(new_name)
+                || (!is_renamed && is_rename_target(new_name)))
                 continue;
             if (updated_header.has(new_name))
                 continue;
@@ -1834,7 +1876,7 @@ getColumnsForNewDataPart(
     {
         for (const auto & column : updated_header.getNamesAndTypesList())
         {
-            if (!storage_columns_set.contains(column.name) || removed_columns.contains(column.name) || new_serialization_infos.contains(column.name))
+            if (!storage_columns_set.contains(column.name) || is_removed_from_new_part(column.name) || new_serialization_infos.contains(column.name))
                 continue;
 
             new_serialization_infos.emplace(column.name, column.type->createSerializationInfo(settings));
@@ -1875,7 +1917,7 @@ getColumnsForNewDataPart(
             /// a default value for projection rebuild) yet still be removed from the
             /// part by CLEAR COLUMN. In that case we must drop it from the column list
             /// so that the part does not claim to contain data it no longer has.
-            if (removed_columns.contains(it->name))
+            if (is_removed_from_new_part(it->name))
             {
                 it = storage_columns.erase(it);
                 continue;
@@ -2344,6 +2386,7 @@ static NameToNameVector collectFilesForRenames(
     StorageMetadataPtr metadata_snapshot,
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::DataPartPtr new_part,
+    const Block & updated_header,
     const MutationCommands & commands_for_renames,
     const NameSet & updated_columns_in_patches,
     const String & mrk_extension,
@@ -2505,7 +2548,8 @@ static NameToNameVector collectFilesForRenames(
             }
             else if (command.type == MutationCommand::Type::RENAME_COLUMN)
             {
-                if (!new_part_column_names.contains(command.rename_to))
+                /// A rewritten target gets new files: writing through a hardlink would modify the source part.
+                if (!new_part_column_names.contains(command.rename_to) || updated_header.has(command.rename_to))
                 {
                     if (columns_renamed_to_not_stored.insert(command.column_name).second)
                         remove_column_streams(command.column_name);
@@ -3619,13 +3663,14 @@ void PartMergerWriter::writeTempProjectionPart(size_t projection_idx, Chunk chun
 
     auto result = projection_plan.getHeader()->cloneWithColumns(chunk.detachColumns());
 
+    ++projection_block_num;
     auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
         *ctx->data,
         result,
         projection,
         ctx->new_data_part.get(),
         ctx->compression_codec,
-        ++projection_block_num,
+        projection_block_num,
         /*use_selected_codec=*/ ctx->source_part->default_codec_is_approximate,
         ctx->is_explicit_recompression,
         ctx->context);
@@ -3706,7 +3751,9 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
     {
         build_text_index_transform->finalize();
         temporary_text_index_storage->commitTransaction();
-        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(ctx->context->getReadSettings());
+
+        auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(getMutationReadSettings(ctx->context, *ctx->data->getSettings()));
+
         const auto & indexes = build_text_index_transform->getIndexes();
 
         for (const auto & index : indexes)
@@ -3895,22 +3942,6 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
 }
 
-/// Must be the last transform before the writer, so that the check sees the block that is written.
-static void addNestedSizesValidationTransform(QueryPipelineBuilder & builder, const MutationContextPtr & ctx, const Names & written)
-{
-    if (!ctx->interpreter)
-        return;
-
-    auto checks = ctx->interpreter->getNestedSizesChecks(written, builder.getHeader());
-    if (checks.empty())
-        return;
-
-    builder.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<NestedSizesValidationTransform>(header, checks);
-    });
-}
-
 class MutateAllPartColumnsTask : public IExecutableTask
 {
 public:
@@ -4021,6 +4052,23 @@ private:
         bool is_full_wide_part = is_per_file_compatible_part_storage && isWidePart(ctx->source_part);
         const auto & indices = ctx->metadata_snapshot->getSecondaryIndices();
 
+        /// The new part keeps no data for such a column, so the index can be neither carried nor rebuilt.
+        auto reads_column_removed_by_mutation = [&](const IndexDescription & index)
+        {
+            if (!ctx->mutating_pipeline_builder.initialized())
+                return false;
+
+            const Block & pipeline_header = ctx->mutating_pipeline_builder.getHeader();
+            for (const auto & name : index.expression->getRequiredColumns())
+            {
+                auto column = ctx->metadata_snapshot->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                const String name_in_storage = column ? column->getNameInStorage() : name;
+                if (ctx->source_part->getColumns().contains(name_in_storage) && !pipeline_header.has(name_in_storage))
+                    return true;
+            }
+            return false;
+        };
+
         /// Source skp_idx.packed bundles several indices into one file: hardlinking it would
         /// inherit data for every contained index, including ones we're about to drop or that
         /// were rebuilt elsewhere. Force every surviving in-archive index to be recomputed so
@@ -4032,6 +4080,9 @@ private:
                 continue;
 
             if (ctx->indices_to_drop_names.contains(idx.name))
+                continue;
+
+            if (reads_column_removed_by_mutation(idx))
                 continue;
 
             auto index_ptr = MergeTreeIndexFactory::instance().get(ctx->metadata_snapshot, idx, *ctx->data->getSettings());
@@ -4290,8 +4341,6 @@ private:
             ctx->metadata_snapshot);
 
         ctx->statistics_to_build = ctx->all_gathered_data.statistics;
-
-        addNestedSizesValidationTransform(*builder, ctx, ctx->new_data_part->getColumns().getNames());
 
         ctx->out = std::make_shared<MergedBlockOutputStream>(
             ctx->new_data_part,
@@ -4710,8 +4759,6 @@ private:
 
             if (!ctx->recalculate_ttl_only)
             {
-                addNestedSizesValidationTransform(*builder, ctx, columns_for_writer.getNames());
-
                 ctx->out = std::make_shared<MergedColumnOnlyOutputStream>(
                     ctx->new_data_part,
                     ctx->data->getSettings(),
@@ -5571,7 +5618,6 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("apply_mutations_on_fly", false);
     /// Skip using large sets in KeyCondition
     context_for_reading->setSetting("use_index_for_in_with_subqueries_max_values", 100000);
-    context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
     /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
@@ -5719,8 +5765,8 @@ bool MutateTask::prepare()
         if (ctx->metadata_snapshot->hasUniqueKey())
         {
             const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part, sync))
-                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+            DeleteBitmapFileOps::removeClonedBitmaps(*part, sync);
+            ctx->hardlinked_files.hardlinks_from_source_part.erase(DeleteBitmapFileOps::PACKED_FILE_NAME);
         }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
@@ -6122,6 +6168,7 @@ bool MutateTask::prepare()
             ctx->metadata_snapshot,
             ctx->source_part,
             ctx->new_data_part,
+            ctx->updated_header,
             ctx->for_file_renames,
             updated_columns_in_patches,
             ctx->mrk_extension,
@@ -6137,8 +6184,7 @@ bool MutateTask::prepare()
 
         /// The UNIQUE KEY commit writes the result's bitmaps.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
-                ctx->files_to_rename.emplace_back(file.fileName(), "");
+            ctx->files_to_rename.emplace_back(DeleteBitmapFileOps::PACKED_FILE_NAME, "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state

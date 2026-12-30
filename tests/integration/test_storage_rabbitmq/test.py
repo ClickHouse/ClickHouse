@@ -1,8 +1,11 @@
+import datetime
+import decimal
 import json
 import logging
 import os
 import re
 import random
+import struct
 import subprocess
 import threading
 import time
@@ -1069,6 +1072,343 @@ def test_rabbitmq_virtual_columns_with_materialized_view(rabbitmq_cluster, db, u
 
     assert TSV(result) == TSV(expected)
     assert table_name_result == "rabbitmq_virtuals_mv\t10\n"
+
+
+@pytest.mark.parametrize(
+    "name_type, names",
+    [
+        ("String", ["a", "b", "c"]),
+        ("UInt64", [100, 101, 102]),
+    ],
+)
+def test_rabbitmq_physical_column_overrides_virtual_column(rabbitmq_cluster, db, unique, name_type, names):
+    exchange = f"{unique}_{name_type}"
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, _exchange_name {name_type})
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{exchange}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64, name {name_type}) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+            SELECT key, _exchange_name AS name FROM {db}.rabbitmq;
+    """
+    )
+    instance.wait_for_log_line(rf"StorageRabbitMQ \({db}\.rabbitmq\).*Started streaming to 1 attached views")
+
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    channel = connection.channel()
+    for i, name in enumerate(names):
+        channel.basic_publish(exchange=exchange, routing_key="", body=json.dumps({"key": i, "_exchange_name": name}))
+    connection.close()
+
+    check_expected_result_polling(len(names), f"SELECT count() FROM {db}.view")
+
+    expected = "".join(f"{i}\t{name}\n" for i, name in enumerate(names))
+    assert TSV(instance.query(f"SELECT key, name FROM {db}.view ORDER BY key")) == TSV(expected)
+
+
+class RawHeadersProperties(pika.BasicProperties):
+    """Sends an encoded field table as the headers, for the value types that pika cannot encode."""
+
+    def __init__(self, table):
+        super().__init__()
+        self.table = table
+
+    def encode(self):
+        return [
+            struct.pack(">H", pika.BasicProperties.FLAG_HEADERS),
+            struct.pack(">I", len(self.table)),
+            self.table,
+        ]
+
+
+def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq_headers (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}_headers',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.rabbitmq_headers_column (key UInt64, _headers String)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}_headers_column',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.rabbitmq_headers_nested (key UInt64, _headers Nested(name String, value String))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}_headers_nested',
+                     rabbitmq_flush_interval_ms = 1000,
+                     rabbitmq_max_block_size = 100,
+                     rabbitmq_format = 'JSONEachRow';
+        CREATE TABLE {db}.destination (key UInt64, headers Map(String, String), column String)
+            ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.view TO {db}.destination AS
+            SELECT key, _headers AS headers FROM {db}.rabbitmq_headers;
+        CREATE MATERIALIZED VIEW {db}.view_column TO {db}.destination AS
+            SELECT key, _headers AS column FROM {db}.rabbitmq_headers_column;
+        CREATE MATERIALIZED VIEW {db}.view_nested TO {db}.destination AS
+            SELECT key, toString(_headers) AS column FROM {db}.rabbitmq_headers_nested;
+    """
+    )
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+
+    channel.basic_publish(exchange=f"{unique}_headers", routing_key="", body=json.dumps({"key": 0}))
+
+    headers = {
+        "str": "value",
+        "Arbitrary-Name2": "value2",
+        "int": 42,
+        "big": 2**40,
+        "neg": -7,
+        "bool": True,
+        "bytes": b"raw",
+        "decimal": decimal.Decimal("-123.45"),
+        "timestamp": datetime.datetime(2020, 1, 2, 3, 4, 5),
+        "void": None,
+        "nested": {"a": "b", "list": [1, None, True]},
+    }
+    channel.basic_publish(
+        exchange=f"{unique}_headers",
+        routing_key="",
+        properties=pika.BasicProperties(headers=headers),
+        body=json.dumps({"key": 1}),
+    )
+
+    def field(name, type_code, value_format, value):
+        return struct.pack(">B", len(name)) + name.encode() + type_code + struct.pack(value_format, value)
+
+    raw_table = b"".join(
+        [
+            field("b", b"b", ">b", -1),
+            field("B", b"B", ">B", 255),
+            field("s", b"s", ">h", -2),
+            field("u", b"u", ">H", 65535),
+            field("i", b"i", ">I", 4294967295),
+            field("f", b"f", ">f", 1.5),
+            field("d", b"d", ">d", -0.25),
+        ]
+    )
+    channel.basic_publish(
+        exchange=f"{unique}_headers",
+        routing_key="",
+        properties=RawHeadersProperties(raw_table),
+        body=json.dumps({"key": 2}),
+    )
+
+    channel.basic_publish(
+        exchange=f"{unique}_headers_column",
+        routing_key="",
+        properties=pika.BasicProperties(headers={"h": "v"}),
+        body=json.dumps({"key": 3, "_headers": "from-body"}),
+    )
+
+    channel.basic_publish(
+        exchange=f"{unique}_headers_nested",
+        routing_key="",
+        properties=pika.BasicProperties(headers={"h": "v"}),
+        body=json.dumps({"key": 4, "_headers.name": ["n"], "_headers.value": ["v"]}),
+    )
+
+    connection.close()
+
+    check_expected_result_polling(5, f"SELECT count() FROM {db}.destination")
+
+    result = instance.query(f"SELECT key, mapSort(headers), column FROM {db}.destination ORDER BY key")
+    expected = (
+        "0\t{}\t\n"
+        "1\t{'Arbitrary-Name2':'value2','big':'1099511627776','bool':'true','bytes':'raw','decimal':'-123.45',"
+        "'int':'42','neg':'-7','nested':'{\"a\":\"b\",\"list\":[1,null,true]}','str':'value','timestamp':'1577934245',"
+        "'void':''}\t\n"
+        "2\t{'B':'255','b':'-1','d':'-0.25','f':'1.5','i':'4294967295','s':'-2','u':'65535'}\t\n"
+        "3\t{}\tfrom-body\n"
+        "4\t{}\t[(\\'n\\',\\'v\\')]\n"
+    )
+
+    instance.query(
+        f"""
+        DROP TABLE {db}.view;
+        DROP TABLE {db}.view_column;
+        DROP TABLE {db}.view_nested;
+        DROP TABLE {db}.rabbitmq_headers;
+        DROP TABLE {db}.rabbitmq_headers_column;
+        DROP TABLE {db}.rabbitmq_headers_nested;
+        DROP TABLE {db}.destination;
+    """
+    )
+
+    assert TSV(result) == TSV(expected)
+
+
+@pytest.mark.parametrize("read_headers", [False, True])
+def test_rabbitmq_large_header_of_many_rows(rabbitmq_cluster, db, unique, read_headers):
+    # With a copy of the header for each row, the block takes 20 GB, and the limit of the container is 12 GB.
+    rows = 200000
+    header_size = 100000
+
+    # The queue is filled before the view exists, so that all the messages are in one block.
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    channel = connection.channel()
+    channel.queue_delete(queue=unique)  # Left over from an earlier run under the same name.
+    channel.queue_declare(queue=unique, durable=True)
+    for _ in range(100):
+        channel.basic_publish(exchange="", routing_key=unique, body=struct.pack("<I", 0))
+    channel.basic_publish(
+        exchange="",
+        routing_key=unique,
+        properties=pika.BasicProperties(headers={"large": "x" * header_size}),
+        body=struct.pack(f"<{rows}I", *range(rows)),
+    )
+
+    if read_headers:
+        select = f"SELECT key, length(_headers['large']) AS value FROM {db}.rabbitmq"
+        destination_settings = ""
+    else:
+        # The deduplication hash covers all the columns of the block, also those that the view does not read.
+        # Aggregation, a subquery, a table function and an unrelated setting do not count as a read of the headers.
+        select = f"""
+            SELECT key, count() AS value FROM {db}.rabbitmq
+            WHERE key NOT IN (SELECT number + {rows} FROM numbers(10)) GROUP BY key SETTINGS max_threads = 1
+            """
+        destination_settings = "SETTINGS non_replicated_deduplication_window = 100"
+
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt32)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_queue_consume = 1,
+                     rabbitmq_queue_base = '{unique}',
+                     rabbitmq_format = 'RowBinary',
+                     rabbitmq_max_block_size = 1000000,
+                     rabbitmq_flush_interval_ms = 3000;
+        CREATE TABLE {db}.destination (key UInt32, value UInt64) ENGINE = MergeTree ORDER BY key {destination_settings};
+        CREATE MATERIALIZED VIEW {db}.view TO {db}.destination AS {select};
+        """
+    )
+
+    if read_headers:
+        check_expected_result_polling(rows + 100, f"SELECT count() FROM {db}.destination")
+        assert (
+            instance.query(f"SELECT value, count() FROM {db}.destination GROUP BY value ORDER BY value")
+            == f"0\t100\n{header_size}\t{rows}\n"
+        )
+    else:
+        check_expected_result_polling(rows + 100, f"SELECT sum(value) FROM {db}.destination")
+
+    instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
+    channel.queue_delete(queue=unique)
+    connection.close()
+
+
+# The names of the test and of its cases must not contain the name of the virtual column: they are in the text of the views.
+@pytest.mark.parametrize(
+    "case",
+    ["union_all", "alias", "asterisk", "function_by_name", "row_policy", "cascaded_view"],
+)
+def test_rabbitmq_indirect_read_of_virtual_column(rabbitmq_cluster, db, unique, case):
+    # The headers are not decoded if no view reads them. All these views need them, but do not show it in a plain way.
+    # `cascaded_view` is the opposite: nothing reads them, and the column of the same name of another table must stay.
+    exchange = f"{unique}_{case}"
+    function = f"{db}_f"
+    policy = f"{db}_policy"
+
+    with_headers = "{'name':'value'}"
+    expected = f"1\t{with_headers}\n2\t{with_headers}\n3\t{with_headers}\n4\t{{}}\n"
+    before = ""
+    security = ""
+    if case == "union_all":
+        select = f"""
+            SELECT key, toString(h) AS headers
+            FROM (SELECT key, _headers AS h FROM {db}.rabbitmq UNION ALL SELECT key, map('no', '') AS h FROM {db}.rabbitmq WHERE key > 4)
+            """
+    elif case == "alias":
+        # A column definition cannot name `_headers`, but the body of a function that it uses can be replaced.
+        instance.query(f"CREATE FUNCTION {function} AS x -> x")
+        before = f"CREATE OR REPLACE FUNCTION {function} AS x -> concat(x, toString(_headers));"
+        select = f"SELECT key, headers_alias AS headers FROM {db}.rabbitmq"
+    elif case == "asterisk":
+        select = f"""
+            SELECT key, toString(COLUMNS('^_head')) AS headers
+            FROM (SELECT * FROM {db}.rabbitmq SETTINGS asterisk_include_virtual_columns = 1)
+            """
+    elif case == "function_by_name":
+        before = f"CREATE FUNCTION {function} AS x -> concat(x, toString(_headers));"
+        select = f"SELECT key, h[1] AS headers FROM (SELECT key, arrayMap({function}, ['']) AS h FROM {db}.rabbitmq)"
+    elif case == "row_policy":
+        before = f"CREATE ROW POLICY {policy} ON {db}.rabbitmq USING _headers['name'] = 'value' TO default;"
+        security = "DEFINER = default SQL SECURITY DEFINER"
+        select = f"SELECT key, 'passed' AS headers FROM {db}.rabbitmq"
+        expected = "1\tpassed\n2\tpassed\n3\tpassed\n"
+    else:
+        before = f"""
+            CREATE TABLE {db}.intermediate (key UInt64, _headers String DEFAULT concat('own ', toString(key)))
+                ENGINE = MergeTree ORDER BY key;
+            CREATE MATERIALIZED VIEW {db}.view_to_intermediate TO {db}.intermediate AS SELECT key FROM {db}.rabbitmq;
+            """
+        select = f"SELECT key, _headers AS headers FROM {db}.intermediate"
+        expected = "1\town 1\n2\town 2\n3\town 3\n4\town 4\n"
+
+    alias_column = f", headers_alias String ALIAS arrayMap({function}, [''])[1]" if case == "alias" else ""
+    try:
+        instance.query(
+            f"""
+            CREATE TABLE {db}.rabbitmq (key UInt64{alias_column})
+                ENGINE = RabbitMQ
+                SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                         rabbitmq_exchange_name = '{exchange}',
+                         rabbitmq_format = 'JSONEachRow',
+                         rabbitmq_flush_interval_ms = 1000;
+            CREATE TABLE {db}.destination (key UInt64, headers String) ENGINE = MergeTree ORDER BY key;
+            {before}
+            CREATE MATERIALIZED VIEW {db}.view TO {db}.destination {security} AS {select};
+            """
+        )
+
+        connection = _rabbitmq_connection(rabbitmq_cluster)
+        channel = connection.channel()
+        channel.basic_publish(
+            exchange=exchange,
+            routing_key="",
+            properties=pika.BasicProperties(headers={"name": "value"}),
+            body="\n".join(json.dumps({"key": key}) for key in (1, 2, 3)),
+        )
+        channel.basic_publish(exchange=exchange, routing_key="", body=json.dumps({"key": 4}))
+        connection.close()
+
+        result = instance.query_with_retry(
+            f"SELECT key, headers FROM {db}.destination ORDER BY key FORMAT TSVRaw",
+            check_callback=lambda current: current == expected,
+            retry_count=60,
+            sleep_time=0.5,
+        )
+        assert result == expected
+    finally:
+        instance.query(f"DROP TABLE IF EXISTS {db}.view; DROP TABLE IF EXISTS {db}.rabbitmq SYNC")
+        if case in ("alias", "function_by_name"):
+            instance.query(f"DROP FUNCTION IF EXISTS {function}")
+        elif case == "row_policy":
+            instance.query(f"DROP ROW POLICY IF EXISTS {policy} ON {db}.rabbitmq")
 
 
 def test_rabbitmq_many_consumers_to_each_queue(rabbitmq_cluster, db, unique):
