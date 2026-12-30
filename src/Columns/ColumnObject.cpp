@@ -1441,6 +1441,24 @@ void ColumnObject::materializeSourceForLastRow()
     source_column.getOffsets().push_back(source_column.getChars().size());
 }
 
+MutableColumnPtr ColumnObject::createSourceFromObject(const ColumnObject & column, const ISerialization & serialization)
+{
+    /// The same settings as for the source of a single row, so the text does not depend on the settings of the query.
+    FormatSettings format_settings = getJSONRoundTripFormatSettings(getDefaultFormatSettings());
+
+    auto source = ColumnString::create();
+    WriteBufferFromVector<ColumnString::Chars> buf(source->getChars());
+    auto & offsets = source->getOffsets();
+    offsets.reserve(column.size());
+    for (size_t i = 0; i != column.size(); ++i)
+    {
+        serialization.serializeText(column, i, buf, format_settings);
+        offsets.push_back(buf.count());
+    }
+    buf.finalize();
+    return source;
+}
+
 void ColumnObject::insertDefaultIntoSource(size_t length)
 {
     const auto & text = getDefaultSourceText();

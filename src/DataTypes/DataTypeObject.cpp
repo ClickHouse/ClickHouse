@@ -1767,7 +1767,21 @@ original text is not available:
 - values converted from a `JSON` type without the source, for example with `CAST` or `ALTER TABLE ... MODIFY COLUMN`,
 - results of functions that create JSON objects, such as `mergedJSONPatch`.
 
-The created text is written without the settings that were used during parsing, so with
+A converted value gets the text of its object before the conversion, the same as parsing this text into the new
+type would keep, so the text can contain paths that the new type skips:
+
+```sql title="Query"
+SELECT CAST('{"a" : 1, "b" : 2}'::JSON AS JSON(with_source=1, SKIP b)) AS json, json.__source;
+```
+
+```text title="Response"
+┌─json────┬─json.__source─┐
+│ {"a":1} │ {"a":1,"b":2} │
+└─────────┴───────────────┘
+```
+
+The created text doesn't depend on the settings of the query, and it's written without the settings that were used
+during parsing, so with
 [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) enabled
 keys with dots appear in it in the escaped form (`{"a%2Eb" : 42}` instead of `{"a.b" : 42}`).
 

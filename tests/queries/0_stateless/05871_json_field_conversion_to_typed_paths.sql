@@ -7,7 +7,7 @@ SELECT * FROM values('a Array(JSON(e Enum8(\'ok\' = 1)))', ([CAST('{"x" : 1}' AS
 SELECT * FROM values('v Variant(JSON(e Enum8(\'minus\' = -1, \'zero\' = 0)), UInt64)', (CAST('{"x" : 1}' AS JSON)));
 SELECT * FROM values('v Variant(JSON(e Enum8(\'ok\' = 1)), UInt64)', (CAST('{"x" : 1}' AS JSON)));
 
-SELECT 'with the source, the text is created from the converted object';
+SELECT 'with the source, the text is created from the object before the conversion';
 SELECT a, arrayMap(x -> getSubcolumn(x, '__source'), a) FROM values('a Array(JSON(with_source=1, e Enum8(\'minus\' = -1, \'zero\' = 0)))', ([CAST('{"x" : 1}' AS JSON)]));
 SELECT v, getSubcolumn(variantElement(v, 'JSON(with_source=1, e Enum8(\'minus\' = -1, \'zero\' = 0))'), '__source') FROM values('v Variant(JSON(with_source=1, e Enum8(\'minus\' = -1, \'zero\' = 0)), UInt64)', (CAST('{"x" : 1}' AS JSON)));
 

@@ -315,6 +315,8 @@ public:
     /// Create the source of the last inserted row from the object itself. Used when the original JSON
     /// text is not available (for example when the row was restored from an aggregation key).
     void materializeSourceForLastRow();
+    /// The JSON text of each row, written by `serialization` of the column type with the settings of a created source.
+    static MutableColumnPtr createSourceFromObject(const ColumnObject & column, const ISerialization & serialization);
     /// JSON text of a default row with the defaults of the types in the typed paths, created once.
     const String & getDefaultSourceText();
     /// The same text created on every call, for readers that must not touch the cache.

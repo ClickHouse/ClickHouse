@@ -2969,31 +2969,19 @@ void removeDynamicPathsReservedForSource(UnorderedMapWithMemoryTracking<String, 
     }
 }
 
-/// The JSON text of each row of a converted object, written as the format+parse conversion writes it.
-/// The paths reserved for the source subcolumn in the shared data are rejected, as the parser does.
-ColumnPtr createSourceFromObject(const ColumnObject & column, const DataTypeObject & type, const FormatSettings & format_settings)
+/// The source of a converted value. A value without it gets the text of the object before the conversion, as the
+/// conversion gives the value that parsing this text into the new type gives.
+ColumnPtr getSourceOfConvertedObject(const ColumnObject & src, const IDataType & src_type)
 {
-    const auto [shared_data_paths, _] = column.getSharedDataPathsAndValues();
-    for (size_t i = 0; i != shared_data_paths->size(); ++i)
-        checkPathIsNotReservedForSource(shared_data_paths->getDataAt(i));
-
-    auto source = ColumnString::create();
-    ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*source, column.size());
-    auto & write_buffer = write_helper.getWriteBuffer();
-    FormatSettings settings = getJSONRoundTripFormatSettings(format_settings);
-    auto serialization = type.getDefaultSerialization();
-    for (size_t i = 0; i != column.size(); ++i)
-    {
-        serialization->serializeTextJSON(column, i, write_buffer, settings);
-        write_helper.finishRow();
-    }
-    write_helper.finalize();
-    return source;
+    if (src.hasSource())
+        return src.getSourcePtr();
+    return ColumnObject::createSourceFromObject(src, *src_type.getDefaultSerialization());
 }
 
 /// Main optimized Object-to-Object conversion.
 ColumnPtr convertObjectColumns(
     const ColumnPtr & src_col_ptr,
+    const DataTypeObject & src_object_type,
     const DataTypeObject & dst_type,
     const ObjectConversionPlan & plan,
     size_t rows,
@@ -3518,10 +3506,12 @@ ColumnPtr convertObjectColumns(
     if (!dst_type.hasSource())
         return result;
 
-    /// The text is kept, and a type that gains the source gets the text of the converted object.
-    ColumnPtr source = src.hasSource()
-        ? src.getSourcePtr()
-        : createSourceFromObject(assert_cast<const ColumnObject &>(*result), dst_type, format_settings);
+    /// The paths reserved for the source subcolumn are rejected in the shared data, as the parser does.
+    const auto [shared_data_paths, _] = assert_cast<const ColumnObject &>(*result).getSharedDataPathsAndValues();
+    for (size_t i = 0; i != shared_data_paths->size(); ++i)
+        checkPathIsNotReservedForSource(shared_data_paths->getDataAt(i));
+
+    ColumnPtr source = getSourceOfConvertedObject(src, src_object_type);
     return ColumnObject::create(
         dst_typed_columns,
         dst_dynamic_columns,
@@ -3571,9 +3561,10 @@ ColumnPtr convertObjectViaFormatParse(
     else
         result = ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 
-    /// The text is kept, as in `convertObjectColumns`: the parser stored the text of the object instead.
+    /// The source is the same as in `convertObjectColumns`, not the text the parser stored, which is written with the
+    /// settings of the query.
     const auto * src_object = typeid_cast<const ColumnObject *>(arguments[0].column.get());
-    if (!src_object || !src_object->hasSource())
+    if (!src_object)
         return result;
 
     auto mutable_result = IColumn::mutate(std::move(result));
@@ -3582,7 +3573,7 @@ ColumnPtr convertObjectViaFormatParse(
         result_column = &result_nullable->getNestedColumn();
     auto & result_object = assert_cast<ColumnObject &>(*result_column);
     if (result_object.hasSource())
-        result_object.getSourcePtr() = src_object->getSourcePtr();
+        result_object.getSourcePtr() = getSourceOfConvertedObject(*src_object, *arguments[0].type);
     return mutable_result;
 }
 
@@ -3655,9 +3646,10 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
             return [this, requested_result_is_nullable, captured_plan = std::move(plan), captured_format_settings, captured_convert_settings]
                 (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
             {
+                const auto & src_type_obj = assert_cast<const DataTypeObject &>(*arguments[0].type);
                 const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
                 if (auto result = convertObjectColumns(
-                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings,
+                        arguments[0].column, src_type_obj, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings,
                         nullable_source ? nullable_source->tryGetNullMapData() : std::nullopt))
                     return result;
 

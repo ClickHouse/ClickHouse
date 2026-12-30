@@ -1,0 +1,22 @@
+skip, optimized
+{"a":1}	{"a":1,"b":2}
+skip, format and parse
+{"a":1}	{"a":1,"b":2}
+skip, accurateCastOrNull
+{"a":1}	{"a":1,"b":2}
+typed paths
+{"a":"1","d":"2020-01-01"}	{"a":1,"d":"2020-01-01"}
+{"a":"1","d":"2020-01-01"}	{"a":1,"d":"2020-01-01"}
+settings of the query
+{"a":"x\\/y"}
+{"a":"x\\/y"}
+{"a":"x\\/y"}
+the text of a value with the source is kept
+{"a":1}	{"a" : 1, "b" : 2}
+{"a":1}	{"a" : 1, "b" : 2}
+alter
+1	{"a":1}	{"a":1,"b":2}
+2	{"a":"x\\/y"}	{"a":"x\\/y"}
+field
+{"a":1}	{"a":1,"b":2}
+{"a":1,"d":"2020-01-01"}

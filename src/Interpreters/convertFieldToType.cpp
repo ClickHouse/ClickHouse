@@ -4,6 +4,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnVariant.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -2172,7 +2173,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     else if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
         /// The object of a value with the source is converted, and the text is kept if the type has the source. An object
-        /// alone gets the text when it's inserted into a column.
+        /// alone gets the text of the object before the conversion, as `CAST` gives.
         const Object * src_object = nullptr;
         const String * src_source = nullptr;
         if (src.getType() == Field::Types::Object)
@@ -2189,22 +2190,25 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (src_object)
         {
             const auto & paths_to_skip = *type_object->getPathsToSkip();
+            const auto * src_object_type = getCompositeTypeHint<DataTypeObject>(from_type_hint);
             Field object;
             if (type_object->getTypedPaths().empty() && paths_to_skip.getPaths().empty() && paths_to_skip.getRegexps().empty()
                 && !type_object->hasSource())
                 object = *src_object;
             else
-                object = convertObjectToType(
-                    *src_object,
-                    *type_object,
-                    getCompositeTypeHint<DataTypeObject>(from_type_hint),
-                    format_settings,
-                    strict,
-                    convert_inexact_floats);
+                object = convertObjectToType(*src_object, *type_object, src_object_type, format_settings, strict, convert_inexact_floats);
 
-            if (object.isNull() || !src_source || !type_object->hasSource())
+            if (object.isNull() || !type_object->hasSource())
                 return object;
-            return ObjectWithSource(std::move(object.safeGet<Object>()), *src_source);
+            if (src_source)
+                return ObjectWithSource(std::move(object.safeGet<Object>()), *src_source);
+
+            /// The text is written by the type of the object, as a `Field` holds a value without its type.
+            DataTypePtr text_type = src_object_type ? src_object_type->getPtr() : make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+            auto column = text_type->createColumn();
+            column->insert(*src_object);
+            auto text = ColumnObject::createSourceFromObject(assert_cast<const ColumnObject &>(*column), *text_type->getDefaultSerialization());
+            return ObjectWithSource(std::move(object.safeGet<Object>()), String(text->getDataAt(0)));
         }
 
         /// TODO: add conversion from Map/Tuple to Object.
