@@ -481,6 +481,28 @@ void replaceIdentifierWithSubcolumnExtraction(
             bool rename_identifiers = !rename_calls || lambda_value_names.contains(old_name)
                 || (!lambda_parameters.contains(old_name) && !value_names.contains(old_name));
 
+            /// The callable alias `old_name` of an identifier that is a value as well (`(f AS old_name)` with a lambda
+            /// alias `f` and a column `f`) refers to that value when it is read as a value, before a binding of `old_name`
+            /// around the lambda, but the identifiers are kept for that binding here. Only the alias is renamed, and the value references
+            /// would read the outer binding instead, so refuse instead of computing another value.
+            if (rename_calls && !rename_identifiers && lambda_parameters.contains(old_name) && !value_names.contains(old_name)
+                && hasFreeReference(body, old_name, {}))
+            {
+                NameSet body_lambda_aliases;
+                std::vector<std::pair<String, String>> identifier_aliases;
+                collectCallableAliasCandidates(body, body_lambda_aliases, identifier_aliases);
+                for (const auto & [alias, identifier_name] : identifier_aliases)
+                {
+                    if (alias == old_name
+                        && (lambda_parameters.contains(identifier_name) || value_names.contains(identifier_name)
+                            || lambda_value_names.contains(identifier_name)))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                            "Cannot rewrite the default expression that reads a subcolumn of another column: "
+                            "the callable alias {} of the identifier {} is read as a value inside a lambda in the scope of another binding of {}",
+                            backQuote(old_name), backQuote(identifier_name), backQuote(old_name));
+                }
+            }
+
             parameters.erase(old_name);
             renameLambdaParameterReferences(
                 body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names, {}, rename_identifiers);
@@ -642,7 +664,7 @@ void addDefaultRequiredExpressionsRecursively(
 
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, added_columns, subcolumn_replacements,
                 null_as_default, nested_sizes_sources);
             return;
         }

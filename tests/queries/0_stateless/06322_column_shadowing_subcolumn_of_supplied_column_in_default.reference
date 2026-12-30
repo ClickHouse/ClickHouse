@@ -44,3 +44,5 @@
 1	[7]	1
 -- an alias getSubcolumn in the body of a lambda of a callable alias of another default
 1	42	43	44
+-- a callable alias getSubcolumn of a column read as a value in the scope of a parameter getSubcolumn
+[7]	10	0	53

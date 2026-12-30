@@ -293,3 +293,22 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_shadow_sibling_callable (id, p) VALUES (1, [7]);
 SELECT id, d1, d2, d3 FROM t_shadow_sibling_callable ORDER BY id;
 DROP TABLE t_shadow_sibling_callable;
+
+SELECT '-- a callable alias getSubcolumn of a column read as a value in the scope of a parameter getSubcolumn';
+-- As a value, `getSubcolumn` in the inner lambda is the column `f` through the alias, not the parameter of the outer
+-- lambda. The rewrite renames only the alias, so it refuses instead of reading the parameter.
+DROP TABLE IF EXISTS t_shadow_dual_alias;
+CREATE TABLE t_shadow_dual_alias
+(
+    p Array(UInt64),
+    f UInt64,
+    d UInt64 DEFAULT arrayMap(getSubcolumn ->
+        arrayMap(z -> arrayMap((u -> 42) AS f, [1])[1] + (f AS getSubcolumn) + getSubcolumn + `p.size0`, [1])[1], [5])[1],
+    e UInt64 DEFAULT arrayMap(getSubcolumn ->
+        arrayMap(z -> arrayMap((u -> 42) AS f, [1])[1] + (f AS getSubcolumn) + `p.size0`, [1])[1], [5])[1]
+)
+ENGINE = Memory;
+INSERT INTO t_shadow_dual_alias (p, f) VALUES ([7], 10); -- { serverError NOT_IMPLEMENTED }
+INSERT INTO t_shadow_dual_alias (p, f, d) VALUES ([7], 10, 0);
+SELECT p, f, d, e FROM t_shadow_dual_alias;
+DROP TABLE t_shadow_dual_alias;
