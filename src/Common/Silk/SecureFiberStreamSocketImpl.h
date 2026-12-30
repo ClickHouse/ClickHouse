@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_SILK && USE_SSL
+#if USE_SILK
 
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>

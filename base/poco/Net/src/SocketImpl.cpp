@@ -55,6 +55,24 @@ namespace Poco {
 namespace Net {
 
 
+namespace
+{
+	/// The peer address for an error message, or an empty string if it is unavailable
+	/// (e.g. the socket is not connected). Never throws, so that it does not replace the original error.
+	std::string peerAddressForErrorMessage(SocketImpl & socket)
+	{
+		try
+		{
+			return socket.peerAddress().toString();
+		}
+		catch (...)
+		{
+			return {};
+		}
+	}
+}
+
+
 SocketImpl::SocketImpl():
 	_sockfd(POCO_INVALID_SOCKET),
 	_blocking(true),
@@ -361,7 +379,7 @@ int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 		if (needPoll && remainingTime.totalMicroseconds() > 0)
 		{
 			if (!pollImpl(remainingTime, SELECT_WRITE))
-				throw TimeoutException();
+				throw TimeoutException("send timed out", peerAddressForErrorMessage(*this));
 		}
 
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
@@ -383,7 +401,7 @@ int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 		{
 			remainingTime -= Poco::Timestamp() - start;
 			if (remainingTime.totalMicroseconds() <= 0)
-				throw TimeoutException();
+				throw TimeoutException("send timed out", peerAddressForErrorMessage(*this));
 			needPoll = true;
 		}
 	}
@@ -393,9 +411,9 @@ int SocketImpl::sendBytes(const void* buffer, int length, int flags)
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
-			throw TimeoutException();
+			throw TimeoutException("send timed out", peerAddressForErrorMessage(*this), err);
 		else
-			error(err);
+			error(err, peerAddressForErrorMessage(*this));
 	}
 
 	useSendThrottlerBudget(rc);
@@ -419,7 +437,7 @@ int SocketImpl::receiveBytes(void* buffer, int length, int flags)
 		if (needPoll && remainingTime.totalMicroseconds() > 0)
 		{
 			if (!pollImpl(remainingTime, SELECT_READ))
-				throw TimeoutException();
+				throw TimeoutException("receive timed out", peerAddressForErrorMessage(*this));
 		}
 
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
@@ -441,7 +459,7 @@ int SocketImpl::receiveBytes(void* buffer, int length, int flags)
 		{
 			remainingTime -= Poco::Timestamp() - start;
 			if (remainingTime.totalMicroseconds() <= 0)
-				throw TimeoutException();
+				throw TimeoutException("receive timed out", peerAddressForErrorMessage(*this));
 			needPoll = true;
 		}
 	}
@@ -451,9 +469,9 @@ int SocketImpl::receiveBytes(void* buffer, int length, int flags)
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
-			throw TimeoutException(err);
+			throw TimeoutException("receive timed out", peerAddressForErrorMessage(*this), err);
 		else
-			error(err);
+			error(err, peerAddressForErrorMessage(*this));
 	}
 
 	useRecvThrottlerBudget(rc);
@@ -477,7 +495,7 @@ int SocketImpl::sendTo(const void* buffer, int length, const SocketAddress& addr
 		if (needPoll && remainingTime.totalMicroseconds() > 0)
 		{
 			if (!pollImpl(remainingTime, SELECT_WRITE))
-				throw TimeoutException();
+				throw TimeoutException("sendTo timed out", address.toString());
 		}
 
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
@@ -499,7 +517,7 @@ int SocketImpl::sendTo(const void* buffer, int length, const SocketAddress& addr
 		{
 			remainingTime -= Poco::Timestamp() - start;
 			if (remainingTime.totalMicroseconds() <= 0)
-				throw TimeoutException();
+				throw TimeoutException("sendTo timed out", address.toString());
 			needPoll = true;
 		}
 	}
@@ -509,9 +527,9 @@ int SocketImpl::sendTo(const void* buffer, int length, const SocketAddress& addr
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
-			throw TimeoutException();
+			throw TimeoutException("sendTo timed out", address.toString(), err);
 		else
-			error(err);
+			error(err, address.toString());
 	}
 
 	useSendThrottlerBudget(rc);
@@ -538,7 +556,7 @@ int SocketImpl::receiveFrom(void* buffer, int length, SocketAddress& address, in
 		if (needPoll && remainingTime.totalMicroseconds() > 0)
 		{
 			if (!pollImpl(remainingTime, SELECT_READ))
-				throw TimeoutException();
+				throw TimeoutException("receiveFrom timed out", peerAddressForErrorMessage(*this));
 		}
 
 		if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
@@ -560,7 +578,7 @@ int SocketImpl::receiveFrom(void* buffer, int length, SocketAddress& address, in
 		{
 			remainingTime -= Poco::Timestamp() - start;
 			if (remainingTime.totalMicroseconds() <= 0)
-				throw TimeoutException();
+				throw TimeoutException("receiveFrom timed out", peerAddressForErrorMessage(*this));
 			needPoll = true;
 		}
 	}
@@ -574,9 +592,9 @@ int SocketImpl::receiveFrom(void* buffer, int length, SocketAddress& address, in
 		if ((err == POCO_EAGAIN || err == POCO_EWOULDBLOCK) && !blocking)
 			;
 		else if (err == POCO_EAGAIN || err == POCO_ETIMEDOUT)
-			throw TimeoutException(err);
+			throw TimeoutException("receiveFrom timed out", peerAddressForErrorMessage(*this), err);
 		else
-			error(err);
+			error(err, peerAddressForErrorMessage(*this));
 	}
 
 	useRecvThrottlerBudget(rc);
@@ -590,7 +608,11 @@ void SocketImpl::sendUrgent(unsigned char data)
 	if (_sockfd == POCO_INVALID_SOCKET) throw InvalidSocketException();
 
 	int rc = ::send(_sockfd, reinterpret_cast<const char*>(&data), sizeof(data), MSG_OOB);
-	if (rc < 0) error();
+	if (rc < 0)
+	{
+		int err = lastError();
+		error(err, peerAddressForErrorMessage(*this));
+	}
 }
 
 

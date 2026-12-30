@@ -6,6 +6,7 @@
 #include <Core/Field.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ParseError.h>
 #include <IO/WriteHelpers.h>
@@ -181,6 +182,11 @@ SerializationTuple::SerializationTuple(ElementSerializations elems_, DataTypes e
     , elem_types(std::move(elem_types_))
     , has_explicit_names(has_explicit_names_)
     , elems_support_pooling(std::ranges::all_of(elems, [](const auto & elem) { return elem->supportsPooling(); }))
+    , elems_are_empty_tuples(std::ranges::all_of(elems, [](const auto & elem)
+    {
+        const auto * tuple = typeid_cast<const SerializationTuple *>(elem->getNested().get());
+        return tuple && tuple->elementsAreEmptyTuples();
+    }))
 {
     chassert(elem_types.size() == elems.size());
 }
