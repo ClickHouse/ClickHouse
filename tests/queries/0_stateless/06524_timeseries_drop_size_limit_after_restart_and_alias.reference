@@ -19,3 +19,7 @@ ts_alias	0	0	0
 (TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
 nested	1	1000
 nested	0	0
+--- the grant on a table behind the nested Alias is checked before the sizes
+(ACCESS_DENIED)
+(TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+granted	0	0

@@ -897,7 +897,7 @@ public:
     virtual void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const {}
     /// Runs `checkTableCanBeDropped` and returns the context for `truncate`. If the check has consumed the `force_drop_table` flag,
     /// the returned context has no size limit: one flag allows the whole statement, including the size checks inside `truncate`.
-    ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const;
+    virtual ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const;
     /// Similar to `checkTableCanBeDropped` but checks for DETACH. It's only used for DICTIONARIES.
     virtual void checkTableCanBeDetached() const {}
 

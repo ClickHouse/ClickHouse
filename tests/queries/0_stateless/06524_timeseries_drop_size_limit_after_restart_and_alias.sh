@@ -121,3 +121,34 @@ do
     " 2>&1 | grep -oE '\([A-Z_]+\)|^nested.*'
     rm -rf "$path"
 done
+
+echo "--- the grant on a table behind the nested Alias is checked before the sizes"
+db="${CLICKHOUSE_DATABASE}_m"
+user="user_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --multiline -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE DATABASE $db ENGINE = Memory;
+    CREATE TABLE $db.big (x UInt64) ENGINE = MergeTree ORDER BY x AS SELECT number FROM numbers(1000);
+    CREATE TABLE $db.nested ENGINE = TimeSeries;
+    DROP TABLE $db.\`.inner.tags.nested\`;
+    CREATE TABLE $db.\`.inner.tags.nested\` ENGINE = Alias('$db', 'big');
+    CREATE TABLE $db.ts ENGINE = TimeSeries;
+    INSERT INTO $db.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
+    DROP TABLE $db.\`.inner.tags.ts\` SETTINGS max_table_size_to_drop = 0;
+    CREATE TABLE $db.\`.inner.tags.ts\` ENGINE = Alias('$db', 'nested');
+
+    DROP USER IF EXISTS $user;
+    CREATE USER $user;
+    GRANT TRUNCATE ON $db.ts TO $user;
+    GRANT TRUNCATE ON $db.nested TO $user;
+"
+truncate="TRUNCATE TABLE $db.ts SETTINGS max_table_size_to_drop = 1"
+$CLICKHOUSE_CLIENT --user "$user" -q "$truncate" 2>&1 | grep -oE '\([A-Z_]+\)' | head -n1
+$CLICKHOUSE_CLIENT -q "GRANT TRUNCATE ON $db.big TO $user"
+$CLICKHOUSE_CLIENT --user "$user" -q "$truncate" 2>&1 | grep -oE '\([A-Z_]+\)' | head -n1
+$CLICKHOUSE_CLIENT --user "$user" -q "TRUNCATE TABLE $db.ts SETTINGS max_table_size_to_drop = 0"
+$CLICKHOUSE_CLIENT --multiline -q "
+    SELECT 'granted', (SELECT count() FROM $db.\`.inner.samples.ts\`), (SELECT count() FROM $db.big);
+    DROP DATABASE $db;
+    DROP USER $user;
+"

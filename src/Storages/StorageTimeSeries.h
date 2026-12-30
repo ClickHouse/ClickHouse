@@ -126,9 +126,13 @@ public:
     /// `DROP` and `TRUNCATE` change the inner tables one by one, so all of them are checked before the first one is changed.
     void checkTableCanBeDropped(ContextPtr query_context) const override { checkTableSizeBelowDropLimit(query_context); }
 
+    /// `TRUNCATE` reaches more tables than `DROP`: an `Alias` in place of an inner table passes it on to its target.
+    /// Checks the grants on all these tables, then their sizes, and returns a context without the size limit.
+    ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const override;
+
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
-    /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `truncate`),
+    /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `checkTableCanBeTruncated`),
     /// so `TRUNCATE ALL TABLES` skips it instead of failing. Its targets, external and inner, are tables on their own,
     /// and that statement truncates the ones it selects.
     bool supportsTruncate() const override;
