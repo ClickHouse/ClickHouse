@@ -234,7 +234,7 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = read_state.calculateTimeToNextIdle();
+    Int64 timeout_ms = isProcessingTimeStream(stream_settings) ? read_state.calculateTimeToNextProctimeWatermark() : read_state.calculateTimeToNextIdle();
 
     if (read_budget.hasLimits())
     {
