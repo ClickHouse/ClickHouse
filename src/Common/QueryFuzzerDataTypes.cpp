@@ -369,7 +369,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     { \
         const UInt32 max_prec = DataTypeDecimal<DT>::maxPrecision(); \
         const UInt32 new_prec = (fuzz_rand() % 4 == 0) ? UInt32(fuzz_rand() % max_prec + 1) : dt_dec->getPrecision(); \
-        return make_intrusive<DataTypeDecimal<DT>>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
+        return createDecimal<DataTypeDecimal>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
     }
     FUZZ_DECIMAL(Decimal32)
     FUZZ_DECIMAL(Decimal64)

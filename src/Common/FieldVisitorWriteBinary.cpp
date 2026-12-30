@@ -94,27 +94,28 @@ size_t getFieldBinaryPayloadSize(const Field & x)
 
 }
 
+/// Fixed-width numbers are little-endian on every platform; the element counts of containers are in the host byte order.
 void FieldVisitorWriteBinary::operator() (const Null &, WriteBuffer &) const {}
 void FieldVisitorWriteBinary::operator() (const UInt64 & x, WriteBuffer & buf) const { writeVarUInt(x, buf); }
 void FieldVisitorWriteBinary::operator() (const Int64 & x, WriteBuffer & buf) const { writeVarInt(x, buf); }
-void FieldVisitorWriteBinary::operator() (const Float64 & x, WriteBuffer & buf) const { writeFloatBinary(x, buf); }
+void FieldVisitorWriteBinary::operator() (const Float64 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
 void FieldVisitorWriteBinary::operator() (const String & x, WriteBuffer & buf) const { writeStringBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const UInt128 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const Int128 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const UInt256 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const UInt512 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const Int256 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const Int512 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const UUID & x, WriteBuffer & buf) const { writeBinary(x, buf); }
-void FieldVisitorWriteBinary::operator() (const IPv4 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
+void FieldVisitorWriteBinary::operator() (const UInt128 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const Int128 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const UInt256 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const UInt512 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const Int256 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const Int512 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const UUID & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
+void FieldVisitorWriteBinary::operator() (const IPv4 & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x, buf); }
 void FieldVisitorWriteBinary::operator() (const IPv6 & x, WriteBuffer & buf) const { writeBinary(x, buf); }
 void FieldVisitorWriteBinary::operator() (const CustomType & x, WriteBuffer & buf) const { writeBinary(x, buf); }
 void FieldVisitorWriteBinary::operator() (const NumberLiteral & x, WriteBuffer & buf) const { writeStringBinary(x.value, buf); }
-void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal32> & x, WriteBuffer & buf) const { writeBinary(x.getValue(), buf); writeBinary(x.getScale(), buf); }
-void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal64> & x, WriteBuffer & buf) const { writeBinary(x.getValue(), buf); writeBinary(x.getScale(), buf); }
-void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal128> & x, WriteBuffer & buf) const { writeBinary(x.getValue(), buf); writeBinary(x.getScale(), buf); }
-void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal256> & x, WriteBuffer & buf) const { writeBinary(x.getValue(), buf); writeBinary(x.getScale(), buf); }
-void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal512> & x, WriteBuffer & buf) const { writeBinary(x.getValue(), buf); writeBinary(x.getScale(), buf); }
+void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal32> & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x.getValue(), buf); writeBinaryLittleEndian(x.getScale(), buf); }
+void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal64> & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x.getValue(), buf); writeBinaryLittleEndian(x.getScale(), buf); }
+void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal128> & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x.getValue(), buf); writeBinaryLittleEndian(x.getScale(), buf); }
+void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal256> & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x.getValue(), buf); writeBinaryLittleEndian(x.getScale(), buf); }
+void FieldVisitorWriteBinary::operator() (const DecimalField<Decimal512> & x, WriteBuffer & buf) const { writeBinaryLittleEndian(x.getValue(), buf); writeBinaryLittleEndian(x.getScale(), buf); }
 void FieldVisitorWriteBinary::operator() (const AggregateFunctionStateData & x, WriteBuffer & buf) const
 {
     writeStringBinary(x.name, buf);
