@@ -113,10 +113,11 @@ void Client::processError(std::string_view query) const
 
     if (server_exception)
     {
-        error_stream << fmt::format(
+        fmt::print(
+            stderr,
             "Received exception from server (version {}):\n{}\n",
             server_version,
-            getExceptionMessageForLogging(*server_exception, print_stack_trace, true)) << flush;
+            getExceptionMessageForLogging(*server_exception, print_stack_trace, true));
 
         if (server_exception->code() == ErrorCodes::USER_EXPIRED)
         {
@@ -125,25 +126,25 @@ void Client::processError(std::string_view query) const
 
         if (is_interactive)
         {
-            error_stream << "\n" << flush;
+            fmt::print(stderr, "\n");
         }
         else
         {
-            error_stream << fmt::format("(query: {})\n", query) << flush;
+            fmt::print(stderr, "(query: {})\n", query);
         }
     }
 
     if (client_exception)
     {
-        error_stream << fmt::format("Error on processing query: {}\n", client_exception->message()) << flush;
+        fmt::print(stderr, "Error on processing query: {}\n", client_exception->message());
 
         if (is_interactive)
         {
-            error_stream << "\n" << flush;
+            fmt::print(stderr, "\n");
         }
         else
         {
-            error_stream << fmt::format("(query: {})\n", query) << flush;
+            fmt::print(stderr, "(query: {})\n", query);
         }
     }
 
@@ -361,7 +362,7 @@ void Client::initialize(Poco::Util::Application & self)
 
         config().add(loaded_config.configuration);
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         /// If config file has user/password credentials, don't use auto-detected OAuth login for cloud endpoints
         if (login_was_auto_added &&
             (loaded_config.configuration->has("user") || loaded_config.configuration->has("password")))
@@ -477,7 +478,7 @@ try
         showClientVersion();
     }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (config().getBool("login", false))
     {
         login();
@@ -612,7 +613,7 @@ catch (...)
     return getCurrentExceptionCode();
 }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 void Client::login()
 {
     /// `hosts_and_ports` is filled from explicit --host arguments only; the default host is added
@@ -694,7 +695,7 @@ void Client::connect()
                 connection_parameters.security
                     = *hosts_and_ports[attempted_address_index].secure ? Protocol::Secure::Enable : Protocol::Secure::Disable;
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
             connection_parameters.jwt_provider = jwt_provider;
 #endif
 
@@ -732,15 +733,7 @@ void Client::connect()
             const bool secure_unspecified = !hosts_and_ports[attempted_address_index].secure.has_value() && !config().has("secure")
                 && !config().has("no-secure") && !isCloudEndpoint(host.toUnderType());
 
-            /// Without TLS support in the build there is nothing to choose between: probing the secure port
-            /// would only replace a working plain connection with `SUPPORT_IS_DISABLED`, which
-            /// `Connection::connect` throws for every secure connection in such a build.
-#if USE_SSL
-            const bool build_supports_tls = true;
-#else
-            const bool build_supports_tls = false;
-#endif
-            const bool detect_transport = port_unspecified && secure_unspecified && build_supports_tls;
+            const bool detect_transport = port_unspecified && secure_unspecified;
 
             if (detect_transport)
             {
@@ -1251,7 +1244,7 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("quota_key", po::value<std::string>(), "A string to differentiate quotas when the user have keyed quotas configured on server")
         ("jwt", po::value<std::string>(), "Use JWT for authentication")
         ("one-time-password", po::value<std::string>(), "Time-based one-time password (TOTP) for two-factor authentication")
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         ("login", po::bool_switch(), "Use OAuth 2.0 device authorization grant to login")
         ("oauth-url", po::value<std::string>(), "OAuth / OIDC issuer base URL (used for endpoint discovery)")
         ("oauth-client-id", po::value<std::string>(), "The client ID for the OAuth 2.0 application")
@@ -1434,7 +1427,7 @@ void Client::processOptions(
         config().setString("jwt", options["jwt"].as<std::string>());
         config().setString("user", "");
     }
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (options["login"].as<bool>())
     {
         if (!options["user"].defaulted())
@@ -1618,7 +1611,7 @@ void Client::readArguments(
 {
     // Default to oauth authentication for ClickHouse Cloud for a hostname argument.
     bool is_hostname_argument = false;
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (argc >= 2)
     {
         std::string_view first_arg(argv[1]);

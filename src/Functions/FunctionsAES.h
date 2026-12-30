@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <base/MemorySanitizer.h>
 #include <base/sanitizer_defs.h>
 #include <Columns/ColumnNullable.h>
@@ -10,7 +8,6 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/safe_cast.h>
 
-#if USE_SSL
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -1311,6 +1308,3 @@ inline SecretArgumentsSpec encryptionFunctionSecretArguments()
 }
 
 }
-
-
-#endif
