@@ -15,6 +15,7 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
+    -- Version 12 is the last one with a time ranges table, which timeSeriesTimeRanges returns.
     CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     CREATE TABLE ${db}.mf (metric_family String, type String, unit String, help String) ENGINE = MergeTree ORDER BY metric_family;
     CREATE TABLE ${db}.ts_external ENGINE = TimeSeries SETTINGS version = 9 METRIC FAMILIES ${db}.mf;
@@ -65,4 +66,4 @@ echo "literal true: $(run --additional_table_filters "{'${db}.ts': '1'}" -q "SEL
 echo "another table: $(run --additional_table_filters "{'${db}.other': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "describe: $(run --additional_table_filters "{'${db}.ts': '0'}" -q "DESCRIBE TABLE timeSeriesTags(${db}.ts) FORMAT Null")"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.ts_external, ${db}.mf, ${db}.ts; DROP USER ${user}"

@@ -1,5 +1,5 @@
--- Tags: no-parallel, no-fasttest, no-flaky-check, shard
--- no-parallel, no-flaky-check: uses the global shard_0 / shard_1 databases of test_cluster_two_shards_different_databases.
+-- Tags: no-parallel, no-fasttest, shard
+-- no-parallel: uses the global shard_0 / shard_1 databases of test_cluster_two_shards_different_databases.
 -- no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
 
 -- Shards send raw samples and the initiator evaluates, so the answer must equal one local table's.
@@ -126,7 +126,7 @@ SELECT count() FROM timeSeriesData(currentDatabase(), 'ts_dist'); -- { serverErr
 SELECT count() FROM timeSeriesSamples(currentDatabase(), 'ts_dist'); -- { serverError UNEXPECTED_TABLE_ENGINE }
 SELECT count() FROM timeSeriesTags(currentDatabase(), 'ts_dist'); -- { serverError UNEXPECTED_TABLE_ENGINE }
 SELECT count() FROM timeSeriesMetrics(currentDatabase(), 'ts_dist'); -- { serverError UNEXPECTED_TABLE_ENGINE }
-SELECT count() FROM timeSeriesSelector(currentDatabase(), 'ts_dist', 'm', min_time = 0, max_time = 0, return_columns = 'samples'); -- { serverError UNEXPECTED_TABLE_ENGINE }
+SELECT count() FROM timeSeriesSelector(currentDatabase(), 'ts_dist', 'm', min_time = 0, max_time = 0, return_columns = 'id_samples'); -- { serverError UNEXPECTED_TABLE_ENGINE }
 
 DROP TABLE ts_nested;
 DROP TABLE ts_remote_tf;

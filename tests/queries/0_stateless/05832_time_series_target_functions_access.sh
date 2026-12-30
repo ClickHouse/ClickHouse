@@ -17,6 +17,7 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user} NOT IDENTIFIED;
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
+    -- Version 12 is the last one with a time ranges table, which timeSeriesTimeRanges returns.
     CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     CREATE TABLE ${db}.mt (x UInt8) ENGINE = MergeTree ORDER BY x;
     INSERT INTO ${db}.ts (metric_name, tags, samples) VALUES ('m', map('job', 'a'), [(toDateTime64(140, 3), 1)]);
@@ -24,7 +25,8 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
 
 function run()
 {
-    ${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNEXPECTED_TABLE_ENGINE|UNKNOWN_TABLE' || echo 'OK'
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} --user "${user}" -q "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E '\([A-Z0-9_]+\)' | tr -d '()'; fi
 }
 
 function all()
@@ -79,4 +81,4 @@ echo "describe alias: $(run "DESCRIBE TABLE ${db}.mf_alias")"
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW COLUMNS ON ${db}.mf_private TO ${user}"
 echo "describe with the grant on the table the alias points to: $(run "DESCRIBE TABLE timeSeriesMetricFamilies(${db}.ts_alias)")"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.ts_alias, ${db}.mf_alias, ${db}.mf_private, ${db}.ts, ${db}.mt; DROP USER ${user}"

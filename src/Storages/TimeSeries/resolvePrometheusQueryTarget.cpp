@@ -22,6 +22,7 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
+#include <Storages/TimeSeries/splitTimeSeriesType.h>
 
 
 namespace DB
@@ -130,6 +131,9 @@ std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(con
     const auto * sharding_key = distributed->tryGetDeterministicShardingKeyActions();
     target.series_on_one_shard = context->getSettingsRef()[Setting::optimize_distributed_group_by_sharding_key]
         && ((cluster && cluster->getShardCount() == 1) || (sharding_key && isShardingKeyOfLabelValues(*sharding_key)));
+    const auto metadata = storage.getInMemoryMetadataPtr(context, false);
+    std::tie(target.timestamp_type, target.value_type) = splitTimeSeriesType(
+        metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(outerSamplesVersion(storage, *metadata))).type);
     return target;
 }
 

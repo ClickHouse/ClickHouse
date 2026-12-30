@@ -1,5 +1,5 @@
--- Tags: no-parallel, no-fasttest, no-flaky-check, shard
--- no-parallel, no-flaky-check: uses the global shard_0 / shard_1 databases of test_cluster_two_shards_different_databases.
+-- Tags: no-parallel, no-fasttest, shard
+-- no-parallel: uses the global shard_0 / shard_1 databases of test_cluster_two_shards_different_databases.
 -- no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
 
 -- A row policy or a table filter on a shard-local TimeSeries table must be refused, not bypassed.

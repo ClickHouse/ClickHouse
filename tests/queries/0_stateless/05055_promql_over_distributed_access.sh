@@ -22,7 +22,8 @@ INSERT INTO ts_local (metric_name, tags, samples) VALUES ('m', map('job', 'a'), 
 
 function run()
 {
-    ${CLICKHOUSE_CLIENT} --user "${user}" --query "$1" 2>&1 | grep -o -m1 -E 'ACCESS_DENIED|UNEXPECTED_TABLE_ENGINE|MergeTree' | paste -sd ' ' - | grep . || echo 'OK'
+    local out
+    if out=$(${CLICKHOUSE_CLIENT} --user "${user}" --allow_experimental_time_series_table 1 --query "$1" 2>&1); then echo 'OK'; else echo "${out}" | grep -o -m1 -E 'MergeTree|\([A-Z0-9_]+\)' | tr -d '()' | paste -sd ' ' -; fi
 }
 
 function all()
@@ -34,8 +35,8 @@ function all()
     echo "other engine: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.mt, 'm', 140)")"
     echo "describe local: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_local, 'm', 140)")"
     echo "describe range local: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_local, 'm', 100, 140, 10)")"
-    echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value')")"
-    echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value') FORMAT Null")"
+    echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'id_timestamp_value')")"
+    echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'id_timestamp_value') FORMAT Null")"
 }
 
 echo '--- no grants'
@@ -55,4 +56,4 @@ echo '--- with grants'
 ${CLICKHOUSE_CLIENT} --query "GRANT READ ON REMOTE TO ${user}"
 all
 
-${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE stored, ts_dist, ts_local, mt; DROP USER ${user}"

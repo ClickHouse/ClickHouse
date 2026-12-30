@@ -509,10 +509,9 @@ QueryPlanStepPtr IQueryPlanStep::clone() const
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot clone {} plan step", getName());
 }
 
-const SortDescription & IQueryPlanStep::getSortDescription() const
+SortDescription IQueryPlanStep::getSortDescription() const
 {
-    static SortDescription empty;
-    return empty;
+    return {};
 }
 
 static void doDescribeHeader(const Block & header, size_t count, IQueryPlanStep::FormatSettings & settings)
