@@ -1569,6 +1569,10 @@ void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) con
 
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const
 {
+    /// The names behind the target are checked with the rights of the definer, so this user is checked first.
+    if (!has_inner_table && (isTargetHidden(local_context) || targetReadsFromOtherTables(local_context)))
+        checkSourceNamesCanBeTold(local_context);
+
     if (isTargetAccessChecked(local_context))
     {
         const auto context = getContextForTarget(local_context);

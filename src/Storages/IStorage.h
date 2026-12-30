@@ -635,6 +635,8 @@ public:
     /// the table, because methods without a context (`supportsPrewhere`, `isRemote`) answer from the objects behind those names.
     virtual void checkAccessToReadSources(const ContextPtr & /*context*/) const {}
 
+    bool hasSelectOnAnyColumn(const ContextPtr & context) const;
+
     /** Writes the data to a table in distributed manner.
       * It is supposed that implementation looks into SELECT part of the query and executes distributed
       * INSERT SELECT if it is possible with current storage as a receiver and query SELECT part as a producer.
@@ -1075,6 +1077,10 @@ protected:
 
     /// For a table that this table reads. A user who cannot read that table is denied on it, so its sources are not told.
     static void checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context);
+
+    /// Runs before a denial on a source, which tells its name. A user who can neither read this table nor see its definition
+    /// is denied on this table instead.
+    void checkSourceNamesCanBeTold(const ContextPtr & query_context) const;
 };
 
 }

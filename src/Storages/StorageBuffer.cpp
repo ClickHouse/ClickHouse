@@ -275,7 +275,10 @@ void StorageBuffer::checkAccessToReadSources(const ContextPtr & query_context) c
     checkStackSize();
     if (!destination_id)
         return;
-    query_context->getAccess()->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
+    const auto access = query_context->getAccess();
+    if (!access->isTableVisible(destination_id.database_name, destination_id.table_name))
+        checkSourceNamesCanBeTold(query_context);
+    access->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
     if (auto destination = getDestinationTable())
         checkAccessToReadSourcesOf(destination, query_context);
 }

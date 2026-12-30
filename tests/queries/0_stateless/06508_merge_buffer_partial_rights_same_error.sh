@@ -20,12 +20,14 @@ u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_view="u_view_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_see="u_see_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_column="u_column_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_definition="u_definition_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
     drop_objects "
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see;
+        DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition;
     "
 }
 trap cleanup EXIT
@@ -37,6 +39,7 @@ denied_early="hid_mt hid_mem hid_absent"
 tables=""
 grants_show=""
 grants_see="SELECT ON $own.plain"
+grants_column="SHOW COLUMNS(x) ON $own.merge_hid, SHOW COLUMNS(x) ON $own.merge_nodb"
 grants_plain="SELECT ON $own.plain, SELECT ON $own.merge_plain_mv_renamed_dist"
 for name in $denied_early
 do
@@ -46,9 +49,12 @@ do
         CREATE TABLE $own.alias_$name ENGINE = Alias($own, buffer_$name);
         CREATE TABLE $own.merge_buffer_$name $columns ENGINE = Merge('$own', '^buffer_$name\$');
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
-        CREATE MATERIALIZED VIEW $own.mv_restricted_$name TO $own.buffer_$name DEFINER = $u_see SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;"
+        CREATE MATERIALIZED VIEW $own.mv_restricted_$name TO $own.buffer_$name DEFINER = $u_see SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+        CREATE MATERIALIZED VIEW $own.mv_direct_$name TO $hid.${name/hid_/src_} DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;"
     grants_show+=", SHOW TABLES ON $own.buffer_$name, SELECT ON $own.merge_buffer_$name, SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name"
     grants_see+=", SELECT ON $own.mv_restricted_$name"
+    grants_column+=", SHOW COLUMNS(x) ON $own.buffer_$name, SHOW COLUMNS(x) ON $own.mv_$name, SHOW COLUMNS(x) ON $own.mv_direct_$name"
+    grants_column+=", SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name, SELECT ON $own.merge_buffer_$name"
     grants_plain+=", SELECT(_table) ON $own.buffer_$name"
     for child in buffer nested_buffer alias merge_buffer mv
     do
@@ -60,10 +66,11 @@ do
 done
 
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
     CREATE TABLE $hid.src_mem $columns ENGINE = Memory;
+    CREATE TABLE $hid.src_absent $columns ENGINE = Memory;
     INSERT INTO $hid.src_mt VALUES (1, [1]);
     INSERT INTO $hid.src_mem VALUES (1, [1]);
     CREATE TABLE $own.plain $columns ENGINE = MergeTree ORDER BY x;
@@ -75,6 +82,7 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE TABLE $own.dist_type_hid_mt (x String, arr Array(UInt8)) ENGINE = Distributed(test_shard_localhost, $hid, src_mt);
 
     $tables
+    DROP TABLE $hid.src_absent;
 
     CREATE VIEW $own.definer_view DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.buffer_hid_mt;
     CREATE VIEW $own.definer_view_merge DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT * FROM $own.merge_buffer_hid_mt;
@@ -91,6 +99,8 @@ ${CLICKHOUSE_CLIENT} -mq "
     GRANT ${grants_show#, } TO $u_show;
     GRANT $grants_see TO $u_see;
     GRANT $grants_plain TO $u_plain;
+    GRANT $grants_column TO $u_column;
+    GRANT ${grants_column//(x)/} TO $u_definition;
     GRANT ALL ON $own.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
 "
@@ -159,7 +169,7 @@ section "The read is denied on the matched table itself"
         done
     done
 
-    section "A user who can read a virtual column of that table is denied on its source"
+    section "A user who can read only a virtual column of that table is denied on it"
     reader="$u_plain"
     same "SELECT x FROM %T PREWHERE x" merge_plain_buffer_ $denied_early
 
@@ -185,7 +195,19 @@ do
         same "$template" $prefix $denied_early
     done
 done
-reader="$u_none"
+
+section "The source is named to a user who can see the definition of the table, not to one who can see only a column"
+for reader in "$u_column" "$u_definition"
+do
+    for prefix in buffer_ mv_ mv_direct_ nested_buffer_ alias_ merge_buffer_
+    do
+        # shellcheck disable=SC2086
+        same "SELECT x FROM %T" $prefix $denied_early
+        # shellcheck disable=SC2086
+        same "EXPLAIN QUERY TREE SELECT x FROM %T" $prefix $denied_early
+    done
+    same "SELECT x FROM %T" merge_ hid nodb
+done
 finish
 section "A missing definer of a view is an error only for a query that reads the view"
 ${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "ALTER USER $u_none RENAME TO ${u_none}_renamed"

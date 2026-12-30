@@ -3243,18 +3243,9 @@ DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterato
 void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) const
 {
     checkStackSize();
+    if (database_name_or_regexp.isDatabaseHidden(query_context))
+        checkSourceNamesCanBeTold(query_context);
     database_name_or_regexp.checkAccessToDatabase(query_context);
-
-    const auto rights = query_context->getAccess()->getAccessRightsWithImplicit();
-    auto is_readable = [&](const IStorage & table)
-    {
-        const auto id = table.getStorageID();
-        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name))
-            return true;
-        const auto metadata = table.getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
-        return std::ranges::any_of(metadata->getColumns(), [&](const auto & column)
-            { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
-    };
 
     traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
@@ -3264,7 +3255,7 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
 
         /// A condition on `_table` can leave out a view that the user cannot read,
         /// but not a table that reads from other tables, see `ReadFromMerge::getSelectedTables`.
-        if (table->readsFromOtherTables() || (table->isView() && is_readable(*table)))
+        if (table->readsFromOtherTables() || (table->isView() && table->hasSelectOnAnyColumn(query_context)))
             checkAccessToReadSourcesOf(table, query_context);
         return false;
     });

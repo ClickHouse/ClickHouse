@@ -64,9 +64,9 @@ SELECT x FROM %T PREWHERE x WHERE _table = 'plain'
     SELECT ON default.{table}. (ACCESS_DENIED)
 EXPLAIN QUERY TREE SELECT length(arr) FROM %T
     SELECT ON default.{table}. (ACCESS_DENIED)
--- A user who can read a virtual column of that table is denied on its source
+-- A user who can read only a virtual column of that table is denied on it
 SELECT x FROM %T PREWHERE x
-    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+    SELECT ON default.{table}. (Missing permissions: SELECT ON default.{table}, SELECT(_table) ON default.{table}). (ACCESS_DENIED)
 -- A condition leaves out a view that the user cannot read
 SELECT x FROM %T WHERE _table = 'plain'
     1
@@ -107,6 +107,59 @@ EXPLAIN SELECT x FROM %T
     SELECT ON default.{table}. (ACCESS_DENIED)
 EXPLAIN QUERY TREE SELECT x FROM %T
     SELECT ON default.{table}. (ACCESS_DENIED)
+-- The source is named to a user who can see the definition of the table, not to one who can see only a column
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SELECT ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+EXPLAIN QUERY TREE SELECT x FROM %T
+    SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
+SELECT x FROM %T
+    SHOW DATABASES ON {db}.*. (ACCESS_DENIED)
 -- A missing definer of a view is an error only for a query that reads the view
 SELECT x FROM merge_plain_mv_hid_mt: 1
 SELECT x FROM merge_plain_mv_renamed_dist ORDER BY x: 1
