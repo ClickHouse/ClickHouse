@@ -9,15 +9,11 @@
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#    include <openssl/crypto.h>
-#    include <openssl/evp.h>
-#    include <openssl/hmac.h>
-#    include <openssl/rand.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
 
 #include <charconv>
 
@@ -31,7 +27,6 @@ namespace ErrorCodes
     extern const int MONGODB_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int OPENSSL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 }
@@ -49,8 +44,6 @@ std::string_view getMechanismName(ScramHash hash)
 {
     return hash == ScramHash::SHA256 ? "SCRAM-SHA-256" : "SCRAM-SHA-1";
 }
-
-#if USE_SSL
 
 /// A server cannot make the client spend an unbounded amount of time on the key derivation.
 constexpr UInt64 min_scram_iterations = 4096;
@@ -141,8 +134,6 @@ String generateNonce()
         throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot generate a nonce for the MongoDB authentication: {}", getOpenSSLErrors());
     return base64Encode(String(reinterpret_cast<const char *>(bytes), sizeof(bytes)));
 }
-
-#endif
 
 /// The messages of the authentication conversation are short. The official driver has the same limit.
 constexpr size_t max_sasl_payload_size = 4096;
@@ -243,8 +234,6 @@ void authenticateX509(Connection & connection, const URI & uri)
 }
 
 
-#if USE_SSL
-
 ScramClient::ScramClient(ScramHash hash_, const String & username, const String & prepared_password_, String client_nonce_)
     : hash(hash_), prepared_password(prepared_password_), client_nonce(std::move(client_nonce_))
 {
@@ -342,30 +331,6 @@ String prepareScramPassword(ScramHash hash, const String & username, const Strin
     const String digest = computeDigest(EVP_md5(), username + ":mongo:" + password);
     return hexString(digest.data(), digest.size());
 }
-
-#else
-
-ScramClient::ScramClient(ScramHash hash_, const String &, const String &, String) : hash(hash_)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM authentication in MongoDB is disabled, because ClickHouse was built without SSL support");
-}
-
-String ScramClient::getClientFinalMessage(std::string_view)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM authentication in MongoDB is disabled, because ClickHouse was built without SSL support");
-}
-
-void ScramClient::checkServerFinalMessage(std::string_view) const
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM authentication in MongoDB is disabled, because ClickHouse was built without SSL support");
-}
-
-String prepareScramPassword(ScramHash, const String &, const String &)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM authentication in MongoDB is disabled, because ClickHouse was built without SSL support");
-}
-
-#endif
 
 
 void authenticate(Connection & connection, const URI & uri)
