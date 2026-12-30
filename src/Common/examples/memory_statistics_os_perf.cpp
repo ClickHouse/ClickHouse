@@ -6,7 +6,7 @@
 
 #endif
 
-int mainEntryExampleMemoryStatisticsOsPerf([[maybe_unused]] int argc, [[maybe_unused]] char ** argv)
+int mainEntryExampleMemoryStatisticsOsPerf(int argc, char ** argv)
 {
 #if defined(OS_LINUX)
     using namespace DB;

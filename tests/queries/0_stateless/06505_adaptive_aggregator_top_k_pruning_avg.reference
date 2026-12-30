@@ -1,0 +1,23 @@
+1022	1022.5	2
+1021	1021.5	2
+\N	1.5
+2	3
+-0.25
+nan
+\N
+1024
+1023	1023.5
+0	1970-01-01
+0	\N
+1023	0
+1023	inf
+4095	4095
+ascending	1	0
+date	1	0
+decimal	1	0
+descending	1	0
+float_overflow	0	0
+nulls_first	0	0
+overflow	0	0
+rounding	1	0
+spill	1	1
