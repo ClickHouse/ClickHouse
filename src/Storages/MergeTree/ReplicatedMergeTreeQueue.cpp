@@ -115,6 +115,8 @@ void ReplicatedMergeTreeQueue::clear()
     mutation_pointer_being_written.clear();
     mutation_counters = {};
     num_metadata_mutations_in_map.store(0, std::memory_order_release);
+    drop_parts.clear();
+    alter_sequence.clear(locks.state_lock);
 }
 
 void ReplicatedMergeTreeQueue::setBrokenPartsToEnqueueFetchesOnLoading(Strings && parts_to_fetch)
@@ -1344,10 +1346,27 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
         {
             std::lock_guard state_lock(state_mutex);
 
+            auto queue_representation = getQueueRepresentation(queue, format_version);
+
             for (const std::shared_ptr<ReplicatedMergeTreeMutationEntry> & entry : new_mutations)
             {
                 auto & mutation = mutations_by_znode.emplace(entry->znode_name, MutationStatus(entry, format_version)).first->second;
-                incrementMutationsCounters(mutation_counters, entry->commands);
+
+                /// A mutation not newer than `mutation_pointer` is already finished on this replica: it is loaded again
+                /// when the table is attached (e.g. on server startup). Mark it done right away instead of waiting for
+                /// `tryFinalizeMutations`, otherwise `system.mutations` shows a finished mutation as not done.
+                const bool is_already_done = entry->znode_name <= mutation_pointer;
+                if (is_already_done)
+                {
+                    /// `tryFinalizeMutations` skips done mutations, so this also finishes the data stage of the alter.
+                    /// `alter_sequence` is not reset by `clear`, so after a replica restart (e.g. a lost Keeper session
+                    /// right after the pointer was written) it may still wait for this alter, postponing later ones.
+                    markMutationDoneByPointer(entry->znode_name, mutation, state_lock);
+                }
+                else
+                {
+                    incrementMutationsCounters(mutation_counters, entry->commands);
+                }
                 if (hasSupportedMetadataMutation(entry->commands))
                     num_metadata_mutations_in_map.fetch_add(1, std::memory_order_release);
 
@@ -1362,9 +1381,11 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                 LOG_TRACE(log, "Adding mutation {} for {} partitions (data versions: {})",
                           entry->znode_name, entry->block_numbers.size(), entry->getBlockNumbersForLogs());
 
-                /// Initialize `mutation.parts_to_do`. We cannot use only current_parts + virtual_parts here so we
-                /// traverse all the queue and build correct state of parts_to_do.
-                auto queue_representation = getQueueRepresentation(queue, format_version);
+                if (is_already_done)
+                    continue;
+
+                /// Initialize `mutation.parts_to_do`. We cannot use only current_parts + virtual_parts here,
+                /// so we use queue_representation to get the correct state of parts_to_do.
                 mutation.parts_to_do = getPartNamesToMutate(*entry, current_parts, queue_representation, format_version);
 
                 if (mutation.parts_to_do.size() == 0)
@@ -2819,6 +2840,27 @@ void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMu
 }
 
 
+void ReplicatedMergeTreeQueue::markMutationDoneByPointer(const String & znode, MutationStatus & mutation, std::lock_guard<SharedMutex> & state_lock)
+{
+    LOG_TRACE(log, "Marking mutation {} done because it is <= mutation_pointer ({})", znode, mutation_pointer);
+    mutation.is_done = true;
+    /// The pointer mtime is the time the mutation it points at was finalized.
+    /// For older mutations the pointer has already been overwritten, so their
+    /// completion time is unknown and `finish_time` is left zero.
+    if (znode == mutation_pointer)
+        mutation.finish_time = mutation_pointer_mtime;
+    mutation.latest_fail_reason.clear();
+    mutation.latest_fail_error_code_name.clear();
+    alter_sequence.finishDataAlter(mutation.entry->alter_version, state_lock);
+    if (mutation.parts_to_do.size() != 0)
+    {
+        LOG_INFO(log, "Seems like we jumped over mutation {} when downloaded part with bigger mutation number. "
+                      "It's OK, tasks for rest parts will be skipped, but probably a lot of mutations "
+                      "were executed concurrently on different replicas.", znode);
+        mutation.parts_to_do.clear();
+    }
+}
+
 bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeeper)
 {
     std::vector<ReplicatedMergeTreeMutationEntryPtr> candidates;
@@ -2835,24 +2877,7 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
 
             if (znode <= mutation_pointer)
             {
-                LOG_TRACE(log, "Marking mutation {} done because it is <= mutation_pointer ({})", znode, mutation_pointer);
-                mutation.is_done = true;
-                /// The pointer mtime is the time the mutation it points at was finalized.
-                /// For older mutations the pointer has already been overwritten, so their
-                /// completion time is unknown and `finish_time` is left zero.
-                if (znode == mutation_pointer)
-                    mutation.finish_time = mutation_pointer_mtime;
-                mutation.latest_fail_reason.clear();
-                mutation.latest_fail_error_code_name.clear();
-                alter_sequence.finishDataAlter(mutation.entry->alter_version, lock);
-                if (mutation.parts_to_do.size() != 0)
-                {
-                    LOG_INFO(log, "Seems like we jumped over mutation {} when downloaded part with bigger mutation number. "
-                                  "It's OK, tasks for rest parts will be skipped, but probably a lot of mutations "
-                                  "were executed concurrently on different replicas.", znode);
-                    mutation.parts_to_do.clear();
-                }
-
+                markMutationDoneByPointer(znode, mutation, lock);
                 decrementMutationsCounters(mutation_counters, mutation.entry->commands);
             }
             else if (mutation.parts_to_do.size() == 0)

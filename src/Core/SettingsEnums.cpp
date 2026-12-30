@@ -18,6 +18,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_MYSQL_DATATYPES_SUPPORT_LEVEL;
     extern const int UNKNOWN_UNION;
+    extern const int UNKNOWN_FORMAT;
 }
 
 template <typename Type>
@@ -26,7 +27,10 @@ constexpr auto getEnumValues()
     std::array<std::pair<std::string_view, Type>, magic_enum::enum_count<Type>()> enum_values{};
     size_t index = 0;
     for (auto value : magic_enum::enum_values<Type>())
-        enum_values[index++] = std::pair{magic_enum::enum_name(value), value};
+    {
+        enum_values[index] = std::pair{magic_enum::enum_name(value), value};
+        ++index;
+    }
     return enum_values;
 }
 
@@ -269,9 +273,9 @@ IMPLEMENT_SETTING_ENUM(SnappyMode, ErrorCodes::BAD_ARGUMENTS,
      {"framed", SnappyMode::Framed}})
 
 IMPLEMENT_SETTING_ENUM(TransactionsWaitCSNMode, ErrorCodes::BAD_ARGUMENTS,
-    {{"async",          TransactionsWaitCSNMode::ASYNC},
-     {"wait",           TransactionsWaitCSNMode::WAIT},
-     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN}})
+    {{"wait_commit",    TransactionsWaitCSNMode::WAIT_COMMIT},
+     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN},
+     {"wait_visible",   TransactionsWaitCSNMode::WAIT_VISIBLE}})
 
 IMPLEMENT_SETTING_ENUM(CapnProtoEnumComparingMode, ErrorCodes::BAD_ARGUMENTS,
     {{"by_names",   FormatSettings::CapnProtoEnumComparingMode::BY_NAMES},
@@ -726,4 +730,6 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"wildcard", FileLikeEngineDefaultPartitionStrategy::WILDCARD},
      {"hive", FileLikeEngineDefaultPartitionStrategy::HIVE}})
+
+IMPLEMENT_SETTING_AUTO_ENUM(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT)
 }

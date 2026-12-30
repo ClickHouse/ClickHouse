@@ -4,9 +4,6 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-#include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
 #include <Server/PostgreSQLHandler.h>
 #include <IO/CascadeWriteBuffer.h>
 #include <IO/ConcatReadBuffer.h>
@@ -35,7 +32,6 @@
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
-#include <Common/ErrnoException.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/SettingSource.h>
@@ -64,15 +60,13 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/PostgreSQLArrayText.h>
 
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#    include <Server/CertificateReloader.h>
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#    include <Poco/Net/Utility.h>
-#    include <Poco/StringTokenizer.h>
-#    include <openssl/rand.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <Server/CertificateReloader.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/Utility.h>
+#include <Poco/StringTokenizer.h>
+#include <openssl/rand.h>
 
 namespace DB
 {
@@ -98,8 +92,6 @@ namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_OPEN_FILE;
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int OPENSSL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
@@ -374,36 +366,8 @@ UInt32 generateRandomUInt32()
 {
     UInt32 secret_key = 0;
 
-#if USE_SSL
     if (RAND_bytes(reinterpret_cast<unsigned char *>(&secret_key), sizeof(secret_key)) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "RAND_bytes failed: {}", getOpenSSLErrors());
-#else
-    const int random_fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    if (random_fd == -1)
-        throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open /dev/urandom");
-
-    SCOPE_EXIT({ [[maybe_unused]] int err = ::close(random_fd); });
-
-    auto * position = reinterpret_cast<char *>(&secret_key);
-    size_t bytes_remaining = sizeof(secret_key);
-    while (bytes_remaining > 0)
-    {
-        ssize_t bytes_read = ::read(random_fd, position, bytes_remaining);
-        if (bytes_read == -1)
-        {
-            if (errno == EINTR)
-                continue;
-
-            throw ErrnoException(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read from /dev/urandom");
-        }
-
-        if (bytes_read == 0)
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of /dev/urandom");
-
-        position += bytes_read;
-        bytes_remaining -= bytes_read;
-    }
-#endif
 
     return secret_key;
 }
@@ -575,6 +539,19 @@ bool isSingleStatementQuery(const String & query)
     return true;
 }
 
+/// PostgreSQLWire serializes text as UTF8 without transcoding, so UTF8 is the only client encoding the
+/// server can agree to: accepting another one would tell the client to decode those UTF8 bytes using a
+/// different encoding. The name is normalized like PostgreSQL does: non-alphanumeric characters and case
+/// are ignored, so `UTF8`, `utf-8`, `UTF_8` and the documented alias `UNICODE` are all accepted.
+bool isUTF8ClientEncoding(std::string_view name)
+{
+    String normalized_encoding;
+    for (char c : name)
+        if (isAlphaNumericASCII(c))
+            normalized_encoding += toUpperASCII(c);
+    return normalized_encoding == "UTF8" || normalized_encoding == "UNICODE";
+}
+
 /// Whether the first word of the query is one of `keywords`. It reads only the first token, so it is a cheap check
 /// before a full scan of a statement.
 bool startsWithKeyword(const String & query, std::initializer_list<std::string_view> keywords)
@@ -712,18 +689,21 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
     }
 
     /// The JDBC driver opens every connection with `SET extra_float_digits = 3` and
-    /// `SET application_name = '...'`. Neither parameter has a ClickHouse counterpart, so these two -
-    /// and only these two - are acknowledged as no-ops. The statement must be exactly a single
-    /// well-formed `SET` of one of these parameters: anything else (another parameter, a trailing
-    /// statement, a query merely containing such text as a literal) falls through to normal
-    /// processing, where it is executed or fails with a proper error.
+    /// `SET application_name = '...'`. Neither parameter has a ClickHouse counterpart, so these two
+    /// are acknowledged as no-ops. So is `SET client_encoding`, but only for the encoding the server
+    /// already uses: `PQsetClientEncoding` of libpq, which the `\encoding` command of `psql` calls,
+    /// sends `set client_encoding to '...'`, and a client that sends it right after connecting,
+    /// usually with `UNICODE`, could not connect otherwise. No other parameter is accepted.
+    /// The statement must be exactly a single well-formed `SET` of one of these parameters: anything
+    /// else (another parameter, a trailing statement, a query merely containing such text as a
+    /// literal) falls through to normal processing, where it is executed or fails with a proper error.
     if (command == "SET")
     {
         /// PostgreSQL allows an optional `SESSION` or `LOCAL` scope keyword.
         String name = take_identifier(/* allow_dots = */ false);
         if (name == "SESSION" || name == "LOCAL")
             name = take_identifier(/* allow_dots = */ false);
-        if (name != "EXTRA_FLOAT_DIGITS" && name != "APPLICATION_NAME")
+        if (name != "EXTRA_FLOAT_DIGITS" && name != "APPLICATION_NAME" && name != "CLIENT_ENCODING")
             return std::nullopt;
 
         /// `SET name = value` or `SET name TO value`.
@@ -743,9 +723,12 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
         /// token such as a number, `DEFAULT`, or a bare identifier.
         if (!has_more())
             return std::nullopt;
+        std::string_view value;
+        bool value_is_quoted = false;
         if (prefix[pos] == '\'')
         {
             ++pos;
+            const size_t start = pos;
             while (pos < prefix.size())
             {
                 if (prefix[pos] == '\'')
@@ -761,6 +744,8 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
             }
             if (pos >= prefix.size())
                 return std::nullopt;
+            value = std::string_view(prefix).substr(start, pos - start);
+            value_is_quoted = true;
             ++pos;
         }
         else
@@ -773,8 +758,15 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
                 ++pos;
             if (pos == start)
                 return std::nullopt;
+            value = std::string_view(prefix).substr(start, pos - start);
         }
         if (has_more())
+            return std::nullopt;
+
+        /// The server keeps sending UTF8 whatever the client asks for, so a `client_encoding` is
+        /// acknowledged only if it is UTF8, or `DEFAULT`, which restores the encoding of the server.
+        /// Any other encoding falls through and fails, like in the startup packet.
+        if (name == "CLIENT_ENCODING" && !isUTF8ClientEncoding(value) && (value_is_quoted || value != "DEFAULT"))
             return std::nullopt;
         return command;
     }
@@ -800,12 +792,9 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
 
 PostgreSQLHandler::PostgreSQLHandler(
     const Poco::Net::StreamSocket & socket_,
-#if USE_SSL
     const std::string & prefix_,
-#endif
     IServer & server_,
     TCPServer & tcp_server_,
-    bool ssl_enabled_,
     bool secure_required_,
     Int32 connection_id_,
     std::optional<String> default_session_user_,
@@ -813,13 +802,10 @@ PostgreSQLHandler::PostgreSQLHandler(
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_)
     : Poco::Net::TCPServerConnection(socket_)
-#if USE_SSL
     , config(server_.config())
     , prefix(prefix_)
-#endif
     , server(server_)
     , tcp_server(tcp_server_)
-    , ssl_enabled(ssl_enabled_)
     , secure_required(secure_required_)
     , connection_id(connection_id_)
     , default_session_user(std::move(default_session_user_))
@@ -834,7 +820,6 @@ PostgreSQLHandler::PostgreSQLHandler(
 
     changeIO(socket());
 
-#if USE_SSL
     params.privateKeyFile = config.getString(prefix + Poco::Net::SSLManager::CFG_PRIV_KEY_FILE, "");
     params.certificateFile = config.getString(prefix + Poco::Net::SSLManager::CFG_CERTIFICATE_FILE, params.privateKeyFile);
     if (!params.privateKeyFile.empty() && !params.certificateFile.empty())
@@ -899,7 +884,6 @@ PostgreSQLHandler::PostgreSQLHandler(
         extended_verification = config.getBool(prefix + Poco::Net::SSLManager::CFG_EXTENDED_VERIFICATION, false);
         prefer_server_ciphers = config.getBool(prefix + Poco::Net::SSLManager::CFG_PREFER_SERVER_CIPHERS, false);
     }
-#endif
 }
 
 void PostgreSQLHandler::changeIO(Poco::Net::StreamSocket & socket)
@@ -1073,15 +1057,7 @@ bool PostgreSQLHandler::startup()
     if (const auto client_encoding_it = start_up_msg->parameters.find("client_encoding");
         client_encoding_it != start_up_msg->parameters.end())
     {
-        /// PostgreSQLWire serializes text as UTF8 without transcoding. Accepting another client encoding
-        /// would tell clients to decode those UTF8 bytes using a different encoding.
-        /// Normalize the name like PostgreSQL does: ignore non-alphanumeric characters and case,
-        /// so `UTF8`, `utf-8`, `UTF_8` and the documented alias `UNICODE` are all accepted.
-        String normalized_encoding;
-        for (char c : client_encoding_it->second)
-            if (isAlphaNumericASCII(c))
-                normalized_encoding += toUpperASCII(c);
-        if (normalized_encoding != "UTF8" && normalized_encoding != "UNICODE")
+        if (!isUTF8ClientEncoding(client_encoding_it->second))
         {
             message_transport->send(
                 PostgreSQLProtocol::Messaging::ErrorOrNoticeResponse(
@@ -1170,13 +1146,8 @@ void PostgreSQLHandler::establishSecureConnection(Int32 & payload_size, Int32 & 
     {
         case PostgreSQLProtocol::Messaging::FrontMessageType::SSL_REQUEST:
             LOG_DEBUG(log, "Client requested SSL");
-            if (ssl_enabled)
-            {
-                was_secure_connection = true;
-                makeSecureConnectionSSL();
-            }
-            else
-                message_transport->send('N', true);
+            was_secure_connection = true;
+            makeSecureConnectionSSL();
             break;
         case PostgreSQLProtocol::Messaging::FrontMessageType::GSSENC_REQUEST:
             LOG_DEBUG(log, "Client requested GSSENC");
@@ -1198,7 +1169,6 @@ void PostgreSQLHandler::establishSecureConnection(Int32 & payload_size, Int32 & 
     }
 }
 
-#if USE_SSL
 void PostgreSQLHandler::makeSecureConnectionSSL()
 {
     message_transport->send('S', true);
@@ -1224,9 +1194,6 @@ void PostgreSQLHandler::makeSecureConnectionSSL()
     ss = std::make_shared<Poco::Net::SecureStreamSocket>(Poco::Net::SecureStreamSocket::attach(socket(), ctx));
     changeIO(*ss);
 }
-#else
-void PostgreSQLHandler::makeSecureConnectionSSL() {}
-#endif
 
 void PostgreSQLHandler::sendParameterStatusData(PostgreSQLProtocol::Messaging::StartupMessage & start_up_message)
 {
@@ -1504,8 +1471,12 @@ static String rewritePgTableIsVisible(const String & query)
         {
             if (tokens[close].type == TokenType::OpeningRoundBracket)
                 ++depth;
-            else if (tokens[close].type == TokenType::ClosingRoundBracket && --depth == 0)
-                break;
+            else if (tokens[close].type == TokenType::ClosingRoundBracket)
+            {
+                --depth;
+                if (depth == 0)
+                    break;
+            }
         }
         if (close >= tokens.size())
         {
@@ -2047,6 +2018,8 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
         auto format_settings = getFormatSettings(query_context);
         format_settings.bool_true_representation = "t";
         format_settings.bool_false_representation = "f";
+        /// The client parses every message as a row, so the byte order mark would become a part of the first value.
+        format_settings.write_utf8_bom = false;
         auto format_ptr = FormatFactory::instance().getOutputFormat(
             getFormatName(*copy_query), output_buffer, output_header, query_context, format_settings);
         auto executor = std::make_unique<PullingPipelineExecutor>(io.pipeline);
@@ -2308,8 +2281,8 @@ void PostgreSQLHandler::processQuery()
             }
 
             /// Accept driver-specific session-management commands (e.g. `RESET ALL`, `UNLISTEN *`, the
-            /// JDBC handshake's `SET application_name` / `SET extra_float_digits`) as no-ops instead of
-            /// failing them with a syntax error, and `DEALLOCATE`.
+            /// JDBC handshake's `SET application_name` / `SET extra_float_digits`, `SET client_encoding`
+            /// to UTF8) as no-ops instead of failing them with a syntax error, and `DEALLOCATE`.
             if (processSessionCommand(sql_query))
                 continue;
 

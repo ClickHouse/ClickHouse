@@ -3,10 +3,14 @@
 #ifdef ADDRESS_SANITIZER
 
 #include <Common/PODArray.h>
+#include <IO/WriteBufferFromVector.h>
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <new>
 #include <sanitizer/common_interface_defs.h>
+#include <string>
+#include <string_view>
 
 using namespace DB;
 
@@ -168,6 +172,53 @@ TEST(PODArrayASan, StackMemory)
             Array moved(std::move(lhs));
             checkAnnotations(moved);
             checkAnnotations(lhs);
+        }
+    }
+}
+
+/// Resizing within the capacity is linear in the size change under ASan, so appending a value must not take all of
+/// the spare capacity.
+TEST(PODArrayASan, AppendWithWriteBuffer)
+{
+    for (size_t max_growth_step : {0, 65536})
+    {
+        PaddedPODArray<UInt8> arr;
+        arr.reserve_exact(1 << 20);
+        arr.resize_fill(100, 'a');
+        std::string expected(100, 'a');
+
+        for (size_t length : {1, 4095, 4096, 4097, 20000, 100000, 1000000, 10})
+        {
+            SCOPED_TRACE(testing::Message() << "length " << length << ", max_growth_step " << max_growth_step);
+
+            std::string value(length, 0);
+            for (size_t i = 0; i < length; ++i)
+                value[i] = static_cast<char>('a' + (length + i) % 23);
+            expected += value;
+
+            const auto * old_data = arr.data();
+            const size_t old_size = arr.size();
+            const size_t old_capacity = arr.capacity();
+            const bool fits = old_size + length <= old_capacity;
+            ASSERT_LT(old_size, old_capacity);
+
+            {
+                WriteBufferFromVector<PaddedPODArray<UInt8>> out(arr, AppendModeTag{}, max_growth_step);
+                EXPECT_LE(arr.size(), old_size + 4096);
+
+                out.write(value.data(), value.size());
+                if (fits)
+                {
+                    EXPECT_EQ(arr.data(), old_data);
+                    EXPECT_LE(arr.size(), old_size + std::max<size_t>(8192, 2 * length));
+                }
+            }
+
+            /// Only the longest value does not fit.
+            EXPECT_EQ(fits, length != 1000000);
+            EXPECT_EQ(arr.capacity() == old_capacity, fits);
+            EXPECT_TRUE(std::string_view(reinterpret_cast<const char *>(arr.data()), arr.size()) == expected);
+            checkAnnotations(arr);
         }
     }
 }

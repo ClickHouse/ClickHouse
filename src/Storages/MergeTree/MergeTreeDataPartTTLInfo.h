@@ -106,6 +106,9 @@ struct MergeTreeDataPartTTLInfos
     /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.
     [[nodiscard]] time_t getMinimalNonFinishedGroupByMaxTTL() const;
 
+    /// The time when the whole part can be dropped, zero if never: only the DELETE TTL empties it, other TTLs write rows back.
+    [[nodiscard]] time_t getDropTTL(bool table_has_rows_ttl) const;
+
     void updatePartMinMaxTTL(const MergeTreeDataPartTTLInfo & ttl_info)
     {
         if (ttl_info.finished())
