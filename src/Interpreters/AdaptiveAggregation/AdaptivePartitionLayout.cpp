@@ -9,7 +9,7 @@
 namespace DB
 {
 
-AdaptivePartitionLayout AdaptivePartitionLayout::forProducers(size_t producers, size_t max_bytes_before_external_group_by)
+AdaptivePartitionLayout AdaptivePartitionLayout::forProducers(size_t producers, size_t max_bytes_before_external_group_by, bool can_relearn)
 {
     constexpr size_t max_sub_bits = 3;
     /// The chunk cap is the largest power of two at which one unused chunk in every partition of every
@@ -36,6 +36,12 @@ AdaptivePartitionLayout AdaptivePartitionLayout::forProducers(size_t producers, 
             first_chunk_bytes = std::max(PartitionedRecordBuffer::min_first_chunk_bytes, std::bit_floor(bucket_budget));
         }
     }
+
+    /// A new table can absorb most misses before the first chunks fill. Start smaller without
+    /// increasing the number of partitions the merge has to visit.
+    if (can_relearn)
+        first_chunk_bytes = std::min<size_t>(first_chunk_bytes, 256);
+
     const size_t producer_partitions = producers * (ADAPTIVE_AGGREGATION_NUM_BUCKETS << sub_bits);
     const size_t max_chunk_bytes
         = std::clamp(std::bit_floor(unused_chunks_budget_bytes / producer_partitions), min_chunk_cap_bytes, max_chunk_cap_bytes);

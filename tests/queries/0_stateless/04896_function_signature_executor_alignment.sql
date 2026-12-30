@@ -35,13 +35,12 @@ SELECT char(toInt256(65)); -- { serverError ILLEGAL_COLUMN }
 SELECT char(toBFloat16(65)); -- { serverError ILLEGAL_COLUMN }
 SELECT char('65'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- `bitTestAll` / `bitTestAny` likewise: `isInteger` for the value and `isUInt` for every bit
--- position, wide integers included.
+-- `bitTestAll` / `bitTestAny` accept wide integer values but only native unsigned positions.
 SELECT bitTestAll(toUInt8(3), 0, 1), bitTestAny(toUInt8(2), 0, 1);
-SELECT bitTestAll(toUInt128(1), 0); -- { serverError ILLEGAL_COLUMN }
-SELECT bitTestAll(toInt128(3), 0); -- { serverError ILLEGAL_COLUMN }
-SELECT bitTestAll(1, toUInt128(0)); -- { serverError ILLEGAL_COLUMN }
-SELECT bitTestAll(1, materialize(toUInt128(0))); -- { serverError ILLEGAL_COLUMN }
+SELECT bitTestAll(toUInt128(1), 0);
+SELECT bitTestAll(toInt128(3), 0);
+SELECT bitTestAll(1, toUInt128(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT bitTestAll(1, materialize(toUInt128(0))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT bitTestAll(1, -1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT bitTestAll('1', 0); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
