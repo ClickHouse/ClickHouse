@@ -248,6 +248,24 @@ TEST(MySQLDDLParser, Strings)
     EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT AUTO_INCREMENT DEFAULT NULL UNIQUE").is_auto_increment);
     EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT AUTO_INCREMENT DEFAULT 1 UNIQUE").is_auto_increment);
     EXPECT_TRUE(get_default("ALTER TABLE t ADD seq BIGINT SERIAL DEFAULT VALUE DEFAULT NULL").is_auto_increment);
+
+    /// A number with an exponent is one token, and MySQL evaluates it: it is not truncated to `1.0`.
+    for (const char * query : {
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.0e1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.0E+1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.0e-1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT -1.5e2",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.e1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1e1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1e-1",
+             "ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1E+1 NOT NULL"})
+    {
+        const auto column_default = get_default(query);
+        EXPECT_EQ(column_default.kind, ColumnDefaultValue::Kind::Expression) << query;
+        EXPECT_TRUE(column_default.value.empty()) << query;
+    }
+    EXPECT_EQ(get_default("ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.5").value, "1.5");
+    EXPECT_EQ(get_default("ALTER TABLE t ADD d DECIMAL(10,2) DEFAULT 1.5 NOT NULL").value, "1.5");
 }
 
 TEST(MySQLDDLParser, ExecutableComments)
@@ -534,6 +552,13 @@ TEST(MySQLDDLParser, CreateTable)
 
     EXPECT_TRUE(parseStatement("CREATE TEMPORARY TABLE t (a INT)").temporary);
     EXPECT_TRUE(parseStatement("CREATE OR REPLACE TABLE t (a INT)").or_replace);
+    {
+        /// MariaDB: the database is dropped with its tables and created again, see `MySQLReplicationHandler::dropAllTables`.
+        const auto statement = parseStatement("CREATE OR REPLACE DATABASE db CHARACTER SET latin1");
+        EXPECT_EQ(statement.kind, Kind::CreateDatabase);
+        EXPECT_EQ(statement.database, "db");
+        EXPECT_TRUE(statement.or_replace);
+    }
 
     {
         const auto statement = parseStatement("create table test.order_bak like test.`order`");

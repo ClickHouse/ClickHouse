@@ -279,17 +279,52 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
                 }
             }
 
-            const bool all_digits = std::ranges::all_of(word, isNumericASCII);
-            if (all_digits)
+            /// The end of the exponent of a number which starts at `p`: `e`, an optional sign and the digits.
+            /// If there is no exponent at `p`, it is `p`.
+            auto exponent_end = [end](const char * p)
             {
-                /// The fraction and the exponent of a number.
+                const char * q = p;
+                if (q >= end || (*q != 'e' && *q != 'E'))
+                    return p;
+                ++q;
+                if (q < end && (*q == '+' || *q == '-'))
+                    ++q;
+                if (q >= end || !isNumericASCII(*q))
+                    return p;
+                while (q < end && isNumericASCII(*q))
+                    ++q;
+                return q;
+            };
+
+            const size_t leading_digits = std::ranges::find_if_not(word, isNumericASCII) - word.begin();
+            if (leading_digits == word.size())
+            {
+                /// The fraction and the exponent of a number: `1.5`, `1.5e3`, `1.e3`, `1e-3` (the last one
+                /// is not one word because of the sign).
                 const char * number_end = pos;
-                if (number_end < end && *number_end == '.' && number_end + 1 < end && isNumericASCII(number_end[1]))
+                if (number_end < end && *number_end == '.' && number_end + 1 < end
+                    && (isNumericASCII(number_end[1]) || exponent_end(number_end + 1) != number_end + 1))
                 {
                     ++number_end;
                     while (number_end < end && isNumericASCII(*number_end))
                         ++number_end;
                 }
+                number_end = exponent_end(number_end);
+                String value(word);
+                value.append(pos, number_end - pos);
+                pos = number_end;
+                tokens.push_back({Token::Type::Number, std::move(value)});
+            }
+            else if (leading_digits > 0 && exponent_end(word.data() + leading_digits) == word_end)
+            {
+                /// A number with an exponent and no fraction: `1e3`.
+                tokens.push_back({Token::Type::Number, String(word)});
+            }
+            else if (leading_digits > 0 && leading_digits + 1 == word.size() && (word.back() == 'e' || word.back() == 'E')
+                && exponent_end(word_end - 1) != word_end - 1)
+            {
+                /// A number with an exponent which has a sign: `1e-3`.
+                const char * number_end = exponent_end(word_end - 1);
                 String value(word);
                 value.append(pos, number_end - pos);
                 pos = number_end;
@@ -941,7 +976,10 @@ ColumnDefaultValue parseDefaultValue(TokenStream & tokens)
             break;
         case Token::Type::Number:
             /// A hexadecimal number is a string of bytes or a number depending on the context: leave it to MySQL.
-            if (token.value.size() > 1 && (token.value[1] == 'x' || token.value[1] == 'X'))
+            /// A number with an exponent is a `DOUBLE`, which MySQL converts to the type of the column in its own way:
+            /// `1.0e1` is `10` in a `VARCHAR` column.
+            if ((token.value.size() > 1 && (token.value[1] == 'x' || token.value[1] == 'X'))
+                || token.value.find_first_of("eE") != String::npos)
             {
                 res.kind = ColumnDefaultValue::Kind::Expression;
             }
