@@ -4,6 +4,9 @@ t.dot	3
 t	3
 --- a nested Merge table
 NOT_IMPLEMENTED
+--- PROCTIME and WATERMARK
+PROCTIME is not supported for STREAM from a table with engine Merge
+WATERMARK is not supported for STREAM from a table with engine Merge
 --- parallel replicas do not expand a streaming read
 r2	42
 --- incremental refresh from a table without persisted block columns

@@ -39,6 +39,14 @@ $STREAMING_CLIENT -q "
 "
 $STREAMING_CLIENT -q "SELECT a FROM m_outer STREAM BOUNDED" 2>&1 | grep -o -m1 "NOT_IMPLEMENTED"
 
+echo "--- PROCTIME and WATERMARK"
+$STREAMING_CLIENT -q "
+    CREATE TABLE tm1 (t DateTime) ENGINE = MergeTree ORDER BY t SETTINGS $STREAMING_TABLE_SETTINGS;
+    CREATE TABLE m_time (t DateTime) ENGINE = Merge(currentDatabase(), '^tm1\$');
+"
+$STREAMING_CLIENT -q "SELECT t FROM m_time STREAM PROCTIME" 2>&1 | grep -o -m1 "PROCTIME is not supported for STREAM from a table with engine Merge"
+$STREAMING_CLIENT -q "SELECT t FROM m_time STREAM WATERMARK FOR t AS t" 2>&1 | grep -o -m1 "WATERMARK is not supported for STREAM from a table with engine Merge"
+
 echo "--- parallel replicas do not expand a streaming read"
 $STREAMING_CLIENT -q "
     CREATE TABLE r1 (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $STREAMING_TABLE_SETTINGS;
@@ -108,6 +116,8 @@ $STREAMING_CLIENT -q "
     DROP TABLE mc;
     DROP TABLE m_outer;
     DROP TABLE m_inner;
+    DROP TABLE m_time;
+    DROP TABLE tm1;
     DROP TABLE u1;
     DROP TABLE rmt;
     DROP TABLE c1;

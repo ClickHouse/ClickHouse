@@ -2405,8 +2405,10 @@ std::optional<Strings> ReadFromMerge::setStreamForChild(
 
     const auto & modifiers = *query_info.table_expression_modifiers;
     StreamSettings stream_settings = *modifiers.getStreamSettings();
-    if (stream_settings.watermark)
+    if (isEventTimeStream(stream_settings))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Merge");
+    if (isProcessingTimeStream(stream_settings))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "PROCTIME is not supported for STREAM from a table with engine Merge");
 
     /// The cursor of a `Merge` table is a map: database -> table -> the cursor of the table.
     /// A table without an entry is read from the beginning. The keys of the cursor tree of a query are split by dots,
