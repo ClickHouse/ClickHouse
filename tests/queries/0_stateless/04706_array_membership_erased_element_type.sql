@@ -323,7 +323,7 @@ INSERT INTO t_map_key VALUES (0, map(1::UInt64, 7)), (1, map(2::UInt64, 7));
 SELECT id, has(m, 1::UInt8) AS got, toUInt8(arrayExists(x -> x = 1::UInt8, mapKeys(m))) AS want
 FROM t_map_key ORDER BY id;
 
--- mapContainsKey is rewritten to has(m.keys, ...) at the default optimize_functions_to_subcolumns = 1.
+-- mapContainsKey and mapContainsValue are rewritten to `has` at the default optimize_functions_to_subcolumns = 1.
 SELECT id, mapContainsKey(m, 1::UInt8) AS got, toUInt8(arrayExists(x -> x = 1::UInt8, mapKeys(m))) AS want
 FROM t_map_key ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 
@@ -332,7 +332,7 @@ CREATE TABLE t_map_value (id UInt8, m Map(String, Dynamic)) ENGINE = Memory;
 INSERT INTO t_map_value VALUES (0, map('k', 1::UInt64)), (1, map('k', 2::UInt64));
 
 SELECT id, mapContainsValue(m, 1::UInt8) AS got, toUInt8(arrayExists(x -> x = 1::UInt8, mapValues(m))) AS want
-FROM t_map_value ORDER BY id;
+FROM t_map_value ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 
 SELECT '-- out of contract: comparability that depends on the values, previous behaviour kept';
 
