@@ -596,10 +596,12 @@ def test_failure_in_the_middle(started_cluster):
             "keeper_path": keeper_path,
             "s3queue_loading_retries": 10000,
             "polling_max_timeout_ms": 100,
+            # Several chunks per file: the failpoint fires after the first one.
+            "input_format_max_block_size_bytes": 100000,
         },
     )
     values = []
-    num_rows = 1000000
+    num_rows = 1000
     for _ in range(num_rows):
         values.append(
             ["".join("a" for i in range(1000)), "".join("a" for i in range(1000))]
@@ -648,18 +650,15 @@ def test_failure_in_the_middle(started_cluster):
 
         assert 0 < int(
             node.query(
-                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%'"
+                f"SELECT count() FROM system.s3queue_log WHERE table = '{table_name}' and status = 'Failed' and exception ilike '%Failed to read file. Processed rows%' and rows_processed < {num_rows}"
             )
         )
+
+        assert 0 == int(node.query(f"SELECT count() FROM {dst_table_name}"))
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT object_storage_queue_fail_in_the_middle_of_file"
         )
-
-    def get_count():
-        return int(node.query(f"SELECT count() FROM {dst_table_name}"))
-
-    assert 0 == get_count()
 
     processed = False
     for _ in range(50):
