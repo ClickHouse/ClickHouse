@@ -439,6 +439,7 @@ class JobNames:
     SET_SYNC_STATUS = "Set sync status"
     FAST_TEST = "Fast test"
     AVRO_RUST_TESTS = "Avro Rust tests"
+    LIBCXX_EXTERNAL_THREADING = "Libcxx external threading tests"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
     BUILD = "Build"
     UNITTEST = "Unit tests"

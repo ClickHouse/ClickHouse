@@ -11,7 +11,8 @@
 #include <Interpreters/Context.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -30,6 +31,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -104,6 +106,26 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
     Stack stack;
     traverseQueryPlan(stack, root, [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
     return found;
+}
+
+/// Gives the statistics the decision stood on to the coordinators of the replicas plan. The query sent to each replica
+/// carries them, so that the replica decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
+void passStatisticsToCoordinators(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
+{
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](const auto & frame_node)
+        {
+            ParallelReplicasReadingCoordinatorPtr coordinator;
+            if (const auto * query_based = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(frame_node.step.get()))
+                coordinator = query_based->getCoordinator();
+            else if (const auto * plan_based = typeid_cast<const ReadFromParallelReplicasStep *>(frame_node.step.get()))
+                coordinator = plan_based->getCoordinator();
+            if (coordinator)
+                coordinator->setDataflowStatistics(statistics);
+        });
 }
 
 /// Steps that can sit between the `Union` and the node the two plans have in common without changing
@@ -424,7 +446,7 @@ void collectLazyReads(const QueryPlan::Node & branch_root, CoordinatedReads & re
 size_t canonicalChild(const QueryPlan::Node & node, size_t index)
 {
     if (const auto * join_step = typeid_cast<const JoinStep *>(node.step.get());
-        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getTableJoin().kind()))
+        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getJoinSpec().kind))
     {
         /// Only ever the two children of this join: the caller walks indices of one plan and declines
         /// before that when the two plans' child counts differ, so a node with two children is asked
@@ -518,8 +540,8 @@ bool collectCoordinatedReads(const QueryPlan::Node & replicas_node_in, const Que
     /// This node is on the way to the read, so it is one of the steps the statistics have to survive.
     if (typeid_cast<const JoinLazyColumnsStep *>(single_node.step.get()))
     {
-        /// Which side is which is not a decision here: this is not a SQL join, the step has neither a kind
-        /// nor `swap_streams`, and its inputs are positional - input 0 is the main branch, input 1 the lazy
+        /// Which side is which is not a decision here: this is not a SQL join, the step has no kind,
+        /// and its inputs are positional - input 0 is the main branch, input 1 the lazy
         /// one. `updatePipeline` hands the two pipelines to `LazyMaterializingTransform` in exactly that
         /// order, so the order is what makes the step work at all, not a convention this function relies
         /// on. Both places that build it (`optimizeLazyMaterialization2` and `optimizeLazyFinal`) unite the
@@ -1631,6 +1653,8 @@ static bool decideAtBoundary(
                         "Skipping optimization");
                     return false;
                 }
+                passStatisticsToCoordinators(
+                    *replicas->plan->getRootNode(), {.key = single_replica_plan_boundary_hash, .statistics = *stats});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
                     "Replacing the plan with the parallel replicas one for hash {}",

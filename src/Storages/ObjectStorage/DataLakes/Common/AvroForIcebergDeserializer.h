@@ -143,7 +143,7 @@ public:
         const std::function<void(const AvroForIcebergDeserializer & batch)> & callback);
 #endif
 
-    std::optional<std::string> tryGetAvroMetadataValue(std::string metadata_key) const;
+    std::optional<std::string> tryGetAvroMetadataValue(const std::string & metadata_key) const;
 
     ParsedManifestFileEntryPtr getParsedManifestFileEntry(size_t row_index) const;
 

@@ -940,7 +940,7 @@ std::optional<UInt8> AvroForIcebergDeserializer::getAvroKindOfField(const std::s
 }
 #endif
 
-std::optional<std::string> AvroForIcebergDeserializer::tryGetAvroMetadataValue(std::string metadata_key) const
+std::optional<std::string> AvroForIcebergDeserializer::tryGetAvroMetadataValue(const std::string & metadata_key) const
 {
     auto it = metadata.find(metadata_key);
     if (it == metadata.end())
