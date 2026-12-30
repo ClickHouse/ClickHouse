@@ -7,15 +7,20 @@
 #include <Common/Logger.h>
 #include <base/defines.h>
 
+#include <functional>
+#include <memory>
 #include <mutex>
 
 namespace DB
 {
 
+class WriteBuffer;
+
 class PersistentRemovalQueue final : public IRemovalQueue
 {
 public:
     PersistentRemovalQueue(DiskPtr disk_, const std::string & directory, size_t compaction_threshold_);
+    ~PersistentRemovalQueue() override;
 
     void load() override;
 
@@ -28,7 +33,10 @@ public:
     [[nodiscard]] size_t size() const override { return queue.size(); }
 
 private:
-    void appendToLog(bool removed, const StoredObjects & blobs) TSA_REQUIRES(mutex);
+    class PendingBatch;
+
+    void flushBatch() TSA_REQUIRES(mutex);
+    void appendToLog(const std::function<void(WriteBuffer &)> & write_entries) TSA_REQUIRES(mutex);
     void compactLog() TSA_REQUIRES(mutex);
 
     const DiskPtr disk;
@@ -38,6 +46,8 @@ private:
     const LoggerPtr log;
 
     InMemoryRemovalQueue queue;
+
+    const std::unique_ptr<PendingBatch> group_commit;
 
     std::mutex mutex;
 
