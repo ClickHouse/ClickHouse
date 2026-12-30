@@ -9,6 +9,8 @@
 #include <Interpreters/IJoin.h>
 #include <base/FnTraits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -198,6 +200,9 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
 }
 
 Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards);
+
+/// The bucket among `std::bit_floor(max_buckets)` that every row of `block` hashes to, if all rows agree. `block` has rows.
+std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t max_buckets);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {
