@@ -129,3 +129,6 @@ SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT x FROM t_fz WHERE x IN (SELE
 CREATE TABLE t_saf (id UInt8, v SimpleAggregateFunction(any, Bool), INDEX i v TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 INSERT INTO t_saf VALUES (1, false), (2, true);
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_saf WHERE v IN (SELECT true)) WHERE explain ILIKE '%Granules: 1/2%';
+
+DROP TABLE t_u32, t_part, t_hash, t_skip, t_stat, t_bool, t_float, t_date, t_f32, t_dst, t_apia, t_arr, t_named,
+    t_d32s, t_time, t_boolb, t_safn, t_fz, t_nan, t_dt, t_dt64, t_dec, t_enum, t_i64, t_saf;
