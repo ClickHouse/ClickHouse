@@ -9,7 +9,6 @@ namespace DB
 {
 
 class ASTSelectQuery;
-class TableJoin;
 struct SelectQueryOptions;
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;

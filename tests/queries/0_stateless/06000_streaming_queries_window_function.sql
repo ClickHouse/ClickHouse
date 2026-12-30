@@ -20,7 +20,7 @@ EXPLAIN QUERY TREE SELECT windowStart(), windowEnd(), count() FROM t_streaming_w
 -- A query without a window has none.
 SELECT windowStart() FROM t_streaming_window_function; -- { serverError ILLEGAL_STREAM }
 SELECT windowStart() FROM t_streaming_window_function STREAM BOUNDED; -- { serverError ILLEGAL_STREAM }
-SELECT windowEnd(), count() FROM t_streaming_window_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+SELECT windowEnd(), count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 
 -- A row of the table has no window: not in WHERE, not in a GROUP BY key, not inside an aggregate function, also under an alias.
 SELECT count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE WHERE windowStart() > '2020-01-01 00:00:00.000000'; -- { serverError ILLEGAL_STREAM }
