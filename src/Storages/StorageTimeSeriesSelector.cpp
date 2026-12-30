@@ -1268,6 +1268,7 @@ namespace
 
     /// Makes `NOT (id NOT IN <select_query_from_tags_table> OR max_time < <min_time> OR min_time > <max_time>)`.
     /// PREWHERE is split into read steps by AND only, so this condition is one step.
+    /// Without `select_query_from_tags_table` there is no condition on `id`.
     ASTPtr makePrewhereFilterForSamplesTable(
         ASTPtr select_query_from_tags_table,
         const TableTimeRange & time_range_to_filter_samples,
@@ -1275,8 +1276,11 @@ namespace
     {
         ASTs rejects;
 
-        auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
-        rejects.push_back(makeASTFunction("notIn", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        if (select_query_from_tags_table)
+        {
+            auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
+            rejects.push_back(makeASTFunction("notIn", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+        }
 
         if (time_range_to_filter_samples.min_time)
         {

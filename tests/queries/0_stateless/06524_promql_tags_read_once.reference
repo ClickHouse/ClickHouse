@@ -47,3 +47,7 @@ enable_parallel_replicas = 1	2	0
 0
 16	16
 0
+-- the recent samples table
+1
+{'__name__':'m','host':'h3'}	6
+16	16

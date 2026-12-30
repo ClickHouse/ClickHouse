@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS ts;
 DROP TABLE IF EXISTS ts_rows;
 DROP TABLE IF EXISTS ts_tags_only;
 DROP TABLE IF EXISTS ts_rows_tags_only;
+DROP TABLE IF EXISTS ts_recent;
 
 -- A table without samples keeps the read of the tags in the plan: the primary key of the samples isn't analyzed.
 CREATE TABLE ts_tags_only ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
@@ -92,5 +93,18 @@ SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 't
 SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', store_tags_in_context = true, filter_by_selector = false); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples', filter_by_selector = 'no'); -- { serverError BAD_ARGUMENTS }
 
+-- The recent samples are filtered in PREWHERE unless `optimize_move_to_prewhere` is set, and the test runner sets it.
+-- The TTL of 70 years keeps the samples of 2023 in the recent samples table.
+SELECT '-- the recent samples table';
+SET optimize_move_to_prewhere = DEFAULT;
+CREATE TABLE ts_recent ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 2207520000;
+INSERT INTO ts_recent (metric_name, tags, samples)
+SELECT 'm', map('host', 'h' || toString(number)), [(toDateTime64(1700000000, 3), number), (toDateTime64(1700000010, 3), number * 2)] FROM numbers(16);
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.recentsamples.%')
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_recent', 'm{host="h3"}', 1700000010));
+SELECT tags, value FROM prometheusQuery('ts_recent', 'm{host="h3"}', 1700000010);
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector('ts_recent', 'm{host="h3"}', min_time = 1700000005, max_time = 1700000010, return_columns = 'id_samples', filter_by_selector = false);
+
 DROP TABLE ts;
 DROP TABLE ts_rows;
+DROP TABLE ts_recent;
