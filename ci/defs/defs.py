@@ -169,6 +169,12 @@ DOCKERS = [
         depends_on=["clickhouse/fasttest", "clickhouse/cctools"],
     ),
     Docker.Config(
+        name="clickhouse/clang-tidy-builder",
+        path="./ci/docker/clang-tidy-builder",
+        platforms=[Docker.Platforms.ARM],
+        depends_on=["clickhouse/binary-builder"],
+    ),
+    Docker.Config(
         name="clickhouse/wasm-builder",
         path="./ci/docker/wasm-builder",
         platforms=Docker.Platforms.arm_amd,
@@ -446,6 +452,7 @@ class JobNames:
     CODE_REVIEW = "Code Review"
     SET_SYNC_STATUS = "Set sync status"
     FAST_TEST = "Fast test"
+    LIBCXX_EXTERNAL_THREADING = "Libcxx external threading tests"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
     AST_OWNERSHIP_CHANGED_LINES = "AST ownership (changed lines)"
     MAYBE_UNUSED_CHANGED_LINES = "Maybe unused (changed lines)"
@@ -912,6 +919,8 @@ class ArtifactConfigs:
         type=Artifact.Type.S3,
         path=[
             f"{TEMP_DIR}/build/programs/*_fuzzer",
+            f"{TEMP_DIR}/build/programs/clickhouse-fuzzers",
+            f"{TEMP_DIR}/build/programs/clickhouse-fuzzers.list",
             f"{TEMP_DIR}/build/programs/*_fuzzer.options",
             f"{TEMP_DIR}/build/programs/*.dict",
         ],
