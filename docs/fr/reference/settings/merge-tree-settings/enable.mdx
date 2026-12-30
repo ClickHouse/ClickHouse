@@ -17,11 +17,9 @@ Ces paramètres sont disponibles dans [system.merge&#95;tree&#95;settings](/fr/r
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nouveau paramètre."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "La sélection adaptative du codec est passée en bêta."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nouveau paramètre."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "La sélection adaptative du codec est prête pour la production et activée par défaut."}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "La sélection adaptative du codec est passée en bêta."}]}]} />
 
 Lorsqu&#39;elle est activée, les fusions et les mutations choisissent un codec par bloc pour les colonnes utilisant le codec par défaut (sans clause `CODEC` ou avec `CODEC(Default)`).
 Les candidats sont le codec par défaut de la table (voir le paramètre `default_compression_codec`), `NONE` et des codecs spécialisés adaptés au type de la colonne, chacun appliqué seul et, lorsque le codec par défaut est un algorithme de compression généraliste tel que `LZ4` ou `ZSTD`, également suivi de ce dernier.
@@ -100,12 +98,25 @@ Valeurs possibles :
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Activation par défaut de la fusion des mises à jour du masque de lignes"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Activation par défaut de la fusion des mises à jour du masque de lignes"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "La modification a été rétroportée vers la 26.8 et y est consignée."}]}]} />
 
 Fusionne les commandes `UPDATE _row_exists = 0` singleton adjacentes lors de la mutation d&#39;une
 partie de données Wide utilisant le stockage Full. Les commandes de mutation persistées et leurs
 versions restent inchangées.
 Définissez ce paramètre sur false pour exécuter chaque commande séparément.
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**Alias** : `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "Nouveau paramètre"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "La recherche d’expression passe en bêta et est activée par défaut. Ajout de l’alias de paramètre `allow_experimental_text_index_phrase_search`."}]}]} />
+
+Autorise la création d’index textuels avec l’argument `support_phrase_search`,
+qui stocke les positions des jetons pour permettre la correspondance exacte d’expressions.
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

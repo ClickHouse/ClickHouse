@@ -1,0 +1,29 @@
+a backup with its own index
+1	a
+2	b
+999	p
+4
+the index of another backup
+c1 refused: 1
+c2 refused: 1
+c3 refused: 1
+an offset before the restored data
+c4 refused: 1
+data of another type than the definition
+definition rewritten
+c5 refused: 1
+a block with a column twice
+c6 refused: 1
+a block without columns
+c7 refused: 1
+the table after the refused restores
+1	a
+2	b
+3	c
+999	p
+4
+1	a
+2	b
+3	c
+4	d
+999	p

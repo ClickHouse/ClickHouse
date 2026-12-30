@@ -7,10 +7,10 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <algorithm>
 
 
@@ -91,9 +91,9 @@ namespace
             case NodeType::Function:
             {
                 const auto & function_name = static_cast<const PrometheusQueryTree::Function *>(node)->function_name;
-                bool is_function_over_range = isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name)
-                    || isFunctionPredictLinear(function_name);
-                if (!is_function_over_range)
+                /// TODO: `double_exponential_smoothing` is left out: it fails on a wrong factor only when it gets samples, so a matcher
+                /// that filters its series away would hide that error.
+                if (!isLabelPreservingRangeFunction(function_name) || isFunctionDoubleExponentialSmoothing(function_name))
                     return nullptr;
                 for (const auto * argument : node->children)
                 {
@@ -126,13 +126,7 @@ namespace
         checkStackSize();
 
         if (node->node_type == NodeType::InstantSelector)
-        {
-            const auto & matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
-            return std::ranges::any_of(matchers, [](const Matcher & matcher)
-            {
-                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ;
-            });
-        }
+            return selectsSingleMetric(static_cast<const PrometheusQueryTree::InstantSelector *>(node));
         const auto * argument = getLabelPreservingArgument(node);
         return argument && hasSingleMetricName(argument);
     }

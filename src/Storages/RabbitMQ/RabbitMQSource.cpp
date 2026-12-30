@@ -1,6 +1,8 @@
 #include <Storages/RabbitMQ/RabbitMQSource.h>
 
+#include <Columns/ColumnReplicated.h>
 #include <IO/WriteHelpers.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatFactory.h>
@@ -9,6 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DeadLetterQueue.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
+#include <Storages/RabbitMQ/AMQPClient.h>
 #include <Common/logger_useful.h>
 
 
@@ -46,8 +49,9 @@ static std::pair<Block, Block> getHeaders(const StorageSnapshotPtr & storage_sna
 static Block getSampleBlock(const Block & non_virtual_header, const Block & virtual_header)
 {
     auto header = non_virtual_header;
+    /// A physical column overrides the virtual column with the same name.
     for (const auto & column : virtual_header)
-        header.insert(column);
+        header.insertUnique(column);
 
     return header;
 }
@@ -108,6 +112,7 @@ RabbitMQSource::RabbitMQSource(
     , wait_on_worker(wait_on_worker_)
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
+    , headers_position(virtual_header.findPositionByName("_headers"))
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
     , log(log_)
     , max_execution_time_ms(max_execution_time_)
@@ -223,6 +228,8 @@ Chunk RabbitMQSource::generateImpl()
         drive_stopwatch.emplace(CLOCK_MONOTONIC_COARSE);
 
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
+    if (headers_position)
+        virtual_columns[*headers_position] = ColumnReplicated::create(std::move(virtual_columns[*headers_position]));
     EmptyReadBuffer empty_buf;
     auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
     auto create_format = [&]
@@ -233,7 +240,7 @@ Chunk RabbitMQSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            std::nullopt,
+            parsing_format_settings,
             parser_shared_resources);
     };
 
@@ -347,6 +354,22 @@ Chunk RabbitMQSource::generateImpl()
             {
                 chassert(!commit_info.delivery_tag || message.redelivered || commit_info.delivery_tag < message.delivery_tag);
                 commit_info.delivery_tag = std::max(commit_info.delivery_tag, message.delivery_tag);
+            }
+
+            if (new_rows && headers_position)
+            {
+                auto & headers_column = virtual_columns[*headers_position];
+                if (skip_headers)
+                    headers_column->insertManyDefaults(new_rows);
+                else
+                {
+                    Map map;
+                    for (const auto & [name, value] : AMQP::decodeFieldTable(message.headers))
+                        map.push_back(Field(Tuple{Field(name), Field(value)}));
+                    auto headers = virtual_header.getByPosition(*headers_position).type->createColumn();
+                    headers->insert(std::move(map));
+                    headers_column->insertManyFrom(*headers, 0, new_rows);
+                }
             }
 
             for (size_t i = 0; i < new_rows; ++i)
@@ -491,8 +514,9 @@ Chunk RabbitMQSource::generateImpl()
     }
 
     auto result_columns = executor.getResultColumns();
-    for (auto & column : virtual_columns)
-        result_columns.push_back(std::move(column));
+    for (size_t i = 0; i < virtual_columns.size(); ++i)
+        if (!non_virtual_header.has(virtual_header.getByPosition(i).name))
+            result_columns.push_back(std::move(virtual_columns[i]));
 
     return Chunk(std::move(result_columns), total_rows);
 }

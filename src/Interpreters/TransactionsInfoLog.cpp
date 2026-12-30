@@ -22,7 +22,7 @@ namespace DB
 
 ColumnsDescription TransactionsInfoLogElement::getColumnsDescription()
 {
-    auto type_enum = std::make_shared<DataTypeEnum8>(
+    auto type_enum = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Begin",           static_cast<Int8>(BEGIN)},
@@ -36,24 +36,24 @@ ColumnsDescription TransactionsInfoLogElement::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "The hostname where transaction was executed."},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "The hostname where transaction was executed."},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
         {"type", std::move(type_enum), "The type of the transaction. Possible values: Begin, Commit, Rollback, AddPart, LockPart, UnlockPart."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Date of the entry."},
-        {"event_time", std::make_shared<DataTypeDateTime64>(6), "Time of the entry"},
-        {"thread_id", std::make_shared<DataTypeUInt64>(), "The identifier of a thread."}, /// which thread?
+        {"event_date", make_intrusive<DataTypeDate>(), "Date of the entry."},
+        {"event_time", make_intrusive<DataTypeDateTime64>(6), "Time of the entry"},
+        {"thread_id", make_intrusive<DataTypeUInt64>(), "The identifier of a thread."}, /// which thread?
 
-        {"query_id", std::make_shared<DataTypeString>(), "The ID of a query executed in a scope of transaction."},
+        {"query_id", make_intrusive<DataTypeString>(), "The ID of a query executed in a scope of transaction."},
         {"tid", getTransactionIDDataType(), "The identifier of a transaction."},
-        {"tid_hash", std::make_shared<DataTypeUInt64>(), "The hash of the identifier."},
+        {"tid_hash", make_intrusive<DataTypeUInt64>(), "The hash of the identifier."},
 
-        {"csn", std::make_shared<DataTypeUInt64>(), "The Commit Sequence Number"},
+        {"csn", make_intrusive<DataTypeUInt64>(), "The Commit Sequence Number"},
 
-        {"database", std::make_shared<DataTypeString>(), "The name of the database the transaction was executed against."},
-        {"table", std::make_shared<DataTypeString>(), "The name of the table the transaction was executed against."},
-        {"uuid", std::make_shared<DataTypeUUID>(), "The uuid of the table the transaction was executed against."},
-        {"part", std::make_shared<DataTypeString>(), "The name of the part participated in the transaction."}, // ?
+        {"database", make_intrusive<DataTypeString>(), "The name of the database the transaction was executed against."},
+        {"table", make_intrusive<DataTypeString>(), "The name of the table the transaction was executed against."},
+        {"uuid", make_intrusive<DataTypeUUID>(), "The uuid of the table the transaction was executed against."},
+        {"part", make_intrusive<DataTypeString>(), "The name of the part participated in the transaction."}, // ?
     };
 }
 
@@ -76,25 +76,40 @@ void TransactionsInfoLogElement::appendToBlock(MutableColumns & columns) const
     chassert(type != UNKNOWN);
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(type);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(type);
+    ++i;
     auto event_time_seconds = event_time / 1000000;
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(thread_id);
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(thread_id);
+    ++i;
 
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(Tuple{tid.start_csn, tid.local_tid, tid.host_id, tid.session_node_version});
-    columns[i++]->insert(tid.getHash());
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(Tuple{tid.start_csn, tid.local_tid, tid.host_id, tid.session_node_version});
+    ++i;
+    columns[i]->insert(tid.getHash());
+    ++i;
 
-    columns[i++]->insert(csn);
+    columns[i]->insert(csn);
+    ++i;
 
-    columns[i++]->insert(table.database_name);
-    columns[i++]->insert(table.table_name);
-    columns[i++]->insert(table.uuid);
-    columns[i++]->insert(part_name);
+    columns[i]->insert(table.database_name);
+    ++i;
+    columns[i]->insert(table.table_name);
+    ++i;
+    columns[i]->insert(table.uuid);
+    ++i;
+    columns[i]->insert(part_name);
+    ++i;
 }
 
 

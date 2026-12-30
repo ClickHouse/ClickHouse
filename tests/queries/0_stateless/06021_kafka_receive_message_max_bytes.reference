@@ -1,0 +1,17 @@
+--- A limit with room for the message ---
+1	200000
+--- A limit without room for the message ---
+consumers with the error about the limit: 1
+0
+--- A limit that is not set has room for a fetch ---
+fetches up to 600000000 bytes at once, up to 1048576 bytes of a partition, and takes a response of up to 600000512 bytes
+--- A limit without room for a fetch ---
+`receive.message.max.bytes` (600000000) must be at least 600000512: `fetch.max.bytes` (600000000)
+--- A fetch is at least a message of the maximum size ---
+`receive.message.max.bytes` (150000000) must be at least 200000512: `fetch.max.bytes` (200000000)
+--- A fetch is at most the queue of a consumer ---
+`receive.message.max.bytes` (1000000) must be at least 2097664: `fetch.max.bytes` (2097152)
+--- A fetch below a message of the maximum size ---
+`fetch.max.bytes` (1024) must not be less than `message.max.bytes` (1000000)
+--- A fetch that does not wait for the data ---
+`fetch.min.bytes` of a consumer must be between 1 and 100000000, got 0

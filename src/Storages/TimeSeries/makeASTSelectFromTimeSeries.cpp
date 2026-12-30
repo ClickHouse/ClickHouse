@@ -17,6 +17,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -393,20 +394,16 @@ namespace
         return makeTableElementFromSubquery(std::move(inner), samples_subquery_alias);
     }
 
-    /// Builds a subquery to read from the "tags" table. When `deduplicate_by_id` is set, it is
+    /// Builds a subquery to read from the "tags" table:
     /// (
     ///     SELECT *
     ///     FROM <tags>
     ///     LIMIT 1 BY id
     /// ) AS __tags
-    /// Here `LIMIT 1 BY id` deduplicates series: unmerged AggregatingMergeTree
-    /// parts can hold duplicate rows per series `id`.
-    /// If `deduplicate_by_id` is false, the function just returns the plain table <tags>.
-    ASTPtr makeTagsTableElement(const StorageID & tags_table_id, bool deduplicate_by_id)
+    /// Here `LIMIT 1 BY id` deduplicates series: the table can hold several rows per series `id`, in unmerged parts
+    /// and, in a table with a row per time bucket, one row for each bucket of the series.
+    ASTPtr makeTagsTableElement(const StorageID & tags_table_id)
     {
-        if (!deduplicate_by_id)
-            return makeTableElement(tags_table_id);
-
         auto inner = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
         select_list->children.push_back(make_intrusive<ASTAsterisk>());
@@ -448,7 +445,7 @@ namespace
         inner->setExpression(ASTSelectQuery::Expression::TABLES, makeSingleTableList(metric_families_table_id));
 
         /// Rows without a family name are skipped (in the JOIN they could only expand to
-        /// bare-suffix members, e.g. `_total`, that could match a valid metric `_total`).
+        /// bare suffixes, e.g. `_total`, that could match a valid metric `_total`).
         inner->setExpression(ASTSelectQuery::Expression::WHERE,
             makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(metric_family_column_name)));
 
@@ -497,7 +494,7 @@ namespace
         join->using_expression_list = using_list;
         join->children.push_back(join->using_expression_list);
 
-        auto tags_elem = makeTagsTableElement(tags_table_id, /* deduplicate_by_id= */ true);
+        auto tags_elem = makeTagsTableElement(tags_table_id);
 
         auto & tags_elem_ref = *tags_elem->as<ASTTablesInSelectQueryElement>();
         tags_elem_ref.table_join = join;
@@ -516,11 +513,16 @@ namespace
     ///         WHERE notEmpty(metric_family)
     ///         LIMIT 1 BY metric_family
     ///     ) AS __metric_families
+    ///     ORDER BY length(metric_family) DESC
+    ///     LIMIT 1 BY __metric_family_with_suffix
     /// ) AS __metric_families_with_all_suffixes
     /// ON toString(ifNull(metric_name, '')) = __metric_family_with_suffix
     ///
-    /// The FULL JOIN keeps every "tags" row (its metadata columns are empty when no member matches) and also
-    /// every "metric families" member row that no time series belongs to (its "tags"/"samples" columns are then empty).
+    /// Two families can give the same metric family with suffix: `duration_sum` is both the family `duration_sum`
+    /// with the empty suffix and the summary `duration` with the suffix `_sum`. Only the family with the longer name
+    /// keeps it (here `duration_sum`), so a time series is never joined twice and the result doesn't depend on the order of rows.
+    /// The FULL JOIN keeps every "tags" row (its metadata columns are empty when no metric family with suffix matches) and also
+    /// every metric family with suffix that no time series has (its "tags"/"samples" columns are then empty).
     ASTPtr makeMetricFamiliesFullJoinElement(const StorageID & metric_families_table_id, const char * metric_family_column_name)
     {
         auto expanded_list = make_intrusive<ASTExpressionList>();
@@ -538,6 +540,19 @@ namespace
         auto expanded_tables = make_intrusive<ASTTablesInSelectQuery>();
         expanded_tables->children.push_back(makeMetricFamiliesTableElement(metric_families_table_id, metric_family_column_name));
         expanded->setExpression(ASTSelectQuery::Expression::TABLES, expanded_tables);
+
+        auto order_by_element = make_intrusive<ASTOrderByElement>();
+        order_by_element->direction = -1;
+        order_by_element->nulls_direction = -1;
+        order_by_element->children.push_back(makeASTFunction("length", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily)));
+        auto order_by = make_intrusive<ASTExpressionList>();
+        order_by->children.push_back(std::move(order_by_element));
+        expanded->setExpression(ASTSelectQuery::Expression::ORDER_BY, order_by);
+
+        expanded->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, make_intrusive<ASTLiteral>(static_cast<UInt8>(1)));
+        auto limit_by = make_intrusive<ASTExpressionList>();
+        limit_by->children.push_back(make_intrusive<ASTIdentifier>(metric_family_with_suffix_alias));
+        expanded->setExpression(ASTSelectQuery::Expression::LIMIT_BY, limit_by);
 
         auto join = make_intrusive<ASTTableJoin>();
         join->kind = JoinKind::Full;
@@ -603,8 +618,7 @@ namespace
     /// the literal 1 is selected instead.
     ASTPtr buildSelectQueryFromTagsOnly(const StorageID & tags_table_id, const NameSet & requested_columns,
                                         const NameSet & requested_tags,
-                                        const std::unordered_map<String, String> & columns_by_tags,
-                                        bool deduplicate_tags_by_id)
+                                        const std::unordered_map<String, String> & columns_by_tags)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
@@ -616,14 +630,14 @@ namespace
 
         /// If none of the "tags" table's columns are requested, we fall back to `1`.
         /// So for example `SELECT count() FROM time_series` is evaluated as
-        /// `SELECT count() FROM (SELECT 1 FROM tags)`.
+        /// `SELECT count() FROM (SELECT 1 FROM (SELECT * FROM tags LIMIT 1 BY id))`.
         if (select_list->children.empty())
             select_list->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt8>(1)));
 
         select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list);
 
         auto tables = make_intrusive<ASTTablesInSelectQuery>();
-        tables->children.push_back(makeTagsTableElement(tags_table_id, deduplicate_tags_by_id));
+        tables->children.push_back(makeTagsTableElement(tags_table_id));
         select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
 
         return makeSelectWithUnionQuery(std::move(select_query));
@@ -672,12 +686,12 @@ namespace
     ///     FROM <samples>
     /// ) AS __samples
     /// INNER JOIN (SELECT * FROM <tags> LIMIT 1 BY id) AS __tags USING (id)
-    /// FULL JOIN (<the metric families with their member names, see makeMetricFamiliesFullJoinElement>) AS __metric_families_with_all_suffixes
+    /// FULL JOIN (<the metric families with all their suffixes, see makeMetricFamiliesFullJoinElement>) AS __metric_families_with_all_suffixes
     /// ON toString(ifNull(metric_name, '')) = __metric_family_with_suffix
     ///
     /// The "samples" subquery, when read, anchors the query (the samples stream through the joins as the probe side);
     /// otherwise the query anchors on the "tags" table, which is always read: it bridges "samples" (joined by id) and
-    /// "metric families" (joined by matching metric_name against the member names).
+    /// "metric families" (joined by matching metric_name against the metric families with suffixes).
     ASTPtr buildSelectQueryFromMultipleTables(
         const StorageID & tags_table_id,
         const std::optional<StorageID> & samples_table_id,
@@ -703,7 +717,7 @@ namespace
         }
         else
         {
-            tables->children.push_back(makeTagsTableElement(tags_table_id, /* deduplicate_by_id= */ final));
+            tables->children.push_back(makeTagsTableElement(tags_table_id));
         }
         if (metric_families_table_id)
             tables->children.push_back(makeMetricFamiliesFullJoinElement(*metric_families_table_id, metric_family_column_name));
@@ -741,10 +755,10 @@ ASTPtr makeASTSelectFromTimeSeries(
 
     auto storage_settings = storage.getStorageSettings();
 
-    /// With `FINAL` the read deduplicates unmerged "tags" parts (`LIMIT 1 BY id`) and merges unmerged rows of the same
-    /// bucket of the "samples" table, so the result is the same as after a merge of the inner tables: a series is
-    /// returned once per bucket. Without it the read is cheaper, but a series inserted repeatedly may be returned
-    /// once per unmerged part until a background merge collapses them.
+    /// With `FINAL` the read merges unmerged rows of the same bucket of the "samples" table, so the result is the same
+    /// as after a merge of the table: a series is returned once per bucket. Without it the read is cheaper, but the samples
+    /// of a series inserted repeatedly may be returned once per unmerged part until a background merge collapses them.
+    /// The "tags" table is always deduplicated by `id` (see makeTagsTableElement).
     bool final = query_info.isFinal();
 
     /// Whether a row of the "samples" table contains a bucket of samples or a single sample (tables of earlier versions).
@@ -788,8 +802,7 @@ ASTPtr makeASTSelectFromTimeSeries(
         return buildSelectQueryFromSamplesOnly(*samples_table_id, samples_table_columns, has_bucketed_samples, final);
 
     if (need_tags && !need_samples_table && !need_metric_families)
-        return buildSelectQueryFromTagsOnly(*tags_table_id, requested_columns, requested_tags, columns_by_tags,
-                                            /* deduplicate_tags_by_id= */ final);
+        return buildSelectQueryFromTagsOnly(*tags_table_id, requested_columns, requested_tags, columns_by_tags);
 
     if (need_metric_families && !need_tags && !need_samples_table)
         return buildSelectQueryFromMetricFamiliesOnly(*metric_families_table_id, metric_family_column_name, requested_columns);

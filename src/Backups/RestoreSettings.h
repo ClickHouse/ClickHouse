@@ -45,6 +45,7 @@ using RestoreUDFCreationMode = RestoreAccessCreationMode;
 using RestoreNamedCollectionCreationMode = RestoreAccessCreationMode;
 
 using RestoreWorkloadsAndResourcesCreationMode = RestoreAccessCreationMode;
+using RestoreHandlerCreationMode = RestoreAccessCreationMode;
 
 /// Settings specified in the "SETTINGS" clause of a RESTORE query.
 struct RestoreSettings
@@ -169,6 +170,11 @@ struct RestoreSettings
     /// <resource> and workloads form a parent/child hierarchy), so they are always restored together and share a
     /// single creation mode.
     RestoreWorkloadsAndResourcesCreationMode create_workloads_and_resources = RestoreWorkloadsAndResourcesCreationMode::kCreateIfNotExists;
+
+    /// How the `RESTORE` command will handle if an SQL-defined handler (`CREATE HANDLER`) which it's going to restore
+    /// already exists. With `'replace'` the existing handler gets the definition from the backup, as `ALTER HANDLER`
+    /// would set it.
+    RestoreHandlerCreationMode create_handler = RestoreHandlerCreationMode::kCreateIfNotExists;
 
     /// Whether native copy is allowed (optimization for cloud storages, that sometimes could have bugs)
     bool allow_s3_native_copy = true;

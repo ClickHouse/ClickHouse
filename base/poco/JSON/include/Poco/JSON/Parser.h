@@ -36,7 +36,7 @@ namespace JSON
 
 
     class JSON_API Parser : private ParserImpl
-    /// A parser for reading RFC 4627 compliant JSON from strings or streams.
+    /// A parser for reading RFC 4627 compliant JSON from strings.
     ///
     /// Simple usage example:
     ///
@@ -44,11 +44,6 @@ namespace JSON
     ///    Parser parser;
     ///    Var result = parser.parse(json);
     ///    // ... use result (see next example)
-    ///    parser.reset();
-    ///    std::ostringstream ostr;
-    ///    PrintHandler::Ptr pHandler = new PrintHandler(ostr);
-    ///    parser.setHandler(pHandler);
-    ///    parser.parse(json); // ostr.str() == json
     /// ----
     ///
     /// The result of parsing a valid JSON document will be either an Object
@@ -101,9 +96,6 @@ namespace JSON
 
         Dynamic::Var parse(const std::string & json);
         /// Parses JSON from a string.
-
-        Dynamic::Var parse(std::istream & in);
-        /// Parses JSON from an input stream.
 
         void setHandler(const Handler::Ptr & pHandler);
         /// Set the Handler.
@@ -189,12 +181,6 @@ namespace JSON
     inline Dynamic::Var Parser::parse(const std::string & json)
     {
         return parseImpl(json);
-    }
-
-
-    inline Dynamic::Var Parser::parse(std::istream & in)
-    {
-        return parseImpl(in);
     }
 
 

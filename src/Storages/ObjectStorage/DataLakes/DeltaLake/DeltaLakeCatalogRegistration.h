@@ -4,7 +4,7 @@
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Databases/DataLake/ICatalog.h>

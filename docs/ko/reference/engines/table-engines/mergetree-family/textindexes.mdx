@@ -7,6 +7,7 @@ title: '텍스트 인덱스를 사용한 전문 검색'
 doc_type: 'reference'
 ---
 
+import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/ko/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 텍스트 인덱스([역색인](https://en.wikipedia.org/wiki/Inverted_index)이라고도 함)를 사용하면 텍스트 데이터에서 전문 검색을 빠르게 수행할 수 있습니다.
@@ -93,12 +94,13 @@ CREATE TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 )
 ENGINE = MergeTree
@@ -134,12 +136,13 @@ ALTER TABLE table
                                 -- Optional parameters:
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
-                                [, support_phrase_search = 0 | 1 ] -- experimental
+                                [, support_phrase_search = 0 | 1 ] -- beta
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
                                 [, posting_list_block_size = C]
                                 [, posting_list_codec = 'none' | 'bitpacking' | 'pfor' ]
+                                [, position_increment_gap = G ] -- beta
                             )
 
 ```
@@ -572,36 +575,39 @@ ORDER BY tuple();
 `support_phrase_search`가 없으면 `hasPhrase`는 인덱스를 힌트로만 사용하고, 남은 각 행은 원본 프레디케이트로 검증합니다. 또한 후처리기가 있으면 구문과 haystack 토큰 모두를 같은 방식으로 정규화하므로 결과는 읽기 경로와 무관하며, 후처리기가 제거한 토큰 때문에 구문 인접성이 깨지지 않습니다. `support_phrase_search = 1`이면 `hasPhrase`는 정확한 직접 읽기를 사용합니다(후처리기가 있으면 계속 적용됨). 이 후처리기 지원은 `splitByRegexp` 토크나이저에는 적용되지 않습니다. 후처리기와 결합된 `splitByRegexp` 인덱스에서의 `hasPhrase`는 거부됩니다(아래 각주 ³ 참조).
 후처리기가 빈 문자열로 매핑하는 검색 토큰은 무시되며, 즉 검색 구문에 없는 것으로 처리됩니다.
 
-| 함수                                                                                                      | 전처리기 지원                      | 호환 토크나이저⁵                                                                       | 후처리기 지원 |
-| ------------------------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------- | ------- |
-| `=`                                                                                                     | 예                            | 모두                                                                                | 예       |
-| `IN`                                                                                                    | 예                            | 모두                                                                                | 예       |
-| [hasToken](/ko/reference/functions/regular-functions/string-search-functions#hasToken)                     | 예                            | 모두 (`splitByNonAlpha`에 맞게 설계됨)                                                    | 예       |
-| [hasAnyTokens(col, str)](/ko/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | 예                            | 모두                                                                                | 예       |
-| [hasAllTokens(col, str)](/ko/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | 예                            | 모두                                                                                | 예       |
-| [hasAnyTokens(col, arr)](/ko/reference/functions/regular-functions/string-search-functions#hasAnyTokens)   | 아니요 (배열 요소가 토큰으로 있는 그대로 사용됨) | 모두                                                                                | 예       |
-| [hasAllTokens(col, arr)](/ko/reference/functions/regular-functions/string-search-functions#hasAllTokens)   | 아니요 (배열 요소가 토큰으로 있는 그대로 사용됨) | 모두                                                                                | 예       |
-| [hasPhrase](/ko/reference/functions/regular-functions/string-search-functions#hasPhrase)                   | 예                            | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | 예³      |
-| [startsWith](/ko/reference/functions/regular-functions/string-functions#startsWith)                        | 예⁴                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | 예⁴      |
-| [endsWith](/ko/reference/functions/regular-functions/string-functions#endsWith)                            | 예⁴                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | 예⁴      |
-| [like](/ko/reference/functions/regular-functions/string-search-functions#like)                             | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
-| [match](/ko/reference/functions/regular-functions/string-search-functions#match)                           | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
-| [ilike](/ko/reference/functions/regular-functions/string-search-functions#like)                            | 예² (`lower`/`upper`만)        | `splitByNonAlpha`, `array`²                                                       | 아니요²    |
-| [mapContainsKey](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)             | 예                            | 모두                                                                                | 예       |
-| [mapContainsValue](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)         | 예                            | 모두                                                                                | 예       |
-| [mapContainsKeyLike](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)     | 예                            | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | 예       |
-| [mapContainsValueLike](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike) | 예                            | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | 예       |
-| [has](/ko/reference/functions/regular-functions/array-functions#has)                                       | 예                            | `array`                                                                           | 예       |
-| [hasAny](/ko/reference/functions/regular-functions/array-functions#hasAny)                                 | 예                            | `array`                                                                           | 예       |
-| [hasAll](/ko/reference/functions/regular-functions/array-functions#hasAll)                                 | 예                            | `array`                                                                           | 예       |
+| 함수                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 전처리기 지원                      | 호환 토크나이저⁵                                                                         | 후처리기 지원 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | --------------------------------------------------------------------------------- | ------- |
+| `=`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 예                            | 모두                                                                                | 예       |
+| `IN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 예                            | 모두                                                                                | 예       |
+| [hasToken](/ko/reference/functions/regular-functions/string-search-functions#hasToken)                                                                                                                                                                                                                                                                                                                                                                                                                                            | 예                            | 모두 (`splitByNonAlpha`에 맞게 설계됨)                                                    | 예       |
+| [hasAnyTokens(col, str)](/ko/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | 예                            | 모두                                                                                | 예       |
+| [hasAllTokens(col, str)](/ko/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | 예                            | 모두                                                                                | 예       |
+| [hasAnyTokens(col, arr)](/ko/reference/functions/regular-functions/string-search-functions#hasAnyTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | 아니요 (배열 요소가 토큰으로 있는 그대로 사용됨) | 모두                                                                                | 예       |
+| [hasAllTokens(col, arr)](/ko/reference/functions/regular-functions/string-search-functions#hasAllTokens)                                                                                                                                                                                                                                                                                                                                                                                                                          | 아니요 (배열 요소가 토큰으로 있는 그대로 사용됨) | 모두                                                                                | 예       |
+| [hasPhrase](/ko/reference/functions/regular-functions/string-search-functions#hasPhrase)                                                                                                                                                                                                                                                                                                                                                                                                                                          | 예                            | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | 예³      |
+| [startsWith](/ko/reference/functions/regular-functions/string-functions#startsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                               | 예⁴                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | 예⁴      |
+| [endsWith](/ko/reference/functions/regular-functions/string-functions#endsWith)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 예⁴                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴                  | 예⁴      |
+| [like](/ko/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
+| [match](/ko/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 예¹                           | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | 예¹      |
+| [ilike](/ko/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 예² (`lower`/`upper`만)        | `splitByNonAlpha`, `array`²                                                       | 아니요²    |
+| [position](/ko/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, [아래](#functions-example-position) 참조)                                                                                                                                                                                              | `lower`/`upper`만             | `splitByNonAlpha`, `array`                                                        | 예¹      |
+| [positionCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper`만²            | `splitByNonAlpha`, `array`²                                                       | 아니요²    |
+| [mapContainsKey](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                    | 예                            | 모두                                                                                | 예       |
+| [mapContainsValue](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                | 예                            | 모두                                                                                | 예       |
+| [mapContainsKeyLike](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)                                                                                                                                                                                                                                                                                                                                                                                                                            | 예                            | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | 예       |
+| [mapContainsValueLike](/ko/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike)                                                                                                                                                                                                                                                                                                                                                                                                                        | 예                            | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`                            | 예       |
+| [has](/ko/reference/functions/regular-functions/array-functions#has)                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 예                            | `array`                                                                           | 예       |
+| [hasAny](/ko/reference/functions/regular-functions/array-functions#hasAny)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 예                            | `array`                                                                           | 예       |
+| [hasAll](/ko/reference/functions/regular-functions/array-functions#hasAll)                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 예                            | `array`                                                                           | 예       |
 
-¹ `LIKE`와 `match`는 나열된 토크나이저에서 힌트로 직접 읽기를 사용하며, 그렇지 않으면 브루트 포스(전체 스캔)으로 폴백됩니다.
-또한 `LIKE`는 전처리기나 후처리기 없이 `splitByNonAlpha` 및 `array` 토크나이저에 대해 딕셔너리 스캔을 통한 평가도 지원합니다(`use_text_index_like_evaluation_by_dictionary_scan`으로 활성화). 아래 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf) 섹션을 참조하십시오.
+¹ `LIKE`와 `match`는 나열된 토크나이저에 대해 직접 읽기를 힌트로 사용하며, 그 외에는 전수 스캔(brute-force scan)으로 대체됩니다.
+`LIKE`는 전처리기나 후처리기가 없는 `splitByNonAlpha` 및 `array` 토크나이저에 대해 딕셔너리 스캔(`use_text_index_like_evaluation_by_dictionary_scan`으로 활성화)을 통한 평가도 추가로 지원합니다. 아래 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf) 섹션을 참조하십시오.
+[`position` 비교](#functions-example-position)는 `LIKE '%needle%'`로 평가되므로, 이 딕셔너리 스캔은 `array` 토크나이저를 사용하는 경우를 포함하여 이러한 비교에도 적용됩니다.
 
-² `ILIKE`는 딕셔너리 스캔을 통한 평가로만 지원됩니다(`use_text_index_like_evaluation_by_dictionary_scan = 1`, `splitByNonAlpha` 또는 `array` 토크나이저).
-딕셔너리 스캔이 지원하지 않는 패턴에 대해 인덱스를 힌트로 사용하는 폴백은 없습니다. 즉, 설정이 비활성화되어 있거나 토크나이저가 지원되는 집합에 없으면 `ILIKE`에는 인덱스가 사용되지 않습니다.
-전처리기가 있는 경우 `lower` 또는 `upper`여야 하며, 후처리기는 지원되지 않습니다.
-또한 일부 검색 패턴은 적용 대상에서 제외되므로, [LIKE/ILIKE 쿼리](#like-ilike-queries-perf)를 참조하십시오.
+² `ILIKE`는 딕셔너리 스캔을 통한 평가(`use_text_index_like_evaluation_by_dictionary_scan = 1`, `splitByNonAlpha` 또는 `array` 토크나이저)로만 지원됩니다.
+딕셔너리 스캔이 지원하지 않는 패턴에 대해 인덱스를 힌트로 사용하는 대체 방식은 없습니다. 설정이 비활성화되어 있거나 토크나이저가 지원 대상에 포함되지 않으면 `ILIKE`에는 인덱스가 사용되지 않습니다.
+전처리기를 사용하는 경우 `lower` 또는 `upper`여야 하며, 후처리기는 지원되지 않습니다.
+일부 needle은 추가로 대상에서 제외됩니다. [LIKE/ILIKE 쿼리](#like-ilike-queries-perf)를 참조하십시오.
 
 ³ `splitByRegexp` 텍스트 인덱스에 대한 `hasPhrase`는 후처리기를 지원하지 **않습니다**. 후처리기의 행 수준 재작성이 공백으로 분할하는 `splitByNonAlpha` 방식의 토큰을 전제로 하기 때문에, 이 조합은 예외와 함께 거부됩니다. 후처리기가 없다면 `splitByRegexp`는 `hasPhrase`에서 완전히 지원됩니다.
 
@@ -611,20 +617,16 @@ ORDER BY tuple();
 
 ⁵ *호환 토크나이저* 컬럼은 `Map` 컬럼을 위한 특수 토크나이저인 [`keyValuePairs`](#tokenizer-key-value-pairs) 토크나이저를 제외합니다.
 
-**실험적: 구문 검색 지원 인수(선택 사항)**.
+**구문 검색 지원(선택 사항)**.
 
-실험적 매개변수 `support_phrase_search`(기본값: `0`)는 인덱스가 토큰 위치를 저장할지 제어합니다.
+<BetaBadge />
+
+매개변수 `support_phrase_search`(기본값: `0`)는 인덱스가 토큰 위치를 저장할지 제어합니다.
 `1`로 설정하면 인덱스는 위치 데이터(`.pos` 파일에 저장됨)를 추가로 저장하며, 이를 통해 [`hasPhrase`](#functions-example-hasphrase) 함수에서 직접 읽기를 사용한 정확한 구문 일치가 가능해집니다.
 위치를 저장하면 인덱스의 디스크상 크기와 쓰기 비용이 증가하므로, 이 기능은 명시적으로 선택해야 합니다.
-디스크상 포맷은 아직 안정되지 않았으므로, 이 매개변수는 실험적이며 향후 릴리스에서 변경될 수 있습니다.
-따라서 `support_phrase_search = 1`로 인덱스를 생성하려면 MergeTree 설정 [`allow_experimental_text_index_phrase_search`](/ko/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search)를 활성화해야 합니다.
+`support_phrase_search = 1`로 인덱스를 생성하려면 MergeTree 설정 `enable_text_index_phrase_search`(기본적으로 활성화됨)가 활성화되어 있어야 합니다.
 포스팅 리스트만 저장하는 방식을 유지하려면 `support_phrase_search = 0`(기본값)으로 설정하십시오. 이 인수를 지정하지 않고 생성된 텍스트 인덱스에는 위치 정보가 저장되지 않습니다.
 저장된 위치는 테이블 함수 [mergeTreeTextIndex](/ko/reference/functions/table-functions/mergeTreeTextIndex)의 `positions` 컬럼에서 확인할 수 있습니다.
-
-<Warning>
-  이 인수는 실험적이며 테스트 용도로만 사용해야 합니다.
-  위치 저장을 활성화하려면 MergeTree 설정 [`allow_experimental_text_index_phrase_search`](/ko/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search)를 설정하십시오.
-</Warning>
 
 <details markdown="1">
   <summary>선택 사항인 고급 매개변수</summary>
@@ -632,7 +634,7 @@ ORDER BY tuple();
   다음 고급 매개변수의 기본값은 사실상 모든 상황에서 잘 동작합니다.
   따라서 변경하지 않는 것을 권장합니다.
 
-  선택적 매개변수 `dictionary_block_size` (기본값: 512)는 딕셔너리 블록의 크기를 행 수 기준으로 지정합니다.
+  선택적 매개변수 `dictionary_block_size` (기본값: 8192)는 딕셔너리 블록의 크기를 행 수 기준으로 지정합니다.
 
   선택적 매개변수 `dictionary_block_frontcoding_compression` (기본값: 1)는 딕셔너리 블록이 압축 방식으로 프런트 코딩을 사용하는지 지정합니다.
 
@@ -642,7 +644,7 @@ ORDER BY tuple();
 
   * `none` - 포스팅 리스트는 추가 압축 없이 저장됩니다.
   * `bitpacking` - [차분(델타) 코딩](https://en.wikipedia.org/wiki/Delta_encoding)을 적용한 다음 [비트 패킹](https://dev.to/madhav_baby_giraffe/bit-packing-the-secret-to-optimizing-data-storage-and-transmission-m70)을 적용합니다(각 고정 크기 블록 내에서 수행). SELECT 쿼리 속도가 느려지므로 현재로서는 권장하지 않습니다.
-  * `pfor` - 차분(델타) 코딩을 적용한 다음 PFor 비트 패킹을 적용합니다(각 고정 크기 블록 내에서 수행). `bitpacking`과 유사하지만, 블록별 비트 폭이 전체 크기를 최소화하도록 선택되고 여기에 맞지 않는 값은 패치된 예외로 별도 저장되므로, 큰 간격 하나 때문에 블록 전체가 넓어지지 않습니다. 델타가 모두 동일한 블록은 상수로 축약됩니다.
+  * `pfor` (대소문자를 구분하지 않으므로 `PFOR` 또는 `PFor`도 사용 가능) - 차분(델타) 코딩을 적용한 다음 PFor 비트 패킹을 적용합니다(각 고정 크기 블록 내에서 수행). `bitpacking`과 유사하지만, 블록별 비트 폭이 전체 크기를 최소화하도록 선택되고 여기에 맞지 않는 값은 패치된 예외로 별도 저장되므로, 큰 간격 하나 때문에 블록 전체가 넓어지지 않습니다. 델타가 모두 동일한 블록은 상수로 축약됩니다.
 
   위의 고급 매개변수는 해당 MergeTree 설정을 통해 테이블 수준에서도 설정할 수 있습니다: [`text_index_dictionary_block_size`](/ko/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size), [`text_index_dictionary_block_frontcoding_compression`](/ko/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_frontcoding_compression), [`text_index_posting_list_block_size`](/ko/reference/settings/merge-tree-settings/text-index#text_index_posting_list_block_size), [`text_index_posting_list_codec`](/ko/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec).
   이 설정은 매개변수를 명시적으로 지정하지 않은 테이블의 모든 텍스트 인덱스에 적용됩니다.
@@ -663,6 +665,13 @@ ORDER BY tuple();
   ORDER BY tuple()
   SETTINGS text_index_posting_list_codec = 'none';
   ```
+
+  선택적 매개변수 `position_increment_gap` (기본값: `63`, `1`에서 `127` 사이)는 `support_phrase_search = 1`이 설정된 `Array` 컬럼의 인덱스에 적용됩니다.
+  한 행에 있는 모든 원소의 토큰은 하나의 위치 시퀀스를 공유하며, 이 매개변수는 두 원소 사이에 두는 빈 위치의 개수를 지정합니다.
+  이 공백 덕분에 [`hasPhrase`](#functions-example-hasphrase)의 요구 사항대로 구문이 하나의 원소 안에 머물게 되므로, 해당 함수는 인덱스를 직접 읽어 결과를 반환할 수 있습니다.
+  공백이 클수록 위치 데이터의 크기가 커집니다.
+  토큰이 없는 원소(빈 문자열, `NULL`)는 공백을 추가하지 않습니다.
+  모든 원소가 하나의 토큰이 되는 `array` 토크나이저를 사용하더라도 구문이 두 원소에 걸치는 일은 없습니다.
 </details>
 
 *인덱스 세분화 수준.*
@@ -838,6 +847,23 @@ startsWith(comment, 'clickhouse supports ')`
 SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 ```
 
+#### `position` 및 `countSubstrings` {#functions-example-position}
+
+`position(col, 'value') > 0` ([position](/ko/reference/functions/regular-functions/string-search-functions#position))은 `col LIKE '%value%'`가 참일 때에만 정확히 참이 되므로, `use_text_index_for_substring_search` 설정을 사용하면 해당 `LIKE` 쿼리와 동일한 방식으로 텍스트 인덱스를 사용합니다. 자세한 내용은 [LIKE/ILIKE 쿼리](#like-ilike-queries-perf)를 참고하십시오.
+이 설정은 기본적으로 비활성화되어 있습니다. 고유 ID처럼 대부분의 행이 각자 고유한 토큰을 가지는 경우에는 딕셔너리(dictionary)를 스캔하는 것이 컬럼을 직접 검색하는 것보다 느리기 때문입니다.
+`!= 0`, `>= 1`, 그리고 `0 < position(col, 'value')`처럼 좌우가 뒤바뀐 비교에도 동일하게 적용되며, [positionUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionUTF8) 및 [countSubstrings](/ko/reference/functions/regular-functions/string-search-functions#countSubstrings)에도 마찬가지입니다.
+[positionCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive)(별칭 `instr`), [positionCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ko/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8)는 `col ILIKE '%value%'`와 같은 방식으로 인덱스를 사용합니다.
+`positionCaseInsensitive`와 `countSubstringsCaseInsensitive`는 ASCII 문자에 대해서만 대소문자를 접기 처리하므로, `ILIKE`와 달리 비ASCII 문자가 포함된 검색 패턴에서도 `array` 토크나이저를 사용하는 인덱스를 활용합니다.
+
+시작 위치 인수를 받는 형식, 유효한 UTF-8이 아닌 검색 패턴, `Nullable` 컬럼에는 인덱스가 사용되지 않으며, 인덱스에 `lower` 또는 `upper` 이외의 전처리기가 있거나 토크나이저가 `splitByNonAlpha` 또는 `array`가 아닌 경우에도 사용되지 않습니다.
+이러한 함수는 바이트 단위로 검색하는 반면, 다른 토크나이저는 UTF-8을 디코딩하므로 유효한 UTF-8이 아닌 값에서 일치 항목을 놓칠 수 있기 때문입니다.
+
+예시:
+
+```sql
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
+```
+
 #### `hasToken` {#functions-example-hastoken}
 
 <Note>
@@ -905,6 +931,15 @@ SELECT count() FROM table WHERE hasPhrase(comment, 'clickhouse olap');
 SELECT count() FROM table WHERE has(array, 'clickhouse');
 ```
 
+첫 번째 인수로 상수 배열을, 두 번째 인수로 인덱싱된 컬럼을 지정하면 `has`는 컬럼 값이 배열 원소 중 하나와 일치하는지 확인하며, 인덱스는 [`IN`](#functions-example-in)과 동일한 방식으로 사용됩니다.
+배열에 `NULL`이 포함되어 있으면 인덱스가 사용되지 않습니다.
+
+예시:
+
+```sql
+SELECT count() FROM table WHERE has(['clickhouse', 'olap'], str);
+```
+
 #### `hasAny` 및 `hasAll` {#functions-example-hasany-hasall}
 
 배열 함수 [hasAny](/ko/reference/functions/regular-functions/array-functions#hasAny) 및 [hasAll](/ko/reference/functions/regular-functions/array-functions#hasAll)는 인덱스가 적용된 배열 컬럼에 상수 검색 문자열 집합의 일부 또는 전체가 포함되어 있는지 확인합니다.
@@ -918,7 +953,7 @@ SELECT count() FROM table WHERE hasAll(tags, ['clickhouse', 'olap']);
 
 #### `arrayJoin` {#functions-example-arrayjoin}
 
-인덱싱된 배열의 한 원소에 대한 조건은 `has` 및 `hasAny`와 같은 방식으로 인덱스를 사용합니다. `arrayJoin(tags) = 'clickhouse'`는 `has(tags, 'clickhouse')`와 같은 방식으로, `arrayJoin(tags) IN (set)`는 `hasAny(tags, set)`와 같은 방식으로 인덱스를 사용합니다. 이는 `GLOBAL IN`, 집합(set)에 `NULL`이 없는 상태에서 `transform_null_in = 1`로 설정한 `IN`, 그리고 `ARRAY JOIN` 절에도 동일하게 적용됩니다. 인덱스는 그래뉼을 건너뛰는 데에만 사용되며, ClickHouse는 각 원소에 대해 조건을 계속 확인합니다. `LEFT ARRAY JOIN`은 인덱스를 사용하지 않습니다.
+인덱싱된 배열의 한 원소에 대한 조건은 `has` 및 `hasAny`와 같은 방식으로 인덱스를 사용합니다. `arrayJoin(tags) = 'clickhouse'`는 `has(tags, 'clickhouse')`와 같은 방식으로, `arrayJoin(tags) IN (set)`는 `hasAny(tags, set)`와 같은 방식으로 인덱스를 사용합니다. 이는 `GLOBAL IN`, 집합(set)에 `NULL`이 없는 상태에서 `transform_null_in = 1`로 설정한 `IN`, 그리고 `ARRAY JOIN` 절에도 동일하게 적용됩니다. 인덱스는 그래뉼을 건너뛰는 데에만 사용되며, ClickHouse는 각 원소에 대해 조건을 계속 확인합니다. `LEFT ARRAY JOIN`도 인덱스를 사용합니다. 단, 빈 배열에 대해 추가되는 원소(빈 문자열)를 조건이 허용하는 경우에는 인덱스를 사용하지 않습니다.
 
 예시:
 
@@ -1406,14 +1441,14 @@ WHERE string_search_function(column_with_text_index)
 
 직접 읽기는 두 가지 설정으로 제어됩니다.
 
-* Setting [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ko/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (기본값은 true)는 직접 읽기를 전반적으로 활성화할지 지정합니다.
-* Setting [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/ko/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read)는 ClickHouse 버전 &lt; 26.4에서 직접 읽기를 사용하기 위한 prerequisite였습니다.
+* 설정 [query&#95;plan&#95;direct&#95;read&#95;from&#95;text&#95;index](/ko/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index) (기본값은 true)는 직접 읽기를 전반적으로 활성화할지 지정합니다.
+* 설정 [use&#95;skip&#95;indexes&#95;on&#95;data&#95;read](/ko/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read)는 ClickHouse 버전 &lt; 26.4에서 직접 읽기를 사용하기 위한 prerequisite였습니다.
 
 **지원되는 함수**
 
 직접 읽기 최적화는 `hasToken`, `hasAllTokens`, `hasAnyTokens` 함수를 지원합니다.
-텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다.
-텍스트 인덱스가 `keyValuePairs` 토크나이저로 정의된 경우에는 맵 원소에 대한 `equals` 및 `IN`(`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`)과 `mapContainsKeyValue`에 직접 읽기가 지원됩니다. 단, `IN`에 사용하는 집합은 상수 값 목록이어야 합니다.
+텍스트 인덱스가 `array` 토크나이저로 정의된 경우에는 `equals`, `IN`, `has`, `hasAny`, `hasAll`, `mapContainsKey`, `mapContainsValue` 함수에도 직접 읽기가 지원됩니다. 단, `IN`의 경우 좌변은 인덱싱된 컬럼 자체여야 하며(튜플이나 `Nullable`이 아니어야 함), 집합은 상수 값 목록이어야 합니다. 또한 `has(['value1', 'value2'], column)`의 경우 두 번째 인수는 인덱싱된 컬럼 자체여야 합니다(`FixedString`이 아니어야 함).
+텍스트 인덱스가 `keyValuePairs` 토크나이저로 정의된 경우에는 맵 원소에 대한 `equals`, `IN` 및 상수 배열을 사용하는 `has`(`map['key'] = 'value'`, `map['key'] IN ('value1', 'value2')`, `has(['value1', 'value2'], map['key'])`)와 `mapContainsKeyValue`에 직접 읽기가 지원됩니다. 단, `IN`에 사용하는 집합은 상수 값 목록이어야 합니다.
 이 함수들은 `AND`, `OR`, `NOT` 연산자로 조합할 수도 있습니다.
 `WHERE` 또는 `PREWHERE` 절에는 추가적인 비텍스트 검색 함수 필터(텍스트 컬럼 또는 다른 컬럼에 대한 필터)도 포함될 수 있습니다. 이 경우에도 직접 읽기 최적화는 사용되지만 효과는 다소 떨어집니다(지원되는 텍스트 검색 함수에만 적용됩니다).
 
@@ -1475,7 +1510,7 @@ WHERE 필터 절에 텍스트 검색 함수만 포함되어 있으면 쿼리는 
 
 지원되는 함수는 `like`, `startsWith`, `endsWith`, `equals`, `has`, `hasPhrase`, `mapContainsKey`, `mapContainsValue`입니다.
 
-이 추가 필터는 다른 필터와 함께 사용될 때 결과 집합을 더 좁히는 추가 선택도를 제공할 수 있으며, 다른 컬럼에서 읽는 데이터 양을 줄이는 데 도움이 됩니다.
+추가 필터는 다른 필터와 함께 결과 집합을 한층 더 좁힐 수 있도록 추가 선택도(Selectivity)를 제공하므로, 다른 컬럼에서 읽어야 하는 데이터 양을 줄이는 데 도움이 됩니다.
 
 힌트로 사용하는 직접 읽기는 [query&#95;plan&#95;text&#95;index&#95;add&#95;hint](/ko/reference/settings/session-settings/query-plan#query_plan_text_index_add_hint) 설정으로 제어하며, 기본적으로 활성화되어 있습니다.
 
@@ -1527,7 +1562,7 @@ LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alp
 
 딕셔너리 scan의 결과를 어떻게 활용하는지는 검색 패턴이 어디에 고정되는지에 따라 달라집니다:
 
-* `%value%`는 행의 토큰 중 하나와 일치할 때에만 그 행과 일치하므로, 인덱스만으로 쿼리 결과를 확정할 수 있습니다. 즉, 원래의 프레디케이트를 제거하는 [직접 읽기(hint 없음)](#direct-read)가 됩니다.
+* `%value%`는 행의 토큰 중 하나와 일치할 때에만 그 행과 일치하므로, 인덱스만으로 쿼리 결과를 확정할 수 있습니다. 즉, 원래의 프레디케이트를 제거하는 [직접 읽기(힌트 없음)](#direct-read)가 됩니다.
 * `value%`와 `%value`는 검색 패턴을 값 전체에 고정하지만 딕셔너리 scan은 토큰 단위로만 고정할 수 있으므로, 스캔 결과는 일치하는 행의 superset이 되며 [힌트로 사용하는 직접 읽기](#direct-read)로 사용됩니다.
 
 검색 패턴에 검색할 완전한 토큰이 없을 때는 `startsWith(col, 'value')`와 `endsWith(col, 'value')`에도 동일한 딕셔너리 scan이 사용됩니다.
@@ -1549,7 +1584,7 @@ LIKE/ILIKE 쿼리 패턴이 `%<alpha-numeric-characters-without-spaces>%`, `<alp
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/ko/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/ko/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-이 최적화는 `like`, `ilike`, `startsWith`, `endsWith` 함수와, 검색 패턴이 하나인 `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive`, `multiSearchAnyCaseInsensitiveUTF8` 함수만 지원합니다.
+이 최적화는 `like`, `ilike`, `startsWith`, `endsWith` 함수, `like` 또는 `ilike`로 평가되는 [`position` 비교](#functions-example-position), 그리고 검색 패턴이 하나인 `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive`, `multiSearchAnyCaseInsensitiveUTF8` 함수만 지원합니다.
 또한 일반적으로 전처리기나 후처리기가 없는 인덱스가 필요합니다(`ilike`의 경우 전처리기 함수로 `lower` 또는 `upper`도 허용됩니다).
 
 `ilike`의 경우, `splitByNonAlpha`와 `array` 토크나이저 모두에서 다음 한 가지 특수한 상황에서는 검색이 full-table scan으로 폴백됩니다:
@@ -1566,12 +1601,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 텍스트 인덱스에서 결과를 반환하므로 일치하는 행을 읽지 않습니다.
-ClickHouse는 인덱스의 포스팅 리스트 카디널리티에서 개수를 가져오므로, 일치하는 행을 표시하는 가상 컬럼과 이에 대한 집계를 건너뜁니다. 단일 토큰에는 딕셔너리 카디널리티만 필요하므로 포스팅 리스트를 읽지 않습니다. 여러 토큰 프레디케이트는 포스팅 리스트를 합집합(`hasAnyTokens`)하거나 교집합(`hasAllTokens`)하기 위해서만 읽습니다. 텍스트 인덱스는 파트 전체를 포괄하므로 개수는 정확하며, 매우 큰 파트에서도 빠르게 유지됩니다.
+ClickHouse는 인덱스의 포스팅 리스트 카디널리티에서 개수를 가져오므로, 일치하는 행을 표시하는 가상 컬럼과 이에 대한 집계를 건너뜁니다. 단일 토큰에는 딕셔너리 카디널리티만 필요하므로 포스팅 리스트를 읽지 않습니다. 여러 토큰 프레디케이트는 포스팅 목록(postings)을 합집합(`hasAnyTokens`)하거나 교집합(`hasAllTokens`)하기 위해서만 읽으며, 구문은 해당 토큰의 위치를 기반으로 일치 여부를 판단합니다. 텍스트 인덱스는 파트 전체를 포괄하므로 개수는 정확하며, 매우 큰 파트에서도 빠르게 유지됩니다.
 
-이 최적화는 단일 `hasToken`, `hasAnyTokens` 또는 `hasAllTokens` 프레디케이트(또는 이에 상응하는 `Array`/`Map` 표현식)로 필터링된 단독 `count()`에 적용됩니다. `AND`/`OR`/`NOT`로 결합된 프레디케이트, 추가 필터(예: `... AND id > 10`), `m['key'] = 'value'`와 같은 힌트 모드 프레디케이트, 개수 외 항목 선택, 구문 검색 또는 `LIKE`/패턴 검색이 있으면 쿼리는 대신 행을 읽습니다. 구체화된 인덱스가 없는 파트도 행을 읽어 정확하게 계산됩니다.
+이 최적화는 단일 `hasToken`, `hasAnyTokens`, `hasAllTokens` 또는 `hasPhrase` 프레디케이트(또는 이에 상응하는 `Array`/`Map` 표현식)로 필터링된 단독 `count()`에 적용됩니다. `AND`/`OR`/`NOT`로 결합된 프레디케이트, 추가 필터(예: `... AND id > 10`), `m['key'] = 'value'`와 같은 힌트 모드 프레디케이트, 개수 외 항목 선택, `support_phrase_search = 1`이 설정되지 않은 인덱스에 대한 구문 검색 또는 `LIKE`/패턴 검색이 있으면 쿼리는 대신 행을 읽습니다. 구체화된 인덱스가 없는 파트도 행을 읽어 정확하게 계산됩니다.
 
 최적화가 적용되었는지 확인하려면 쿼리 계획에서 `ReadFromTextIndexCount`를 확인하십시오:
 
@@ -1690,7 +1726,7 @@ String 프레디케이트는 텍스트 인덱스와 블룸 필터 기반 인덱�
 
 **딕셔너리 블록 파일 (.dct)**
 
-텍스트 인덱스의 토큰은 정렬된 뒤 각각 512개의 토큰으로 이루어진 딕셔너리 블록에 저장됩니다(블록 크기는 매개변수 `dictionary_block_size`로 구성할 수 있습니다).
+텍스트 인덱스의 토큰은 정렬된 뒤 각각 8192개의 토큰으로 이루어진 딕셔너리 블록에 저장됩니다(블록 크기는 매개변수 `dictionary_block_size`로 구성할 수 있습니다).
 딕셔너리 블록 파일(.dct)은 파트 내 모든 인덱스 그래뉼의 모든 딕셔너리 블록으로 구성됩니다.
 
 **인덱스 헤더 파일 (.idx)**

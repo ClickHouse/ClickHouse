@@ -89,7 +89,7 @@ private:
     std::vector<GPUDeviceColumn> device_columns;
     size_t num_rows = 0;
     /// That the stream it was taken on is done with it.
-    std::optional<GPUPromise<void>> released;
+    std::optional<cuda::stream_ref> released;
 };
 
 /// The batch, for the work queued on `stream` from now on, which waits on the device until the batch is ready.

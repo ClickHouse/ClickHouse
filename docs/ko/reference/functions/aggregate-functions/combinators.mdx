@@ -117,6 +117,10 @@ WITH anySimpleState(number) AS c SELECT toTypeName(c), c FROM numbers(1);
 
 이 조합자를 적용하면 집계 함수는 중간 집계 상태를 인수로 받아, 해당 상태들을 결합해 집계를 완료한 뒤 결과 값을 반환합니다.
 
+동일한 집계 함수의 상태가 유일한 인수로 전달되면 이 조합자를 생략할 수 있습니다. 예를 들어 `AggregateFunction(uniq, UInt64)` 유형의 상태에서는 `uniq(state)`가 `uniqMerge(state)`와 동일합니다. 이는 다른 조합자와 함께 사용할 때도 마찬가지입니다. `uniqIf(state, cond)`는 `uniqMergeIf(state, cond)`와 동일합니다. 이 동작은 `implicit_merge_of_aggregate_function_states` 설정으로 제어됩니다.
+
+집계 함수 이름을 전혀 지정하지 않고 상태를 머지하려면 [`merge`](/ko/reference/functions/aggregate-functions/merge) 집계 함수를 사용하십시오. 이 함수는 인수의 유형에서 함수와 해당 매개변수를 가져옵니다.
+
 ## -MergeState {#-mergestate}
 
 -Merge 조합자(combinator)와 같은 방식으로 중간 집계 상태를 머지합니다. 다만 결과값을 반환하는 대신, -State 조합자와 마찬가지로 중간 집계 상태를 반환합니다.

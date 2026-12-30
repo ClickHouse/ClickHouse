@@ -117,6 +117,21 @@ void MultiplexedConnections::sendQueryPlan(const QueryPlan & query_plan)
     }
 }
 
+void MultiplexedConnections::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
+{
+    std::lock_guard lock(cancel_mutex);
+
+    if (!sent_query)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot send dataflow statistics: query not yet sent.");
+
+    for (ReplicaState & state : replica_states)
+    {
+        Connection * connection = state.connection;
+        if (connection != nullptr)
+            connection->sendDataflowStatistics(statistics);
+    }
+}
+
 bool MultiplexedConnections::supportsQueryPlanSerializationVersion(UInt64 version) const
 {
     for (const ReplicaState & state : replica_states)
@@ -288,7 +303,7 @@ void MultiplexedConnections::disconnect()
     }
 }
 
-void MultiplexedConnections::sendCancel()
+void MultiplexedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -298,7 +313,11 @@ void MultiplexedConnections::sendCancel()
     for (ReplicaState & state : replica_states)
     {
         Connection * connection = state.connection;
-        if (connection != nullptr)
+        if (connection == nullptr)
+            continue;
+        if (no_wait)
+            connection->sendCancelNoWait();
+        else
             connection->sendCancel();
     }
 
@@ -440,6 +459,9 @@ Packet MultiplexedConnections::receivePacketUnlocked(AsyncCallback async_callbac
     }
 
     server_revision_of_last_packet = state.server_revision;
+    if (packet.type == Protocol::Server::Data && packet.block.columns() > 0)
+        state.sent_columns = true;
+    columns_from_sender_of_last_packet = state.sent_columns;
 
     switch (packet.type)
     {

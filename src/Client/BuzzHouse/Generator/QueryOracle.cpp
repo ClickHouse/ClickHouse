@@ -58,7 +58,8 @@ static void addOrderedDumpColumns(RandomGenerator & rg, SelectStatementCore * ss
     for (const auto & col : cols)
     {
         ExprOrderingTerm * eot = col_idx == 0 ? obs->mutable_ord_term() : obs->add_extra_ord_terms();
-        const String alias = "a" + std::to_string(col_idx++);
+        const String alias = "a" + std::to_string(col_idx);
+        ++col_idx;
         ExprColAlias * eca = ssc->add_result_columns()->mutable_eca();
 
         set_column(col, eca->mutable_expr());
@@ -174,10 +175,13 @@ void QueryOracle::finishSettings(SettingValues * svs)
     /// (-1 = latest), where `DEFAULT` works as well.
     /// `engine_file_truncate_on_insert` keeps the `file()` dump idempotent: without it a
     /// re-run appends a second copy of the rows and the digest comparison gets a false mismatch.
+    /// `ast_fuzzer_runs` stops the server-side AST fuzzer from running fuzzed copies of an oracle step, e.g. of a
+    /// re-insert, which would change the data between the compared steps.
     static const std::unordered_map<String, String> toSet
         = {{"alter_sync", "2"},
            {"apply_deleted_mask", "1"},
            {"apply_patch_parts", "1"},
+           {"ast_fuzzer_runs", "0"},
            {"delta_lake_snapshot_end_version", "DEFAULT"},
            {"delta_lake_snapshot_start_version", "DEFAULT"},
            {"delta_lake_snapshot_version", "DEFAULT"},
@@ -250,6 +254,8 @@ void QueryOracle::backupRestoreSteps(
     const String dname = obj.getDatabaseName();
     const String tname = obj.getBaseName();
     const bool has_partitions = obj.isMergeTreeFamily() && fc.tableHasPartitions(false, dname, tname);
+
+    fc.logRestorePlan(rg, obj, sobject);
 
     bac->set_command(BackupRestore_BackupCommand_BACKUP);
     res->set_command(BackupRestore_BackupCommand_RESTORE);
@@ -523,7 +529,7 @@ void QueryOracle::generateRoundtripOracleQueries(RandomGenerator & rg, Statement
             }
             break;
         case 3:
-            /// reverse (byte-level only; reverseUTF8 has undefined behavior on invalid UTF-8)
+            /// reverse
             roundtrip_pred = fmt::format("reverse(reverse({0})) = {0}", val);
             break;
         default: {
@@ -1101,6 +1107,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             msg->mutable_cluster()->set_cluster(cluster.value());
         if (rg.nextSmallNumber() < 3)
             gen.generateSettingValues(rg, formatSettings, msg->mutable_setting_values());
+        /// Fuzzed copies of a step from the server-side AST fuzzer, e.g. an `UPDATE` turned into a `DELETE`, change the data
+        StatementGenerator::appendSetting(msg->mutable_setting_values(), "ast_fuzzer_runs", "0");
     };
     auto dumpTableSteps = [&](const SQLTable & tbl)
     {
@@ -1230,6 +1238,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             /// A block equal to an earlier one is dropped by insert deduplication, and the count would not grow
             StatementGenerator::appendSetting(ins->mutable_setting_values(), "deduplicate_insert", "'disable'");
             StatementGenerator::appendSetting(ins->mutable_setting_values(), "deduplicate_insert_select", "'disable'");
+            /// Fuzzed copies of the insert from the server-side AST fuzzer would add more rows
+            StatementGenerator::appendSetting(ins->mutable_setting_values(), "ast_fuzzer_runs", "0");
             intermediate_queries.emplace_back(next);
             intermediate_queries.emplace_back(next2);
         }
@@ -1238,7 +1248,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             SQLQuery next2;
             Rename * ren1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_rename();
             Rename * ren2 = next2.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_rename();
-            const String tmp_name = "buzzhouse_oracle_tmp_" + std::to_string(gen.table_counter++);
+            const String tmp_name = "buzzhouse_oracle_tmp_" + std::to_string(gen.table_counter);
+            ++gen.table_counter;
 
             ren1->set_sobject(SQLObject::TABLE);
             t.setName(ren1->mutable_old_object()->mutable_est(), true);
@@ -1258,7 +1269,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             SQLQuery next2;
             Alter * alt1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();
             Alter * alt2 = next2.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();
-            const String fname = rg.nextIdentifier("f", gen.freeze_counter++, false);
+            const String fname = rg.nextIdentifier("f", gen.freeze_counter, false);
+            ++gen.freeze_counter;
 
             alt1->set_sobject(SQLObject::TABLE);
             t.setName(alt1->mutable_object()->mutable_est(), false);
@@ -1332,7 +1344,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
         break;
         case DumpOracleStrategy::ALTER_COLUMN: {
             SQLQuery next2;
-            const String col_name = "buzzhouse_oracle_col_" + std::to_string(t.col_counter++);
+            const String col_name = "buzzhouse_oracle_col_" + std::to_string(t.col_counter);
+            ++t.col_counter;
 
             /// ALTER TABLE t ADD COLUMN col_name UInt8 DEFAULT 0
             Alter * alt1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();

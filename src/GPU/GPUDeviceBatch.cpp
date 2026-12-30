@@ -6,6 +6,7 @@
 #include <GPU/OffsetsKernels.cuh>
 
 #include <Common/Exception.h>
+#include <Common/memory.h>
 
 #include <algorithm>
 #include <utility>
@@ -25,9 +26,6 @@ namespace
 /// The bytes the sizes of a `String` column may add up to, as `MAX_TOTAL_STRING_SIZE` of `SerializationString`.
 constexpr UInt64 max_total_string_bytes = 1ULL << 48;
 
-/// What cuDF takes as the rows of a column.
-constexpr size_t max_batch_rows = (1UL << 31) - 1;
-
 }
 
 GPUDeviceBatch::GPUDeviceBatch(std::shared_ptr<StreamPtr> copy_stream_)
@@ -41,16 +39,7 @@ GPUDeviceBatch::~GPUDeviceBatch()
         return;
 
     /// The stream it was copied on frees the memory, so it must wait for the stream it was taken on.
-    const cuda::stream_ref consumer = released->on();
-    try
-    {
-        std::move(*released).fulfill().waitOn(cuda::stream_ref{copy_stream->get()});
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        cudaStreamSynchronize(consumer.get());
-    }
+    waitForInDestructor(cuda::stream_ref{copy_stream->get()}, *released);
 }
 
 void GPUDeviceBatch::useOn(cuda::stream_ref stream)
@@ -87,7 +76,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     /// The first block expands whole: the rows start after the bytes it skips, which the padding aligns.
     const CompressedHostColumn & host_values = host.values;
     const size_t element = isVariable() ? 1 : sizeOf(type);
-    const size_t padding = (element - host_values.skippedBytes() % element) % element;
+    const size_t padding = Memory::alignUp(host_values.skippedBytes(), element) - host_values.skippedBytes();
     char * const base = values_memory.grow(padding + host_values.expandedBytes());
     values = base + padding + host_values.skippedBytes();
     values_bytes = host_values.keptBytes();
@@ -99,7 +88,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     /// The sizes expand so that, after the bytes the first block skips, they follow an offset of zero, which `finish`
     /// writes over what is skipped, aligned as offsets.
     const CompressedHostColumn & host_sizes = host.sizes;
-    const size_t before = sizeof(UInt64) + (sizeof(UInt64) - host_sizes.skippedBytes() % sizeof(UInt64)) % sizeof(UInt64);
+    const size_t before = sizeof(UInt64) + Memory::alignUp(host_sizes.skippedBytes(), sizeof(UInt64)) - host_sizes.skippedBytes();
     char * const sizes_base = offsets_memory.grow(before + host_sizes.expandedBytes());
     offsets = reinterpret_cast<uint64_t *>(sizes_base + before + host_sizes.skippedBytes()) - 1;
     sizes_bytes = host_sizes.keptBytes();
