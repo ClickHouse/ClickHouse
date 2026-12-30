@@ -160,6 +160,12 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     return storage;
 }
 
+bool ITableFunction::mayKeepFormatUnresolved(const ColumnsDescription & cached_columns, const ColumnsDescription & columns) const
+{
+    return arguments_from_stored_definition && !replays_new_definition
+        && (!isTableDefinition(cached_columns) || (hasStaticStructure() && cached_columns == columns));
+}
+
 ContextPtr ITableFunction::getContextToEvaluateArguments(const ContextPtr & context) const
 {
     if (!creates_table)

@@ -1,5 +1,3 @@
-#include "config.h"
-#if USE_YTSAURUS
 #include <Core/YTsaurus/YTsaurusClient.h>
 
 #include <IO/HTTPCommon.h>
@@ -477,4 +475,3 @@ YTsaurusTableLock::~YTsaurusTableLock()
 }
 
 }
-#endif

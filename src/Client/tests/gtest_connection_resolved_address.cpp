@@ -17,7 +17,7 @@ TEST(ConnectionResolvedAddress, LocalSetupFailureReportsNoAddress)
         "127.0.0.1", 9000, "", "default", "", "notchunked", "notchunked",
         SSHKey(), /*jwt*/ "", /*quota_key*/ "", /*cluster*/ "", /*cluster_secret*/ "", "client",
         Protocol::Compression::Disable, Protocol::Secure::Disable, /*tls_sni_override*/ "", /*bind_host*/ "",
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         /*jwt_provider*/ nullptr,
 #endif
         [](bool) -> std::unique_ptr<Poco::Net::StreamSocket> { throw Poco::Net::NetException("Local socket setup failed"); });
