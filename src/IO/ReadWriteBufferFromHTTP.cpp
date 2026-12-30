@@ -343,12 +343,6 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
 
-    if (http_header_filter)
-    {
-        http_header_filter->checkHeaders(headers_to_check);
-        http_header_filter->checkBasicCredentials(credentials);
-    }
-
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
 
@@ -357,6 +351,21 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     /// Connecting and sending use up some of the time.
     if (deadline)
         setTimeouts(*session, getTimeoutsForTry());
+
+    if (http_header_filter)
+    {
+        try
+        {
+            http_header_filter->checkHeaders(headers_to_check);
+            http_header_filter->checkBasicCredentials(credentials);
+        }
+        catch (...)
+        {
+            /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+            session->reset();
+            throw;
+        }
+    }
 
     ProfileEvents::increment(ProfileEvents::ReadWriteBufferFromHTTPRequestsSent);
 
@@ -850,7 +859,10 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
     }
 
     response.getCookies(cookies);
-    response.getHeaders(response_headers);
+    {
+        std::lock_guard lock(response_headers_mutex);
+        response.getHeaders(response_headers);
+    }
     content_encoding = response.get("Content-Encoding", "");
 
     // Remember file size. It'll be used to report eof in next nextImpl() call.
@@ -961,6 +973,12 @@ size_t ReadWriteBufferFromHTTP::readBigAt(char * to, size_t n, size_t offset, co
                     response.getReason(),
                     explanation,
                     headerCredentialSecrets(http_header_entries));
+            }
+
+            {
+                std::lock_guard lock(response_headers_mutex);
+                if (response_headers.empty())
+                    response.getHeaders(response_headers);
             }
 
             copyFromReadBufferWithProgressCallback(*result, to, n, progress_callback, &bytes_copied, &is_canceled);
@@ -1095,6 +1113,7 @@ std::string ReadWriteBufferFromHTTP::getResponseCookie(const std::string & name,
 
 Map ReadWriteBufferFromHTTP::getResponseHeaders() const
 {
+    std::lock_guard lock(response_headers_mutex);
     Map map;
     for (const auto & header : response_headers)
     {
