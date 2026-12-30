@@ -121,7 +121,17 @@ public:
     /// while parsing a fresh table definition. The table's outer column declarations are authoritative
     /// for identities, so its `COLUMN_UUID` clauses can be removed from the stored definition at creation
     /// time instead of being inferred again when the definition is rendered later.
-    virtual std::optional<size_t> getColumnSchemaArgumentForUUIDNormalization() const { return std::nullopt; }
+    struct FreshDefinitionNormalization
+    {
+        /// Position of a schema argument that must have its `COLUMN_UUID` clauses (and syntax that a
+        /// compatibility setting controls) removed, so a reload under other settings keeps reading it as a schema.
+        std::optional<size_t> schema_argument_index;
+        /// Position of a data argument that parses as a column declaration list and must be made
+        /// non-literal, so a reload under other settings cannot reinterpret the row as a schema.
+        std::optional<size_t> data_argument_index;
+    };
+
+    virtual FreshDefinitionNormalization getFreshDefinitionNormalization() const { return {}; }
 
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)

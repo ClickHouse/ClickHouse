@@ -1586,18 +1586,23 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         && !getContext()->getSettingsRef()[Setting::allow_default_expressions_that_always_fail];
 
     /// A table function such as `values` may classify its first argument as either a schema or row data
-    /// while parsing a fresh definition. If it was a schema, strip its `COLUMN_UUID` clauses now, while
-    /// that interpretation is known: the outer columns carry the identities, and rendering must never
-    /// reclassify the stored argument under settings that changed after creation.
-    auto normalize_table_function_column_uuids = [&](const ITableFunction & table_function, const ContextPtr & context)
+    /// while parsing a fresh definition. Persist that interpretation in the stored definition now: a schema
+    /// argument loses its `COLUMN_UUID` clauses (the outer columns carry the identities) and the ignored
+    /// `AUTO_INCREMENT` keyword, while a row that only looks like a schema is wrapped into an expression so
+    /// that a reload under other settings cannot reinterpret it.
+    auto normalize_table_function_definition = [&](const ITableFunction & table_function, const ContextPtr & context)
     {
         if (!is_fresh_definition || is_restore_from_backup || internal
             || getContext()->isDDLOrOnClusterInternal() || !create.as_table_function)
             return;
 
-        if (auto argument_index = table_function.getColumnSchemaArgumentForUUIDNormalization())
-            resetColumnUUIDsInTableFunctionStructureArgument(
-                create.as_table_function, context, *argument_index);
+        const auto normalization = table_function.getFreshDefinitionNormalization();
+        if (normalization.schema_argument_index)
+            normalizeTableFunctionStructureArgument(
+                create.as_table_function, context, *normalization.schema_argument_index);
+        if (normalization.data_argument_index)
+            wrapTableFunctionDataArgumentIfSchemaLike(
+                create.as_table_function, *normalization.data_argument_index);
     };
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
@@ -1627,7 +1632,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             auto table_function = TableFunctionFactory::instance().get(
                 validation_ast, validation_context, /*is_replayed_definition=*/false, /*creates_table=*/true, mode);
             table_function->validateUserColumnUUIDClauses(validation_context);
-            normalize_table_function_column_uuids(*table_function, validation_context);
+            normalize_table_function_definition(*table_function, validation_context);
         }
 
         /// Dictionaries have dictionary_attributes_list instead of columns_list
@@ -2053,7 +2058,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             && table_function->hasUnreplicatedTableDataOnDisk())
             throwUnreplicatedTableDataNotAllowed();
 
-        normalize_table_function_column_uuids(*table_function, getContext());
+        normalize_table_function_definition(*table_function, getContext());
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
 
         /// A table function can infer a schema from an existing table (`remote`, `cluster`), which carries

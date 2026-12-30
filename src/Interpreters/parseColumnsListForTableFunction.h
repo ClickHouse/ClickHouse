@@ -59,10 +59,15 @@ void validateColumnUUIDClausesInStructure(const std::string & structure, const C
 /// a constant-expression structure first. Other arguments, such as the data of `format`, are not modified.
 void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context);
 
-/// Removes `COLUMN_UUID` clauses from a specific positional structure argument of a fresh table-function
-/// definition whose schema interpretation is already known from parsing. The argument is not reclassified.
-void resetColumnUUIDsInTableFunctionStructureArgument(
+/// Normalizes a specific positional structure argument of a fresh table-function definition whose schema
+/// interpretation is already known from parsing. Removes `COLUMN_UUID` clauses and the ignored
+/// `AUTO_INCREMENT` keyword so a reload under other settings keeps reading the argument as a schema.
+void normalizeTableFunctionStructureArgument(
     IAST * ast_function, const ContextPtr & context, size_t argument_index);
+
+/// Wraps a positional data argument of a fresh table-function definition that parses as a column declaration
+/// list into a constant expression, so a reload under other settings cannot reinterpret the row as a schema.
+void wrapTableFunctionDataArgumentIfSchemaLike(IAST * ast_function, size_t argument_index);
 
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,

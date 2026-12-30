@@ -367,9 +367,10 @@ bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
     return it != haystack.end();
 }
 
-/// Parses a structure string and removes `COLUMN_UUID` clauses from it. Returns false if the string
-/// is not a column declaration list or has no such clauses.
-bool tryResetColumnUUIDsInStructureString(const String & structure, String & result)
+/// Parses a structure string and removes `COLUMN_UUID` clauses (and, when `reset_auto_increment` is set,
+/// the ignored `AUTO_INCREMENT` keyword) from it. Returns false if the string is not a column declaration
+/// list or has nothing to remove.
+bool tryResetColumnUUIDsInStructureString(const String & structure, String & result, bool reset_auto_increment = false)
 {
     ParserColumnDeclarationList parser(/*require_type=*/true, /*allow_null_modifiers=*/true);
     String error;
@@ -406,9 +407,16 @@ bool tryResetColumnUUIDsInStructureString(const String & structure, String & res
     for (auto & child : declarations->children)
     {
         auto * column = child->as<ASTColumnDeclaration>();
-        if (column && column->hasUUID())
+        if (!column)
+            continue;
+        if (column->hasUUID())
         {
             column->resetUUID();
+            changed = true;
+        }
+        if (reset_auto_increment && column->default_specifier == ColumnDefaultSpecifier::AutoIncrement)
+        {
+            column->default_specifier = ColumnDefaultSpecifier::Empty;
             changed = true;
         }
     }
@@ -449,21 +457,54 @@ bool tryGetStringArgumentValue(ASTPtr & argument, const ContextPtr & context, St
     return true;
 }
 
-bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr & context)
+bool tryResetColumnUUIDsInStructureArgument(ASTPtr & argument, const ContextPtr & context, bool reset_auto_increment = false)
 {
     String structure;
     if (!tryGetStringArgumentValue(argument, context, structure))
         return false;
 
-    if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
+    if (!containsCaseInsensitive(structure, "COLUMN_UUID")
+        && !(reset_auto_increment && containsCaseInsensitive(structure, "AUTO_INCREMENT")))
         return false;
 
     String stripped;
-    if (!tryResetColumnUUIDsInStructureString(structure, stripped))
+    if (!tryResetColumnUUIDsInStructureString(structure, stripped, reset_auto_increment))
         return false;
 
     argument = make_intrusive<ASTLiteral>(stripped);
     return true;
+}
+
+/// Whether a string can ever be parsed as a column declaration list by the `values` table function
+/// under some combination of type-validation settings. Only the syntax is checked here; the type
+/// checks depend on settings that may change after the table is created.
+bool isColumnDeclarationListSyntax(const String & structure)
+{
+    ParserColumnDeclarationList parser(/*require_type=*/true, /*allow_null_modifiers=*/true);
+    String error;
+    const char * start = structure.data();
+    const char * end = start + structure.size();
+    ASTPtr declarations_ast;
+    try
+    {
+        declarations_ast = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            /*hilite=*/false,
+            "column declaration list",
+            /*allow_multi_statements=*/false,
+            /*max_query_size=*/0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/true);
+    }
+    catch (const Exception &)
+    {
+        return false;
+    }
+    return declarations_ast && declarations_ast->as<ASTExpressionList>();
 }
 
 ASTPtr * getStructureKeyValueArgument(IAST * argument, const ContextPtr & context)
@@ -690,7 +731,7 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
     }
 }
 
-void resetColumnUUIDsInTableFunctionStructureArgument(
+void normalizeTableFunctionStructureArgument(
     IAST * ast_function, const ContextPtr & context, size_t argument_index)
 {
     if (!context || !ast_function)
@@ -700,7 +741,30 @@ void resetColumnUUIDsInTableFunctionStructureArgument(
     if (!function || !function->arguments || argument_index >= function->arguments->children.size())
         return;
 
-    tryResetColumnUUIDsInStructureArgument(function->arguments->children[argument_index], context);
+    tryResetColumnUUIDsInStructureArgument(function->arguments->children[argument_index], context, /*reset_auto_increment=*/true);
+}
+
+void wrapTableFunctionDataArgumentIfSchemaLike(IAST * ast_function, size_t argument_index)
+{
+    if (!ast_function)
+        return;
+
+    auto * function = ast_function->as<ASTFunction>();
+    if (!function || !function->arguments || argument_index >= function->arguments->children.size())
+        return;
+
+    ASTPtr & argument = function->arguments->children[argument_index];
+    const auto * literal = argument->as<const ASTLiteral>();
+    String value;
+    if (!literal || !literal->value.tryGet(value))
+        return;
+
+    if (!isColumnDeclarationListSyntax(value))
+        return;
+
+    /// A non-literal constant expression evaluates to the same value, but the `values` table function
+    /// parses only an `ASTLiteral` as a possible schema, so the argument stays row data on reload.
+    argument = makeASTFunction("CAST", std::move(argument), make_intrusive<ASTLiteral>(String("String")));
 }
 
 bool tryParseColumnsListFromString(

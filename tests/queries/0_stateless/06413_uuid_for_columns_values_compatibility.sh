@@ -45,4 +45,19 @@ SELECT count(), countIf(position(c1, 'COLUMN_UUID') > 0),
     countIf(c1 = '${payload_sql}'), countIf(c1 = 'second')
 FROM ${db}.copy"
 
+# Reloading the stored definition under the other compatibility setting must keep the rows as data.
+${CLICKHOUSE_CLIENT} --compatibility_ignore_auto_increment_in_create_table=1 --query "DETACH TABLE ${db}.t SYNC"
+${CLICKHOUSE_CLIENT} --compatibility_ignore_auto_increment_in_create_table=1 --query "ATTACH TABLE ${db}.t"
+${CLICKHOUSE_CLIENT} --query "
+SELECT count(), countIf(position(c1, 'COLUMN_UUID') > 0),
+    countIf(c1 = '${payload_sql}'), countIf(c1 = 'second')
+FROM ${db}.t"
+
+# A schema argument is normalized so a reload under the other compatibility setting keeps it a schema.
+${CLICKHOUSE_CLIENT} --compatibility_ignore_auto_increment_in_create_table=1 --query "
+CREATE TABLE ${db}.schema AS values('x UInt8 AUTO_INCREMENT', 1, 2)"
+${CLICKHOUSE_CLIENT} --compatibility_ignore_auto_increment_in_create_table=0 --query "DETACH TABLE ${db}.schema SYNC"
+${CLICKHOUSE_CLIENT} --compatibility_ignore_auto_increment_in_create_table=0 --query "ATTACH TABLE ${db}.schema"
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(x) FROM ${db}.schema"
+
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE ${db}"

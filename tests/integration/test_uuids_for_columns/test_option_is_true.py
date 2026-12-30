@@ -2238,6 +2238,15 @@ def test_values_layout_is_independent_of_validation_settings(started_cluster):
             == "2\t1\t1"
         )
 
+        node_1.query(f"DETACH TABLE {db}.t SYNC", settings={"allow_suspicious_low_cardinality_types": 1})
+        node_1.query(f"ATTACH TABLE {db}.t", settings={"allow_suspicious_low_cardinality_types": 1})
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1"
+        )
+
         rendered = node_1.query(
             f"SHOW CREATE TABLE {db}.t FORMAT TSVRaw",
             settings={"allow_suspicious_low_cardinality_types": 1},
@@ -2286,6 +2295,79 @@ def test_values_layout_is_independent_of_validation_settings(started_cluster):
             settings={"allow_suspicious_low_cardinality_types": 1},
         )
         assert node_1.query(f"SELECT x FROM {db}.schema_copy").strip() == "1"
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {db}")
+
+
+def test_values_stored_definition_classification_survives_reload(started_cluster):
+    """
+    The schema-versus-data interpretation of a stored `values` argument is persisted in the table
+    definition: DETACH/ATTACH and server restart under another compatibility setting keep row data
+    as data and schema arguments as schemas.
+    """
+    db = "uuid_values_reload_review"
+    payload = "c1 String AUTO_INCREMENT COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+    payload_sql = payload.replace("'", "''")
+    schema_uuid = "22222222-2222-4222-8222-222222222222"
+
+    node_1.query(f"DROP DATABASE IF EXISTS {db}")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Atomic")
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t AS values('{payload_sql}', 'second')",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 0},
+        )
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(position(c1, 'COLUMN_UUID') > 0), "
+                f"countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1\t1"
+        )
+
+        node_1.query(
+            f"DETACH TABLE {db}.t SYNC",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 1},
+        )
+        node_1.query(
+            f"ATTACH TABLE {db}.t",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 1},
+        )
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(position(c1, 'COLUMN_UUID') > 0), "
+                f"countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1\t1"
+        )
+
+        node_1.query(
+            f"CREATE TABLE {db}.schema AS values('x UInt8 AUTO_INCREMENT "
+            f"COLUMN_UUID ''{schema_uuid}''', 1, 2)",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 1},
+        )
+        assert column_uuid(node_1, "schema", "x", database=db) == schema_uuid
+        node_1.query(
+            f"DETACH TABLE {db}.schema SYNC",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 0},
+        )
+        node_1.query(
+            f"ATTACH TABLE {db}.schema",
+            settings={"compatibility_ignore_auto_increment_in_create_table": 0},
+        )
+        assert node_1.query(f"SELECT groupArray(x) FROM {db}.schema").strip() == "[1,2]"
+        assert column_uuid(node_1, "schema", "x", database=db) == schema_uuid
+
+        node_1.restart_clickhouse()
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(position(c1, 'COLUMN_UUID') > 0), "
+                f"countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1\t1"
+        )
+        assert node_1.query(f"SELECT groupArray(x) FROM {db}.schema").strip() == "[1,2]"
+        assert column_uuid(node_1, "schema", "x", database=db) == schema_uuid
     finally:
         node_1.query(f"DROP DATABASE IF EXISTS {db}")
 
