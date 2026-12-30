@@ -43,6 +43,16 @@ SELECT 10 BETWEEN symmetric + 1 AND 20 FROM (SELECT 10 AS symmetric);
 SELECT 2 BETWEEN symmetric.1 AND 20 FROM (SELECT tuple(1) AS symmetric);
 SELECT 2 BETWEEN symmetric[1] AND 20 FROM (SELECT [1] AS symmetric);
 SELECT 2 BETWEEN SYMMETRIC symmetric AND 1 FROM (SELECT 10 AS symmetric);
+WITH x -> x + 10 AS symmetric SELECT 5 BETWEEN symmetric(1) AND 20;
+WITH x -> x + 10 AS symmetric SELECT 5 NOT BETWEEN symmetric(1) AND 20;
+WITH x -> x + 10 AS asymmetric SELECT 5 BETWEEN asymmetric(1) AND 20;
+WITH x -> x + 10 AS asymmetric SELECT 5 NOT BETWEEN asymmetric(1) AND 20;
+SELECT 2 BETWEEN SYMMETRIC (1 + 2) AND 1;
+SELECT 2 NOT BETWEEN SYMMETRIC (1 + 2) AND 1;
+WITH toDateTime(1) AS symmetric SELECT toDateTime(2) BETWEEN symmetric AT LOCAL AND toDateTime(3);
+WITH toDateTime(1) AS symmetric SELECT toDateTime(2) NOT BETWEEN symmetric AT LOCAL AND toDateTime(3);
+WITH toDateTime(1) AS asymmetric SELECT toDateTime(2) BETWEEN asymmetric AT LOCAL AND toDateTime(3);
+WITH toDateTime(1) AS asymmetric SELECT toDateTime(2) NOT BETWEEN asymmetric AT LOCAL AND toDateTime(3);
 
 SELECT 'NULL handling';
 SELECT (NULL BETWEEN SYMMETRIC 3 AND 1) IS NULL;

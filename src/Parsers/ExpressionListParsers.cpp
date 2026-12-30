@@ -3861,6 +3861,10 @@ static bool isEscapeSupportingPredicate(std::string_view function_name)
 /// forms) has been matched, the word is read as a column instead of the qualifier when an infix operator
 /// or an explicit alias follows it, because then it is the start of the lower bound expression:
 /// `AND`, `+`, `-`, `.`, `[`, `AS` and so on. `pos` points to the token after the word.
+/// `AT LOCAL` is not in `operators_table`, so it is checked separately: `x BETWEEN symmetric AT LOCAL AND y`.
+/// A call of a lambda or a UDF with such a name keeps its meaning when the opening parenthesis immediately
+/// follows the word without whitespace: `x BETWEEN symmetric(1) AND y`. With whitespace, the parenthesis
+/// starts the lower bound after the qualifier: `x BETWEEN SYMMETRIC (a + b) AND y`.
 /// A negative lower bound after the qualifier has to be put into parentheses for the same reason:
 /// `x BETWEEN SYMMETRIC (-1) AND 1`, because `x BETWEEN symmetric - 1 AND y` keeps its meaning.
 static bool betweenQualifierIsColumnName(IParser::Pos pos)
@@ -3868,6 +3872,22 @@ static bool betweenQualifierIsColumnName(IParser::Pos pos)
     Expected expected;
     if (ParserKeyword(Keyword::AS).checkWithoutMoving(pos, expected))
         return true;
+
+    if (pos->type == TokenType::OpeningRoundBracket)
+    {
+        auto word_pos = pos;
+        --word_pos;
+        if (word_pos->end == pos->begin)
+            return true;
+    }
+
+    if (ParserKeyword(Keyword::AT).checkWithoutMoving(pos, expected))
+    {
+        auto local_pos = pos;
+        ParserKeyword(Keyword::AT).ignore(local_pos, expected);
+        if (ParserKeyword(Keyword::LOCAL).ignore(local_pos, expected))
+            return true;
+    }
 
     for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
     {
