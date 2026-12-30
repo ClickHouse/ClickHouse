@@ -784,7 +784,7 @@ def test_thread_starts_on_grant(query, ready_rows):
     try:
         competitor.start()
         wait_for(
-            lambda: scheduler_value("inflight_requests", "inflight_limit", "/all/%") == 1,
+            lambda: scheduler_value("inflight_requests", "inflight_limit", "%/all/%") == 1,
             "the competitor to take a slot",
         )
 
