@@ -18,7 +18,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
-#include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
