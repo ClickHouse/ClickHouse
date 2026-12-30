@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: creates users, grants and SQL SECURITY views
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The body of a SQL SECURITY DEFINER view runs in the default database of the definer, and the body of a NONE view in the
+# default database of the server. The current database of the user who reads the view does not matter.
+
+db="${CLICKHOUSE_DATABASE}"
+rdb="${CLICKHOUSE_DATABASE_1}"
+u="${CLICKHOUSE_TEST_UNIQUE_NAME}"
+definer="definer_${u}"
+definer_db="definer_db_${u}"
+definer_mv="definer_mv_${u}"
+reader="reader_${u}"
+is_allowed="is_allowed_${u}"
+
+cleanup()
+{
+    # A definer cannot be dropped while an object uses it, so the objects are dropped first, with SYNC.
+    ${CLICKHOUSE_CLIENT} --query "
+        DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
+        DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
+        DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_none, ${db}.v_invoker,
+            ${db}.v_join, ${db}.v_function, ${db}.v_plain SYNC;
+        DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
+        DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain SYNC;
+        DROP FUNCTION IF EXISTS ${is_allowed};
+        DROP DATABASE IF EXISTS ${rdb} SYNC;
+        DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_mv}, ${reader};
+    "
+}
+
+trap cleanup EXIT
+cleanup
+
+server_db=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.server_settings WHERE name = 'default_database'")
+
+# Prints a placeholder for the name of a database.
+name_of()
+{
+    echo "transform($1, ['${db}', '${rdb}', '${server_db}', ''], ['db', 'rdb', 'server default', 'empty'], $1)"
+}
+
+${CLICKHOUSE_CLIENT} --query "
+    CREATE DATABASE ${rdb};
+    CREATE USER ${definer};
+    CREATE USER ${definer_db} DEFAULT DATABASE ${db};
+    CREATE USER ${definer_mv};
+    CREATE USER ${reader};
+    GRANT SHOW DATABASES ON ${rdb}.* TO ${reader};
+"
+
+echo "--- the database of the body: the user chooses rdb in the query, then with USE"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE VIEW ${db}.v_definer DEFINER = ${definer} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
+    CREATE VIEW ${db}.v_definer_db DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
+    CREATE VIEW ${db}.v_none SQL SECURITY NONE AS SELECT currentDatabase() AS d, getSetting('database') AS s;
+    CREATE VIEW ${db}.v_invoker SQL SECURITY INVOKER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
+    GRANT SELECT ON ${db}.v_definer TO ${reader};
+    GRANT SELECT ON ${db}.v_definer_db TO ${reader};
+    GRANT SELECT ON ${db}.v_none TO ${reader};
+    GRANT SELECT ON ${db}.v_invoker TO ${reader};
+"
+for view in v_definer v_definer_db v_none v_invoker
+do
+    ${CLICKHOUSE_CLIENT} --user "${reader}" --query "
+        SELECT '${view}', $(name_of d), $(name_of s) FROM ${db}.${view} SETTINGS database = '${rdb}';
+        USE ${rdb};
+        SELECT '${view}', $(name_of d), $(name_of s) FROM ${db}.${view}"
+done
+
+echo "--- names that the view stores without a database"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE ${db}.data (tenant UInt8, value String) ENGINE = MergeTree ORDER BY tenant;
+    INSERT INTO ${db}.data VALUES (1, 'row of db'), (2, 'row of rdb');
+
+    CREATE TABLE ${db}.names_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+    CREATE TABLE ${rdb}.names_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+    INSERT INTO ${db}.names_join VALUES (1, 1), (2, 0);
+    INSERT INTO ${rdb}.names_join VALUES (1, 0), (2, 1);
+
+    CREATE TABLE ${db}.names_allowed (tenant UInt8) ENGINE = MergeTree ORDER BY tenant;
+    CREATE TABLE ${rdb}.names_allowed (tenant UInt8) ENGINE = MergeTree ORDER BY tenant;
+    INSERT INTO ${db}.names_allowed VALUES (1);
+    INSERT INTO ${rdb}.names_allowed VALUES (2);
+    CREATE FUNCTION ${is_allowed} AS (x) -> x IN (SELECT tenant FROM names_allowed);
+
+    CREATE VIEW ${db}.v_join DEFINER = ${definer} SQL SECURITY DEFINER
+        AS SELECT value FROM ${db}.data WHERE joinGet('names_join', 'ok', tenant) = 1;
+    CREATE VIEW ${db}.v_function DEFINER = ${definer} SQL SECURITY DEFINER
+        AS SELECT value FROM ${db}.data WHERE ${is_allowed}(tenant);
+
+    GRANT SELECT ON ${db}.* TO ${definer};
+    GRANT SELECT ON ${rdb}.* TO ${definer};
+    GRANT SHOW TABLES ON ${server_db}.* TO ${definer};
+    GRANT SELECT ON ${db}.v_join TO ${reader};
+    GRANT SELECT ON ${db}.v_function TO ${reader};
+"
+read_from()
+{
+    ${CLICKHOUSE_CLIENT} --user "${reader}" --query "USE $1; SELECT value FROM ${db}.$2" 2>&1 | grep -o -m1 -E "row of r?db|UNKNOWN_TABLE"
+}
+for view in v_join v_function
+do
+    echo "${view}, from rdb: $(read_from "${rdb}" "${view}")"
+done
+${CLICKHOUSE_CLIENT} --query "ALTER USER ${definer} DEFAULT DATABASE ${db}"
+for view in v_join v_function
+do
+    echo "${view}, the definer has a default database, from rdb: $(read_from "${rdb}" "${view}"), from db: $(read_from "${db}" "${view}")"
+done
+
+echo "--- materialized views: a refresh runs in the database of the view"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE ${db}.src (origin String, refresh_db String) ENGINE = MergeTree ORDER BY origin;
+    CREATE TABLE ${db}.dst (origin String, refresh_db String, insert_db String) ENGINE = MergeTree ORDER BY origin;
+    GRANT SELECT, INSERT ON ${db}.src TO ${definer_mv};
+    GRANT SELECT, INSERT ON ${db}.dst TO ${definer_mv};
+    GRANT INSERT ON ${db}.src TO ${reader};
+    CREATE MATERIALIZED VIEW ${db}.mv TO ${db}.dst DEFINER = ${definer_mv} SQL SECURITY DEFINER
+        AS SELECT origin, refresh_db, currentDatabase() AS insert_db FROM ${db}.src;
+    CREATE MATERIALIZED VIEW ${db}.refreshable_mv REFRESH EVERY 1 YEAR APPEND TO ${db}.src DEFINER = ${definer_mv} SQL SECURITY DEFINER
+        AS SELECT 'refresh' AS origin, currentDatabase() AS refresh_db;
+    SYSTEM WAIT VIEW ${db}.refreshable_mv;
+"
+${CLICKHOUSE_CLIENT} --user "${reader}" --query "USE ${rdb}; INSERT INTO ${db}.src SELECT 'insert', ''"
+${CLICKHOUSE_CLIENT} --query "SELECT DISTINCT origin, $(name_of refresh_db), $(name_of insert_db) FROM ${db}.dst ORDER BY origin"
+
+echo "--- a dictionary keeps the database of its own SETTINGS"
+definition="(k UInt64, d String) PRIMARY KEY k
+    SOURCE(CLICKHOUSE(QUERY 'SELECT toUInt64(1) AS k, currentDatabase() AS d')) LAYOUT(DIRECT()) SETTINGS(database = '${rdb}')"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE DICTIONARY ${db}.dict_definer ${definition} DEFINER = ${definer_db} SQL SECURITY DEFINER;
+    CREATE DICTIONARY ${db}.dict_none ${definition} SQL SECURITY NONE;
+    WITH dictGet('${db}.dict_definer', 'd', toUInt64(1)) AS d SELECT 'dict_definer', $(name_of d);
+    WITH dictGet('${db}.dict_none', 'd', toUInt64(1)) AS d SELECT 'dict_none', $(name_of d);
+"
+
+echo "--- a view that hides rows stays sealed: rdb has a table of the same name without a row policy"
+# A view created over a temporary table stores its name without a database.
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TEMPORARY TABLE plain (id UInt64);
+    CREATE VIEW ${db}.v_plain DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT id FROM plain;
+    CREATE TABLE ${db}.plain (id UInt64) ENGINE = MergeTree ORDER BY id;
+    CREATE TABLE ${rdb}.plain (id UInt64) ENGINE = MergeTree ORDER BY id;
+    CREATE ROW POLICY policy_${u} ON ${db}.plain USING id = 1 TO ${definer_db};
+    GRANT SELECT ON ${db}.plain TO ${definer_db};
+"
+${CLICKHOUSE_CLIENT} --query "
+    USE ${rdb};
+    SELECT countIf(explain LIKE '%ReadFromSealedView%') FROM (EXPLAIN SELECT id FROM ${db}.v_plain WHERE id = 1)"

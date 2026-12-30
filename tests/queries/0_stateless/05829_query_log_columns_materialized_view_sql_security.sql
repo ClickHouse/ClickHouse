@@ -44,7 +44,7 @@ SELECT
     arrayStringConcat(arrayMap(x -> replaceAll(x, currentDatabase() || '.', ''), views), ',') AS views,
     arrayStringConcat(arrayMap(x -> replaceAll(x, currentDatabase() || '.', ''), columns), ',') AS columns
 FROM system.query_log
-WHERE current_database = currentDatabase()
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query)
   AND type = 'QueryFinish'
   AND log_comment IN ('05829_insert', '05829_insert_into_view')
 ORDER BY log_comment, is_initial_query DESC, body

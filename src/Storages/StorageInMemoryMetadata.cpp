@@ -214,10 +214,6 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->makeQueryContext();
     new_context->setSQLSecurityOverriddenBody(true);
 
-    const auto & database = context->getCurrentDatabase();
-    if (!database.empty() && database != new_context->getCurrentDatabase())
-        new_context->setCurrentDatabase(database);
-
     new_context->setInsertionTable(context->getInsertionTable(), context->getInsertionTableColumnNames(), context->getInsertionTableColumnsDescription());
     new_context->setInsertSource(context->getInsertSource());
     new_context->setProgressCallback(context->getProgressCallback());
@@ -277,8 +273,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replica_offset");
     }
 
-    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
-    changed_settings.removeSettings({"url_base", "s3_base"});
+    /// Names and relative sources in the body resolve against the database and base of the definer, not ones the invoker chooses.
+    changed_settings.removeSettings({"database", "url_base", "s3_base"});
 
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");

@@ -73,20 +73,20 @@ LEFT JOIN
     SELECT query_id, log_comment FROM system.query_log
     WHERE current_database = currentDatabase() AND is_initial_query AND type IN ('QueryFinish', 'ExceptionBeforeStart')
 ) AS p ON c.initial_query_id = p.query_id
-WHERE c.current_database = currentDatabase() AND NOT c.is_initial_query AND c.type = 'QueryFinish'
+WHERE c.initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT c.is_initial_query AND c.type = 'QueryFinish'
     AND c.log_comment IN ('direct', 'definer', 'definer_inlined', 'invoker', 'sealed', 'none', 'nested', 'sealed_twice', 'param', 'describe', 'resolve')
 ORDER BY c.log_comment, body;
 
 SELECT 'distinct child ids';
 SELECT count() > 1, count() = uniqExact(query_id)
 FROM system.query_log
-WHERE current_database = currentDatabase() AND NOT is_initial_query
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT is_initial_query
     AND log_comment IN ('direct', 'definer', 'definer_inlined', 'invoker', 'sealed', 'none', 'nested', 'sealed_twice', 'two_views', 'param', 'describe', 'resolve', 'before_start', 'while_processing', 'policy');
 
 SELECT 'one child row per view';
 SELECT log_comment, count()
 FROM system.query_log
-WHERE current_database = currentDatabase() AND NOT is_initial_query AND type = 'QueryFinish' AND log_comment IN ('sealed_twice', 'two_views')
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT is_initial_query AND type = 'QueryFinish' AND log_comment IN ('sealed_twice', 'two_views')
 GROUP BY log_comment
 ORDER BY log_comment;
 
@@ -105,13 +105,13 @@ SELECT
     multiIf(user = currentUser(), 'definer', user = '', 'none', 'other') AS identity,
     has(tables, currentDatabase() || '.t_private') AS reads_table
 FROM system.query_log
-WHERE current_database = currentDatabase() AND NOT is_initial_query AND log_comment IN ('before_start', 'while_processing')
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND NOT is_initial_query AND log_comment IN ('before_start', 'while_processing')
 ORDER BY log_comment;
 
 SELECT 'row policies';
 SELECT is_initial_query, length(used_row_policies)
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'policy'
+WHERE initial_query_id IN (SELECT query_id FROM system.query_log WHERE current_database = currentDatabase() AND is_initial_query) AND type = 'QueryFinish' AND log_comment = 'policy'
 ORDER BY is_initial_query;
 
 DROP ROW POLICY p_policy ON t_policy;

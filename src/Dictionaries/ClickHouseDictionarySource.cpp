@@ -260,7 +260,7 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
         /// a part of its definition like the `WHERE` of its source. A definer who is not allowed to change one makes the
         /// query fail: clamping it away would load other rows than the dictionary defines.
         const auto & settings_of_dictionary = context->getSettingsRef();
-        for (const auto * name : {"additional_table_filters", "additional_result_filter", "url_base", "s3_base"})
+        for (const auto * name : {"additional_table_filters", "additional_result_filter", "database", "url_base", "s3_base"})
         {
             if (!settings_of_dictionary.isChanged(name))
                 continue;

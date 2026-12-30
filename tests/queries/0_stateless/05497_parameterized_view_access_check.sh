@@ -27,7 +27,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     CREATE VIEW pv_invoker SQL SECURITY INVOKER AS SELECT x AS secret_column_1, s AS secret_column_2 FROM secret_base WHERE x < {secret_param:UInt32};
     CREATE VIEW pv_sorted SQL SECURITY INVOKER AS SELECT x AS secret_column_1, s AS secret_column_2 FROM secret_base WHERE x < {secret_param:UInt32} ORDER BY {secret_sort:Identifier};
     CREATE VIEW numbers AS SELECT {n:UInt64} AS a, 'x' AS b;
-    CREATE VIEW v_over_pv SQL SECURITY DEFINER AS SELECT * FROM pv_definer(secret_param = 3);
+    CREATE VIEW v_over_pv SQL SECURITY DEFINER AS SELECT * FROM ${CLICKHOUSE_DATABASE}.pv_definer(secret_param = 3);
     CREATE TABLE sink_local (a UInt32, b String) ENGINE = MergeTree ORDER BY a;
     CREATE TABLE sink_dist AS sink_local ENGINE = Distributed(test_shard_localhost, currentDatabase(), sink_local);
 

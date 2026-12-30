@@ -955,7 +955,7 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
         return true;
 
     const auto & inner_query = metadata.getSelectQuery().inner_query;
-    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, view_context);
     if (!storage || !storage->isMergeTree())
         return true;
 
