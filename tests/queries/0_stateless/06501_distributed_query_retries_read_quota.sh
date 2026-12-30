@@ -37,7 +37,7 @@ $CLICKHOUSE_CLIENT -q "
     -- Both shards together have 2000 rows: they must be stopped before they read all of them.
     SELECT read_rows < 2000
     FROM system.query_log
-    WHERE log_comment = '06501_read_quota_${CLICKHOUSE_DATABASE}' AND type = 'ExceptionWhileProcessing' AND is_initial_query;
+    WHERE current_database = currentDatabase() AND log_comment = '06501_read_quota_${CLICKHOUSE_DATABASE}' AND type = 'ExceptionWhileProcessing' AND is_initial_query;
 
     DROP QUOTA ${quota};
     DROP USER ${user};
