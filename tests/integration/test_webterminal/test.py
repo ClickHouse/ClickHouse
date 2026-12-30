@@ -621,20 +621,20 @@ def test_first_prompt_does_not_wait_long_for_history():
                 sock.close()
         assert "toTypeName" in output, f"no hint from the history: {output!r}"
 
-        # The model is built in the background: the session works while the build is paused.
-        instance.query("SYSTEM ENABLE FAILPOINT autocomplete_pause_before_model_build")
+        # The queries are parsed and the model is built in the background: the session works while the parsing is paused.
+        instance.query("SYSTEM ENABLE FAILPOINT autocomplete_pause_before_parsing_history_query")
         sock = _open_ws(instance.ip_address, 8123)
         try:
             _ws_send_text(sock, auth)
             output = _read_pty_until(sock, timeout=20, marker=":) ")
-            assert ":) " in output, f"the prompt waits for the model: {output!r}"
-            instance.query("SYSTEM WAIT FAILPOINT autocomplete_pause_before_model_build PAUSE", timeout=20)
+            assert ":) " in output, f"the prompt waits for the parsing or for the model: {output!r}"
+            instance.query("SYSTEM WAIT FAILPOINT autocomplete_pause_before_parsing_history_query PAUSE", timeout=20)
             _ws_send_binary(sock, b"SELECT 1234 + 1\r")
             output = _read_pty_until(sock, timeout=20, marker="1235")
             assert "1235" in output, f"the embedded client does not respond: {output!r}"
         finally:
             # The end of the session waits for the paused thread, so the failpoint is disabled first.
-            instance.query("SYSTEM DISABLE FAILPOINT autocomplete_pause_before_model_build")
+            instance.query("SYSTEM DISABLE FAILPOINT autocomplete_pause_before_parsing_history_query")
             sock.close()
 
         # The user has at least three queries in the history, so reading it takes a minute or more.

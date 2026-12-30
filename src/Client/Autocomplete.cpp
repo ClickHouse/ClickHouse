@@ -32,7 +32,7 @@ namespace DB
 
 namespace FailPoints
 {
-    extern const char autocomplete_pause_before_model_build[];
+    extern const char autocomplete_pause_before_parsing_history_query[];
 }
 
 namespace Setting
@@ -198,6 +198,8 @@ String getHistoryQuery()
 /// so the data is cut off here, like it is for the queries of the session.
 std::optional<String> textOfHistoryQueryToLearn(const String & query)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::autocomplete_pause_before_parsing_history_query);
+
     const char * begin = query.data();
     const char * end = query.data() + query.size();
     ParserQuery parser(end, /*allow_settings_after_format_in_insert_=*/ true);
@@ -513,7 +515,6 @@ void Autocomplete::seed(const std::vector<String> & history, bool final)
     /// The model of the history is built without the lock: it takes a while, and a query of the
     /// session that finishes in the meantime does not wait for it (see `addQuery`).
     AutocompleteModel history_model;
-    FailPointInjection::pauseFailPoint(FailPoints::autocomplete_pause_before_model_build);
     for (const auto & query : history)
     {
         /// The client is leaving: it does not wait for a model that nobody is going to ask.
