@@ -31,7 +31,7 @@ delta/all_types content version 1 WRITE	20	ok
 delta/all_types count()	ok
 delta/all_types count() version 0 CREATE TABLE	ok
 delta/all_types count() version 1 WRITE	ok
-delta/all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(Decimal(38, 5)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6)), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32)), Array(Tuple(a Nullable(Int32), m Map(String, Array(Nullable(Int32)))))
+delta/all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(Decimal(38, 5)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6, \'UTC\')), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32)), Array(Tuple(a Nullable(Int32), m Map(String, Array(Nullable(Int32)))))
 delta/change_data_feed_column_mapping WHERE `id` < 10	ok
 delta/change_data_feed_column_mapping WHERE `id` = 7	ok
 delta/change_data_feed_column_mapping WHERE `id` >= 25	ok
@@ -170,7 +170,7 @@ delta/delta332_all_types content version 1 WRITE	20	ok
 delta/delta332_all_types count()	ok
 delta/delta332_all_types count() version 0 CREATE TABLE	ok
 delta/delta332_all_types count() version 1 WRITE	ok
-delta/delta332_all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(Decimal(38, 5)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6)), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32)), Array(Tuple(a Nullable(Int32), m Map(String, Array(Nullable(Int32)))))
+delta/delta332_all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(Decimal(38, 5)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6, \'UTC\')), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32)), Array(Tuple(a Nullable(Int32), m Map(String, Array(Nullable(Int32)))))
 delta/delta332_change_data_feed_deletion_vectors WHERE `id` < 10	ok
 delta/delta332_change_data_feed_deletion_vectors WHERE `id` = 7	ok
 delta/delta332_change_data_feed_deletion_vectors WHERE `id` >= 25	ok
@@ -276,7 +276,7 @@ delta/delta332_partitioned content	30	ok
 delta/delta332_partitioned content version 0 CREATE TABLE	0	ok
 delta/delta332_partitioned count()	ok
 delta/delta332_partitioned count() version 0 CREATE TABLE	ok
-delta/delta332_partitioned types	Nullable(Int64), Nullable(String), Nullable(Int32), Nullable(String), Nullable(Date32), Nullable(DateTime64(6)), Nullable(Bool), Nullable(Decimal(9, 3))
+delta/delta332_partitioned types	Nullable(Int64), Nullable(String), Nullable(Int32), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(Bool), Nullable(Decimal(9, 3))
 delta/delta332_schema_evolution WHERE `id` < 10	ok
 delta/delta332_schema_evolution WHERE `id` = 7	ok
 delta/delta332_schema_evolution WHERE `id` >= 25	ok
@@ -414,7 +414,7 @@ delta/partitioned content	30	ok
 delta/partitioned content version 0 CREATE TABLE	0	ok
 delta/partitioned count()	ok
 delta/partitioned count() version 0 CREATE TABLE	ok
-delta/partitioned types	Nullable(Int64), Nullable(String), Nullable(Int32), Nullable(String), Nullable(Date32), Nullable(DateTime64(6)), Nullable(Bool), Nullable(Decimal(9, 3))
+delta/partitioned types	Nullable(Int64), Nullable(String), Nullable(Int32), Nullable(String), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(Bool), Nullable(Decimal(9, 3))
 delta/restore WHERE `id` < 10	ok
 delta/restore WHERE `id` = 7	ok
 delta/restore WHERE `id` >= 25	ok
@@ -479,7 +479,7 @@ delta/rs_all_types content	35	ok
 delta/rs_all_types content version 0 WRITE	20	ok
 delta/rs_all_types count()	ok
 delta/rs_all_types count() version 0 WRITE	ok
-delta/rs_all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6)), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32))
+delta/rs_all_types types	Nullable(Int64), Nullable(Int32), Nullable(Int16), Nullable(Int8), Nullable(Float32), Nullable(Float64), Nullable(Decimal(10, 2)), Nullable(String), Nullable(String), Nullable(Bool), Nullable(Date32), Nullable(DateTime64(6)), Nullable(DateTime64(6, \'UTC\')), Tuple(x Nullable(Int32), y Nullable(String)), Array(Nullable(Int32)), Map(String, Nullable(Int32))
 delta/rs_append_overwrite WHERE `id` < 10	ok
 delta/rs_append_overwrite WHERE `id` = 7	ok
 delta/rs_append_overwrite WHERE `id` >= 25	ok
@@ -622,7 +622,7 @@ delta/type_widening count() version 4 CHANGE COLUMN	ok
 delta/type_widening count() version 5 CHANGE COLUMN	ok
 delta/type_widening count() version 6 CHANGE COLUMN	ok
 delta/type_widening count() version 7 CHANGE COLUMN	ok
-delta/type_widening types	Nullable(Int32), Nullable(Int16), Nullable(Int32), Nullable(Int64), Nullable(Float64), Nullable(Decimal(12, 4)), Nullable(DateTime64(6))
+delta/type_widening types	Nullable(Int32), Nullable(Int16), Nullable(Int32), Nullable(Int64), Nullable(Float64), Nullable(Decimal(12, 4)), Nullable(DateTime64(6, \'UTC\'))
 delta/type_widening_nested WHERE `id` < 10	ok
 delta/type_widening_nested WHERE `id` = 7	ok
 delta/type_widening_nested WHERE `id` >= 25	ok
