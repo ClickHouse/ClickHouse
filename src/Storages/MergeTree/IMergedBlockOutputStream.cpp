@@ -251,8 +251,13 @@ NameSet IMergedBlockOutputStream::removeEmptyColumnsFromPart(
     {
         auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(owner_column_name, substream_path, ".bin", checksums, data_part->storage.getSettings());
 
+        if (!stream_name)
+            return;
+
         /// Delete files if they are no longer shared with another column.
-        if (stream_name && --stream_counts[*stream_name] == 0)
+        size_t & stream_count = stream_counts[*stream_name];
+        --stream_count;
+        if (stream_count == 0)
         {
             remove_files.emplace(*stream_name + ".bin");
             remove_files.emplace(*stream_name + mrk_extension);
