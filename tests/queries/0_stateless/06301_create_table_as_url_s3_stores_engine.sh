@@ -14,6 +14,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 collection="nc_${CLICKHOUSE_DATABASE}"
+# The relative `s3` tables need `s3_base` to load, so they live in a `Memory` database: a server restarted while
+# they exist does not have to load them.
+relative_db="${CLICKHOUSE_DATABASE}_relative"
 
 # The `url` tables read the HTTP interface of the server: two rows, `0,0` and `1,1`.
 http="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+"
@@ -33,7 +36,8 @@ function cleanup()
         DROP TABLE IF EXISTS t_url, t_url_inferred, t_url_headers, t_url_password, t_url_collection, t_url_list, t_url_file, t_url_relative;
         DROP TABLE IF EXISTS t_url_range, t_url_collection_range;
         DROP TABLE IF EXISTS t_s3, t_s3_inferred, t_s3_keys, t_s3_partition, t_s3_kv, t_s3_collection, t_s3_list, t_s3_settings;
-        DROP TABLE IF EXISTS t_s3_relative, t_s3_collection_relative, t_gcs, t_cosn, t_oss, t_hdfs, t_sftp, t_sftp_password" \
+        DROP TABLE IF EXISTS t_gcs, t_cosn, t_oss, t_hdfs, t_sftp, t_sftp_password;
+        DROP DATABASE IF EXISTS ${relative_db}" \
         && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}; DROP NAMED COLLECTION IF EXISTS ${collection}_relative"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
@@ -80,8 +84,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_s3_settings AS s3('${s3_url}', 'CSV', 'x UInt32, s String', SETTINGS input_format_csv_skip_first_lines = 1);
 "
 $CLICKHOUSE_CLIENT --url_base 'http://127.0.0.1:1/' -q "CREATE TABLE t_url_relative AS url('data.csv', 'CSV', 'x UInt32')"
-$CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE t_s3_relative AS s3('a.csv', 'CSV', 'x UInt32, s String')"
-$CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE t_s3_collection_relative AS s3(${collection}_relative, structure = 'x UInt32, s String')"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${relative_db} ENGINE = Memory"
+$CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE ${relative_db}.t_s3_relative AS s3('a.csv', 'CSV', 'x UInt32, s String')"
+$CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE ${relative_db}.t_s3_collection_relative AS s3(${collection}_relative, structure = 'x UInt32, s String')"
 
 function show_tables()
 {
@@ -94,6 +99,9 @@ function show_tables()
 echo "--- the definitions"
 show_tables
 $CLICKHOUSE_CLIENT -q "SHOW CREATE TABLE t_s3_keys FORMAT TSVRaw" | sed "s/${CLICKHOUSE_DATABASE}/db/g"
+$CLICKHOUSE_CLIENT -q "
+    SELECT name, engine, replaceAll(create_table_query, currentDatabase(), 'db')
+    FROM system.tables WHERE database = '${relative_db}' ORDER BY name"
 
 # The table and the function read the same.
 function compare()

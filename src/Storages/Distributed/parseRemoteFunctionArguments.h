@@ -2,7 +2,7 @@
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/SettingsChanges.h>
@@ -70,5 +70,14 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const StorageID * dependent_table_id = nullptr,
     const RemoteDescriptionCaller & caller = {},
     bool limit_total_addresses = true);
+
+/// The message about the wrong number of arguments of the `Remote` (or, if `secure`, `RemoteSecure`) table engine.
+PreformattedMessage getRemoteEngineHelpMessage(bool secure);
+
+/// The `caller` argument of `parseRemoteFunctionArguments` for the `Remote` (or, if `secure`, `RemoteSecure`) table engine.
+RemoteDescriptionCaller getRemoteEngineDescriptionCaller(bool secure);
+
+/// Whether a `Remote`/`RemoteSecure` engine argument is the sharding key or the table function, kept as expressions.
+bool isRemoteExpressionArgument(const ASTs & arguments, size_t position);
 
 }

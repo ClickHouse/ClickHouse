@@ -62,7 +62,7 @@ CREATE TABLE r_17 AS traceView('00000000-0000-0000-0000-000000000001'); -- { ser
 
 SET allow_experimental_time_series_table = 1;
 CREATE TABLE ts ENGINE = TimeSeries;
-CREATE TABLE r_18 AS timeSeriesSelector('ts', 'up', 0, 1000, 'samples'); -- { serverError SUPPORT_IS_DISABLED }
+CREATE TABLE r_18 AS timeSeriesSelector('ts', 'up', min_time = 0, max_time = 1000, return_columns = 'id_samples'); -- { serverError SUPPORT_IS_DISABLED }
 CREATE TABLE r_19 AS prometheusQuery('ts', 'up', 1000); -- { serverError SUPPORT_IS_DISABLED }
 CREATE TABLE r_20 AS prometheusQueryRange('ts', 'up', 1000, 2000, 60); -- { serverError SUPPORT_IS_DISABLED }
 

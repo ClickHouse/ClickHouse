@@ -18,7 +18,7 @@ tables="positional_on_cluster collection collection_on_cluster collection_key co
 
 function cleanup()
 {
-    for table in ${tables} leak
+    for table in ${tables} leak t
     do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${table}"
     done
@@ -46,10 +46,12 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "GRANT SHOW NAMED COLLECTIONS SECRETS ON ${collection} TO ${user}"
 
 # Prints the name of the error, or the output of the query.
+# Some expressions below depend on the user, which `allow_nondeterministic_engine_arguments` has to allow. The value is
+# what the definition keeps, so it is not evaluated again when the table is loaded.
 function as_user()
 {
     local output
-    output=$($CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode=none -q "$1" 2>&1)
+    output=$($CLICKHOUSE_CLIENT --user "${user}" --allow_nondeterministic_engine_arguments 1 --distributed_ddl_output_mode=none -q "$1" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
         echo "${output}" | grep -o -m1 -E "ACCESS_DENIED" | head -n1

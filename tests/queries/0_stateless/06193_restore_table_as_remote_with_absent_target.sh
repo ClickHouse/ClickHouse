@@ -61,3 +61,5 @@ restore over_view --user "${user}"
 restore over_merge --user "${user}"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM over_merge" 2>&1 | grep -o -m1 -E "\([A-Z][A-Z_0-9]+\)" | head -n1
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM over_merge SETTINGS prefer_localhost_replica = 0" 2>&1 | grep -o -m1 -E "\([A-Z][A-Z_0-9]+\)" | head -n1
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE over_merge; DROP TABLE target"

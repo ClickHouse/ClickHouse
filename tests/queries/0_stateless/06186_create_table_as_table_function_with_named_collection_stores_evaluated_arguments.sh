@@ -40,6 +40,10 @@ $CLICKHOUSE_CLIENT -q "
 # For the user the expression is an HTTP URL, for anybody else it is the file.
 url="if(currentUser() = '${user}', 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1', 'file://${data_file}')"
 
+# The expression depends on the user, which `allow_nondeterministic_engine_arguments` has to allow. The value is what
+# the definition keeps, so it is not evaluated again when the table is loaded.
+allow="--allow_nondeterministic_engine_arguments 1"
+
 # The engine, whether the definition has the URL of the user, and whether it still has an expression.
 function describe()
 {
@@ -49,10 +53,12 @@ function describe()
 }
 
 echo "--- the definition keeps the URL of the query after the table is attached again"
-$CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE named AS url(${collection}, url = ${url})"
+$CLICKHOUSE_CLIENT --user "${user}" ${allow} -q "CREATE TABLE named AS url(${collection}, url = ${url})"
 describe named
 $CLICKHOUSE_CLIENT -q "DETACH TABLE named; ATTACH TABLE named"
 describe named
 
 echo "--- the table reads what the user may read"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM named"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE named"
