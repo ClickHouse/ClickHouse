@@ -4,7 +4,6 @@
 1
 1
 1
-1
 -- Granules pruned via EXPLAIN indexes = 1
 Granules: 7/7
 Name: idx_nums
