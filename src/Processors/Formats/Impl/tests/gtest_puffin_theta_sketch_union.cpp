@@ -135,12 +135,12 @@ void updateInChunks(pcg64 & rng, PuffinColumnThetaSketch & sketch, const DataTyp
     }
 }
 
-/// The sketch of `update_theta_sketch` over the non-NULL, non-empty rows, compacted through `theta_union`.
+/// The sketch of `update_theta_sketch` over the non-NULL rows, compacted through `theta_union`.
 datasketches::compact_theta_sketch expectedSketch(const Rows & rows)
 {
     auto sketch = datasketches::update_theta_sketch::builder().build();
     for (const auto & row : rows)
-        if (row && !row->empty())
+        if (row)
             sketch.update(row->data(), row->size());
     auto theta_union = datasketches::theta_union::builder().build();
     theta_union.update(sketch);
@@ -193,6 +193,23 @@ TEST(PuffinThetaSketch, UnionMatchesThetaUnion)
 
 /// A column sketch has the bytes of `update_theta_sketch` + `theta_union`: one value, k = 4096, k + 1, 7681, estimation, widths 3/4/8/16, strings.
 /// Red if a trim keeps k - 1 hashes or duplicates or runs at k, theta is the k-th hash, empty or NULL counts, a width hashes wrong bytes, reset keeps state.
+TEST(PuffinThetaSketch, EmptyStringIsDistinctFromNull)
+{
+    const auto type = makeNullable(make_intrusive<DataTypeString>());
+    PuffinColumnThetaSketch sketch(type);
+    pcg64 rng(145596);
+    updateInChunks(rng, sketch, type, {std::nullopt, "", ""});
+    const auto first = sketch.serialize();
+    ASSERT_EQ(first.ndv, 1);
+
+    sketch.reset();
+    updateInChunks(rng, sketch, type, {"x", std::nullopt});
+    const auto second = sketch.serialize();
+    const auto merged = unionThetaSketches({first.bytes, second.bytes});
+    ASSERT_EQ(merged.ndv, 2);
+    ASSERT_EQ(merged.bytes, expectedBytes(expectedSketch({"", "x"})));
+}
+
 TEST(PuffinThetaSketch, ColumnSketchMatchesUpdateThetaSketch)
 {
     struct Case
