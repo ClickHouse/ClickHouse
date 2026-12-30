@@ -19,8 +19,10 @@ EXPLAIN SELECT * FROM loop(%T)
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
 CREATE VIEW v_%T AS SELECT * FROM loop(%T)
     SHOW TABLES ON {db}.{source}. (ACCESS_DENIED)
-INSERT INTO %T VALUES (1, [1])
+INSERT INTO %T SETTINGS async_insert = 0 VALUES (1, [1])
     INSERT ON {db}.{source}. (ACCESS_DENIED)
+INSERT INTO %T SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (1, [1])
+    INSERT ON {db}.{source}: While executing WaitForAsyncInsert. (ACCESS_DENIED)
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '%T'
     x	UInt8 arr	Array(UInt8)
 SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'

@@ -109,11 +109,12 @@ section "Buffer"
         "EXPLAIN SELECT * FROM %T" \
         "EXPLAIN SELECT * FROM loop(%T)" \
         "CREATE VIEW v_%T AS SELECT * FROM loop(%T)" \
-        "INSERT INTO %T VALUES (1, [1])"
+        "INSERT INTO %T SETTINGS async_insert = 0 VALUES (1, [1])" \
+        "INSERT INTO %T SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (1, [1])"
     do
         same "$template" buffer_ $buffers
     done
-    # The INSERT leaves no rows in the Buffer.
+    # The INSERTs leave no rows in the Buffer.
     finish
     same "SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '%T'" buffer_ $buffers
     same "SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'" buffer_ $buffers
