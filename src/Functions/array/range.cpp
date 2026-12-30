@@ -75,9 +75,8 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Authoritative: accepts 1..3 integer arguments (`start` and `end` of the forms with two and
-    /// three arguments can also be `IPv4`) and returns an array whose element type is their least
-    /// common supertype. The result-type
+    /// Authoritative: accepts 1..3 integer arguments (`start` and `end` can also be `IPv4`, `size` cannot) and
+    /// returns an array whose element type is their least common supertype. The result-type
     /// computation lives in the `rangeResult` type function, which mirrors the historical
     /// `getReturnTypeImpl`: a `Nullable` argument is stripped (not propagated) around the array,
     /// an `onlyNull` argument collapses the whole result to a scalar `Nullable(Nothing)`, and an
