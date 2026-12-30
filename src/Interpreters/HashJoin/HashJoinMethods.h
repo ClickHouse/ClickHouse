@@ -18,36 +18,14 @@ template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 class HashJoinMethods
 {
 public:
+    /// `block` has the columns of the left header of the join.
     static std::unique_ptr<HashJoinResult> joinBlockImpl(
         const HashJoin & join,
         ScatteredBlock block,
-        const Block & block_with_columns_to_add,
+        const NamesAndTypes & columns_to_add,
         const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
         JoinProbe::LeftBlockState & left_block_state,
         bool is_join_get = false);
-
-private:
-    /// Cut first num_rows rows from block in place and returns block with remaining rows
-    static Block sliceBlock(Block & block, size_t num_rows);
-
-    /** Since we do not store right key columns,
-      * this function is used to copy left key columns to right key columns.
-      * If the user requests some right columns, we just copy left key columns to right, since they are equal.
-      * Example: SELECT t1.key, t2.key FROM t1 FULL JOIN t2 ON t1.key = t2.key;
-      * In that case for matched rows in t2.key we will use values from t1.key.
-      * However, in some cases we might need to adjust the type of column, e.g. t1.key :: LowCardinality(String) and t2.key :: String
-      * Also, the nullability of the column might be different.
-      * Returns the right column after with necessary adjustments.
-      */
-    static ColumnWithTypeAndName copyLeftKeyColumnToRight(
-        const DataTypePtr & right_key_type,
-        const String & renamed_right_column,
-        const ColumnWithTypeAndName & left_column,
-        const IColumn::Filter * null_map_filter = nullptr);
-
-    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable);
-
-    static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable, IColumn::FilterView negative_null_map);
 };
 
 /// Instantiate template class ahead in different .cpp files to avoid `too large translation unit`.

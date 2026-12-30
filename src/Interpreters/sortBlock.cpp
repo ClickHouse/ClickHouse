@@ -41,7 +41,7 @@ namespace ErrorCodes
 struct ColumnWithSortDescription
 {
     ColumnPtr column = nullptr;
-    SortColumnDescription description;
+    SortColumnOrder description;
 
     /// It means, that this column is ColumnConst
     bool column_const = false;
@@ -52,7 +52,7 @@ using ColumnsWithSortDescriptions = std::vector<ColumnWithSortDescription>;
 namespace
 {
 
-inline bool isCollationRequired(const SortColumnDescription & description)
+inline bool isCollationRequired(const SortColumnOrder & description)
 {
     return description.collator != nullptr;
 }
@@ -110,7 +110,18 @@ struct PartialSortingLessImpl
 using PartialSortingLess = PartialSortingLessImpl<false>;
 using PartialSortingLessWithCollation = PartialSortingLessImpl<true>;
 
-ColumnsWithSortDescriptions getColumnsWithSortDescription(const Block & block, const SortDescription & description)
+ColumnPtr getSortColumn(const Block & block, const SortColumnDescription & description)
+{
+    return block.getColumnOrSubcolumnByName(description.column_name).column;
+}
+
+ColumnPtr getSortColumn(const Block & block, const PositionalSortColumnDescription & description)
+{
+    return block.getByPosition(description.column_number).column;
+}
+
+template <typename Description>
+ColumnsWithSortDescriptions getColumnsWithSortDescription(const Block & block, const Description & description)
 {
     size_t size = description.size();
 
@@ -121,16 +132,16 @@ ColumnsWithSortDescriptions getColumnsWithSortDescription(const Block & block, c
     {
         const auto & sort_column_description = description[i];
 
-        auto column = block.getColumnOrSubcolumnByName(sort_column_description.column_name);
+        auto column = getSortColumn(block, sort_column_description);
 
         if (isCollationRequired(sort_column_description))
         {
-            if (!column.column->isCollationSupported())
+            if (!column->isCollationSupported())
                 throw Exception(ErrorCodes::BAD_COLLATION, "Collations could be specified only for String, LowCardinality(String), "
                                 "Nullable(String) or for Array or Tuple, containing them.");
         }
 
-        result.emplace_back(ColumnWithSortDescription{column.column, sort_column_description, isColumnConst(*column.column)});
+        result.emplace_back(ColumnWithSortDescription{column, sort_column_description, isColumnConst(*column)});
     }
 
     return result;
@@ -182,9 +193,10 @@ void updatePermutationByColumns(
 /// `equal_ranges`, when requested, receives the ranges (of two or more positions of the permutation) whose
 /// rows compare equal on the whole description; only supported for a full sort (no limit).
 /// returns the limit, with ties it is moved to the end of the rows equal to the last row within it
+template <typename Description>
 UInt64 getBlockSortPermutationImpl(
     const Block & block,
-    const SortDescription & description,
+    const Description & description,
     IColumn::PermutationSortStability stability,
     UInt64 limit,
     IColumn::Permutation & permutation,
@@ -370,7 +382,8 @@ void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limi
     }
 }
 
-void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationView permutation)
+template <typename Description>
+void checkSortedWithPermutation(const Block & block, const Description & description, UInt64 limit, IColumn::PermutationView permutation)
 {
     if (block.empty())
         return;
@@ -404,25 +417,6 @@ void checkSortedWithPermutation(const Block & block, const SortDescription & des
 }
 #endif
 
-}
-
-size_t estimateSortingWorkspace(size_t rows)
-{
-    /// A sorting permutation stores each row's original index. Include array padding and the
-    /// power-of-two capacity rounding, rather than counting only the indices themselves.
-    using Permutation = IColumn::Permutation;
-    const size_t permutation_bytes = roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
-        rows, sizeof(Permutation::value_type), Permutation::pad_left, Permutation::pad_right));
-
-    /// Numeric radix sorting holds two value-index arrays alongside the permutation. Each pair can
-    /// occupy twice an index's size, and the histograms need up to 8 KiB. This allowance also covers
-    /// the equal-key ranges used by comparison sorting and duplicate removal.
-    return 5 * permutation_bytes + (8 << 10);
-}
-
-namespace
-{
-
 /// Reorders the rows of `block` by a non-empty sorting `permutation`, keeping the first `limit` rows if `limit` != 0.
 void applySortPermutation(Block & block, const IColumn::Permutation & permutation, UInt64 limit)
 {
@@ -438,10 +432,9 @@ void applySortPermutation(Block & block, const IColumn::Permutation & permutatio
     block.setColumns(columns);
 }
 
-}
-
-void sortBlock(
-    Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
+template <typename Description>
+void sortBlockImpl(
+    Block & block, const Description & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
 {
     IColumn::Permutation permutation;
 
@@ -459,6 +452,143 @@ void sortBlock(
         return;
 
     applySortPermutation(block, permutation, limit);
+}
+
+template <typename Description>
+void sortBlockAndLimitGroupRowsImpl(
+    Block & block, const Description & description, size_t group_limit, IColumn::PermutationSortStability stability)
+{
+    chassert(group_limit > 0);
+#ifndef NDEBUG
+    block.checkNumberOfRows();
+#endif
+    /// No group can hold more rows than the whole block, so no equal ranges are needed.
+    if (group_limit >= block.rows())
+    {
+        sortBlockImpl(block, description, /*limit=*/ 0, stability, /*with_ties=*/ false);
+        return;
+    }
+
+    IColumn::Permutation permutation;
+    EqualRanges equal_ranges;
+    getBlockSortPermutationImpl(block, description, stability, /*limit=*/ 0, permutation, &equal_ranges);
+
+#ifndef NDEBUG
+    checkSortedWithPermutation(block, description, /*limit=*/ 0, permutation);
+#endif
+
+    Columns columns = block.getColumns();
+
+    /// No non-constant sort column: every row is equal to the first one.
+    if (permutation.empty())
+    {
+        if (block.rows() > group_limit)
+        {
+            transformColumnsWithSharedIndex(columns, [group_limit](const ColumnPtr & col) { return col->cut(0, group_limit); });
+            block.setColumns(columns);
+        }
+        return;
+    }
+
+    /// Keep the first `group_limit` positions of each equal range. The write position never passes the read
+    /// position, so retained entries can be compacted in the existing permutation. Without a range longer
+    /// than `group_limit`, every row stays, and only the order may change.
+    auto is_longer_than_limit = [group_limit](const EqualRange & range) { return range.size() > group_limit; };
+    if (std::ranges::any_of(equal_ranges, is_longer_than_limit))
+    {
+        size_t read_pos = 0;
+        size_t write_pos = 0;
+        for (const auto & range : equal_ranges)
+        {
+            const size_t kept_end = range.from + std::min(range.size(), group_limit);
+            while (read_pos < kept_end)
+            {
+                permutation[write_pos] = permutation[read_pos];
+                ++write_pos;
+                ++read_pos;
+            }
+            read_pos = range.to;
+        }
+        while (read_pos < permutation.size())
+        {
+            permutation[write_pos] = permutation[read_pos];
+            ++write_pos;
+            ++read_pos;
+        }
+        permutation.resize(write_pos);
+    }
+    else if (isIdentityPermutation(permutation, /*limit=*/ 0))
+        return;
+
+    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & col) { return col->permute(permutation, permutation.size()); });
+    block.setColumns(columns);
+}
+
+template <typename Description>
+void stableGetPermutationImpl(const Block & block, const Description & description, IColumn::Permutation & out_permutation)
+{
+    if (block.empty())
+        return;
+
+    getBlockSortPermutationImpl(block, description, IColumn::PermutationSortStability::Stable, 0, out_permutation);
+
+#ifndef NDEBUG
+    checkSortedWithPermutation(block, description, 0, out_permutation);
+#endif
+}
+
+template <typename Description>
+bool isBlockAlreadySortedImpl(const Block & block, const Description & description)
+{
+    if (block.empty())
+        return true;
+
+    ColumnsWithSortDescriptions columns_with_sort_desc = getColumnsWithSortDescription(block, description);
+    bool is_collation_required = false;
+    bool all_const = true;
+
+    for (const auto & column_with_sort_desc : columns_with_sort_desc)
+    {
+        all_const = all_const && column_with_sort_desc.column_const;
+        if (!is_collation_required && isCollationRequired(column_with_sort_desc.description))
+            is_collation_required = true;
+    }
+
+    if (unlikely(all_const))
+        return true;
+
+    size_t rows = block.rows();
+
+    if (is_collation_required)
+    {
+        PartialSortingLessWithCollation less(columns_with_sort_desc);
+        return isAlreadySortedImpl(rows, less);
+    }
+
+    PartialSortingLess less(columns_with_sort_desc);
+    return isAlreadySortedImpl(rows, less);
+}
+
+}
+
+size_t estimateSortingWorkspace(size_t rows)
+{
+    /// A sorting permutation stores each row's original index. Include array padding and the
+    /// power-of-two capacity rounding, rather than counting only the indices themselves.
+    using Permutation = IColumn::Permutation;
+    const size_t permutation_bytes = roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
+        rows, sizeof(Permutation::value_type), Permutation::pad_left, Permutation::pad_right));
+
+    /// Numeric radix sorting holds two value-index arrays alongside the permutation. Each pair can
+    /// occupy twice an index's size, and the histograms need up to 8 KiB. This allowance also covers
+    /// the equal-key ranges used by comparison sorting and duplicate removal.
+    return 5 * permutation_bytes + (8 << 10);
+}
+
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
+{
+    sortBlockImpl(block, description, limit, stability, with_ties);
 }
 
 void sortBlockInParallel(Block & block, const SortDescription & description, size_t max_threads, bool use_concurrency_control)
@@ -590,113 +720,39 @@ void sortBlockInParallel(Block & block, const SortDescription & description, siz
 void sortBlockAndLimitGroupRows(
     Block & block, const SortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability)
 {
-    chassert(group_limit > 0);
-#ifndef NDEBUG
-    block.checkNumberOfRows();
-#endif
-    /// No group can hold more rows than the whole block, so no equal ranges are needed.
-    if (group_limit >= block.rows())
-    {
-        sortBlock(block, description, /*limit=*/ 0, stability);
-        return;
-    }
-
-    IColumn::Permutation permutation;
-    EqualRanges equal_ranges;
-    getBlockSortPermutationImpl(block, description, stability, /*limit=*/ 0, permutation, &equal_ranges);
-
-#ifndef NDEBUG
-    checkSortedWithPermutation(block, description, /*limit=*/ 0, permutation);
-#endif
-
-    Columns columns = block.getColumns();
-
-    /// No non-constant sort column: every row is equal to the first one.
-    if (permutation.empty())
-    {
-        if (block.rows() > group_limit)
-        {
-            transformColumnsWithSharedIndex(columns, [group_limit](const ColumnPtr & col) { return col->cut(0, group_limit); });
-            block.setColumns(columns);
-        }
-        return;
-    }
-
-    /// Keep the first `group_limit` positions of each equal range. The write position never passes the read
-    /// position, so retained entries can be compacted in the existing permutation. Without a range longer
-    /// than `group_limit`, every row stays, and only the order may change.
-    auto is_longer_than_limit = [group_limit](const EqualRange & range) { return range.size() > group_limit; };
-    if (std::ranges::any_of(equal_ranges, is_longer_than_limit))
-    {
-        size_t read_pos = 0;
-        size_t write_pos = 0;
-        for (const auto & range : equal_ranges)
-        {
-            const size_t kept_end = range.from + std::min(range.size(), group_limit);
-            while (read_pos < kept_end)
-            {
-                permutation[write_pos] = permutation[read_pos];
-                ++write_pos;
-                ++read_pos;
-            }
-            read_pos = range.to;
-        }
-        while (read_pos < permutation.size())
-        {
-            permutation[write_pos] = permutation[read_pos];
-            ++write_pos;
-            ++read_pos;
-        }
-        permutation.resize(write_pos);
-    }
-    else if (isIdentityPermutation(permutation, /*limit=*/ 0))
-        return;
-
-    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & col) { return col->permute(permutation, permutation.size()); });
-    block.setColumns(columns);
+    sortBlockAndLimitGroupRowsImpl(block, description, group_limit, stability);
 }
 
 void stableGetPermutation(const Block & block, const SortDescription & description, IColumn::Permutation & out_permutation)
 {
-    if (block.empty())
-        return;
-
-    getBlockSortPermutationImpl(block, description, IColumn::PermutationSortStability::Stable, 0, out_permutation);
-
-#ifndef NDEBUG
-    checkSortedWithPermutation(block, description, 0, out_permutation);
-#endif
+    stableGetPermutationImpl(block, description, out_permutation);
 }
 
 bool isAlreadySorted(const Block & block, const SortDescription & description)
 {
-    if (block.empty())
-        return true;
+    return isBlockAlreadySortedImpl(block, description);
+}
 
-    ColumnsWithSortDescriptions columns_with_sort_desc = getColumnsWithSortDescription(block, description);
-    bool is_collation_required = false;
-    bool all_const = true;
+void sortBlock(
+    Block & block, const PositionalSortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
+{
+    sortBlockImpl(block, description, limit, stability, with_ties);
+}
 
-    for (const auto & column_with_sort_desc : columns_with_sort_desc)
-    {
-        all_const = all_const && column_with_sort_desc.column_const;
-        if (!is_collation_required && isCollationRequired(column_with_sort_desc.description))
-            is_collation_required = true;
-    }
+void sortBlockAndLimitGroupRows(
+    Block & block, const PositionalSortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability)
+{
+    sortBlockAndLimitGroupRowsImpl(block, description, group_limit, stability);
+}
 
-    if (unlikely(all_const))
-        return true;
+void stableGetPermutation(const Block & block, const PositionalSortDescription & description, IColumn::Permutation & out_permutation)
+{
+    stableGetPermutationImpl(block, description, out_permutation);
+}
 
-    size_t rows = block.rows();
-
-    if (is_collation_required)
-    {
-        PartialSortingLessWithCollation less(columns_with_sort_desc);
-        return isAlreadySortedImpl(rows, less);
-    }
-
-    PartialSortingLess less(columns_with_sort_desc);
-    return isAlreadySortedImpl(rows, less);
+bool isAlreadySorted(const Block & block, const PositionalSortDescription & description)
+{
+    return isBlockAlreadySortedImpl(block, description);
 }
 
 }
