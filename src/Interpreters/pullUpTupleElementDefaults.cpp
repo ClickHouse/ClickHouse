@@ -706,12 +706,23 @@ void checkGeneratedFunctionsAreNotCaptured(const std::vector<ColumnDefaultForCap
                     continue;
                 if (!defaults[caller].pulled_up && !defaults[owner].is_new)
                     continue;
-                if (generated_aliases[owner].contains(function_name))
+                /// The default of a hidden column is not checked against a new alias: the exception would reveal
+                /// that it calls the function.
+                if (!defaults[caller].visible && !defaults[caller].pulled_up)
+                    continue;
+                if (!generated_aliases[owner].contains(function_name))
+                    continue;
+                if (!defaults[owner].visible)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The default expression of column '{}' defines the alias '{}', which is the name of a function used to "
-                        "build the default value of column '{}' from the DEFAULT expressions inside its data type. The defaults "
-                        "of the columns share the aliases, so the alias would replace the function. Use a different alias.",
-                        defaults[owner].column_name, function_name, defaults[caller].column_name);
+                        "The default expression of column '{}' is built from the DEFAULT expressions inside its data type "
+                        "with the function '{}', and the default expression of another column of the table defines an alias "
+                        "with this name. The defaults of the columns share the aliases, so the alias would replace the function.",
+                        defaults[caller].column_name, function_name);
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The default expression of column '{}' defines the alias '{}', which is the name of a function used to "
+                    "build the default value of column '{}' from the DEFAULT expressions inside its data type. The defaults "
+                    "of the columns share the aliases, so the alias would replace the function. Use a different alias.",
+                    defaults[owner].column_name, function_name, defaults[caller].column_name);
             }
         }
     }

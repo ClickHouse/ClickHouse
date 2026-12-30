@@ -63,6 +63,10 @@ struct ColumnDefaultForCaptureCheck
     bool pulled_up = false;
     /// The default is set by the query being checked, so the aliases it defines are new.
     bool is_new = false;
+    /// The user may see the column and its default (`SHOW COLUMNS`). The check does not reveal anything about a default
+    /// of a column that the user cannot see: such a column is not named in the exception, and its default is not checked
+    /// against a new alias (only the defaults set by the query are protected then, as without this check).
+    bool visible = true;
 };
 
 /// The pull-up generates calls of `tuple`, `defaultValueOfTypeName` and `CAST`. The defaults of the columns of a

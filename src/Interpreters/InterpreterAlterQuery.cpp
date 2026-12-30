@@ -639,11 +639,20 @@ std::unordered_set<const IAST *> pullUpTupleElementDefaultsInAlterQuery(
             for (const auto & command_default : command_defaults)
                 command_columns.insert(command_default.column_name);
 
+            /// The query may be granted only for the columns it adds or modifies: the defaults of the other columns must
+            /// not be revealed by the check, see `ColumnDefaultForCaptureCheck::visible`.
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+            const auto access = context->getAccess();
+            const auto table_id = table->getStorageID();
             std::vector<ColumnDefaultForCaptureCheck> defaults = command_defaults;
             for (const auto & column : metadata_snapshot->getColumns())
+            {
                 if (column.default_desc.expression && !command_columns.contains(column.name))
-                    defaults.push_back({column.name, column.default_desc.expression.get(), /*pulled_up=*/ false, /*is_new=*/ false});
+                {
+                    const bool visible = access->isGranted(AccessType::SHOW_COLUMNS, table_id.database_name, table_id.table_name, column.name);
+                    defaults.push_back({column.name, column.default_desc.expression.get(), /*pulled_up=*/ false, /*is_new=*/ false, visible});
+                }
+            }
             checkGeneratedFunctionsAreNotCaptured(defaults);
         }
     }
