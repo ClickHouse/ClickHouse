@@ -62,3 +62,5 @@ as_user "CREATE TABLE free_view (s String) AS remote('127.0.0.1', view(SELECT * 
 as_user "SELECT * FROM free_view"
 as_user "CREATE TABLE free_loop (s String) AS remote('127.0.0.1', loop(${src}.free))"
 as_user "SELECT * FROM free_loop LIMIT 1"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE free_view; DROP TABLE free_loop"

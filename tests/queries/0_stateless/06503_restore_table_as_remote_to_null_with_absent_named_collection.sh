@@ -21,7 +21,8 @@ trap cleanup EXIT
 
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${collection} AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = 'system', table = 'one';
-    CREATE TABLE over_function AS remote(${collection});
+    -- With a column list the table keeps the table function; without one it is stored as a table of the engine.
+    CREATE TABLE over_function (dummy UInt8) AS remote(${collection});
     CREATE TABLE over_engine (dummy UInt8) ENGINE = Remote(${collection});
 "
 $CLICKHOUSE_CLIENT -q "BACKUP TABLE over_function, TABLE over_engine TO ${backup_name} SETTINGS structure_only = 1" | cut -f2
@@ -39,3 +40,5 @@ $CLICKHOUSE_CLIENT -q "
     RESTORE TABLE over_engine FROM ${backup_name}
     SETTINGS structure_only = 1, allow_different_table_def = 1, restore_replace_external_engines_to_null = 1" | cut -f2
 $CLICKHOUSE_CLIENT -q "SELECT name, engine FROM system.tables WHERE database = currentDatabase() ORDER BY name"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE over_function; DROP TABLE over_engine"

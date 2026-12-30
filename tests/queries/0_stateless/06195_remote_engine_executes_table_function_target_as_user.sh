@@ -77,3 +77,5 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = curren
 $CLICKHOUSE_CLIENT -q "DETACH TABLE nested_expression_remote; ATTACH TABLE nested_expression_remote"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM nested_expression_remote SETTINGS prefer_localhost_replica = 0"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM nested_expression_loop LIMIT 1 SETTINGS prefer_localhost_replica = 0"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE nested; DROP TABLE nested_expression_loop; DROP TABLE nested_expression_remote; DROP TABLE own"

@@ -42,10 +42,12 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # Prints the name of the error, or the output of the query.
+# Some expressions below depend on the user, which `allow_nondeterministic_engine_arguments` has to allow. The value is
+# what the definition keeps, so it is not evaluated again when the table is loaded.
 function as_user()
 {
     local output
-    output=$($CLICKHOUSE_CLIENT --user "${user}" -q "$1" 2>&1)
+    output=$($CLICKHOUSE_CLIENT --user "${user}" --allow_nondeterministic_engine_arguments 1 -q "$1" 2>&1)
     if [[ "${output}" == *"Exception"* ]]
     then
         echo "${output}" | grep -o -m1 -E "ACCESS_DENIED|BAD_ARGUMENTS" | head -n1
@@ -129,3 +131,5 @@ echo "--- a table that exists is loaded without the check"
 $CLICKHOUSE_CLIENT -q "REVOKE SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.own FROM ${user}"
 $CLICKHOUSE_CLIENT -q "DETACH TABLE remote_own; ATTACH TABLE remote_own"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM remote_own"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE remote_own; DROP TABLE remote_function; DROP TABLE remote_nested; DROP TABLE remote_nested_readable; DROP TABLE remote_expression; DROP TABLE remote_expression_loop; DROP TABLE remote_expression_view; DROP TABLE own"

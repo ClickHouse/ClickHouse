@@ -58,3 +58,5 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = curren
 echo "--- a target that the user may read and write"
 as_user "CREATE TABLE remote_own ON CLUSTER test_shard_localhost (s String) AS remote('127.0.0.1', ${CLICKHOUSE_DATABASE}.own)"
 as_user "SELECT * FROM remote_own"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE remote_own; DROP TABLE own"
