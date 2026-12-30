@@ -288,6 +288,8 @@ OLD_FOLLOWERS_SETTINGS = {
     "merge_tree_min_read_task_size": 1,
     "merge_tree_min_rows_for_concurrent_read": 0,
     "merge_tree_min_bytes_for_concurrent_read": 0,
+    # With larger tasks the single thread of the initiator reads everything before it handles the followers.
+    "parallel_replicas_min_bytes_per_task": 0,
     "max_threads": 1,
 }
 OLD_FOLLOWERS_DEFAULT_QUERY = (
