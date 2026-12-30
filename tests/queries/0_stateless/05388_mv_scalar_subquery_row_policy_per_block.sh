@@ -16,7 +16,7 @@ UDF="udf_05388_${CLICKHOUSE_DATABASE}"
 ARRAY_SCALARS=$(printf '(SELECT groupArray(x) FROM ppar), %.0s' $(seq 31))'(SELECT groupArray(x) FROM ppar)'
 
 $CLICKHOUSE_CLIENT -m -q "
-DROP TABLE IF EXISTS mv_policy_in, mv_policy_own_filter, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
+DROP TABLE IF EXISTS mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
 DROP TABLE IF EXISTS mv_alias_merge, mv_buffer_merge, mv_mv_merge, mv_tf_merge, mv_loop_merge_policy, mv_loop_policy, mv_loop_atf, mv_loop_arf, mpol_mv;
 DROP ROW POLICY IF EXISTS policy_05388 ON pin, pudf, pudfr, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
 DROP TABLE IF EXISTS mpol_alias, mpol_buffer, mpol_tf, mpol, mpl;
@@ -73,6 +73,12 @@ CREATE MATERIALIZED VIEW mv_policy_own_filter TO dst AS
     FROM src
     CROSS JOIN (SELECT (SELECT count() FROM pin) AS c SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.src': 'x != 2'}) AS f
     CROSS JOIN (SELECT (SELECT count() FROM pin) AS c) AS p;
+-- The same scalar in two queries, each with its own filter.
+CREATE MATERIALIZED VIEW mv_policy_two_filters TO dst AS
+    SELECT 'policy two filters' AS name, 1 AS block_rows, f.c * 10 + g.c AS value
+    FROM src
+    CROSS JOIN (SELECT (SELECT count() FROM pin) AS c SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.src': 'x != 1'}) AS f
+    CROSS JOIN (SELECT (SELECT count() FROM pin) AS c SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.src': 'x != 2'}) AS g;
 CREATE MATERIALIZED VIEW mv_policy_udf TO dst AS
     SELECT 'policy udf' AS name, count() AS block_rows, (SELECT max(x) FROM pudf) AS value FROM src;
 CREATE MATERIALIZED VIEW mv_policy_udf_ref TO dst AS
@@ -190,7 +196,7 @@ SELECT name, scalar_value = join_value AS same, count() FROM dst_eq GROUP BY nam
 SELECT 'parallel array policy', count(), countIf(NOT arrayAll(a -> a = [x], arrs)) FROM dst_par;
 SELECT 'merge variant policy without a view', count() FROM merge(${CLICKHOUSE_DATABASE}, '^pvar\$');
 
-DROP TABLE mv_policy_in, mv_policy_own_filter, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
+DROP TABLE mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
 DROP TABLE mv_alias_merge, mv_buffer_merge, mv_mv_merge, mv_tf_merge, mv_loop_merge_policy, mv_loop_policy, mv_loop_atf, mv_loop_arf, mpol_mv;
 DROP ROW POLICY policy_05388 ON pin, pudf, pudfr, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
 DROP TABLE mpol_alias, mpol_buffer, mpol_tf, mpol, mpl;

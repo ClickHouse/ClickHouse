@@ -31,7 +31,9 @@
 #include <Interpreters/ProcessList.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/FieldVisitorHash.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SettingsChanges.h>
 #include <Common/SipHash.h>
 
 namespace ProfileEvents
@@ -128,12 +130,18 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
 
     const bool is_local_scalar = !only_analyze_subquery && subtreeMayReadViewSource(node_without_alias.get(), context);
 
-    /// The same subquery has another value in a scope where `additional_table_filters` do not apply to the inserted block.
-    if (is_local_scalar && context->ignoresAdditionalTableFilters(*context->getViewSource()))
+    /// The same subquery has another value in a scope with other settings,
+    /// or where `additional_table_filters` do not apply to the inserted block.
+    if (is_local_scalar)
     {
         SipHash hash;
         hash.update(node_with_hash.hash);
-        hash.update("ignores additional_table_filters");
+        hash.update(context->ignoresAdditionalTableFilters(*context->getViewSource()));
+        for (const auto & change : context->getSettingsRef().changes())
+        {
+            hash.update(change.name);
+            applyVisitor(FieldVisitorHash(hash), change.value);
+        }
         node_with_hash.hash = getSipHash128AsPair(hash);
     }
 
