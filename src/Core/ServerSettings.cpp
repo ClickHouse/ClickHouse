@@ -701,6 +701,8 @@ For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable
 - `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
 - the script of `executable` has quotes, escapes or repeated spaces.
 
+If `ytsaurus` runs with `ytsaurus_check_table_schema = 0`, the table gets the setting `check_table_schema = 0`.
+
 If false, the query is stored as written.
 
 Tables created before are not changed. Available since version 27.1.

@@ -18,7 +18,10 @@ t_my_expr	Proxy	CREATE TABLE db.t_my_expr (`key` String, `s` String) AS mysql(\'
 t_my_nc	MySQL	CREATE TABLE db.t_my_nc (`key` String, `s` String) ENGINE = MySQL(nc_my_06319_db)
 t_my_nc_settings	Proxy	CREATE TABLE db.t_my_nc_settings (`key` String, `s` String) AS mysql(nc_my_06319_db, SETTINGS connect_timeout = 100)
 t_yt	YTsaurus	CREATE TABLE db.t_yt (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS max_streams = 8
+t_yt_check	YTsaurus	CREATE TABLE db.t_yt_check (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS check_table_schema = 1
 t_yt_gate	Proxy	CREATE TABLE db.t_yt_gate (`x` UInt64) AS ytsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\', \'x UInt64\')
+t_yt_no_check	YTsaurus	CREATE TABLE db.t_yt_no_check (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS check_table_schema = 0
+t_yt_no_check_streams	YTsaurus	CREATE TABLE db.t_yt_no_check_streams (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS max_streams = 8, check_table_schema = 0
 --- the definitions that show a secret
 0
 --- the definitions after the tables are attached again
@@ -31,6 +34,7 @@ t_mongo_uri	MongoDB	CREATE TABLE db.t_mongo_uri (`x` UInt8) ENGINE = MongoDB(\'m
 t_my	MySQL	CREATE TABLE db.t_my (`key` String, `s` String) ENGINE = MySQL(\'127.0.0.1:PORT\', \'db\', src, \'default\', \'[HIDDEN]\') SETTINGS connect_timeout = 100, connection_wait_timeout = 100
 t_my_nc	MySQL	CREATE TABLE db.t_my_nc (`key` String, `s` String) ENGINE = MySQL(nc_my_06319_db)
 t_yt	YTsaurus	CREATE TABLE db.t_yt (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS max_streams = 8
+t_yt_no_check	YTsaurus	CREATE TABLE db.t_yt_no_check (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS check_table_schema = 0
 --- the tables are read
 1	a
 2	b

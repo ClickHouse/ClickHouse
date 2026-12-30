@@ -28,6 +28,7 @@ ${CLICKHOUSE_CLIENT} -q "$(cat <<EOF
 SET send_logs_level = 'fatal'; -- failed connection tries are ok, if it succeeded after retry.
 SET ast_fuzzer_any_query = 0;
 SET enable_ytsaurus_table_function = 1, enable_ytsaurus_table_engine = 1;
+SET allow_nondeterministic_engine_arguments = 1; -- for getMacro
 
 CREATE TABLE src (key UInt32, s String) ENGINE = TinyLog;
 INSERT INTO src VALUES (1, 'a'), (2, 'b');
@@ -46,6 +47,12 @@ CREATE TABLE t_ex AS executable('s_06319.sh a', TSV, 'x UInt8', (SELECT key FROM
 CREATE TABLE t_mongo AS mongodb('127.0.0.1:1', 'db', 'c', 'u', 'secret_06319', 'x UInt8', oid_columns = 'x');
 CREATE TABLE t_mongo_uri AS mongodb('mongodb://u:secret_06319@127.0.0.1:1/db', 'c', 'x UInt8');
 CREATE TABLE t_yt AS ytsaurus('http://localhost:1', '//tmp/t', 'secret_06319', 'x UInt64', SETTINGS max_streams = 8);
+-- The engine does not read the setting of the function, so its value is stored in the table. The call has precedence over it.
+SET ytsaurus_check_table_schema = 0;
+CREATE TABLE t_yt_no_check AS ytsaurus('http://localhost:1', '//tmp/t', 'secret_06319', 'x UInt64');
+CREATE TABLE t_yt_no_check_streams AS ytsaurus('http://localhost:1', '//tmp/t', 'secret_06319', 'x UInt64', SETTINGS max_streams = 8);
+CREATE TABLE t_yt_check AS ytsaurus('http://localhost:1', '//tmp/t', 'secret_06319', 'x UInt64', SETTINGS check_table_schema = 1);
+SET ytsaurus_check_table_schema = 1;
 CREATE TABLE t_my AS mysql(${MY}, src, 'default', '', SETTINGS connect_timeout = 100, connection_wait_timeout = 100);
 CREATE TABLE t_my_nc AS mysql(${NC_MY});
 
@@ -89,13 +96,15 @@ DETACH TABLE t_mongo_uri;
 ATTACH TABLE t_mongo_uri;
 DETACH TABLE t_yt;
 ATTACH TABLE t_yt;
+DETACH TABLE t_yt_no_check;
+ATTACH TABLE t_yt_no_check;
 DETACH TABLE t_my;
 ATTACH TABLE t_my;
 DETACH TABLE t_my_nc;
 ATTACH TABLE t_my_nc;
 
 SELECT '--- the definitions after the tables are attached again';
-${show_tables} AND name IN ('t_fq', 't_fj', 't_fj_nc', 't_ex', 't_mongo', 't_mongo_uri', 't_yt', 't_my', 't_my_nc') ORDER BY name;
+${show_tables} AND name IN ('t_fq', 't_fj', 't_fj_nc', 't_ex', 't_mongo', 't_mongo_uri', 't_yt', 't_yt_no_check', 't_my', 't_my_nc') ORDER BY name;
 
 SELECT '--- the tables are read';
 SELECT * FROM t_my ORDER BY key;
@@ -116,6 +125,9 @@ DROP TABLE t_ex;
 DROP TABLE t_mongo;
 DROP TABLE t_mongo_uri;
 DROP TABLE t_yt;
+DROP TABLE t_yt_no_check;
+DROP TABLE t_yt_no_check_streams;
+DROP TABLE t_yt_check;
 DROP TABLE t_my;
 DROP TABLE t_my_nc;
 DROP TABLE t_fq_copy;

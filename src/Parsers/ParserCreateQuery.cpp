@@ -2256,7 +2256,7 @@ Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS m
 - `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
 - the script of `executable` has quotes, escapes or repeated spaces.
 
-Such a table reads with the columns stored when it was created.
+Such a table reads with the columns stored when it was created. If `ytsaurus` runs with `ytsaurus_check_table_schema = 0`, the table gets the setting `check_table_schema = 0`.
 
 For all these functions, a query for a database that the server does not have (the initiator of `ON CLUSTER` may lack it) and a table in a `DataLakeCatalog` database are stored as written.
 

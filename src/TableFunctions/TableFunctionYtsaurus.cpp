@@ -157,7 +157,14 @@ ASTPtr TableFunctionYTsaurus::getTableEngineDefinition(bool columns_inferred_fro
     if (!columns_inferred_from_this_call || !engine_can_be_created || !areWrittenAsValues(definition_arguments))
         return nullptr;
 
-    return makeTableEngineDefinition("YTsaurus", definition_arguments, settings_query);
+    /// The engine does not read the query setting `ytsaurus_check_table_schema`.
+    ASTPtr settings = settings_query;
+    if (!configuration->settings[YTsaurusSetting::check_table_schema])
+    {
+        settings = settings_query ? settings_query->clone() : ASTPtr(make_intrusive<ASTSetQuery>());
+        settings->as<ASTSetQuery &>().changes.insertSetting("check_table_schema", Field{UInt64{0}});
+    }
+    return makeTableEngineDefinition("YTsaurus", definition_arguments, settings);
 }
 
 }
