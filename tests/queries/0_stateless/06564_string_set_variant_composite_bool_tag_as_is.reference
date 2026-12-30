@@ -1,0 +1,8 @@
+Array(UInt8)
+Array(String)
+Tuple(UInt8)
+Tuple(String)
+Map(String, UInt8)
+Map(String, String)
+[1]	Array(UInt8)
+1	0

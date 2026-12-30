@@ -808,6 +808,40 @@ bool convertAlternative(
     return !field.isNull() || (canContainNull(*to) && !strict);
 }
 
+/// Whether `lhs` and `rhs` hold the same value, where a `Bool` field equals a `UInt64` field of the same value.
+/// `IColumn::get` gives a `Bool` member of a `Variant` as `UInt64`, and converting the member with its own
+/// alternative as the source type retags it as `Bool` (see `retagBoolInField`): only the tag changes, not the value.
+bool equalUpToBoolTag(const Field & lhs, const Field & rhs)
+{
+    const auto lhs_type = lhs.getType();
+    const auto rhs_type = rhs.getType();
+    const auto is_bool_or_uint64 = [](Field::Types::Which type) { return type == Field::Types::Bool || type == Field::Types::UInt64; };
+    if (lhs_type != rhs_type)
+        return is_bool_or_uint64(lhs_type) && is_bool_or_uint64(rhs_type) && lhs.safeGet<UInt64>() == rhs.safeGet<UInt64>();
+
+    const auto equal_vectors = [](const auto & lhs_vector, const auto & rhs_vector)
+    {
+        if (lhs_vector.size() != rhs_vector.size())
+            return false;
+        for (size_t i = 0; i < lhs_vector.size(); ++i)
+            if (!equalUpToBoolTag(lhs_vector[i], rhs_vector[i]))
+                return false;
+        return true;
+    };
+
+    switch (lhs_type)
+    {
+        case Field::Types::Array:
+            return equal_vectors(lhs.safeGet<Array>(), rhs.safeGet<Array>());
+        case Field::Types::Tuple:
+            return equal_vectors(lhs.safeGet<Tuple>(), rhs.safeGet<Tuple>());
+        case Field::Types::Map:
+            return equal_vectors(lhs.safeGet<Map>(), rhs.safeGet<Map>());
+        default:
+            return lhs == rhs;
+    }
+}
+
 /// Converts `field`, read from row `row` of `column` of the composite or `JSON` type `from`, to the alternative of
 /// `variant_to` that takes it, as `convertFieldToType` chooses one for a `Variant`: first an alternative that holds
 /// the value as it is, then, in order, the first one it converts to exactly, then, unless `strict`, the first one it
@@ -844,7 +878,8 @@ bool convertCompositeToVariant(
             /// As it is: the members must keep their values. Converting them to the members of `variant` can
             /// change a value (a `UInt8` member `5` becomes `'5'` in `Array(String)`): that is a conversion, which
             /// must not take precedence over an alternative that holds the value unchanged (`Array(UInt8)`).
-            else if (candidate != field)
+            /// Retagging a `Bool` member that `IColumn::get` gave as `UInt64` keeps the value.
+            else if (!equalUpToBoolTag(candidate, field))
                 return false;
         }
         catch (...) // Ok: a try-pattern, as `tryConvertFieldToType`
