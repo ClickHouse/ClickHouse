@@ -101,7 +101,7 @@ static Poco::AutoPtr<Poco::Util::XMLConfiguration> resolveDiskConfiguration(
         ConfigProcessor::processIncludes(
             xml_document,
             /* substitutions= */ {},
-            context->getConfigRefSlow().getString("include_from", ""),
+            context->getConfigRef().getString("include_from", ""),
             /* throw_on_bad_incl= */ !attach,
             dom_parser,
             getLogger("getOrCreateCustomDisk"));
