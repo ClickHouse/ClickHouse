@@ -1001,6 +1001,20 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
     }
 }
 
+String StorageTimeSeries::getTargetDataPathInBackup(const IBackup & backup, const String & data_path_in_backup, ViewTarget::Kind target_kind)
+{
+    String kind_str{magic_enum::enum_name(target_kind)};
+    boost::algorithm::to_lower(kind_str);
+    String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
+    /// Support legacy backups where the samples folder was named "data" instead of "samples".
+    if (target_kind == ViewTarget::Samples && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "data");
+    /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
+    if (target_kind == ViewTarget::MetricFamilies && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "metrics");
+    return target_data_path;
+}
+
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
 {
     checkTimeSeriesVersionIsSupported(*this);
@@ -1014,16 +1028,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
         if (isInnerTable(target_kind))
         {
             auto table = getTargetTable(target_kind, restorer.getContext());
-            String kind_str{magic_enum::enum_name(target_kind)};
-            boost::algorithm::to_lower(kind_str);
-            String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
-            /// Support legacy backups where the samples folder was named "data" instead of "samples".
-            if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "data");
-            /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
-            if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "metrics");
-            table->restoreDataFromBackup(restorer, target_data_path, {});
+            table->restoreDataFromBackup(restorer, getTargetDataPathInBackup(*restorer.getBackup(), data_path_in_backup, target_kind), {});
         }
     }
 }
@@ -1149,6 +1154,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .has_builtin_setting_fn = TimeSeriesSettings::hasBuiltin,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = String{R"DOCS_MD(
@@ -1372,6 +1378,7 @@ Near-monotonic timestamps barely compress under generic codecs and can otherwise
 creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
 Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
 created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
+An inner table whose engine doesn't apply column codecs, such as `File` or `Memory`, gets no generated codecs.
 The engine enables the codecs for subcolumns for its inner samples and recent samples tables without requiring the setting
 [enable_subcolumn_codecs](/reference/settings/session-settings/enable#enable_subcolumn_codecs) to be set.
 See also [Adjusting types of columns](#adjusting-column-types).
@@ -1918,7 +1925,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | 8 | The columns `min_time` and `max_time` were moved from the [tags](#tags-table) table to the new optional [time ranges](#time-ranges-table) table (the inner table `.inner_id.timeranges.<uuid>`, the keyword `TIME RANGES`), which is enabled by the [`store_time_ranges`](#settings) setting. The time ranges are always aggregated and always used to filter time series by time. The settings `store_min_time_and_max_time`, `aggregate_min_time_and_max_time` and `filter_by_min_time_and_max_time` apply to the earlier versions only. The inner tags table of a new table uses `ReplacingMergeTree` |
 | 9 | The default partition key of an inner [recent samples](#recent-samples-table) table names the timezone: `toStartOfInterval(toDateTime(timestamp, 'UTC'), toIntervalHour(5))`. Earlier versions generate it without one, and `toStartOfInterval` counts hours from local midnight, so a change of the server timezone moves the meaning of the partition values they have already written. Existing tables keep the key they were created with, which no `ALTER` can change |
 | 10 | External target tables are not supported for new tables: every target of a table of this version is an inner table. The settings `id_type` and `id_generator` are not supported either: the type of the `id` column and the expression generating identifiers are declared in `TAGS INNER COLUMNS` (see [The `id` column](#id-column)). Tables of earlier versions keep their external target tables and these settings. The stored data didn't change |
-| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of the length of the buckets. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'timestamp_and_value'` |
+| 11 | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store buckets of samples: a row keeps the samples of one time series within one time bucket (the columns `samples`, `bucket`, `min_time`, `max_time`) in an `AggregatingMergeTree` ordered by `(id, bucket)`. The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of the length of the buckets. The settings [`samples_bucket_step_seconds`](#settings), [`samples_partition_by`](#settings), [`samples_index_granularity_bytes`](#settings), [`recent_samples_bucket_step_seconds`](#settings) and [`recent_samples_index_granularity_bytes`](#settings) were introduced, and the defaults of [`samples_index_granularity`](#settings) and [`recent_samples_index_granularity`](#settings) changed. Tables of earlier versions store one sample per row in the columns `timestamp` and `value`: they can still be read, written into and queried with PromQL, and the [timeSeriesSelector](/reference/functions/table-functions/timeSeriesSelector) table function reads them without a conversion when its argument `return_columns` is `'id_timestamp_value'` |
 | )DOCS_MD" + histograms_version + R"DOCS_MD( | The [samples](#samples-table) and [recent samples](#recent-samples-table) tables store native histogram samples in the column `histograms` of the same rows as the float samples (integer and float histograms with their own count types, the buckets as pairs of the bucket index and the count), with counter reset hints updated as described [above](#samples-table), and merged by `timeSeriesGroupArray`; the outer column `histograms` and the setting [`native_histogram_bucket_limit`](#settings) were introduced. Tables of earlier versions store no histograms: the Prometheus remote-write protocol drops the native histograms sent to them with a warning |
 | )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( | The [tags](#tags-table) table stores a row of a time series for each time bucket with samples of the series (the column `bucket`, the setting [`tags_bucket_step_seconds`](#settings)). The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of that setting. An inner table is partitioned by the month of `bucket` (the setting [`tags_partition_by`](#settings)) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column, so there is no [time ranges](#time-ranges-table) table and no `store_time_ranges` setting |
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |

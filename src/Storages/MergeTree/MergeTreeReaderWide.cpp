@@ -62,6 +62,7 @@ namespace
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -883,7 +884,10 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
                 size_t rows = 0;
                 size_t j = i;
                 while (j < run_end && stripes.stripeOf(segments[j].mark) == stripe)
-                    rows += segments[j++].rows;
+                {
+                    rows += segments[j].rows;
+                    ++j;
+                }
                 serveRowsFromColumnsCache(segments[i].mark, row_begin, rows, res_columns, shared_columns);
                 i = j;
             }
@@ -1349,17 +1353,14 @@ void MergeTreeReaderWide::addStreams(
 std::optional<String> MergeTreeReaderWide::getStreamName(
     const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
 {
-    if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+    /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
+    if (ISerialization::isPossibleOffsetsOfNested(substream_path))
     {
-        /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
-        /// They stay while it has a column in the part.
-        if (!ISerialization::isPossibleOffsetsOfNested(substream_path))
-            return {};
-
-        auto nested_in_part = part_columns.tryGetPhysical(Nested::extractTableName(name_and_type.getNameInStorage()));
-        if (!nested_in_part || !isNested(nested_in_part->type))
+        if (!columns_without_sizes_source.empty() && columns_without_sizes_source.contains(name_and_type.name))
             return {};
     }
+    else if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+        return {};
 
     return IMergeTreeDataPart::getStreamNameForColumn(
         name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
@@ -1651,7 +1652,7 @@ ReadBuffer * MergeTreeReaderWide::getStream(
         if (column && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
         {
             throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
+                ErrorCodes::CORRUPTED_DATA,
                 "Stream {} for column {} with type {} is not found",
                 ISerialization::getFileNameForStream(
                     name_and_type.name, substream_path, ISerialization::StreamFileNameSettings(*storage_settings)),
@@ -2037,7 +2038,7 @@ void MergeTreeReaderWide::readData(
 
         auto * stream = streams.find(getStreamKey(substream_path, *stream_name));
         if (!stream)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Stream {} for column {} is not found", *stream_name, name_and_type.name);
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Stream {} for column {} is not found", *stream_name, name_and_type.name);
 
         stream->seekToMark(mark);
     };

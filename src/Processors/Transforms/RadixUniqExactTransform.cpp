@@ -516,8 +516,8 @@ public:
         const UInt8 * null_map,
         Extract && extract,
         Same && same,
-        [[maybe_unused]] Defer && defer = nullptr,
-        [[maybe_unused]] ExtractDeferred && extract_deferred = nullptr)
+        Defer && defer = nullptr,
+        ExtractDeferred && extract_deferred = nullptr)
     {
         constexpr bool has_deferred = !std::is_same_v<std::decay_t<Defer>, std::nullptr_t>;
         auto & stream = streams[stream_index];
@@ -551,7 +551,8 @@ public:
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
                     has_routed = true;
                     recent.fill(key);
-                    keys[num_keys++] = key;
+                    keys[num_keys] = key;
+                    ++num_keys;
                 }
                 else if (skip_recent)
                 {
@@ -562,7 +563,8 @@ public:
                 }
                 else
                 {
-                    keys[num_keys++] = key;
+                    keys[num_keys] = key;
+                    ++num_keys;
                 }
             };
 
@@ -580,7 +582,8 @@ public:
                 {
                     if (defer(row))
                     {
-                        deferred_positions[num_deferred++] = static_cast<UInt32>(row - begin);
+                        deferred_positions[num_deferred] = static_cast<UInt32>(row - begin);
+                        ++num_deferred;
                         continue;
                     }
                 }
@@ -671,7 +674,8 @@ public:
                     size_t row = begin;
                     if (row == 0)
                     {
-                        keys[num_keys++] = valueKey(data(row));
+                        keys[num_keys] = valueKey(data(row));
+                        ++num_keys;
                         ++row;
                     }
                     num_keys = appendDistinctFromPrevious<T, Key>(bytes, row, end, keys.data(), num_keys);
@@ -716,7 +720,8 @@ public:
                 if (num_seen_recent == 0)
                 {
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
-                    keys[num_keys++] = valueKey(data(row));
+                    keys[num_keys] = valueKey(data(row));
+                    ++num_keys;
                     recent.fill(keys[0]);
                     ++row;
                 }
@@ -733,7 +738,10 @@ public:
             else
             {
                 for (size_t row = begin; row < end; ++row)
-                    keys[num_keys++] = valueKey(data(row));
+                {
+                    keys[num_keys] = valueKey(data(row));
+                    ++num_keys;
+                }
             }
 
             if (skip_duplicates)
@@ -1232,7 +1240,8 @@ private:
         }
 
         push</*detect_hot=*/true>(stream, bucketHash(key) >> (64 - bucket_bits), key);
-        if (++stream.num_buffered > stream.deduplication_budget) [[unlikely]]
+        ++stream.num_buffered;
+        if (stream.num_buffered > stream.deduplication_budget) [[unlikely]]
             deduplicateStream(stream);
     }
 
@@ -1267,7 +1276,10 @@ private:
 
             /// The set may need to grow, the stream may switch to another mode, or the keys may be deduplicated.
             if (i < num_keys)
-                insert(stream, keys[i++]);
+            {
+                insert(stream, keys[i]);
+                ++i;
+            }
         }
 
         if (!stream.hot_buckets.empty()) [[unlikely]]
@@ -1310,7 +1322,8 @@ private:
         Cursor & cursor = stream.local_cursors[bucket];
         if (cursor.pos == cursor.end) [[unlikely]]
             addBlock<detect_hot>(stream, bucket);
-        *cursor.pos++ = key;
+        *cursor.pos = key;
+        ++cursor.pos;
     }
 
     /// The copies of a few frequent keys that are not consecutive pile up in their buffers, and the median of
@@ -1835,13 +1848,43 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
     {
         const char * chars = reinterpret_cast<const char *>(column_string->getChars().data());
         const auto * offsets = column_string->getOffsets().data();
+        /// When most strings in the first batch are empty, drop repeated offsets without branching on
+        /// each string in `routeRows`. Empty strings occupy no bytes, so the remaining offsets still
+        /// index the original chars. A null map needs the original row numbers.
+        size_t num_rows = column_string->size();
+        ColumnString::Offsets compact_offsets;
+        if (!null_map && num_rows >= KEYS_BATCH_SIZE)
+        {
+            size_t num_empty = 0;
+            for (size_t i = 0; i < KEYS_BATCH_SIZE; ++i)
+                num_empty += column_string->isDefaultAt(i);
+            if (num_empty > KEYS_BATCH_SIZE / 2)
+            {
+                /// Keep one empty string at the front, even if the first string was nonempty.
+                size_t count = 1;
+                if (!column_string->hasOnlyTypeDefaults())
+                {
+                    compact_offsets.resize_exact(num_rows + 1);
+                    compact_offsets[0] = 0;
+                    for (size_t i = 0; i < num_rows; ++i)
+                    {
+                        compact_offsets[count] = offsets[i];
+                        count += !column_string->isDefaultAt(i);
+                    }
+                    offsets = compact_offsets.data();
+                }
+                rows.fetch_add(num_rows - count, std::memory_order_relaxed);
+                num_rows = count;
+            }
+        }
+
         /// The offsets are padded on the left, and the offset before the first row is 0, as in `ColumnString::offsetAt`;
         /// the index is signed so that the row 0 does not wrap around.
         auto start_of = [offsets](size_t row) { return offsets[static_cast<ssize_t>(row) - 1]; };
         auto size_of = [offsets, start_of](size_t row) { return offsets[row] - start_of(row); };
         bool & routed_empty_string = streams[stream].routed_empty_string;
         routeRows(
-            stream, column.size(), null_map,
+            stream, num_rows, null_map,
             [&](size_t row)
             {
                 const size_t size = size_of(row);

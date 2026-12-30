@@ -63,6 +63,9 @@ DataTypePtr removeSimpleAggregateFunction(const DataTypePtr & type, const DataTy
 /// True for `SimpleAggregateFunction(f, Bool)` whose `f` returns `Bool`; such a type keeps `Bool` values under its own name.
 bool isSimpleAggregateFunctionOfBool(const IDataType & type);
 
+/// True if `type` is `SimpleAggregateFunction`, or a flattenable `Tuple` with such an element at any depth.
+bool hasSimpleAggregateFunction(const DataTypePtr & type);
+
 /// The type of a stored definition (table metadata, `columns.txt` of a part, ZooKeeper, a kept mutation, the header of a data file).
 /// `Nullable(SimpleAggregateFunction(f, T))`, which older versions allowed, is read as `SimpleAggregateFunction(f, Nullable(T))`,
 /// with the same columns, and likewise for `LowCardinality`, except inside a `Variant`, whose data is located by its names.
