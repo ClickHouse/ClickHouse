@@ -10,7 +10,6 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <boost/algorithm/hex.hpp>
-#include <Common/Hex.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SipHash.h>
@@ -22,8 +21,6 @@
 
 #include <limits>
 #include <mutex>
-
-#include "config.h"
 
 namespace DB
 {
@@ -229,15 +226,11 @@ size_t FormatSchemaCache::ParsedSchemaKeyHash::operator()(const ParsedSchemaKey 
 
 String FormatSchemaCache::hashContent(const String & content)
 {
-#if USE_SSL
     String content_hash_hex;
     auto hash = encodeSHA256(content);
     content_hash_hex.resize(hash.size() * 2);
     boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
     return content_hash_hex;
-#else
-    return getHexUIntLowercase(sipHash64(content));
-#endif
 }
 
 String FormatSchemaCache::getFileName(const String & hashing_content, const String & extension, const String & key_salt)
