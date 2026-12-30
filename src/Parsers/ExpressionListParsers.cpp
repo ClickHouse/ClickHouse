@@ -4518,7 +4518,16 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
     if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    {
+        /// The subject of `BETWEEN` is in the AST twice, and the AST is walked as a tree, so nested `BETWEEN` double its size.
+        ASTPtr subject;
+        if (!layers.back()->popOperand(subject))
+            return Action::NONE;
+        pos.addBacktracks(subject->checkSize(std::numeric_limits<size_t>::max()));
+        layers.back()->pushOperand(std::move(subject));
+
         ++layers.back()->between_counter;
+    }
 
     return Action::OPERAND;
 }
