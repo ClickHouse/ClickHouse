@@ -13469,17 +13469,10 @@ static DataTypes getPartitionConstructorTypes(const ASTFunction & function, size
     return {};
 }
 
-static bool partitionExpressionHasAliases(const IAST & ast)
+static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionConstructor(const ASTPtr & ast, const ContextPtr & context)
 {
-    checkStackSize();
-    return !ast.tryGetAlias().empty()
-        || std::ranges::any_of(ast.children, [](const ASTPtr & child) { return partitionExpressionHasAliases(*child); });
-}
-
-static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionAliases(const ASTPtr & ast, const ContextPtr & context)
-{
-    /// Resolve sibling aliases together, respecting lambda and subquery scopes. Keep
-    /// the original AST for bare literals, which may have more precision than `Float64`.
+    /// Analyze the whole constructor to validate parameters, resolve aliases and expand
+    /// `untuple`. Keep the original AST for literals with more precision than `Float64`.
     auto copy = ast->clone();
     ASTPartition::resolveNumberLiterals(*copy);
     ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(copy);
@@ -13496,8 +13489,6 @@ struct EvaluatedPartitionValue
 {
     Field value;
     DataTypePtr type;
-    /// For a constructor, this is the ordinary expression type before key conversion.
-    DataTypePtr expression_type;
     /// Keep the column for nested `Dynamic` and `Variant` alternatives until the numeric checks are done.
     ColumnPtr source_column = {};
 
@@ -13533,40 +13524,34 @@ static EvaluatedPartitionValue evaluatePartitionValue(
         if (const auto * literal = ast->as<ASTLiteral>())
         {
             auto literal_type = resolved ? resolved->getResultType() : applyVisitor(FieldToDataType(), literal->value);
-            return {literal->value, literal_type, literal_type};
+            return {literal->value, literal_type};
         }
 
-        if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
+        if (const auto * function = ast->as<ASTFunction>(); function && function->arguments
+            && (function->name == "array" || function->name == "tuple" || function->name == "map"))
         {
-            const auto & arguments = function->arguments->children;
             ASTPtr analysis_ast;
-            if (!resolved && (function->name == "array" || function->name == "tuple" || function->name == "map")
-                && partitionExpressionHasAliases(*ast))
-                std::tie(resolved, analysis_ast) = resolvePartitionAliases(ast, context);
+            if (!resolved)
+                std::tie(resolved, analysis_ast) = resolvePartitionConstructor(ast, context);
 
             /// A lambda alias can shadow the constructor name. In that case use
             /// the resolved expression's typed result, without substituting its inputs.
-            const auto * constructor = resolved ? getPartitionSource(resolved).as<FunctionNode>() : nullptr;
-            const auto * resolved_arguments = constructor && constructor->getFunctionName() == function->name
-                && (!analysis_ast || constructor->getOriginalAST() == analysis_ast)
-                ? &constructor->getArguments().getNodes() : nullptr;
-            const size_t size = resolved_arguments ? resolved_arguments->size() : arguments.size();
-            const auto types = getPartitionConstructorTypes(*function, size, type);
-            if (!types.empty() && (!resolved || resolved_arguments))
+            const auto * constructor = getPartitionSource(resolved).as<FunctionNode>();
+            if (constructor && constructor->getFunctionName() == function->name
+                && (!analysis_ast || constructor->getOriginalAST() == analysis_ast))
             {
-                const auto * syntax = constructor && constructor->hasOriginalAST()
-                    ? constructor->getOriginalAST()->as<ASTFunction>() : nullptr;
-                ColumnsWithTypeAndName source_arguments;
-                source_arguments.reserve(size);
-                Row values;
-                values.reserve(size);
-                for (size_t i = 0; i < size; ++i)
+                const auto & arguments = function->arguments->children;
+                const auto & resolved_arguments = constructor->getArguments().getNodes();
+                const auto types = getPartitionConstructorTypes(*function, resolved_arguments.size(), type);
+                if (!types.empty())
                 {
-                    ASTPtr argument;
-                    QueryTreeNodePtr resolved_argument;
-                    if (resolved_arguments)
+                    const auto * syntax = constructor->hasOriginalAST() ? constructor->getOriginalAST()->as<ASTFunction>() : nullptr;
+                    Row values;
+                    values.reserve(types.size());
+                    for (size_t i = 0; i < types.size(); ++i)
                     {
-                        resolved_argument = (*resolved_arguments)[i];
+                        ASTPtr argument;
+                        const auto & resolved_argument = resolved_arguments[i];
                         const auto & origin = getPartitionSource(resolved_argument).getOriginalAST();
                         /// `untuple` can shift arguments even when the total arity stays the same.
                         /// Only reuse exact literals from the corresponding node in the analysis copy.
@@ -13576,31 +13561,23 @@ static EvaluatedPartitionValue evaluatePartitionValue(
                         else if (origin && origin->as<ASTFunction>())
                             /// An alias can name a constructor used with a different destination scale.
                             argument = origin;
+
+                        auto [value, value_type, source_column] = evaluatePartitionValue(argument, types[i], context, resolved_argument);
+                        values.push_back(convertPartitionFieldToType(value, value_type, types[i], source_column.get()));
                     }
-                    else
-                        argument = arguments[i];
 
-                    auto [value, value_type, expression_type, source_column] =
-                        evaluatePartitionValue(argument, types[i], context, resolved_argument);
-                    if (!resolved)
-                        source_arguments.emplace_back(nullptr, expression_type, argument->tryGetAlias());
-                    values.push_back(convertPartitionFieldToType(value, value_type, types[i], source_column.get()));
+                    auto key_type = removeLowCardinalityAndNullable(type);
+                    if (function->name == "tuple")
+                        return {Tuple(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type};
+                    if (function->name == "array")
+                        return {Array(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type};
+
+                    Map entries;
+                    entries.reserve(values.size() / 2);
+                    for (size_t i = 0; i < values.size(); i += 2)
+                        entries.emplace_back(Tuple{std::move(values[i]), std::move(values[i + 1])});
+                    return {std::move(entries), key_type};
                 }
-
-                auto expression_type = resolved
-                    ? resolved->getResultType()
-                    : FunctionFactory::instance().get(function->name, context)->getReturnType(source_arguments);
-                auto key_type = removeLowCardinalityAndNullable(type);
-                if (function->name == "tuple")
-                    return {Tuple(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type, expression_type};
-                if (function->name == "array")
-                    return {Array(std::make_move_iterator(values.begin()), std::make_move_iterator(values.end())), key_type, expression_type};
-
-                Map entries;
-                entries.reserve(values.size() / 2);
-                for (size_t i = 0; i < values.size(); i += 2)
-                    entries.emplace_back(Tuple{std::move(values[i]), std::move(values[i + 1])});
-                return {std::move(entries), key_type, expression_type};
             }
         }
     }
@@ -13615,12 +13592,12 @@ static EvaluatedPartitionValue evaluatePartitionValue(
         const auto expression = constant ? ConstantValue{constant->getColumn(), constant->getResultType()}
                                          : evaluateConstantExpressionAsColumn(resolved ? resolved->toAST() : ast, context);
         const auto active = resolveActiveAlternative(expression);
-        return {active.getField(), active.getType(), expression.getType(), active.getColumn()->getDataColumnPtr()};
+        return {active.getField(), active.getType(), active.getColumn()->getDataColumnPtr()};
     }
 
     ASTPartition::resolveNumberLiterals(*ast);
     auto [value, value_type] = evaluateConstantExpression(ast, context);
-    return {std::move(value), value_type, value_type};
+    return {std::move(value), value_type};
 }
 
 String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr local_context, const DataPartsLock * acquired_lock) const

@@ -132,6 +132,7 @@ DROP TABLE t_partition_alias_float;
 DROP TABLE IF EXISTS t_partition_alias_map;
 CREATE TABLE t_partition_alias_map (p Map(String, Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
 INSERT INTO t_partition_alias_map VALUES (map('a', '1000000.00', 'b', '0.00'), 1), (map('a', '1000000.01', 'b', '0.00'), 2);
+ALTER TABLE t_partition_alias_map DROP PARTITION tuple(map(2)('a', 1000000, 'b', 0)); -- { serverError FUNCTION_CANNOT_HAVE_PARAMETERS }
 ALTER TABLE t_partition_alias_map DROP PARTITION tuple(map('a', CAST(1000000.01 AS Float32) AS x, 'b', CAST(0 AS Float64))); -- { serverError INVALID_PARTITION_VALUE }
 SELECT id FROM t_partition_alias_map ORDER BY id;
 DROP TABLE t_partition_alias_map;
@@ -151,3 +152,13 @@ INSERT INTO t_alias_ref VALUES (([1000000, 0], ['1000000.00', '0.00']), 1), (([1
 ALTER TABLE t_alias_ref DROP PARTITION tuple((array(CAST(1000000.01 AS Float32), CAST(0 AS Float64)) AS a, a)); -- { serverError INVALID_PARTITION_VALUE }
 SELECT id FROM t_alias_ref ORDER BY id;
 DROP TABLE t_alias_ref;
+
+-- Validate constructor parameters before using any arguments as partition values.
+DROP TABLE IF EXISTS t_partition_constructor;
+CREATE TABLE t_partition_constructor (p Array(Decimal(10, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_constructor VALUES (['1.00'], 1), (['1.00', '2.00'], 2), (['3.00', '4.00'], 3);
+ALTER TABLE t_partition_constructor DROP PARTITION tuple(array(2)(1)); -- { serverError FUNCTION_CANNOT_HAVE_PARAMETERS }
+ALTER TABLE t_partition_constructor DROP PARTITION tuple(array(untuple(tuple(1, 2))));
+ALTER TABLE t_partition_constructor DROP PARTITION tuple(array(untuple(tuple(3, 4)) AS x));
+SELECT id FROM t_partition_constructor ORDER BY id;
+DROP TABLE t_partition_constructor;
