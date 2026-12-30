@@ -131,11 +131,11 @@ of them is live. The replica holding it rewrites its lease while it needs it; a 
 been rewritten for a whole lease period is ignored by the other replicas.
 Set to 0 to run compaction without the lock, relying solely on the optimistic commit CAS.
 )", DATABASE_AND_TABLE_SETTING) \
-    DECLARE(Bool, allow_experimental_iceberg_compaction, false, R"(
+    ALIAS(Bool, allow_iceberg_compaction, false, R"(
 Per-table counterpart of the query-level setting of the same name: allows background compaction and `OPTIMIZE` for this Iceberg table.
 Unlike the query-level setting, this one is stored in the table definition, so it survives a server restart.
 When it is not set explicitly in the table definition, the query-level setting of the context that initializes the table metadata is used instead.
-)", DATABASE_AND_TABLE_SETTING) \
+)", DATABASE_AND_TABLE_SETTING, allow_experimental_iceberg_compaction) \
     ALIAS(Bool, enable_cleanup_old_data_files_compaction, false, R"(
 Per-table counterpart of the query-level setting of the same name: allows expiring the snapshots that a newer one replaced longer
 than `iceberg_compaction_data_cleanup` ago, together with the files that only they reference, for a table with background compaction.

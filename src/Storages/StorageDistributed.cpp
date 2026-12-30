@@ -175,6 +175,7 @@ namespace Setting
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool distributed_background_insert_batch;
     extern const SettingsUInt64 distributed_background_insert_timeout;
+    extern const SettingsUInt64 distributed_background_insert_max_retries;
     extern const SettingsMilliseconds distributed_background_insert_sleep_time_ms;
     extern const SettingsMilliseconds distributed_background_insert_max_sleep_time_ms;
     extern const SettingsBool distributed_background_insert_split_batch_on_failure;
@@ -204,6 +205,7 @@ namespace DistributedSetting
 {
     extern const DistributedSettingsUInt64 background_insert_batch;
     extern const DistributedSettingsMilliseconds background_insert_max_sleep_time_ms;
+    extern const DistributedSettingsUInt64 background_insert_max_retries;
     extern const DistributedSettingsMilliseconds background_insert_sleep_time_ms;
     extern const DistributedSettingsUInt64 background_insert_split_batch_on_failure;
     extern const DistributedSettingsUInt64 bytes_to_delay_insert;
@@ -772,7 +774,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
         {
             /// Always calculate optimized cluster here, to avoid conditions during read()
             /// (Anyway it will be calculated in the read())
-            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, storage_snapshot, query_info);
+            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, query_info);
             if (optimized_cluster)
             {
                 LOG_DEBUG(log, "Skipping irrelevant shards - the query will be sent to the following shards of the cluster (shard numbers): {}",
@@ -2298,10 +2300,7 @@ ClusterPtr StorageDistributed::tryGetCluster() const
     return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
 }
 
-ClusterPtr StorageDistributed::getOptimizedCluster(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const SelectQueryInfo & query_info) const
+ClusterPtr StorageDistributed::getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const
 {
     ClusterPtr cluster = getCluster();
     const Settings & settings = local_context->getSettingsRef();
@@ -2311,7 +2310,7 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
 
     if (hasShardingKeyForReads() && sharding_key_is_usable)
     {
-        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, storage_snapshot, local_context);
+        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, local_context);
         if (optimized)
             return optimized;
     }
@@ -2369,7 +2368,6 @@ IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster,
 ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     ClusterPtr cluster,
     const SelectQueryInfo & query_info,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
     ContextPtr local_context) const
 {
     if (!query_info.filter_actions_dag)
@@ -2613,6 +2611,9 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
     if (!distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms].changed)
         distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms]
             = context->getSettingsRef()[Setting::distributed_background_insert_max_sleep_time_ms];
+    if (!distributed_settings[DistributedSetting::background_insert_max_retries].changed)
+        distributed_settings[DistributedSetting::background_insert_max_retries]
+            = context->getSettingsRef()[Setting::distributed_background_insert_max_retries];
 }
 
 namespace
@@ -2877,6 +2878,7 @@ The `Remote` and `RemoteSecure` table engines are the persistent, configuration-
 | `background_insert_split_batch_on_failure` | The same as [`distributed_background_insert_split_batch_on_failure`](/reference/settings/session-settings/distributed-background#distributed_background_insert_split_batch_on_failure)                                                                   | `0`           |
 | `background_insert_sleep_time_ms`          | The same as [`distributed_background_insert_sleep_time_ms`](/reference/settings/session-settings/distributed-background#distributed_background_insert_sleep_time_ms)                                                                                     | `0`           |
 | `background_insert_max_sleep_time_ms`      | The same as [`distributed_background_insert_max_sleep_time_ms`](/reference/settings/session-settings/distributed-background#distributed_background_insert_max_sleep_time_ms)                                                                             | `0`           |
+| `background_insert_max_retries`            | The same as [`distributed_background_insert_max_retries`](/reference/settings/session-settings/distributed-background#distributed_background_insert_max_retries): after this many failed attempts to send a file, it is moved to the `broken` subdirectory. `0` means unlimited.            | `0`           |
 | `flush_on_detach`                          | Flush data to remote nodes on `DETACH`/`DROP`/server shutdown.                                                                                                                                                                        | `true`        |
 
 <Note>

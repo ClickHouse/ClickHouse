@@ -877,6 +877,7 @@ Servers that share such a path see each other's files, and one server can delete
 
 Give every server that writes its own path.
 Only disks with `readonly` set to `true` can point to the path of a disk that writes, as described in [Metadata snapshot](/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot).
+The exception is tables with [leader election](/reference/engines/table-engines/mergetree-family/mergetree#leader-election-on-shared-storage): all servers of such a table must use the same path.
 The `endpoint` and `endpoint_subpath` parameters expand [macros](/reference/settings/server-settings/settings/other#macros), so one configuration file can serve all servers:
 
 ```xml

@@ -583,7 +583,7 @@ ContextMutablePtr makeContext()
     ContextPtr global_context = getContext().context;
     ContextMutablePtr context = Context::createCopy(global_context);
     context->setSetting("allow_suspicious_low_cardinality_types", 1);
-    context->setSetting("allow_experimental_nlp_functions", 1);
+    context->setSetting("allow_nlp_functions", 1);
     context->setSetting("allow_deprecated_error_prone_window_functions", 1);
     context->setSetting("allow_not_comparable_types_in_comparison_functions", 1);
     context->setSetting("allow_experimental_time_time64_type", 1);
@@ -1893,7 +1893,9 @@ struct FunctionsStressTestThread
                 if (!bulk_exception)
                     stats.reportProblem(P_BULK_SUCCESS_BUT_ROW_ERROR, fmt::format("single-row query: {} multi-row query: {}; exception: {}", operation.describe(), operation.describe(true), getCurrentExceptionMessage(true)));
 
-                if (!operation.args.empty() && isSameTypeWithTimeZones(*result_type, *operation.args[0].type))
+                /// `Nothing` has no values, so an exception for a row of this type does not break the property.
+                if (!operation.args.empty() && !isNothing(operation.args[0].type)
+                    && isSameTypeWithTimeZones(*result_type, *operation.args[0].type))
                 {
                     if (resolved_function->isIdempotent(operation.args))
                         stats.reportProblem(P_BROKEN_IDEMPOTENCE, fmt::format("{} exception: {}", operation.describe(), getCurrentExceptionMessage(true)));

@@ -1,15 +1,13 @@
 set(ENABLE_AWS_S3_DEFAULT OFF)
 
-if(ENABLE_LIBRARIES AND (OS_LINUX OR OS_DARWIN) AND TARGET OpenSSL::Crypto)
+if(ENABLE_LIBRARIES AND (OS_LINUX OR OS_DARWIN))
     set(ENABLE_AWS_S3_DEFAULT ON)
 endif()
 
 option(ENABLE_AWS_S3 "Enable AWS S3" ${ENABLE_AWS_S3_DEFAULT})
 
 if(ENABLE_AWS_S3)
-    if(NOT TARGET OpenSSL::Crypto)
-        message (${RECONFIGURE_MESSAGE_LEVEL} "Can't use AWS SDK without OpenSSL")
-    elseif(NOT (OS_LINUX OR OS_DARWIN))
+    if(NOT (OS_LINUX OR OS_DARWIN))
         message (${RECONFIGURE_MESSAGE_LEVEL} "Can't use AWS SDK with platform ${CMAKE_SYSTEM_NAME}")
     endif()
 endif()

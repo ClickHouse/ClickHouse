@@ -124,6 +124,7 @@ void registerInputFormatPuffin(FormatFactory & factory);
 void registerOutputFormatPuffin(FormatFactory & factory);
 void registerInputFormatDWARF(FormatFactory & factory);
 void registerInputFormatPCAP(FormatFactory & factory);
+void registerInputFormatMCAPMetadata(FormatFactory & factory);
 void registerInputFormatOne(FormatFactory & factory);
 
 #if USE_HIVE
@@ -174,6 +175,7 @@ void registerFreeformSchemaReader(FormatFactory & factory);
 void registerPuffinSchemaReaders(FormatFactory & factory);
 void registerDWARFSchemaReader(FormatFactory & factory);
 void registerPCAPSchemaReader(FormatFactory & factory);
+void registerMCAPMetadataSchemaReader(FormatFactory & factory);
 void registerOneSchemaReader(FormatFactory & factory);
 void registerNpySchemaReader(FormatFactory & factory);
 void registerFormSchemaReader(FormatFactory & factory);
@@ -313,6 +315,7 @@ void registerFormats()
     registerOutputFormatPuffin(factory);
     registerInputFormatDWARF(factory);
     registerInputFormatPCAP(factory);
+    registerInputFormatMCAPMetadata(factory);
     registerInputFormatOne(factory);
 
     registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(factory);
@@ -358,6 +361,7 @@ void registerFormats()
     registerPuffinSchemaReaders(factory);
     registerDWARFSchemaReader(factory);
     registerPCAPSchemaReader(factory);
+    registerMCAPMetadataSchemaReader(factory);
     registerOneSchemaReader(factory);
     registerNpySchemaReader(factory);
     registerFormSchemaReader(factory);
