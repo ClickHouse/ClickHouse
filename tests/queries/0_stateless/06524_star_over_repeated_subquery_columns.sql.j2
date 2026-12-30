@@ -62,6 +62,7 @@ SELECT *, number + 10 AS number FROM remote('127.0.0.1', numbers(2)) ORDER BY AL
 SELECT *, number + 10 AS number FROM remote('127.0.0.{1,2}', numbers(2)) ORDER BY ALL;
 SELECT *, number + 10 AS number FROM remote('127.0.0.{1,2}', numbers(2)) ORDER BY ALL LIMIT 1 SETTINGS distributed_group_by_no_merge = 1;
 SELECT true AS x, 1 AS x FROM remote('127.0.0.1', numbers(1));
+SELECT * FROM remote('127.0.0.1', system.one) CROSS JOIN (SELECT 7 AS dummy) SETTINGS joined_subquery_requires_alias = 0;
 SELECT *, number + 10 AS number FROM remote('127.0.0.1', view(SELECT number * 2 AS k, number FROM numbers(2))) ORDER BY k WITH FILL FROM 0 TO 4 INTERPOLATE (number AS number + 1);
 SELECT * FROM remote('127.0.0.{1,2}', system.one) AS d GLOBAL JOIN (SELECT DISTINCT number + 1 AS number, * FROM numbers(1)) AS s ON d.dummy + 1 = s.number SETTINGS serialize_query_plan = 1;
 SELECT * FROM b4 AS d JOIN (SELECT number + 1 AS number, * FROM numbers(2)) AS s ON s.number = d.id ORDER BY ALL;

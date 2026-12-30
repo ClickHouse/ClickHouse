@@ -838,7 +838,12 @@ static bool hasDifferentExpressionsWithSameName(const QueryTreeNodePtr & query_t
     for (size_t position = 0; position < projection_columns.size(); ++position)
     {
         auto [it, inserted] = name_to_first_position.emplace(projection_columns[position].name, position);
-        if (!inserted && get_expression_hash(it->second) != get_expression_hash(position))
+        if (inserted)
+            continue;
+
+        /// Columns of two different sources without an alias have the same hash.
+        if (get_expression_hash(it->second) != get_expression_hash(position)
+            || !projection_nodes[it->second]->isEqualLocal(*projection_nodes[position], {.compare_aliases = false}))
             return true;
     }
 
