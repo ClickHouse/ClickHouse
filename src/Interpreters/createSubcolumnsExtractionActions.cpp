@@ -14,7 +14,8 @@ ActionsDAG createSubcolumnsExtractionActions(
     const Block & available_columns,
     const Names & required_columns,
     const ContextPtr & context,
-    const ColumnsDescription * table_columns)
+    const ColumnsDescription * table_columns,
+    bool with_ephemeral)
 {
     /// Create a new ActionsDAG that only extracts all subcolumns that are not presented in the available_columns.
     ActionsDAG extract_subcolumns_dag;
@@ -34,11 +35,13 @@ ActionsDAG createSubcolumnsExtractionActions(
         /// the same name: its values would not be the values of the subcolumn of the table.
         /// An `EPHEMERAL` column counts as well: it is an input of the `DEFAULT` and `MATERIALIZED` expressions
         /// evaluated on `INSERT`. It is in no part, so for the other callers its subcolumn is simply not available.
+        /// On read (without `with_ephemeral`) it is not visible, and the name is resolved to a readable column.
         String column_name_in_table;
         String subcolumn_name_in_table;
         if (table_columns)
         {
-            auto column_in_table = table_columns->tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, required_column);
+            const auto kind = with_ephemeral ? GetColumnsOptions::AllPhysicalAndEphemeral : GetColumnsOptions::AllPhysicalAndAliases;
+            auto column_in_table = table_columns->tryGetColumnOrSubcolumn(kind, required_column);
             if (column_in_table && column_in_table->isSubcolumn())
             {
                 column_name_in_table = column_in_table->getNameInStorage();

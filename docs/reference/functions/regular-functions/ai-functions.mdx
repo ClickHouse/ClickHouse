@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for AI Functions'
 sidebarTitle: 'AI'
-slug: /sql-reference/functions/ai-functions
 title: 'AI Functions'
 doc_type: 'reference'
 ---
@@ -170,7 +169,7 @@ WHERE aiFilter(body, 'the customer is angry about shipping');
 
 ### Parameter map {#parameter-map}
 
-Each function accepts an optional trailing `Map(String, String)` of parameters. All values are strings (quote numbers, e.g. `'0.2'`). Unknown keys are rejected. A key that is present overrides the corresponding named-collection value; a key that is absent falls back to the named collection (for `model`/`max_tokens`) or the built-in default. The exception is the embedding functions (`aiEmbed`, `aiSimilarity`), which take `model` as a required positional argument (e.g. `aiEmbed(text, model[, params])`, `aiSimilarity(text1, text2, model[, params])`) and error if it is instead set in the parameter map or named collection. This is in order to enforce reproducible embeddings.
+Each function accepts an optional trailing `Map(String, String)` of parameters. All values are strings (quote numbers, e.g. `'0.2'`). Unknown keys are rejected. A key that is present overrides the corresponding named-collection value; a key that is absent falls back to the named collection (for `model`/`max_tokens`) or the built-in default. An absent `temperature` is not sent to the provider, so the provider's default applies. The exception is the embedding functions (`aiEmbed`, `aiSimilarity`), which take `model` as a required positional argument (e.g. `aiEmbed(text, model[, params])`, `aiSimilarity(text1, text2, model[, params])`) and error if it is instead set in the parameter map or named collection. This is in order to enforce reproducible embeddings.
 
 The following parameters are common to all the AI functions:
 
@@ -237,7 +236,7 @@ The server keeps the responses it receives from AI providers in a cache shared b
 
 A request is identified by the user, the function, the provider, endpoint, API version and API key of the named collection, the model, the other parameters (for example `max_tokens` or `dimensions`), the instructions derived from the constant arguments (for example the categories of `aiClassify`), and the input. A request that differs in any of them is sent to the provider. Each user has their own cached responses: a user never receives a response cached for another user's request. `aiEmbed` and `aiSimilarity` send the same request for a text, so they share its cached embedding.
 
-Requests with a non-zero `temperature` are never answered from the cache or stored in it, because a non-zero `temperature` asks the model for a new sample every time. `aiGenerate` (`0.7`) and `aiTranslate` (`0.3`) use a non-zero `temperature` by default. To let them use the cache, set `temperature` to `0` in the parameter map.
+Requests with an explicitly set non-zero `temperature` parameter are non-deterministic, and for this reason do not use the cache. Many models do not accept a `temperature` parameter, so it is optional. When `temperature` is unset, `aiGenerate` and `aiTranslate` do not use the cache, while `aiClassify`, `aiFilter`, `aiExtract` and `aiRedact` do.
 
 The cache does not help when:
 
@@ -388,7 +387,7 @@ aiClassify(text, categories[, params])
 
 - `text` — Text to classify. [`String`](/reference/data-types/string)
 - `categories` — Constant list of candidate category labels. [`Array(String)`](/reference/data-types/array)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `4096`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -510,7 +509,7 @@ aiExtract(text, instruction_or_schema[, params])
 
 - `text` — Text to extract information from. [`String`](/reference/data-types/string)
 - `instruction_or_schema` — Free-form extraction instruction, or a constant JSON object describing the fields to extract. [`const String`](/reference/data-types/string)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `4096`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -573,7 +572,7 @@ aiFilter(text, condition[, params])
 
 - `text` — Text to evaluate. [`String`](/reference/data-types/string)
 - `condition` — Constant natural-language condition the text must satisfy. [`String`](/reference/data-types/string)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `4096`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -628,7 +627,7 @@ aiGenerate(prompt[, params])
 **Arguments**
 
 - `prompt` — The user prompt or question to send to the model. [`String`](/reference/data-types/string)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.7`), `max_tokens` (maximum output tokens per call; default `1024`), `system_prompt` (constant system-level instruction guiding the model's behavior; default a generic assistant prompt). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.7`), `max_tokens` (maximum output tokens per call; default `4096`), `system_prompt` (constant system-level instruction guiding the model's behavior; default a generic assistant prompt). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -686,7 +685,7 @@ newline, and carriage return are also normalized to spaces before the request, s
 byte-identical to inputs that contain them.
 
 Because `aiRedact` returns the whole input text with PII replaced, the output is about as long as the input.
-Set `max_tokens` (default `1024`) above the input length in tokens; a reply truncated by a too-low limit is
+Set `max_tokens` (default `4096`) above the input length in tokens; a reply truncated by a too-low limit is
 rejected with `AI_PROVIDER_RESPONSE_TRUNCATED` (or yields the column default when `ai_function_throw_on_error`
 is disabled) rather than returning partially redacted text.
 
@@ -706,7 +705,7 @@ aiRedact(text, categories[, params])
 
 - `text` — Text to redact. [`String`](/reference/data-types/string)
 - `categories` — Constant list of PII categories to redact (e.g. `['name', 'ssn', 'credit_card']`). An empty array falls back to a default set of common categories (name, email, phone number, address, credit card, IP address). [`Array(String)`](/reference/data-types/array)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024` — because `aiRedact` returns the full text, set it above the input length in tokens; a reply truncated by a too-low limit is rejected rather than returning partially redacted text), `replacement` (token that replaces each detected PII span; default `[REDACTED]`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `4096` — because `aiRedact` returns the full text, set it above the input length in tokens; a reply truncated by a too-low limit is rejected rather than returning partially redacted text), `replacement` (token that replaces each detected PII span; default `[REDACTED]`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 
@@ -823,7 +822,7 @@ aiTranslate(text, target_language[, params])
 
 - `text` — Text to translate. [`String`](/reference/data-types/string)
 - `target_language` — Target language name or BCP-47 code (e.g. `'French'`, `'es-MX'`). [`String`](/reference/data-types/string)
-- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.3`), `max_tokens` (maximum output tokens per call; default `1024`), `instructions` (additional style or dialect instructions for the translator). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
+- `params` — Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.3`), `max_tokens` (maximum output tokens per call; default `4096`), `instructions` (additional style or dialect instructions for the translator). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)). [`Map(String, String)`](/reference/data-types/map)
 
 **Returned value**
 

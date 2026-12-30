@@ -3,7 +3,6 @@ description: 'Documentation for the JSON data type in ClickHouse, which provides
   support for working with JSON data'
 keywords: ['json', 'data type']
 sidebarTitle: 'JSON'
-slug: /sql-reference/data-types/newjson
 title: 'JSON Data Type'
 doc_type: 'reference'
 ---
@@ -617,7 +616,9 @@ Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path fo
 
 If you want to keep keys with dots and avoid formatting them as nested objects, you can enable
 setting [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) (available starting from version `25.8`). In this case during parsing all dots in JSON keys will be
-escaped into `%2E` and unescaped back during formatting.
+escaped into `%2E` and unescaped back during formatting. Since version 27.1, a `%` followed by `2E` or `25` is also escaped, as `%25`
+(the key `a%2Eb` is stored as the path `a%252Eb`). Other keys with `%` keep their paths (the key `a%b` is stored as `a%b`).
+Earlier versions keep `%` as is, so a key that contains `%2E` is read back with a dot.
 
 ```sql title="Query"
 SET json_type_escape_dots_in_keys=1;
@@ -943,7 +944,7 @@ With [Lazy Type Hints](#lazy-type-hints) enabled this is a metadata-only change,
 
 A Compact part has a single data file, so there the file count does not matter. A Compact part whose column has at most `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 by default) `SHARED` paths stores each of them like a typed path of its own, and a read of one path decompresses only its data. Every path then adds marks and an entry to the part's list of substreams, which is why the number of paths is limited. With the setting at `0` the paths are stored together in Compact parts too, the layout versions before 26.12 read.
 
-The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
+The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`. `v1`, the default, stores the data of all `SHARED` paths of each granule together; `v2` additionally stores, in Wide parts, the data of each `SHARED` path separately for the whole part, so that reading a few paths reads only their bytes. This costs two more files per column, about twice the space of the `SHARED` data, and buffering the data while a part is written. Compact parts are written as `v1`. In both versions, reads of the whole column, merges and mutations read the data stored per granule.
 
 ## Controlling the number of dynamic paths inside JSON in MergeTree parts {#controlling-the-number-of-dynamic-paths}
 
