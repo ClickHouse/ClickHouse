@@ -1551,8 +1551,13 @@ size_t equalPrefixLength(const char * lhs, const char * rhs, size_t value_size, 
 {
     static constexpr size_t values_per_block = 64;
     size_t i = 0;
-    while (i + values_per_block <= count && memcmp(lhs + i * value_size, rhs + i * value_size, values_per_block * value_size) == 0)
-        i += values_per_block;
+    while (i < count)
+    {
+        const size_t block = std::min(values_per_block, count - i);
+        if (memcmp(lhs + i * value_size, rhs + i * value_size, block * value_size) != 0)
+            break;
+        i += block;
+    }
     while (i < count && memcmp(lhs + i * value_size, rhs + i * value_size, value_size) == 0)
         ++i;
     return i;
@@ -1855,30 +1860,52 @@ size_t MultiwayMergeJoinAlgorithm::alignedUniqueRun(size_t limit) const
         }
     }
 
-    auto key_data = [](const FullMergeJoinCursor & cursor, size_t k)
+    /// The key at `row` rows after the current one.
+    auto key_data = [](const FullMergeJoinCursor & cursor, size_t k, size_t row)
     {
-        return cursor.sort_columns[k]->getRawData().data() + cursor.getRow() * cursor.sort_columns[k]->sizeOfValueIfFixed();
+        return cursor.sort_columns[k]->getRawData().data() + (cursor.getRow() + row) * cursor.sort_columns[k]->sizeOfValueIfFixed();
     };
 
-    size_t run = limit;
-    for (size_t i = 1; i < cursors.size() && run > 1; ++i)
-        for (size_t k = 0; k < num_keys && run > 1; ++k)
-            run = equalPrefixLength(key_data(cursors[i], k), key_data(first, k), first.sort_columns[k]->sizeOfValueIfFixed(), run);
-
-    if (num_keys == 1)
-        return distinctPrefixLength(key_data(first, 0), first.sort_columns[0]->sizeOfValueIfFixed(), run);
-
-    for (size_t m = 1; m < run; ++m)
+    auto differs_from_previous = [&](size_t row)
     {
-        bool distinct = false;
-        for (size_t k = 0; k < num_keys && !distinct; ++k)
+        for (size_t k = 0; k < num_keys; ++k)
         {
             const size_t value_size = first.sort_columns[k]->sizeOfValueIfFixed();
-            const char * data = key_data(first, k);
-            distinct = memcmp(data + m * value_size, data + (m - 1) * value_size, value_size) != 0;
+            const char * data = key_data(first, k, row);
+            if (memcmp(data, data - value_size, value_size) != 0)
+                return true;
         }
-        if (!distinct)
-            return m;
+        return false;
+    };
+
+    /// One input can be aligned to the end of the block while another one ends the run after a few rows, so all inputs
+    /// are compared in windows, and the next, larger window is compared only when the whole previous one matches.
+    static constexpr size_t first_window = 64;
+    size_t run = 1;
+    for (size_t window = first_window; run < limit; window *= 2)
+    {
+        const size_t window_rows = std::min(window, limit - run);
+        size_t rows = window_rows;
+        for (size_t i = 1; i < cursors.size() && rows > 0; ++i)
+            for (size_t k = 0; k < num_keys && rows > 0; ++k)
+                rows = equalPrefixLength(
+                    key_data(cursors[i], k, run), key_data(first, k, run), first.sort_columns[k]->sizeOfValueIfFixed(), rows);
+
+        if (num_keys == 1)
+        {
+            rows = distinctPrefixLength(key_data(first, 0, run - 1), first.sort_columns[0]->sizeOfValueIfFixed(), rows + 1) - 1;
+        }
+        else
+        {
+            size_t distinct_rows = 0;
+            while (distinct_rows < rows && differs_from_previous(run + distinct_rows))
+                ++distinct_rows;
+            rows = distinct_rows;
+        }
+
+        run += rows;
+        if (rows < window_rows)
+            break;
     }
     return run;
 }
@@ -2067,7 +2094,6 @@ IMergingAlgorithm::Status MultiwayMergeJoinAlgorithm::merge()
                 cursors[i].pos += run - 1;
             }
             num_rows += run - 1;
-            continue;
         }
 
         bool continues_in_next_chunk = false;
