@@ -5,6 +5,7 @@
 
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DatabasesCommon.h>
+#include <Databases/LoadingStrictnessLevel.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Disks/DiskType.h>
@@ -32,6 +33,7 @@ public:
         UUID uuid,
         bool allow_server_credentials_in_user_queries_,
         bool is_loading_from_existing_metadata_,
+        LoadingStrictnessLevel table_definition_mode_,
         /// The definition is replayed (`ATTACH DATABASE`, including server startup, or `RESTORE DATABASE`) rather than
         /// written by this query: the catalog is built lazily, and a combination of settings that a new definition
         /// refuses is accepted with a warning so that an existing database keeps loading.
@@ -138,6 +140,15 @@ private:
     /// left unavailable (rather than aborting startup), so the server still starts and only this database is
     /// inaccessible -- mirroring the behavior of persistent S3/S3Queue tables.
     const bool is_loading_from_existing_metadata;
+    /// The mode the per-table engine definition derived from `table_engine_definition` is initialized with.
+    /// The table engine arguments (credentials, `format`, `compression_method`, ...) are the positional
+    /// arguments of the `CREATE DATABASE` query passed through verbatim, so they are a fresh user-supplied
+    /// definition on `CREATE DATABASE` and on a full-definition `ATTACH DATABASE ... ENGINE = ...`. Server
+    /// startup, a short `ATTACH DATABASE db` and `RESTORE DATABASE` replay a definition that was already accepted, and the
+    /// fresh-definition-only validations of `StorageObjectStorageConfiguration::initialize` (for example
+    /// the data lake `compression_method` / `format` rejection) must not stop an existing database from
+    /// working after an upgrade. Hence `CREATE` for a fresh definition and `ATTACH` for a replayed one.
+    const LoadingStrictnessLevel table_definition_mode;
 
     /// The catalog and the settings it was built with. `getCatalog` builds the catalog again when the settings differ
     /// from `database_settings`, so a catalog built while `ALTER DATABASE` changed them is not used after the change.
@@ -198,6 +209,14 @@ private:
 
     /// Throws when the catalog places the table on a different storage than the table engine writes to.
     void checkStorageTypeMatchesEngine(const String & name, DatabaseDataLakeStorageType engine_type, DatabaseDataLakeStorageType catalog_type) const;
+
+    /// Validates the engine arguments that a new table at the location of `new_table_metadata` inherits from the
+    /// database definition, as a fresh definition, before the catalog creates the table.
+    void checkInheritedEngineArguments(
+        const DatabaseDataLakeSettings & settings,
+        const DataLake::ICatalog & catalog,
+        const DataLake::TableMetadata & new_table_metadata,
+        ContextPtr context_) const;
 
     /// Loads the table that the catalog has just created. Drops it from the catalog if the load fails.
     StoragePtr loadCreatedTable(const DataLake::ICatalog & catalog, const String & name, ContextPtr context_) const;

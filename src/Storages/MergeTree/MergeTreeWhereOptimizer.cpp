@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
+#include <Columns/ColumnSet.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -17,6 +20,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IdentifierSemantic.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
@@ -25,6 +29,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -144,6 +149,23 @@ NameSet getSortingKeyNamesSafeBeforeFinal(const StorageSnapshotPtr & storage_sna
         if (!typeContainsFloat(sorting_key.data_types[i]))
             names.insert(sorting_key.column_names[i]);
     return names;
+}
+
+bool isSetMutableDuringQuery(const IColumn & column)
+{
+    const IColumn * data = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
+        data = &column_const->getDataColumn();
+
+    if (const auto * column_set = typeid_cast<const ColumnSet *>(data))
+        return !column_set->getData() || column_set->getData()->isMutableDuringQuery();
+
+    if (const auto * column_function = typeid_cast<const ColumnFunction *>(data))
+        for (const auto & captured : column_function->getCapturedColumns())
+            if (captured.column && isSetMutableDuringQuery(*captured.column))
+                return true;
+
+    return false;
 }
 
 namespace
@@ -1295,7 +1317,16 @@ static bool isConstantDeterministicInScopeOfQuery(const RPNBuilderTreeNode & nod
     if (!dag_node->column)
         return true;
 
+    if (isSetMutableDuringQuery(*dag_node->column))
+        return false;
+
     return allColumnFunctions(*dag_node->column, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
+}
+
+static bool readsUnspecifiedValueUnderNull(const RPNBuilderTreeNode & node)
+{
+    const auto * dag_node = node.getDAGNode();
+    return dag_node && QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(*dag_node->getWithoutAlias());
 }
 
 static bool isFunctionDeterministicInScopeOfQuery(const RPNBuilderFunctionTreeNode & function_node, const ContextPtr & context)
@@ -1329,7 +1360,8 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
 
         /// functions like rand can give different results for row versions of the same key,
         /// query-scoped-stable ones (e.g. runtime filters) are fine to evaluate before the merge
-        if (!isFunctionDeterministicInScopeOfQuery(function_node, context))
+        /// every NULL is one key for FINAL, but `assumeNotNull` returns the value stored under each one
+        if (!isFunctionDeterministicInScopeOfQuery(function_node, context) || readsUnspecifiedValueUnderNull(node))
             return false;
 
         size_t arguments_size = function_node.getArgumentsSize();
@@ -1342,7 +1374,7 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
             if (argument.isConstant())
             {
                 /// a folded lambda hides its body behind a constant
-                if (!isConstantDeterministicInScopeOfQuery(argument))
+                if (!isConstantDeterministicInScopeOfQuery(argument) || readsUnspecifiedValueUnderNull(argument))
                     return false;
                 continue;
             }
