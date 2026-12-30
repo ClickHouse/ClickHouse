@@ -6,6 +6,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <list>
 #include <Columns/IColumn.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/IAccumulatingTransform.h>
@@ -51,7 +52,7 @@ struct ChunkSlice
 class NegativeLimitByTransform final : public IAccumulatingTransform
 {
 public:
-    NegativeLimitByTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names);
+    NegativeLimitByTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const ColumnNumbers & columns);
 
     String getName() const override { return "NegativeLimitByTransform"; }
 
@@ -120,7 +121,7 @@ private:
 class NegativeLimitBySortedStreamTransform final : public IInflatingTransform
 {
 public:
-    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr);
+    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr);
 
     String getName() const override { return "NegativeLimitBySortedStreamTransform"; }
 

@@ -4,7 +4,6 @@ set(EXAMPLES_SOURCES
 
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/quantile-t-digest.cpp)
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/group_array_sorted.cpp)
-list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/timeseries_to_grid_two_stack_vs_recompute.cpp)
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/timeseries_to_grid_range_scan_vs_std_sort.cpp)
 list(APPEND EXAMPLES_SOURCES ../Client/examples/test_connect.cpp)
 list(APPEND EXAMPLES_SOURCES ../Common/ZooKeeper/examples/zkutil_test_commands.cpp)
@@ -97,9 +96,7 @@ if (ENABLE_HIVE)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/hive_metastore_client.cpp)
 endif()
 
-if (ENABLE_SSL)
-    list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
-endif()
+list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
 
 if (TARGET ch_contrib::icu)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/utf8_upper_lower.cpp)
