@@ -45,6 +45,8 @@ public:
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
     bool hasStaticStructure() const override;
     bool hasUnreplicatedTableDataOnDisk() const override;
+    bool createsObjectStorage() const override { return delegate && delegate->createsObjectStorage(); }
+    bool createsDataLake() const override { return delegate && delegate->createsDataLake(); }
 
     static void updateStructureAndFormatArgumentsIfNeeded(
         ASTs & args,

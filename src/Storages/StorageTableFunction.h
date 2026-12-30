@@ -27,8 +27,10 @@ class StorageTableFunctionProxy final : public StorageProxy
 {
 public:
     StorageTableFunctionProxy(const StorageID & table_id_, GetNestedStorageFunc get_nested_,
-            ColumnsDescription cached_columns, bool add_conversion_ = true, bool has_unreplicated_table_data_on_disk_ = false)
+            ColumnsDescription cached_columns, bool add_conversion_ = true, bool has_unreplicated_table_data_on_disk_ = false,
+            bool is_object_storage_ = false, bool is_data_lake_ = false)
     : StorageProxy(table_id_), get_nested(std::move(get_nested_)), add_conversion(add_conversion_)
+    , is_object_storage(is_object_storage_), is_data_lake(is_data_lake_)
     , has_unreplicated_table_data_on_disk(has_unreplicated_table_data_on_disk_)
     {
         StorageInMemoryMetadata cached_metadata;
@@ -77,6 +79,10 @@ public:
     /// Reported by the table function itself, so that the check does not execute it.
     bool hasUnreplicatedTableDataOnDisk() const override { return has_unreplicated_table_data_on_disk; }
     bool supportsReplication() const override { return false; }
+    /// Reported by the table function itself, so that classifying the table (e.g. whether an `INSERT` writes out
+    /// to external storage, which `disable_insertion_and_mutation` allows) does not execute the table function.
+    bool isObjectStorage() const override { return is_object_storage; }
+    bool isDataLake() const override { return is_data_lake; }
 
     /// A table function that has not been resolved yet holds no data and has started no background
     /// activity, so size and lock queries have a correct answer that does not require resolving it.
@@ -198,7 +204,14 @@ public:
     void drop() override
     {
         std::lock_guard lock{nested_mutex};
-        if (nested)
+        /// A nested storage resolved after `checkTableCanBeDropped` (e.g. by a read that was executing the
+        /// table function meanwhile) was not authorized to delete its data in the dropping session.
+        bool authorized;
+        {
+            std::lock_guard resolved_lock{resolved_nested_mutex};
+            authorized = nested_drop_authorized;
+        }
+        if (nested && authorized)
             nested->drop();
     }
 
@@ -335,12 +348,22 @@ public:
 
     bool isView() const override { return false; }
     /// Not resolving the table function keeps `DROP` working while its source is unavailable, and `drop` above
-    /// does nothing with a nested storage that was never resolved. Once resolved, `drop` delegates to it (e.g. an
-    /// Iceberg table deletes its files), so the nested storage must authorize that in the dropping session.
+    /// does nothing with a nested storage that was not resolved at the time of this check. Once resolved, `drop`
+    /// delegates to it (e.g. an Iceberg table deletes its files), so the nested storage must authorize that in the
+    /// dropping session. A nested storage published after this check, by a query that was executing the table
+    /// function meanwhile, was not authorized, so `drop` leaves it alone.
     void checkTableCanBeDropped(ContextPtr query_context) const override
     {
-        if (auto storage = nestedIfResolved())
-            storage->checkTableCanBeDropped(query_context);
+        {
+            std::lock_guard lock{resolved_nested_mutex};
+            nested_drop_authorized = false;
+        }
+        auto storage = nestedIfResolved();
+        if (!storage)
+            return;
+        storage->checkTableCanBeDropped(query_context);
+        std::lock_guard lock{resolved_nested_mutex};
+        nested_drop_authorized = true;
     }
     /// Table functions store no data on disk, so there is nothing for the size guard to
     /// reject. Override (instead of inheriting StorageProxy's forward) to avoid loading
@@ -363,7 +386,11 @@ private:
     mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
+    /// Whether the last `checkTableCanBeDropped` authorized `drop` of `nested`. Guarded by `resolved_nested_mutex`.
+    mutable bool nested_drop_authorized = false;
     const bool add_conversion;
+    const bool is_object_storage;
+    const bool is_data_lake;
     const bool has_unreplicated_table_data_on_disk;
 };
 

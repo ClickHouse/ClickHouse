@@ -63,6 +63,10 @@ public:
     /// Used to classify `CREATE TABLE ... AS table_function(...)` without executing the table function,
     /// see `IStorage::hasUnreplicatedTableDataOnDisk`.
     virtual bool hasUnreplicatedTableDataOnDisk() const { return false; }
+    /// Whether the storage created by this table function is an object storage or a data lake, see `IStorage::isObjectStorage`
+    /// and `IStorage::isDataLake`. Used to classify `CREATE TABLE ... AS table_function(...)` without executing the table function.
+    virtual bool createsObjectStorage() const { return false; }
+    virtual bool createsDataLake() const { return false; }
 
     /** Return array of table function arguments indexes for which query tree analysis must be skipped.
       * It is important for table functions that take subqueries, because otherwise analyzer will resolve them.

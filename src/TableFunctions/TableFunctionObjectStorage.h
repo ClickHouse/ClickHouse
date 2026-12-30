@@ -44,6 +44,9 @@ public:
 
     bool needStructureHint() const override { return configuration->structure == "auto"; }
 
+    bool createsObjectStorage() const override { return true; }
+    bool createsDataLake() const override { return configuration->isDataLakeConfiguration(); }
+
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
     bool supportsReadingSubsetOfColumns(const ContextPtr & context) override
