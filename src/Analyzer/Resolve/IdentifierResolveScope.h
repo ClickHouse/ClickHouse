@@ -301,6 +301,9 @@ struct IdentifierResolveScope
     /// and can have another type before it.
     [[nodiscard]] bool canHaveOtherTypesBeforeAggregation() const;
 
+    /// True while the `ASOF JOIN` expression of the nearest query is being resolved. Functions are not constant-folded there.
+    [[nodiscard]] bool isResolvingAsofJoinExpression() const;
+
     AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node);
 
     [[nodiscard]] const AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node) const;

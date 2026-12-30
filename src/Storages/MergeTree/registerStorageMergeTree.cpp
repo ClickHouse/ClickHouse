@@ -91,6 +91,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString disk;
     extern const MergeTreeSettingsString marks_compression_codec;
     extern const MergeTreeSettingsString primary_key_compression_codec;
+    extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsString storage_policy;
     extern const MergeTreeSettingsBool table_readonly;
 }
@@ -1393,6 +1394,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !local_settings[Setting::allow_suspicious_ttl_expressions])
         MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && (*storage_settings)[MergeTreeSetting::share_nested_offsets])
+        MergeTreeData::checkTTLGroupBySetOfNestedArrays(metadata, nullptr);
 
     DataTypes data_types = metadata.partition_key.data_types;
     if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
@@ -1418,6 +1422,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (metadata.secondary_indices.hasType("vector_similarity") && is_fresh_definition && !is_ddl_replay
         && !is_stored_definition)
         MergeTreeData::checkVectorSimilarityIndexIsAllowed(merging_params, *storage_settings);
+
+    /// Not for a `RESTORE`, so that a backup of a table with such a structure stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && (*storage_settings)[MergeTreeSetting::share_nested_offsets])
+        MergeTreeData::checkSimpleAggregateFunctionArraysInNested(merging_params.mode, metadata.columns, nullptr);
 
     if (arg_num != arg_cnt)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong number of engine arguments.");
@@ -1533,6 +1542,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_unique_key = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
         .supports_drop_without_loading = true,
@@ -2227,6 +2237,8 @@ Projections are stored inside the part directory. It's similar to an index but c
 1. Check if the projection can be used to answer the given query, that is, it generates the same answer as querying the base table.
 2. Select the best feasible match, which contains the least granules to read.
 3. The query pipeline which uses projections will be different from the one that uses the original parts. If the projection is absent in some parts, we can add the pipeline to "project" it on the fly.
+
+A projection with `GROUP BY` can answer a query whose keys and filter are expressions of the keys of the projection. A key that is a `DateTime` column `t` rounded to a unit of time, such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)`, also answers a query with a function that has one value over every unit: the same unit in another form, such as `CAST(t AS Date)` for the key `toStartOfDay(t)`, or a larger unit, such as `toStartOfHour(t)` and `toDate(t)` for the key `toStartOfMinute(t)`, or `toYear(t)` for the key `toStartOfMonth(t)`. It also answers a query that compares `t` with a boundary between the units, such as `t >= '2024-03-01 10:00:00'` for the key `toStartOfHour(t)`. The key must specify the time zone in the column type or as a literal argument. The planner checks whether the function has one value over every unit in the relevant time zones. See `optimize_use_projection_time_keys` for the conditions.
 
 ## Concurrent data access {#concurrent-data-access}
 
