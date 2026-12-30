@@ -1936,6 +1936,9 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 QueryPlanStepPtr AggregatingStep::clone() const
 {
     auto step = std::make_unique<AggregatingStep>(*this);
+    /// The caller describes the copy itself, and the statistics are collected for one step of the plan.
+    step->step_description = {};
+    step->dataflow_cache_updater = nullptr;
     /// These hints depend on the streams of the input and on the limit above the aggregation, and the plan that gets
     /// the copy can have others.
     step->hints.skip_merging = false;

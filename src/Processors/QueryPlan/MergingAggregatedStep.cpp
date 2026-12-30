@@ -259,13 +259,21 @@ SharedHeader MergingAggregatedStep::makeOutputHeader() const
 
 QueryPlanStepPtr MergingAggregatedStep::clone() const
 {
-    return std::make_unique<MergingAggregatedStep>(*this);
+    return cloneImpl(memory_efficient_aggregation);
 }
 
 QueryPlanStepPtr MergingAggregatedStep::cloneWithoutMemoryEfficientAggregation() const
 {
+    return cloneImpl(false);
+}
+
+std::unique_ptr<MergingAggregatedStep> MergingAggregatedStep::cloneImpl(bool memory_efficient_aggregation_) const
+{
     auto step = std::make_unique<MergingAggregatedStep>(*this);
-    step->memory_efficient_aggregation = false;
+    /// The caller describes the copy itself, and the statistics are collected for one step of the plan.
+    step->step_description = {};
+    step->dataflow_cache_updater = nullptr;
+    step->memory_efficient_aggregation = memory_efficient_aggregation_;
     return step;
 }
 

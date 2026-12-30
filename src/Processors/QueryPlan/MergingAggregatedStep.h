@@ -63,6 +63,8 @@ public:
     [[nodiscard]] QueryPlanStepPtr cloneWithoutMemoryEfficientAggregation() const;
 
 private:
+    [[nodiscard]] std::unique_ptr<MergingAggregatedStep> cloneImpl(bool memory_efficient_aggregation_) const;
+
     void updateOutputHeader() override;
     [[nodiscard]] SharedHeader makeOutputHeader() const;
 
