@@ -195,7 +195,7 @@ private:
     /// must drop the temp table before rethrowing.
     std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
     prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
-        const CursorTreeNodePtr & stream_cursor) const;
+        const CursorTreeNodePtr & stream_cursor, bool & out_deduplicate_by_stream_pieces) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;
     void dropTempTable(const StorageID & table, ContextMutablePtr refresh_context, String & out_exception);
 

@@ -43,6 +43,10 @@ public:
         QuerySnapshotParticipantPtr query_snapshot_participant_ = nullptr,
         bool is_secondary_query_root_ = false);
 
+    /// The rows of the `SELECT` come in the pieces of a stream source (see `StreamPieceInfo`),
+    /// and the deduplication token of a piece is `insert_deduplication_token` with the token of the piece.
+    void setDeduplicationTokenFromStreamPieces() { deduplication_token_from_stream_pieces = true; }
+
     /** Prepare a request for execution. Return block streams
       * - the stream into which you can write data to execute the query, if INSERT;
       * - the stream from which you can read the result of the query, if SELECT and similar;
@@ -147,6 +151,7 @@ private:
     /// See `SelectQueryOptions::is_secondary_query_root`, applies to `query.select`.
     const bool is_secondary_query_root;
     bool select_query_sorted = false;
+    bool deduplication_token_from_stream_pieces = false;
     bool select_ignores_quota = false;
     bool returning_ignores_quota = false;
     bool skip_target_insert_access_check = false;

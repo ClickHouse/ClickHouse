@@ -1,17 +1,14 @@
 #pragma once
 
-#include <Core/Streaming/CursorTree.h>
-#include <Core/Streaming/QuerySnapshots/QuerySnapshot.h>
+#include <Core/Streaming/QuerySnapshots/StreamStepSnapshot.h>
 
 #include <memory>
 
 namespace DB
 {
 
-struct StreamFromMergeTreeSnapshot final : public IStepSnapshot
+struct StreamFromMergeTreeSnapshot final : public StreamStepSnapshot
 {
-    CursorTreeNodePtr cursor;
-
     void addProcessorSnapshot(std::shared_ptr<const IProcessorSnapshot> snapshot) override;
     void mergeStepSnapshot(const IStepSnapshot & other) override;
 };

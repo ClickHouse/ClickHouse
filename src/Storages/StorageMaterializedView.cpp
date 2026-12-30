@@ -45,6 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -89,6 +90,8 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
+    extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
+    extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
 }
 
 namespace ErrorCodes
@@ -206,7 +209,30 @@ namespace
         return count;
     }
 
-    void validateIncrementalDefinition(const ASTPtr & select_with_union, const ContextPtr & context)
+    /// The target of an incremental refresh that deduplicates by the pieces of its source (see `StreamPieceInfo`):
+    /// only the deduplication of the inserts of the target makes a repeated refresh not insert the same rows again.
+    void checkTargetDeduplicatesStreamPieces(const StoragePtr & source, const StoragePtr & target)
+    {
+        const auto * merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load).get();
+        if (!merge_tree)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Incremental refresh from Iceberg table {} supports only MergeTree tables as the target, but {} has engine {}",
+                source->getStorageID().getNameForLogs(), target->getStorageID().getNameForLogs(), target->getName());
+
+        const auto settings = merge_tree->getSettings();
+        const bool replicated = target->supportsReplication();
+        const UInt64 deduplication_window = replicated
+            ? (*settings)[MergeTreeSetting::replicated_deduplication_window].value
+            : (*settings)[MergeTreeSetting::non_replicated_deduplication_window].value;
+        if (deduplication_window == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Incremental refresh from Iceberg table {} needs a target that deduplicates inserts, but table {} has {} = 0",
+                source->getStorageID().getNameForLogs(), target->getStorageID().getNameForLogs(),
+                replicated ? "replicated_deduplication_window" : "non_replicated_deduplication_window");
+    }
+
+    /// Returns whether the refresh deduplicates by the pieces of its source. `target` is checked if it is given.
+    bool validateIncrementalDefinition(const ASTPtr & select_with_union, const ContextPtr & context, const StoragePtr & target = nullptr)
     {
         auto & source_table_expr = getIncrementalSourceTableExpression(select_with_union);
 
@@ -217,10 +243,10 @@ namespace
 
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
-            return;
+            return false;
         auto source = DatabaseCatalog::instance().tryGetTable(context->tryResolveStorageID(identifier->getTableId()), context);
         if (!source)
-            return;
+            return false;
 
         /// The source engine must support STREAM, otherwise every refresh would re-scan and re-append the whole source.
         if (!source->supportsStreaming())
@@ -229,12 +255,29 @@ namespace
                 source->getStorageID().getNameForLogs(), source->getName());
 
         /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
-        /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
-        /// read from the beginning on every refresh, appending the same rows again.
+        /// the reads of `MergeTree` and Iceberg give it. A source of another engine that supports STREAM
+        /// (e.g. a queue) would be read from the beginning on every refresh, appending the same rows again.
+        if (const auto * object_storage = castStorage<StorageObjectStorage>(source, DeferredTable::Load).get();
+            object_storage && object_storage->isIcebergStorage())
+        {
+            /// Each piece of the rows of the source must come to the insert as it was read, for the deduplication of a repeated refresh.
+            const auto & select = select_with_union->as<ASTSelectWithUnionQuery &>().list_of_selects->children[0]->as<ASTSelectQuery &>();
+            if (select.distinct || select.groupBy() || select.group_by_with_totals || select.having() || select.window()
+                || select.qualify() || select.orderBy() || select.limitBy())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Incremental refresh from Iceberg table {} supports only expressions and filters over the rows of the source "
+                    "(no GROUP BY, HAVING, DISTINCT, ORDER BY, LIMIT BY, QUALIFY or WINDOW)",
+                    source->getStorageID().getNameForLogs());
+
+            if (target)
+                checkTargetDeduplicatesStreamPieces(source, target);
+            return true;
+        }
+
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
         if (!merge_tree)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Incremental refresh source table {} has engine {}; only MergeTree tables are supported",
+                "Incremental refresh source table {} has engine {}; only MergeTree and Iceberg tables are supported",
                 source->getStorageID().getNameForLogs(), source->getName());
 
         /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
@@ -250,6 +293,8 @@ namespace
                     "Incremental refresh source table {} must set enable_block_number_column = 1 and enable_block_offset_column = 1",
                     source->getStorageID().getNameForLogs());
         }
+
+        return false;
     }
 
     /// Attach `STREAM BOUNDED UNORDERED [CURSOR {...}]` to the single source table of an incremental refresh's
@@ -881,7 +926,7 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
 
 std::tuple<boost::intrusive_ptr<ASTInsertQuery>, QueryScope>
 StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
-    const CursorTreeNodePtr & stream_cursor) const
+    const CursorTreeNodePtr & stream_cursor, bool & out_deduplicate_by_stream_pieces) const
 {
     const bool append = mode != RefreshMode::Replace;
     const bool incremental = mode == RefreshMode::AppendIncremental;
@@ -893,9 +938,11 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
     auto select_query = view_metadata->getSelectQuery().select_query->clone();
     InterpreterSetQuery::applySettingsFromQuery(select_query, refresh_context);
 
+    out_deduplicate_by_stream_pieces = false;
     if (incremental)
     {
-        validateIncrementalDefinition(select_query, refresh_context);
+        out_deduplicate_by_stream_pieces = validateIncrementalDefinition(
+            select_query, refresh_context, DatabaseCatalog::instance().getTable(inner_table_id, refresh_context));
 
         injectIncrementalStreamModifier(select_query, stream_cursor);
 
@@ -905,6 +952,22 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
         refresh_context->setSetting("iceberg_insert_snapshot_interval_minutes", Field(Float64{0}));
+
+        if (out_deduplicate_by_stream_pieces)
+        {
+            /// The tokens of the pieces are only told apart from the ones of another view into the same target by the view.
+            const auto view_id = getStorageID();
+            if (!view_id.hasUUID())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Incremental refresh from an Iceberg table is not supported for view {} without a UUID", view_id.getNameForLogs());
+
+            refresh_context->setSetting("insert_deduplication_token", Field(toString(view_id.uuid)));
+            refresh_context->setSetting("deduplicate_insert_select", Field("force_enable"));
+            /// It squashes the chunks before their tokens are made.
+            refresh_context->setSetting("use_strict_insert_block_limits", Field(UInt64{0}));
+            /// A piece is made of the rows of a file in its order.
+            refresh_context->setSetting("input_format_parquet_preserve_order", Field(UInt64{1}));
+        }
     }
 
     if (!append)

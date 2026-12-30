@@ -1,0 +1,15 @@
+--- first round
+5	5
+--- a refresh fails after it has inserted its rows
+REFRESH_FAILED
+100006	100006
+--- the refresh is repeated, with rows appended in between
+100007	100007	2
+--- next round
+100008	100008	3
+--- a query that does not keep the rows of the source
+NOT_IMPLEMENTED
+--- a target that does not deduplicate
+REFRESH_FAILED
+1
+0

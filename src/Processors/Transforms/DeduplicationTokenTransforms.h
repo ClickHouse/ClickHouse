@@ -4,6 +4,8 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <Core/SettingsEnums.h>
+#include <Common/HashTable/Hash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -32,6 +34,11 @@ class AddDeduplicationInfoTransform final : public ISimpleTransform
     StorageIDMaybeEmpty root_view_id;
     std::string user_token;
     size_t block_number = 0;
+    /// Every chunk is a piece of a stream source (see `StreamPieceInfo`), and the token of a chunk is
+    /// `user_token` with the token of its piece, so that it does not depend on the chunks of the insert.
+    const bool token_from_stream_pieces = false;
+    /// The hashes of the tokens of the pieces: the rows of a piece that came twice would be deduplicated as inserted before.
+    UnorderedSetWithMemoryTracking<UInt128, UInt128Hash> stream_piece_tokens;
 public:
     explicit AddDeduplicationInfoTransform(SharedHeader header_);
 
@@ -39,7 +46,8 @@ public:
         InsertDependenciesBuilderConstPtr insert_dependencies_,
         StorageIDMaybeEmpty root_view_id_,
         std::string user_token_,
-        SharedHeader header_);
+        SharedHeader header_,
+        bool token_from_stream_pieces_ = false);
 
     String getName() const override { return "AddDeduplicationInfoTransform"; }
 

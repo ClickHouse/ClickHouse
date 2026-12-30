@@ -17,6 +17,7 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
+#include <Storages/ObjectStorage/StreamPieceBuilder.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 
@@ -159,6 +160,11 @@ public:
     ~StorageObjectStorageSource() override;
 
     String getName() const override { return name; }
+
+    void setOnFilesRead(std::function<void()> on_files_read_) { on_files_read = std::move(on_files_read_); }
+
+    /// Makes the source return the rows of each file in pieces of `piece_rows` rows by the row numbers in the file, see `StreamPieceBuilder`.
+    void setStreamPieceRows(size_t piece_rows);
 
     Chunk generate() override;
 
@@ -392,6 +398,11 @@ protected:
     void createReaderAhead();
     /// Takes the first of the readers created ahead that has a file. Waits for it to be created.
     /// Returns an empty holder if there is none.
+    /// Called once when the source has read its files to the end, and not when it was cancelled before that.
+    std::function<void()> on_files_read;
+
+    std::unique_ptr<StreamPieceBuilder> stream_pieces;
+
     ReaderHolder takeReaderCreatedAhead();
     /// The reader of the next file for this source: one of the readers created ahead, or a new one.
     /// A source that starts creates a new one first, so that the readers created ahead are left to

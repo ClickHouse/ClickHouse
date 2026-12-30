@@ -1,5 +1,7 @@
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/SipHash.h>
+#include <Core/Streaming/StreamPieceInfo.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
@@ -15,6 +17,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 };
 
 
@@ -118,11 +121,13 @@ AddDeduplicationInfoTransform::AddDeduplicationInfoTransform(
     InsertDependenciesBuilderConstPtr insert_dependencies_,
     StorageIDMaybeEmpty root_view_id_,
     std::string user_token_,
-    SharedHeader header_)
+    SharedHeader header_,
+    bool token_from_stream_pieces_)
     : ISimpleTransform(header_, header_, true)
     , insert_dependencies(std::move(insert_dependencies_))
     , root_view_id(std::move(root_view_id_))
     , user_token(std::move(user_token_))
+    , token_from_stream_pieces(token_from_stream_pieces_)
 {
 }
 
@@ -130,7 +135,25 @@ AddDeduplicationInfoTransform::AddDeduplicationInfoTransform(
 void AddDeduplicationInfoTransform::transform(Chunk & chunk)
 {
     const bool has_deduplication_info = chunk.getChunkInfos().has<DeduplicationInfo>();
-    if (!has_deduplication_info)
+    if (token_from_stream_pieces)
+    {
+        const auto piece = chunk.getChunkInfos().extract<StreamPieceInfo>();
+        if (!piece || has_deduplication_info)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The query does not keep the pieces of the rows read from its source, so its result cannot be deduplicated. "
+                "Only expressions and filters over the rows of the source are supported");
+
+        const auto token = user_token + ":" + piece->token;
+        if (!stream_piece_tokens.insert(sipHash128(token.data(), token.size())).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A piece of the source came twice, token {}", token);
+
+        /// Like an asynchronous insert: the token describes its rows and nothing else, however the chunks are squashed.
+        auto info = DeduplicationInfo::create(/*async_insert_=*/ true);
+        info->setUserToken(token, chunk.getNumRows());
+        chunk.getChunkInfos().add(info);
+    }
+    else if (!has_deduplication_info)
     {
         auto info = DeduplicationInfo::create(false);
         info->setUserToken(user_token, chunk.getNumRows());

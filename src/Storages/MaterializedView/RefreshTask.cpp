@@ -1750,7 +1750,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             query_for_logging = "(create target table)";
             normalized_query_hash = normalizedQueryHash(query_for_logging, false);
             QueryScope query_scope;
-            std::tie(refresh_query, query_scope) = view->prepareRefresh(refresh_mode, refresh_context, table_to_drop, stream_cursor);
+            bool deduplicate_by_stream_pieces = false;
+            std::tie(refresh_query, query_scope)
+                = view->prepareRefresh(refresh_mode, refresh_context, table_to_drop, stream_cursor, deduplicate_by_stream_pieces);
             new_table_id = refresh_query->table_id;
 
             /// Add the query to system.processes and allow it to be killed with KILL QUERY.
@@ -1798,6 +1800,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* positional_arguments_already_resolved */ false,
                 query_snapshot_store,
                 query_snapshot_participant);
+            if (deduplicate_by_stream_pieces)
+                interpreter.setDeduplicationTokenFromStreamPieces();
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
 

@@ -2697,6 +2697,23 @@ ObjectIterator IcebergMetadata::iterateAppendedFiles(
         /*added_files_only_=*/ true);
 }
 
+CursorTreeNodePtr IcebergMetadata::getStreamEndCursor(StorageMetadataPtr storage_metadata) const
+{
+    auto iceberg_table_state = extractIcebergSnapshotIdFromMetadataObject(storage_metadata);
+    if (iceberg_table_state == nullptr)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Can't extract iceberg table state from storage snapshot for table location {}",
+            persistent_components.table_location);
+
+    if (!iceberg_table_state->snapshot_id.has_value())
+        return nullptr;
+
+    auto cursor = std::make_shared<CursorTreeNode>();
+    cursor->setValue("snapshot_id", *iceberg_table_state->snapshot_id);
+    return cursor;
+}
+
 NamesAndTypesList IcebergMetadata::getTableSchema(ContextPtr local_context) const
 {
     auto [actual_data_snapshot, actual_table_state_snapshot] = getRelevantState(local_context);

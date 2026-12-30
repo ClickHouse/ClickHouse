@@ -1749,12 +1749,23 @@ void StorageObjectStorageSource::cancel(CancelReason reason) noexcept
     ISource::cancel(reason);
 }
 
+void StorageObjectStorageSource::setStreamPieceRows(size_t piece_rows)
+{
+    stream_pieces = std::make_unique<StreamPieceBuilder>(piece_rows);
+}
+
 Chunk StorageObjectStorageSource::generate()
 {
     lazyInitialize();
 
     while (true)
     {
+        if (stream_pieces)
+        {
+            if (auto piece = stream_pieces->takeReady())
+                return std::move(*piece);
+        }
+
         addScanTotalsFromIterator();
 
         if (isCancelled() || !reader)
@@ -1945,6 +1956,12 @@ Chunk StorageObjectStorageSource::generate()
                 chunk.setColumns(std::move(columns), chunk_num_rows);
             }
 
+            if (stream_pieces)
+            {
+                stream_pieces->add(object_info->getPath(), std::move(chunk));
+                continue;
+            }
+
             return chunk;
         }
         /// With TopN dynamic filtering the matched buckets depend on the running threshold, which comes
@@ -2064,6 +2081,8 @@ Chunk StorageObjectStorageSource::generate()
 
         total_rows_in_file = 0;
         addFinishedObjectBytes(*reader.getObjectInfo());
+        if (stream_pieces)
+            stream_pieces->finishFile();
 
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ObjectStorageReaderWaitMicroseconds);
@@ -2082,6 +2101,15 @@ Chunk StorageObjectStorageSource::generate()
     stopReading();
     /// The iterator knows the totals at the latest when it has returned its last object.
     addScanTotalsFromIterator();
+
+    if (stream_pieces && !isCancelled())
+    {
+        if (auto piece = stream_pieces->takeReady())
+            return std::move(*piece);
+    }
+
+    if (on_files_read && !isCancelled())
+        std::exchange(on_files_read, {})();
     return {};
 }
 

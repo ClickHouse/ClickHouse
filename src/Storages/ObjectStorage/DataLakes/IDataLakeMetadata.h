@@ -101,6 +101,9 @@ public:
         throwNotImplemented("STREAM");
     }
 
+    /// The cursor after a stream read up to the snapshot of `storage_metadata`. Null for a table without data.
+    virtual CursorTreeNodePtr getStreamEndCursor(StorageMetadataPtr /* storage_metadata */) const { throwNotImplemented("STREAM"); }
+
     /// Table schema from data lake metadata.
     [[nodiscard]] virtual NamesAndTypesList getTableSchema(ContextPtr local_context) const = 0;
 

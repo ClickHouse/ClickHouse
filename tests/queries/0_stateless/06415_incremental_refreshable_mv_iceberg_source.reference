@@ -1,0 +1,19 @@
+--- empty source
+0
+--- first rows
+1	a
+2	b
+3	c
+--- no new rows
+3	3
+--- appended rows
+1004	1004	1	1004
+--- a view with expressions and a filter
+2	2	20	40	['B','D']
+502	502
+503	503	20000
+--- deleted rows stay in the target, rows appended after the delete are transferred
+1007	1007	1	3
+--- a view created over a source with data: the first refresh reads the table as it is
+1006	1006	0
+1007	1007	1

@@ -765,7 +765,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
                 insert_dependencies,
                 insert_dependencies->getRootViewID(),
                 context->getSettingsRef()[Setting::insert_deduplication_token].value,
-                in_header);
+                in_header,
+                deduplication_token_from_stream_pieces);
         });
     }
 
@@ -811,7 +812,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
                 insert_dependencies,
                 insert_dependencies->getRootViewID(),
                 settings[Setting::insert_deduplication_token].value,
-                in_header);
+                in_header,
+                deduplication_token_from_stream_pieces);
         });
     }
 

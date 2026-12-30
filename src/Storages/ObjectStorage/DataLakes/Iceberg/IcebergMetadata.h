@@ -231,6 +231,8 @@ public:
         const CursorTreeNodePtr & cursor,
         ContextPtr local_context) const override;
 
+    CursorTreeNodePtr getStreamEndCursor(StorageMetadataPtr storage_metadata) const override;
+
     void drop(ContextPtr context) override;
 
     DataLakeMetadataPtr cloneWithNewSettings(StorageObjectStorageConfigurationPtr configuration, ContextPtr context) const override;

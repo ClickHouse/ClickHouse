@@ -4,6 +4,9 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <Storages/ObjectStorage/StreamFromObjectStorageSnapshot.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
+#include <Core/Streaming/StreamPieceInfo.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -410,6 +413,12 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         while (auto object_info = iterator_wrapper->next(0))
             read_in_order_files.push_back(object_info);
 
+    /// A stream read gives its end to the query snapshot once every source has read its files.
+    /// What it reads can then be read again from the same cursor, so the rows are returned in pieces
+    /// that are the same on every read, for the deduplication of an insert.
+    const auto & query_snapshot_participant = build_settings.query_snapshot_participant;
+    const bool gives_query_snapshot = query_snapshot_participant && query_info.isStream();
+
     Pipes pipes;
     auto context = getContext();
     size_t estimated_keys_count = iterator_wrapper->estimatedKeysCount();
@@ -447,7 +456,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         }
         /// The delete transforms of a data lake need row numbers only for files with attached deletes;
         /// `StorageObjectStorageSource::createReader` asks for them per file in that case.
-        result->need_row_numbers = lazy_row_index_registry != nullptr
+        result->need_row_numbers = lazy_row_index_registry != nullptr || gives_query_snapshot
             || VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
         return result;
     };
@@ -458,7 +467,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
 
     std::shared_ptr<DeferredObjectSplit> deferred_object_split;
-    if (estimated_keys_count <= 1)
+    /// The pieces of a stream read are made of the rows of a whole file in its order.
+    if (estimated_keys_count <= 1 && !gives_query_snapshot)
     {
         deferred_object_split = tryDeferSplitSingleObject(format_filter_info, resize_to);
         if (deferred_object_split)
@@ -520,6 +530,14 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     /// The sources take the files of one iterator.
     auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
 
+    const auto step_id = getUniqID();
+    CursorTreeNodePtr stream_end_cursor;
+    if (gives_query_snapshot)
+    {
+        stream_end_cursor = configuration->getStreamEndCursor(storage_snapshot->metadata);
+        query_snapshot_participant->registerStep(step_id, std::make_shared<StreamFromObjectStorageSnapshotFactory>());
+    }
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
@@ -543,6 +561,21 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
             readers_ahead);
+
+        if (gives_query_snapshot)
+        {
+            query_snapshot_participant->registerProcessor(step_id);
+            source->setStreamPieceRows(STREAM_PIECE_ROWS);
+            source->setOnFilesRead([query_snapshot_participant, step_id, stream_end_cursor]
+            {
+                const auto snapshot_id = query_snapshot_participant->getRequestedSnapshotId();
+                if (!snapshot_id.has_value())
+                    return;
+                auto snapshot = std::make_shared<ObjectStorageSourceSnapshot>();
+                snapshot->cursor = stream_end_cursor;
+                query_snapshot_participant->addProcessorSnapshot(*snapshot_id, step_id, std::move(snapshot));
+            });
+        }
 
         pipes.emplace_back(std::move(source));
     }

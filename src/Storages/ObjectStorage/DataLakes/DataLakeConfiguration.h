@@ -419,6 +419,11 @@ public:
         return getMetadata()->iterateAppendedFiles(filter_dag, file_progress_callback, storage_metadata, cursor, context);
     }
 
+    CursorTreeNodePtr getStreamEndCursor(StorageMetadataPtr storage_metadata) override
+    {
+        return getMetadata()->getStreamEndCursor(storage_metadata);
+    }
+
     void modifyFormatSettings(FormatSettings & settings_, const Context & local_context) const override
     {
         getMetadata()->modifyFormatSettings(settings_, local_context);
