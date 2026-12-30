@@ -99,8 +99,7 @@ def test_reset_while_reading_query_data():
         client.send_reset_session()
         expect_error("UNEXPECTED_PACKET_FROM_CLIENT", client.receive_result)
 
-        # The server reads the rest of the query data, then closes the connection.
-        client.send_empty_block()
+        # The server closes the connection without reading the rest of the query data.
         print_connection_state(client)
 
 

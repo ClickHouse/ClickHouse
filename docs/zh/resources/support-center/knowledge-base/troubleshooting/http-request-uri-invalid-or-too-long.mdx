@@ -1,0 +1,91 @@
+---
+title: 'HTTP 400 "HTTP request URI invalid or too long"：查询为何未出现在 system.query_log 中及解决方法'
+sidebarTitle: 'HTTP request URI invalid or too long'
+slug: /resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long
+description: 'HTTP 接口会在查询创建之前拒绝 URL 超过 http_max_uri_size（1 MiB）的请求，因此 system.query_log 中没有相关记录。请将较大的值从 URL 移到请求体中。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Native Clients and Interfaces']
+keywords: ['HTTP interface', 'http_max_uri_size', 'HTTP request URI invalid or too long', '400 Bad Request', 'query parameters', 'query_log']
+---
+
+当 HTTP 请求的 URL 长度超过 [`http_max_uri_size`](/zh/reference/settings/session-settings/http-max#http_max_uri_size) (默认值为 1048576 字节，即 1 MiB) 时，ClickHouse 会返回 `400 Bad Request`，响应正文为纯文本 `HTTP request URI invalid or too long`。服务器在读取请求行时就会拒绝该请求，此时尚未对用户进行身份验证，也未创建查询。由于没有执行任何操作，因此您无法在 `system.query_log` 中找到该请求。要解决此问题，请将较大的值改为通过请求体发送，而不要放在 URL 中。
+
+## 为什么没有该查询的记录 {#why-there-is-no-record-of-the-query}
+
+URL 是服务器最先读取的内容。HTTP 请求的 `query_id`、用户名和设置都通过 URL 参数或请求头传递，因此在这一阶段被拒绝的请求既没有用户，也没有 `query_id` 和查询：
+
+* `system.query_log` 中没有对应的行，`system.processes` 中也查不到任何内容。
+* 没有读取或写入任何数据。
+* 服务器发送响应后即关闭连接，不会读取请求的剩余部分。如果客户端仍在发送较大的请求，则可能报告连接被重置或中断，而不是收到 `400` 响应。
+
+服务器上留下的唯一痕迹，是 `HTTPServerConnection` 日志记录器在 `Debug` 级别输出的一条消息：
+
+```text
+HTTP request failed: Bad Request: Malformed message: HTTP request URI invalid or too long
+```
+
+可以在服务器日志文件中查找；如果已启用 [`system.text_log`](/zh/reference/system-tables/text_log) 表，也可以在该表中查找：
+
+```sql
+SELECT event_time, level, message
+FROM system.text_log
+WHERE logger_name = 'HTTPServerConnection'
+    AND message LIKE '%URI invalid or too long%'
+ORDER BY event_time DESC
+LIMIT 10;
+```
+
+仅当服务器日志级别为 `debug` 或 `trace` 时，才会写入此消息。该消息不与任何查询关联，因此请按日志记录器和消息文本搜索，而不要按 `query_id` 搜索。服务器每 10 秒最多写入一次此消息。如果在此期间还有其他请求被拒绝，下一条消息末尾会附加 `(skipped N similar messages)`。
+
+## URL 为何会变得这么长 {#how-a-url-gets-that-long}
+
+* SQL 文本通过 `query` URL 参数发送，而不是放在请求体中。
+* 查询参数以 `param_name=value` 的形式放在 URL 中发送，而其中某个参数是很长的字符串，或是包含数千个元素的 array。
+* 客户端库会自动把这些部分放入 URL。例如，Python 客户端会将服务端绑定的参数作为 HTTP 参数发送，除非通过其 [`form_encode_query_params`](/zh/integrations/language-clients/python/driver-api) 选项将它们放入请求体；C# 客户端则可以通过 [`InsertQueryPlacement.Url`](/zh/integrations/language-clients/csharp/http) 将插入语句放入 URL。
+
+单个 URL 参数本身也有长度限制：如果某个值的长度超过 [`http_max_field_value_size`](/zh/reference/settings/session-settings/http-max#http_max_field_value_size) (默认为 131072 字节) ，即使整个 URL 不足 1 MiB，请求也会失败并报错 `Field value too long`。
+
+## 将数据移出 URL {#move-the-data-out-of-the-url}
+
+通过 `POST` 请求的请求正文发送 SQL 文本，URL 中仅保留简短的设置。查询参数同样可以放在请求正文中传递，作为 multipart 表单的字段：
+
+```bash
+curl -X POST 'http://localhost:8123/' \
+    -F 'query=SELECT count() FROM numbers(10) WHERE number IN {ids:Array(UInt64)}' \
+    -F 'param_ids=[1,2,3]'
+```
+
+```text
+3
+```
+
+表单字段仍受 `http_max_field_value_size` 限制。如果值列表较长，请改用以下方法之一：
+
+* 将这些值直接写入通过请求正文发送的 SQL 文本中。查询文本的长度受 [`max_query_size`](/zh/reference/settings/session-settings/max#max_query_size) 限制，默认为 262144 字节，您可以通过 URL 参数针对单个请求调高该限制。
+* 将该列表作为[外部数据](/zh/reference/engines/table-engines/special/external-data)发送：即在同一请求中附带一个文件，服务器会将其加载到临时表中，查询再通过 `IN` 引用该临时表。
+* 先将这些值加载到表中，或将工作拆分为多个较小的请求。
+
+## 在自管理服务器上提高限制 {#raise-the-limit-on-a-self-managed-server}
+
+`http_max_uri_size` 虽然列在查询设置中，但服务器会在确定请求的用户及其设置之前就应用该设置，并且始终使用启动时加载的 `default` 设置配置文件中的值。通过 `SET http_max_uri_size = ...` 设置的值、其他 profile 中的值，以及作为 URL 参数传递的 `http_max_uri_size`，虽然都会被接受，但对此检查均不起作用。
+
+要更改该限制，请在 `default` profile 中进行设置 (例如在 `/etc/clickhouse-server/users.d/` 下的文件中) ，然后重启服务器：
+
+```xml
+<clickhouse>
+    <profiles>
+        <default>
+            <http_max_uri_size>4194304</http_max_uri_size>
+        </default>
+    </profiles>
+</clickhouse>
+```
+
+客户端与服务器之间的代理和负载均衡器可能对 URL 长度有各自更低的限制，因此将数据移到请求体中才是更可靠的解决办法。
+
+## 相关页面 {#related-pages}
+
+* [HTTP 接口](/zh/concepts/features/connect-to-clickhouse/protocols/http)
+* [通过 HTTP 执行带参数的查询](/zh/concepts/features/connect-to-clickhouse/protocols/http#cli-queries-with-parameters)
+* [用于查询处理的外部数据](/zh/reference/engines/table-engines/special/external-data)

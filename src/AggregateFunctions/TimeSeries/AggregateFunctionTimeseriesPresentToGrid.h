@@ -84,7 +84,7 @@ struct AggregateFunctionTimeseriesPresentToGridTraits
             sliding_sum.removeBefore(cut_off);
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             const Summary & combined = sliding_sum.getCurrentSum();
             if (combined.count == 0)
@@ -113,7 +113,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesPresentToGrid, Traits>;
     using Base::Base;
 
-    typename Traits::Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    typename Traits::Aggregator createAggregator() const
     {
         return {};
     }

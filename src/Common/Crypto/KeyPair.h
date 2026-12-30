@@ -1,23 +1,16 @@
 #pragma once
 
-#include "config.h"
-
-
-#if USE_SSL
-#    include <openssl/evp.h>
-#    include <openssl/pem.h>
-#    include <openssl/rsa.h>
-#    include <openssl/bio.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/bio.h>
+#include <Common/OpenSSLHelpers.h>
 
 #include <memory>
 
 
 namespace DB
 {
-
-#if USE_SSL
 
 class KeyPair
 {
@@ -46,15 +39,14 @@ public:
     static KeyPair generateRSA(uint32_t bits = 2048, uint32_t exponent = RSA_F4);
 
     /// Returns keys in PEM format.
-    std::string publicKey() const;
-    std::string privateKey() const;
+    [[nodiscard]] std::string publicKey() const;
+    [[nodiscard]] std::string privateKey() const;
 
-    std::vector<unsigned char> modulus() const;
-    std::vector<unsigned char> encryptionExponent() const;
+    [[nodiscard]] std::vector<unsigned char> modulus() const;
+    [[nodiscard]] std::vector<unsigned char> encryptionExponent() const;
 
 private:
     EVP_PKEY * key;
 };
 
-#endif
 }

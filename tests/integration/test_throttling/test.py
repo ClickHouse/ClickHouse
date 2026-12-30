@@ -407,6 +407,19 @@ def test_read_throttling(policy, mode, setting, value, should_take):
     )
     _, took = elapsed(node, "select * from data", settings=local_read_settings(policy))
     assert_took(took, should_take)
+    if setting == "max_remote_read_network_bandwidth_for_server":
+        assert (
+            node.query(
+                "SELECT value FROM system.server_settings WHERE name = 'max_distributed_cache_read_bandwidth_for_server'"
+            ).strip()
+            == "0"
+        )
+        assert (
+            node.query(
+                "SELECT getServerSetting('max_distributed_cache_read_bandwidth_for_server')"
+            ).strip()
+            == "0"
+        )
 
 
 def test_remote_read_throttling_reload():
@@ -619,6 +632,19 @@ def test_write_throttling(policy, mode, setting, value, should_take):
     )
     _, took = elapsed(node, "insert into data select * from numbers(1e6)")
     assert_took(took, should_take)
+    if setting == "max_remote_write_network_bandwidth_for_server":
+        assert (
+            node.query(
+                "SELECT value FROM system.server_settings WHERE name = 'max_distributed_cache_write_bandwidth_for_server'"
+            ).strip()
+            == "0"
+        )
+        assert (
+            node.query(
+                "SELECT getServerSetting('max_distributed_cache_write_bandwidth_for_server')"
+            ).strip()
+            == "0"
+        )
 
 
 def test_remote_write_throttling_reload():
@@ -746,3 +772,74 @@ def test_max_merges_bandwidth_for_server():
     _, took = elapsed(node, "optimize table data final")
     # reading 1e6*8 bytes with 1M/s bandwidth should take (8-1)/1=7 seconds
     assert_took(took, 7)
+
+
+@pytest.mark.parametrize(
+    "policy,read_method",
+    [
+        pytest.param("default", None, id="local"),
+        # A read through `mmap` does not pass a throttler, so merges and mutations must not use it.
+        pytest.param("default", "mmap", id="local_mmap"),
+        pytest.param("s3", None, id="remote"),
+    ],
+)
+def test_merges_and_mutations_bandwidth_with_text_index(policy, read_method):
+    if read_method:
+        node.replace_config(
+            "/etc/clickhouse-server/users.d/users_overrides.xml",
+            f"""
+            <clickhouse><profiles><default>
+                <local_filesystem_read_method>{read_method}</local_filesystem_read_method>
+                <min_bytes_to_use_mmap_io>1</min_bytes_to_use_mmap_io>
+            </default></profiles></clickhouse>
+            """,
+        )
+        node.restart_clickhouse()
+
+    # The tables differ only in the text index, so the difference in throttled bytes is the reads of the index.
+    suffix = uuid.uuid4().hex
+    no_index = f"data_no_index_{suffix}"
+    text_index = f"data_text_index_{suffix}"
+
+    for table, index in [
+        (no_index, ""),
+        (text_index, ", index idx s type text(tokenizer = splitByNonAlpha)"),
+    ]:
+        node.query(
+            f"""
+            create table {table} (key UInt64, s String{index}) engine=MergeTree() order by key settings storage_policy='{policy}';
+            insert into {table} select number, toString(cityHash64(number)) from numbers(10000);
+            optimize table {table} final;
+            alter table {table} update s = concat(s, ' updated') where 1 settings mutations_sync = 1;
+        """
+        )
+
+    index_bytes = int(
+        node.query(
+            f"select sum(secondary_indices_compressed_bytes) from system.parts where table = '{text_index}' and active"
+        )
+    )
+    assert index_bytes > 0
+
+    node.query("SYSTEM FLUSH LOGS part_log")
+
+    def throttled_bytes(table, event_type, event):
+        return int(
+            node.query(
+                f"select sum(ProfileEvents['{event}']) from system.part_log where table = '{table}' and event_type = '{event_type}'"
+            )
+        )
+
+    for event_type, event in [
+        ("MergeParts", "MergesThrottlerBytes"),
+        ("MutatePart", "MutationsThrottlerBytes"),
+    ]:
+        columns_bytes = throttled_bytes(no_index, event_type, event)
+        assert columns_bytes > 0
+        # Not the exact size of the index: on S3 the throttler also counts the headers of the responses.
+        assert (
+            throttled_bytes(text_index, event_type, event) - columns_bytes
+            > index_bytes / 2
+        )
+
+    node.query(f"drop table {no_index} sync; drop table {text_index} sync")

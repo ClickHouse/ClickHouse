@@ -138,7 +138,10 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            ResetSession = 15,              /// Return the session to its state right after authentication.
+            DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
+                                            /// sent by the initiator to each replica along with the query.
+
+            ResetSession = 16,              /// Return the session to its state right after authentication.
                                             /// Allowed between queries. The server replies with EndOfStream or Exception.
 
             MAX = ResetSession,

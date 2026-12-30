@@ -5,23 +5,91 @@
 #if USE_GPU
 
 #include <Common/PODArray.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <base/defines.h>
 
-#include <cuda/memory_pool>
 #include <cuda_runtime_api.h>
-#include <rmm/cuda_stream_view.hpp>
+
+#include <array>
+#include <tuple>
+#include <utility>
+
+#include <cuda/memory_pool>
+#include <cuda/stream_ref>
 
 #include <boost/noncopyable.hpp>
 
 #include <cstddef>
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <type_traits>
 
+namespace DB
+{
+class ThreadGroup;
+}
+
 namespace DB::GPU
 {
+
+/// Of `pool`, the value of `attribute`, one of bytes, such as `cudaMemPoolAttrUsedMemCurrent`.
+uint64_t poolAttribute(cudaMemPool_t pool, cudaMemPoolAttr attribute, const char * message);
+
+/// The device memory of a query, in bytes: what it holds, and the most it held at once.
+struct QueryDeviceMemoryUsage
+{
+    Int64 current = 0;
+    Int64 peak = 0;
+};
+
+/// The device memory of each query, as the memory tracker counts its host memory: an allocation is of the query of the thread
+/// group of the thread that makes it, and its free is of the same query, from whatever thread. The memory of a thread of no
+/// group is of no query. It is only counted, no limit of a query applies to it.
+///
+/// Its peak is also the profile event `GPUQueryMemoryPeakBytes` of the query, which grows by as much as the peak does.
+class QueryDeviceMemory : private boost::noncopyable
+{
+public:
+    static QueryDeviceMemory & instance();
+
+    void allocated(void * memory, size_t bytes);
+
+    /// Of `memory` that `allocated` took, or of a query that has none.
+    void freed(void * memory) noexcept;
+
+    /// Zeros of a group that has allocated nothing.
+    QueryDeviceMemoryUsage usageOf(const ThreadGroup & group) const;
+
+private:
+    QueryDeviceMemory() = default;
+
+    struct Counters
+    {
+        std::atomic<Int64> current = 0;
+        std::atomic<Int64> peak = 0;
+    };
+
+    /// The weak pointer tells a group from another one at the same address once the first is gone.
+    struct Group
+    {
+        std::weak_ptr<ThreadGroup> group;
+        std::shared_ptr<Counters> counters;
+    };
+
+    struct Allocation
+    {
+        std::shared_ptr<Counters> counters;
+        Int64 bytes = 0;
+    };
+
+    mutable std::mutex mutex;
+    UnorderedMapWithMemoryTracking<const ThreadGroup *, Group> groups;
+    UnorderedMapWithMemoryTracking<void *, Allocation> allocations;
+};
 
 /// Pinned host memory from a CUDA memory pool of host memory, `cuda::pinned_memory_pool` of CCCL, as `cudaHostAlloc`
 /// is slow. The pool keeps the memory freed into it for reuse, up to its release threshold, so a large query does not
@@ -45,6 +113,10 @@ public:
 
     /// Takes back a buffer `acquire` gave for `bytes`.
     void release(char * buffer, size_t bytes) noexcept;
+
+    /// The bytes of the buffers the pool gave and has not taken back, and the bytes it took from the system, which are
+    /// those and what it keeps freed. Zeros before `configure`.
+    std::pair<size_t, size_t> usedAndReservedBytes() const;
 
 private:
     PinnedMemoryPool() = default;
@@ -83,7 +155,7 @@ char * growBy(PinnedBuffer & buffer, size_t bytes);
 void appendHostBytes(PinnedBuffer & buffer, std::string_view bytes);
 
 /// Queues a copy of `bytes` bytes from the device to the end of `buffer`, which they fill once `stream` is done.
-void appendFromDevice(PinnedBuffer & buffer, const char * device_bytes, size_t bytes, rmm::cuda_stream_view stream);
+void appendFromDevice(PinnedBuffer & buffer, const char * device_bytes, size_t bytes, cuda::stream_ref stream);
 
 inline std::string_view bytesOf(const PinnedBuffer & buffer)
 {
@@ -95,7 +167,7 @@ inline std::string_view bytesOf(const PinnedBuffer & buffer)
 class DeviceBuffer
 {
 public:
-    explicit DeviceBuffer(rmm::cuda_stream_view stream_) : stream(stream_) { }
+    explicit DeviceBuffer(cuda::stream_ref stream_) : stream(stream_) { }
     ~DeviceBuffer();
 
     DeviceBuffer(DeviceBuffer && other) noexcept;
@@ -118,7 +190,7 @@ public:
     bool empty() const { return used == 0; }
 
 private:
-    rmm::cuda_stream_view stream;
+    cuda::stream_ref stream;
     char * memory = nullptr;
     size_t capacity = 0;
     size_t used = 0;
@@ -138,16 +210,6 @@ struct StreamDeleter
 using StreamPtr = std::unique_ptr<std::remove_pointer_t<cudaStream_t>, StreamDeleter>;
 
 StreamPtr createStream();
-
-struct EventDeleter
-{
-    void operator()(cudaEvent_t event) const noexcept { cudaEventDestroy(event); }
-};
-
-/// Owns a CUDA event for holders that are moved around.
-using EventPtr = std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, EventDeleter>;
-
-EventPtr createEvent();
 
 }
 

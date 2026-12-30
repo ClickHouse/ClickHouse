@@ -1,7 +1,7 @@
 = deterministic sorting-key condition is moved =
-    Prewhere info
-      Prewhere filter
-      Prewhere filter column: greater(k, 100) (removed)
+Prewhere info
+Prewhere filter
+Prewhere filter column: greater(k, 100) (removed)
 = non-deterministic condition is not moved =
 0
 0
@@ -16,4 +16,10 @@
 = filter with now is still moved =
 1
 = join runtime filter on the sorting key is still moved =
+1
+= condition with IN a Set table is not moved =
+0
+0
+0
+0
 1

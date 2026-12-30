@@ -6,7 +6,7 @@
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/Merges/MergingSortedTransform.h>
-#include <Columns/IColumn.h>
+#include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/Pipe.h>
 #include <IO/WriteHelpers.h>
@@ -24,19 +24,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-/// True when every key of `description` is constant in `header`, so all rows compare equal under it.
-static bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
-{
-    for (const auto & column_description : description)
-    {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
-            return false;
-    }
-
-    return true;
-}
-
 QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings)
 {
     if (pipelines.size() != 1)
@@ -52,14 +39,16 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
     /// An all-constant description orders nothing, so any interleaving satisfies it. The merge is skipped
     /// there because it waits for every input to have data, which cannot complete while the streams share
     /// one upstream producer blocked on a stream the merge is not reading.
+    const auto sort_description
+        = maintain_sort_description ? bindSortDescription(*maintain_sort_description, pipeline.getHeader()) : PositionalSortDescription{};
     if (maintain_sort_description && pipeline.getNumStreams() > 1
-        && !sortDescriptionIsAllConstant(*maintain_sort_description, *pipeline.getSharedHeader()))
+        && !sortDescriptionIsAllConstant(sort_description, pipeline.getHeader()))
     {
         pipeline.addTransform(
             std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                *maintain_sort_description,
+                sort_description,
                 /* merge_block_size_rows */ DEFAULT_BLOCK_SIZE,
                 /* merge_block_size_bytes */ 0,
                 /* max_dynamic_subcolumns */ std::nullopt,
@@ -67,15 +56,19 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
                 /* limit */ 0,
                 /* always_read_till_end */ false,
                 /* rows_sources_write_buf */ nullptr,
-                /* filter_column_name */ std::nullopt,
                 /* blocks_are_granules_size */ false));
     }
+
+    /// Combine small chunks: every chunk becomes at least one packet. A sorted gather sends every chunk at
+    /// once, because `GatherReceiveStep` merges the streams in order and waits for the rows it needs next.
+    if (!maintain_sort_description)
+        ProgressiveSquashingChunksTransform::addToPipeline(pipeline, settings.max_block_size);
 
     /// A serializer on every stream; the sink takes packets only. After the merge above one stream is
     /// left, and its serializer is the only one.
     pipeline.addSimpleTransform([&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, exchange_id);
+        return settings.exchange_lookup->createSerializer(header, exchange_id, /*advisory=*/ false);
     });
     pipeline.resize(1);
 
@@ -124,7 +117,7 @@ std::unique_ptr<IQueryPlanStep> GatherSendStep::deserialize(Deserialization & ct
         if (has_maintain_sort_description)
         {
             maintain_sort_description.emplace();
-            deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
+            deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.max_type_complexity);
         }
     }
 

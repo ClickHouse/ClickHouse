@@ -15,6 +15,11 @@ sys.path.insert(
     ),
 )
 from native_session_client import (
+    CLIENT_PING,
+    CLIENT_RESET_SESSION,
+    SERVER_END_OF_STREAM,
+    SERVER_EXCEPTION,
+    SERVER_PONG,
     ConnectionClosed,
     NativeSessionClient,
     ServerError,
@@ -168,28 +173,32 @@ def test_reset_with_older_client_and_chunked_framing(send_chunked, receive_chunk
                         break
                     response.extend(client.read_bytes(size))
                 assert response[0] == expected, response
-                if expected != 2:
+                if expected != SERVER_EXCEPTION:
                     assert response == bytes([expected])
                 else:
                     assert b"does not exist" in response
             else:
                 assert client.read_varuint() == expected
-                if expected == 2:
+                if expected == SERVER_EXCEPTION:
                     error = client.read_exception()
                     assert (
                         node.query(f"SELECT errorCodeToName({error.code})").strip()
                         == "UNKNOWN_DATABASE"
                     )
 
-        for packet, reply in ((4, 4), (15, 5), (15, 5), (4, 4)):
+        for packet, reply in (
+            (CLIENT_PING, SERVER_PONG),
+            (CLIENT_RESET_SESSION, SERVER_END_OF_STREAM),
+            (CLIENT_RESET_SESSION, SERVER_END_OF_STREAM),
+            (CLIENT_PING, SERVER_PONG),
+        ):
             exchange(packet, reply)
         node.query(f"DROP DATABASE {database}")
-        exchange(15, 2)
-        exchange(
-            4, 4
-        )  # The exception must finish its chunk and keep the connection usable.
+        exchange(CLIENT_RESET_SESSION, SERVER_EXCEPTION)
+        # The exception must finish its chunk and keep the connection usable.
+        exchange(CLIENT_PING, SERVER_PONG)
         node.query(f"CREATE DATABASE {database}")
-        exchange(15, 5)
+        exchange(CLIENT_RESET_SESSION, SERVER_END_OF_STREAM)
     finally:
         client.close()
         node.query(f"DROP DATABASE IF EXISTS {database}")

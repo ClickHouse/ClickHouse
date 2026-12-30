@@ -1,6 +1,7 @@
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CheckingCompressedReadBuffer.h>
@@ -23,6 +24,8 @@ namespace ErrorCodes
     extern const int EMPTY_DATA_PASSED;
     extern const int DISTRIBUTED_BROKEN_BATCH_INFO;
     extern const int DISTRIBUTED_BROKEN_BATCH_FILES;
+    extern const int UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION;
+    extern const int TOO_DEEP_AST;
 }
 
 /// 'remote_error' argument is used to decide whether some errors should be
@@ -46,11 +49,21 @@ bool isDistributedSendBroken(int code, bool remote_error)
         || code == ErrorCodes::CANNOT_DECOMPRESS
         || code == ErrorCodes::DISTRIBUTED_BROKEN_BATCH_INFO
         || code == ErrorCodes::DISTRIBUTED_BROKEN_BATCH_FILES
+        || code == ErrorCodes::UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION
+        || code == ErrorCodes::TOO_DEEP_AST
         || (!remote_error && code == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF);
 }
 
-static void writeAndConvert(RemoteInserter & remote, const DistributedAsyncInsertHeader & distributed_header, ReadBufferFromFile & in)
+static void writeAndConvert(
+    RemoteInserter & remote,
+    const DistributedAsyncInsertHeader & distributed_header,
+    ReadBufferFromFile & in,
+    const Settings & insert_settings,
+    const ContextPtr & context)
 {
+    auto insert_context = Context::createCopy(context);
+    insert_context->setSettings(insert_settings);
+
     CompressedReadBuffer decompressing_in(in);
     NativeReader block_in(decompressing_in, distributed_header.revision);
 
@@ -60,7 +73,7 @@ static void writeAndConvert(RemoteInserter & remote, const DistributedAsyncInser
             block.cloneEmpty().getColumnsWithTypeAndName(),
             remote.getHeader().getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Name,
-            nullptr);
+            insert_context);
 
         auto converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
         converting_actions->execute(block);
@@ -68,11 +81,21 @@ static void writeAndConvert(RemoteInserter & remote, const DistributedAsyncInser
     }
 }
 
+std::pair<String, String> getRemoteAuthenticationIdentity(const ClientInfo & client_info)
+{
+    String initial_host;
+    if (client_info.initial_address)
+        initial_host = client_info.initial_address->host().toString();
+    return {client_info.initial_user, initial_host};
+}
+
 void writeRemoteConvert(
     const DistributedAsyncInsertHeader & distributed_header,
     RemoteInserter & remote,
     bool compression_expected,
     ReadBufferFromFile & in,
+    const Settings & insert_settings,
+    const ContextPtr & context,
     LoggerPtr log)
 {
     if (remote.getHeader().empty())
@@ -90,7 +113,7 @@ void writeRemoteConvert(
     {
         LOG_TRACE(log, "Processing batch {} with old format (no header)", in.getFileName());
 
-        writeAndConvert(remote, distributed_header, in);
+        writeAndConvert(remote, distributed_header, in, insert_settings, context);
         return;
     }
 
@@ -100,20 +123,20 @@ void writeRemoteConvert(
             "Structure does not match (remote: {}, local: {}), implicit conversion will be done",
             remote.getHeader().dumpStructure(), distributed_header.block_header.dumpStructure());
 
-        writeAndConvert(remote, distributed_header, in);
+        writeAndConvert(remote, distributed_header, in, insert_settings, context);
         return;
     }
 
     /// If connection does not use compression, we have to uncompress the data.
     if (!compression_expected)
     {
-        writeAndConvert(remote, distributed_header, in);
+        writeAndConvert(remote, distributed_header, in, insert_settings, context);
         return;
     }
 
     if (distributed_header.revision != remote.getServerRevision())
     {
-        writeAndConvert(remote, distributed_header, in);
+        writeAndConvert(remote, distributed_header, in, insert_settings, context);
         return;
     }
 

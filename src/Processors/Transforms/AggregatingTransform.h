@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <mutex>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <optional>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/ReadBufferFromFile.h>
@@ -18,16 +20,18 @@
 namespace DB
 {
 
+class AdaptiveSessionSpillable;
+
 class AggregatedChunkInfo final : public ChunkInfoCloneable<AggregatedChunkInfo>
 {
 public:
     bool is_overflows = false;
     Int32 bucket_num = -1;
     UInt64 chunk_num = 0; // chunk number in order of generation, used during memory bound merging to restore chunks order
-    std::vector<Int32> out_of_order_buckets; // out of order buckets for two level aggregation
+    VectorWithMemoryTracking<Int32> out_of_order_buckets; // out of order buckets for two level aggregation
 };
 
-using AggregatorList = std::list<Aggregator>;
+using AggregatorList = ListWithMemoryTracking<Aggregator>;
 using AggregatorListPtr = std::shared_ptr<AggregatorList>;
 
 class RuntimeDataflowStatisticsCacheUpdater;
@@ -66,12 +70,15 @@ struct AggregatingTransformParams
     {
     }
 
-    Block getHeader() const { return params.getHeader(header, final); }
+    [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
 
-    Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+    [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+
+    /// Only a merge of aggregation states needs `AggregatedChunkInfo`, so the chunks that leave a final aggregation do
+    /// not have it, and later steps can combine them like any other rows. With an overflow row every chunk keeps the
+    /// info, because `TotalsHavingTransform` requires it.
+    [[nodiscard]] bool resultNeedsAggregatedChunkInfo() const { return !final || params.overflow_row; }
 };
-
-class AdaptiveAggregationSpillable;
 
 struct ManyAggregatedData
 {
@@ -103,7 +110,7 @@ struct ManyAggregatedData
         /// Per-variant: the variant was rebuilt to the kept key set. Written only by the variant's
         /// owning stream during consumption; read by the last finishing stream in `initGenerate`,
         /// synchronized via `num_finished`.
-        std::vector<char> applied;
+        VectorWithMemoryTracking<char> applied;
     };
 
     ManyAggregatedDataVariants variants;
@@ -112,15 +119,14 @@ struct ManyAggregatedData
 
     /// The number of producers that have to reach the finish barrier in
     /// `AggregatingTransform::initGenerate`, fixed at construction time.
-    /// `variants.size()` cannot be used instead: the last finisher appends the adaptive
-    /// aggregation's early-drain routing table to `variants`, and reading the size of a vector
-    /// that is concurrently grown is a data race.
     const size_t num_producers;
 
     /// Set when the adaptive aggregation is enabled for this aggregation (see
     /// `AdaptiveAggregationSession`); shared by all the participating transforms.
     AdaptiveAggregationSessionPtr adaptive_session;
-    std::shared_ptr<AdaptiveAggregationSpillable> adaptive_spillable;
+    /// The spillable component of the staged records the finished producers handed over to `adaptive_session`, created
+    /// with the first producer and registered by every producer (see `AdaptiveSessionSpillable`).
+    std::shared_ptr<AdaptiveSessionSpillable> adaptive_spillable;
 
     explicit ManyAggregatedData(size_t num_threads = 0) : variants(num_threads), num_producers(num_threads)
     {
@@ -180,11 +186,10 @@ public:
     String getName() const override { return "AggregatingTransform"; }
     Status prepare() override;
     void work() override;
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
-    void onCancel() noexcept override;
 
-    std::span<ISpillable * const> getSpillables() override { return {spillables.data(), adaptive_context ? 2uz : 1uz}; }
+    std::span<ISpillable * const> getSpillables() override { return {spillables.data(), adaptive_spillable ? 2uz : 1uz}; }
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
     const TemporaryDataOnDiskScope * getSpillScope() const { return params->aggregator.getSpillScope(); }
@@ -194,11 +199,16 @@ protected:
 
 private:
     SpillableAdapter<AggregatingTransform> spillable{*this};
+    /// The transform's own component, preceded by the adaptive session's when the transform is an adaptive producer.
     std::array<ISpillable *, 2> spillables{&spillable, nullptr};
 
     size_t getGeneratingStepGroup() const;
 
-    /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
+    /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
+    /// the table in it between blocks.
+    [[nodiscard]] AggregatedDataVariantsPtr & activeTable() const { return many_data->variants[variant_index]; }
+
+    /// Rebuilds the active table with the shared kept keys (see `ManyAggregatedData::SharedKeptKeys`).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the
     /// kept key set first unless another stream has already frozen it.
     void applySharedKeptKeysCutoff(bool may_freeze);
@@ -226,15 +236,16 @@ private:
     bool no_more_keys = false;
 
     ManyAggregatedDataPtr many_data;
-    AggregatedDataVariants & variants;
-    /// Index of `variants` in `many_data->variants` (for `SharedKeptKeys::applied`).
     size_t variant_index = 0;
 
-    /// Per-transform context of the adaptive aggregation; engaged when the shared state exists
+    /// Per-transform context of the adaptive aggregation, created when the shared state exists
     /// on `many_data`. Held by pointer: the producer's definition stays out of this widely
     /// included header (see `AdaptiveAggregationImpl.h`).
     std::unique_ptr<AdaptiveAggregationProducer> adaptive_context;
-    std::shared_ptr<AdaptiveAggregationSpillable> adaptive_spillable;
+    /// Held past the reset of `many_data` at the finish of this producer: the executor keeps the registration of the
+    /// component until this transform finishes.
+    std::shared_ptr<AdaptiveSessionSpillable> adaptive_spillable;
+    /// The merge threads of the step: the most that an in-memory merge takes (see `initGenerate`).
     size_t max_threads = 1;
     size_t temporary_data_merge_threads = 1;
     bool should_produce_results_in_order_of_bucket_number = true;
@@ -258,7 +269,7 @@ private:
 
     RowsBeforeStepCounterPtr rows_before_aggregation;
 
-    std::list<TemporaryBlockStreamHolder> tmp_files;
+    ListWithMemoryTracking<TemporaryBlockStreamHolder> tmp_files;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
 
