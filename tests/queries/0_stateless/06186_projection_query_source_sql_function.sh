@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: CREATE FUNCTION creates the function only on the server that ran it, the other replicas cannot replay a table that names it.
 
 # A SQL function that is passed by name is not a part of the text of a projection query, and its body can name any column of the table.
 
