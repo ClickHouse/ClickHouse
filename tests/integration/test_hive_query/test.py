@@ -107,6 +107,14 @@ def test_select_without_where(started_cluster):
     assert node.query("SELECT count(*) FROM default.hive_demo WHERE day = '2021-11-01'").strip() == "1"
     assert node.query("SELECT count(*) FROM default.hive_demo").strip() == "4"
 
+    # The CSV settings of a query do not apply to the partition values.
+    assert (
+        node.query(
+            "SELECT count(*) FROM default.hive_demo SETTINGS input_format_csv_skip_first_lines = 1"
+        ).strip()
+        == "4"
+    )
+
 
 def test_orc_split_skip_state_is_query_local(started_cluster):
     # Regression test for the per-query split-skip set (ORC stripe pruning).
@@ -288,3 +296,69 @@ def test_hive_table_function_in_definer_view(started_cluster):
     )
 
     node.query("DROP VIEW default.hive_definer_view")
+
+
+HIVE_DEMO = (
+    "hive('thrift://hivetest:9083', 'test', 'demo', "
+    "'id Nullable(String), score Nullable(Int32), day Nullable(String)', 'day')"
+)
+
+
+def test_hive_table_function_with_join(started_cluster):
+    # A query with a JOIN runs the table function with a temporary copy of the query context.
+    node = started_cluster.instances["h0_0_0"]
+    node.query("DROP TABLE IF EXISTS default.hive_join")
+    node.query(
+        "CREATE TABLE default.hive_join (id String, name String) ENGINE = MergeTree ORDER BY id"
+    )
+    node.query("INSERT INTO default.hive_join VALUES ('a', 'first'), ('c', 'third')")
+
+    assert query_with_retry(node, f"SELECT count() FROM {HIVE_DEMO}").strip() == "4"
+
+    assert (
+        node.query(
+            f"SELECT h.id, h.score, t.name FROM (SELECT * FROM {HIVE_DEMO}) AS h "
+            "INNER JOIN default.hive_join AS t ON h.id = t.id ORDER BY h.id"
+        )
+        == "a\t1\tfirst\nc\t3\tthird\n"
+    )
+    # The filter on the partition column also reads the settings of the query.
+    assert (
+        node.query(
+            f"WITH h AS (SELECT * FROM {HIVE_DEMO}) SELECT h.id, h.score, t.name FROM h "
+            "INNER JOIN default.hive_join AS t ON h.id = t.id WHERE h.day = '2021-11-05'"
+        )
+        == "c\t3\tthird\n"
+    )
+
+    node.query("DROP TABLE default.hive_join")
+
+
+def test_hive_table_function_in_view_if_permitted(started_cluster):
+    # The user cannot read the table, which is empty, so the rows come from Hive.
+    node = started_cluster.instances["h0_0_0"]
+    node.query("DROP USER IF EXISTS hive_reader")
+    node.query("DROP TABLE IF EXISTS default.hive_denied")
+    node.query(
+        """
+        CREATE TABLE default.hive_denied (id Nullable(String), score Nullable(Int32), day Nullable(String))
+        ENGINE = MergeTree ORDER BY tuple()
+        """
+    )
+    node.query("CREATE USER hive_reader")
+    node.query("GRANT READ ON HIVE TO hive_reader")
+    node.query("GRANT CREATE TEMPORARY TABLE ON *.* TO hive_reader")
+
+    assert query_with_retry(node, f"SELECT count() FROM {HIVE_DEMO}").strip() == "4"
+
+    assert (
+        node.query(
+            "SELECT id, score FROM viewIfPermitted("
+            f"SELECT id, score, day FROM default.hive_denied ELSE {HIVE_DEMO}) ORDER BY id",
+            user="hive_reader",
+        )
+        == "a\t1\nb\t2\nc\t3\nd\t4\n"
+    )
+
+    node.query("DROP USER hive_reader")
+    node.query("DROP TABLE default.hive_denied")

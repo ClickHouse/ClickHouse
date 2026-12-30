@@ -427,7 +427,7 @@ StorageHive::StorageHive(
     std::unique_ptr<HiveSettings> storage_settings_,
     ContextPtr context_)
     : IStorage(table_id_)
-    , WithContext(context_)
+    , WithContext(context_->getGlobalContext())
     , hive_metastore_url(hive_metastore_url_)
     , hive_database(hive_database_)
     , hive_table(hive_table_)
@@ -441,7 +441,7 @@ StorageHive::StorageHive(
     storage_metadata.setColumns(columns_);
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment_);
-    storage_metadata.partition_key = KeyDescription::getKeyFromAST(partition_by_ast, storage_metadata.columns, {}, getContext());
+    storage_metadata.partition_key = KeyDescription::getKeyFromAST(partition_by_ast, storage_metadata.columns, {}, context_);
 
     VirtualColumnsDescription virtuals_desc;
     virtuals_desc.addEphemeral("_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
@@ -626,15 +626,17 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     writeString("\n", wb);
 
     ReadBufferFromString buffer(wb.str());
-    ContextPtr context = getContext();
+    /// The CSV row is built above, so the CSV settings of the query do not apply to it.
+    FormatSettings format_settings = getFormatSettings(context_);
+    format_settings.csv = getFormatSettings(getContext()).csv;
     auto format = FormatFactory::instance().getInput(
         "CSV",
         buffer,
         partition_key_expr->getSampleBlock(),
-        context,
-        context->getSettingsRef()[Setting::max_block_size],
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
+        context_,
+        context_->getSettingsRef()[Setting::max_block_size],
+        format_settings,
+        FormatParserSharedResources::singleThreaded(context_->getSettingsRef()));
     auto pipeline = QueryPipeline(std::move(format));
     auto reader = std::make_unique<PullingPipelineExecutor>(pipeline);
     Block block;
@@ -655,7 +657,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
             ranges.emplace_back(fields[i]);
 
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().front(), context_, /* boolean_context */ true);
-        const KeyCondition partition_key_condition(inverted_dag, context, partition_names, partition_minmax_idx_expr);
+        const KeyCondition partition_key_condition(inverted_dag, context_, partition_names, partition_minmax_idx_expr);
         if (!partition_key_condition.checkInHyperrectangle(ranges, partition_types).can_be_true)
             return {};
     }
@@ -759,7 +761,7 @@ HiveFileWithSkipSplits StorageHive::getHiveFileIfNeeded(
     if (filter_actions_dag && prune_level >= PruneLevel::File)
     {
         ActionsDAGWithInversionPushDown inverted_dag(filter_actions_dag->getOutputs().front(), context_, /* boolean_context */ true);
-        const KeyCondition hivefile_key_condition(inverted_dag, getContext(), hivefile_name_types.getNames(), hivefile_minmax_idx_expr);
+        const KeyCondition hivefile_key_condition(inverted_dag, context_, hivefile_name_types.getNames(), hivefile_minmax_idx_expr);
         if (hive_file->useFileMinMaxIndex())
         {
             /// Load file level minmax index and apply
