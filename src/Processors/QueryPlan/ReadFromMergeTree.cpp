@@ -6897,20 +6897,20 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     /// lightweight deletes mask physical rows, so with tiny blocks the source could read the
     /// whole table block by block before it finds enough live rows. Parts are final here,
     /// including a distributed worker's bucket, so the check matches the read.
-    /// With `apply_deleted_mask = 0` the masked rows are returned, so they count towards the LIMIT.
+    /// With `apply_deleted_mask = 0` the physically masked rows are returned, so they count towards the LIMIT,
+    /// but a pending lightweight or ordinary DELETE applied on the fly still filters rows out.
     if (query_info.trivial_limit > 0)
     {
         bool has_parts_with_lwd = false;
-        if (reader_settings.apply_deleted_mask)
+        for (const auto & part_with_ranges : result.parts_with_ranges)
         {
-            for (const auto & part_with_ranges : result.parts_with_ranges)
+            const auto alter_conversions = MergeTreeData::getAlterConversionsForPart(part_with_ranges.data_part, mutations_snapshot, context);
+            if (alter_conversions->hasMutationFilteringRows()
+                || (reader_settings.apply_deleted_mask
+                    && (part_with_ranges.data_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete())))
             {
-                if (part_with_ranges.data_part->hasLightweightDelete()
-                    || MergeTreeData::getAlterConversionsForPart(part_with_ranges.data_part, mutations_snapshot, context)->hasLightweightDelete())
-                {
-                    has_parts_with_lwd = true;
-                    break;
-                }
+                has_parts_with_lwd = true;
+                break;
             }
         }
 
