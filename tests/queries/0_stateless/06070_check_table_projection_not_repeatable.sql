@@ -197,3 +197,16 @@ ALTER TABLE t_check_proj_subcolumn MATERIALIZE PROJECTION p;
 CHECK TABLE t_check_proj_subcolumn SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_subcolumn' AND active;
 DROP TABLE t_check_proj_subcolumn;
+
+-- A subcolumn of a column which the part stores is compared through the column.
+SELECT 'subcolumn of a column stored in the part';
+
+DROP TABLE IF EXISTS t_check_proj_subcolumn_stored;
+CREATE TABLE t_check_proj_subcolumn_stored (k UInt64, v UInt64, x Tuple(a UInt64), PROJECTION p (SELECT k, x ORDER BY x.a))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_subcolumn_stored VALUES (1, 11, tuple(3)), (2, 22, tuple(2)), (3, 33, tuple(1));
+DELETE FROM t_check_proj_subcolumn_stored WHERE k = 1;
+CHECK TABLE t_check_proj_subcolumn_stored SETTINGS check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_subcolumn_stored' AND active;
+DROP TABLE t_check_proj_subcolumn_stored;

@@ -29,7 +29,9 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -37,6 +39,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -224,6 +227,47 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
 
+}
+
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataHandle metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    /// A subcolumn is checked as its column.
+    Names columns_in_storage;
+    NameSet seen;
+    for (const auto & name : columns)
+    {
+        auto name_in_storage = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)->getNameInStorage();
+        if (seen.insert(name_in_storage).second)
+            columns_in_storage.push_back(std::move(name_in_storage));
+    }
+    required_access.emplace_back(AccessType::SELECT, database, table, columns_in_storage);
 }
 
 using CommandSegment = std::variant<AlterCommands, MutationCommands, PartitionCommands, ExecuteCommands>;
@@ -688,6 +732,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
@@ -872,6 +918,73 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+    const ASTs & assignments, const ASTPtr & predicate, bool row_exists_is_lightweight_marker)
+{
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing, so skip it, but only if `_row_exists` is
+    /// really the hidden delete marker. The predicate is always checked.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments)
+    {
+        const auto & assignment = assignment_ast->as<const ASTAssignment &>();
+        if (row_exists_is_lightweight_marker && isLightweightDeleteAssignment(assignment))
+            continue;
+        expressions.push_back(assignment.expression());
+    }
+    if (predicate)
+        expressions.push_back(predicate);
+    return expressions;
+}
+
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, bool row_exists_is_lightweight_marker)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return {};
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            return {declaration.getDefaultExpression(), declaration.getTTL()};
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            return getExpressionsEvaluatedByUpdate(
+                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr, row_exists_is_lightweight_marker);
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (!command.predicate)
+                return {};
+            return {command.predicate->ptr()};
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            ASTs expressions;
+            if (!command.ttl)
+                return expressions;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            return expressions;
+        }
+        default:
+            return {};
+    }
+}
+
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
@@ -884,6 +997,14 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
+    const StorageMetadataHandle metadata = storage && alter.cluster.empty()
+        ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+        : StorageMetadataHandle{};
+    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -893,6 +1014,26 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
+
+        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_is_marker); !expressions.empty())
+        {
+            const Names columns_read = getColumnsReadByExpressionsOverTable(
+                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+            if (!columns_read.empty())
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+        }
+
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
+            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
     }
 
     return required_access;
