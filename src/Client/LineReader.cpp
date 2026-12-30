@@ -429,6 +429,12 @@ namespace DB
 /// Allows delaying the start of query execution until the entirety of query is inserted.
 bool LineReader::hasInputData() const
 {
+    /// Bytes replayed from the typeahead spool (see `addTypedInput`) sit in the editor's pending
+    /// input, not in the TTY: a pasted multi-line statement replayed at the next prompt must be
+    /// folded into one edit buffer exactly like one still queued in the TTY, so the pending
+    /// input counts here too.
+    if (line_editor.hasPendingInput())
+        return true;
 #if defined(OS_WINDOWS)
     /// Windows has no `poll` for anything but a socket, and what is readable has to be asked of
     /// each kind of handle in its own way.
@@ -1744,6 +1750,14 @@ void LineReader::addQueryToHistory(const String & query)
     /// A query of the AI agent is SQL, so it is stored like a typed query - without the `? `
     /// prefix of the AI questions, even though the reader is in AI mode while the agent works.
     appendHistoryEntry(AIAgentDisplay::sanitizeForTerminal(query), /*is_sql=*/ true);
+}
+
+void LineReader::addTypedInput(const String & bytes)
+{
+    /// The editor's terminal keeps the state of an unfinished UTF-8 character or escape sequence
+    /// between reads and waits for the rest of it with its escape delay, so even a split sequence
+    /// is completed by the keys typed live after it.
+    line_editor.pushPendingInput(bytes);
 }
 
 void LineReader::appendHistoryEntry(const String & entry, bool is_sql)

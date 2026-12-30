@@ -1,0 +1,71 @@
+#!/usr/bin/expect -f
+
+# A `Memory` backup is kept in the session, and `RESTORE ALL` can restore temporary tables into the session.
+# A background job runs in a private session, so it must refuse both instead of losing their effects.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+expect_after {
+    -i $any_spawn_id eof     { exp_continue }
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+proc submit {text} {
+    send -- $text
+    expect -ex $text
+    send -- "\r"
+}
+
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file"
+expect ":) "
+
+submit {CREATE TABLE t_06027 (x UInt8) ENGINE = Memory}
+expect ":) "
+submit {INSERT INTO t_06027 VALUES (42)}
+expect ":) "
+
+submit {\bg BACKUP TABLE t_06027 TO Memory('b_06027') FORMAT Null}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\bg RESTORE TABLE t_06027 AS r_06027 FROM Memory('b_06027') FORMAT Null}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\bg RESTORE ALL FROM Disk('no_such_disk_06027', 'b') FORMAT Null}
+expect -ex {A background job cannot run a statement whose effects are limited to its private session}
+expect ":) "
+
+submit {\jobs}
+expect -ex {No background jobs.}
+expect ":) "
+
+# The same backup and restore work in the foreground session.
+submit {BACKUP TABLE t_06027 TO Memory('b_06027') FORMAT Null}
+expect ":) "
+submit {RESTORE TABLE t_06027 AS r_06027 FROM Memory('b_06027') FORMAT Null}
+expect ":) "
+submit {SELECT concat('restored-', toString(x)) FROM r_06027 FORMAT TabSeparatedRaw}
+expect -ex {restored-42}
+expect ":) "
+
+submit {DROP TABLE t_06027}
+expect ":) "
+submit {DROP TABLE r_06027}
+expect ":) "
+
+send -- "\4"
+expect eof
+
+file delete -force $history_file

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <functional>
 #include <iosfwd>
 #include <string_view>
@@ -47,6 +48,11 @@ bool isChineseNewYearMode(const String & local_tz);
 std::string getChineseZodiac();
 
 bool isCloudEndpoint(const std::string & host);
+
+/// Colors a whole interactive client command (e.g. `\jobs`) with one color; see the definition.
+/// Returns false when the input is not exactly one such command, leaving it to the SQL highlighter.
+bool highlightClientCommand(
+    const String & query, std::vector<LineEditor::Color> & colors, std::span<const std::string_view> command_names);
 
 /// When `lexer_fallback` is set, input that cannot be parsed as complete queries (e.g. the query
 /// fragments found in the documentation) is highlighted token-by-token using the lexer instead of being

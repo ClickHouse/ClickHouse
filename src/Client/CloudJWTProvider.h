@@ -22,9 +22,8 @@ public:
         WriteBuffer & out,
         WriteBuffer & err);
 
-    std::string getJWT() override;
-
 private:
+    std::string fetchJWT() override;
     [[nodiscard]] std::string getAudience() const override;
     [[nodiscard]] bool preferCompleteVerificationURI() const override;
 
