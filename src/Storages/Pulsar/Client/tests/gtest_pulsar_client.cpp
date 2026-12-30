@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_PULSAR && USE_SSL
+#if USE_PULSAR
 
 #include <Storages/Pulsar/Client/Client.h>
 #include <Storages/Pulsar/Client/Consumer.h>

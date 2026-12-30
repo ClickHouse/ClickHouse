@@ -127,14 +127,15 @@
     return loadLexer().then(function (exports) {
       var queryBytes = new TextEncoder().encode(query);
 
-      var required = exports.clickhouse_lexer_size + queryBytes.length + 8;
+      // Keep the input above the module's stack, as in `play.html`.
+      var required = exports.__heap_base.value + exports.clickhouse_lexer_size + queryBytes.length + 8;
       if (exports.memory.buffer.byteLength < required) {
         var pages = Math.ceil((required - exports.memory.buffer.byteLength) / 65536);
         exports.memory.grow(pages);
       }
 
       var buffer = exports.memory.buffer;
-      var memoryOffset = 0;
+      var memoryOffset = exports.__heap_base.value;
 
       var lexer = memoryOffset;
       memoryOffset += exports.clickhouse_lexer_size;
@@ -211,23 +212,21 @@
 
   // Tokenize `code` and return it as an array of lines, where each line is an
   // array of styled segments.
-  function buildHighlightedLines(code) {
-    return tokenize(code).then(function (tokens) {
-      var lines = [[]];
-      var consumed = 0;
-      for (var i = 0; i < tokens.length; i++) {
-        var text = tokens[i].token;
-        consumed += text.length;
-        pushSegment(lines, text, tokenClass(tokens, i));
-      }
-      // Any tail not covered by tokens (lexer error / size limit) is rendered
-      // plain rather than as an error: docs SQL blocks may be followed by
-      // non-SQL text. Plain output keeps the block readable.
-      if (consumed < code.length) {
-        pushSegment(lines, code.slice(consumed), '');
-      }
-      return lines;
-    });
+  function buildHighlightedLines(code, tokens) {
+    var lines = [[]];
+    var consumed = 0;
+    for (var i = 0; i < tokens.length; i++) {
+      var text = tokens[i].token;
+      consumed += text.length;
+      pushSegment(lines, text, tokenClass(tokens, i));
+    }
+    // Any tail not covered by tokens (lexer error / size limit) is rendered
+    // plain rather than as an error: docs SQL blocks may be followed by
+    // non-SQL text. Plain output keeps the block readable.
+    if (consumed < code.length) {
+      pushSegment(lines, code.slice(consumed), '');
+    }
+    return lines;
   }
 
   // ---- DOM integration ------------------------------------------------------
@@ -295,7 +294,8 @@
 
     code.dataset.chSqlState = 'pending';
 
-    buildHighlightedLines(source).then(function (lines) {
+    tokenize(source).then(function (tokens) {
+      var lines = buildHighlightedLines(source, tokens);
       // Only rebuild when the line structure matches exactly; otherwise leave
       // Shiki's output untouched to avoid corrupting the block.
       if (lines.length !== lineEls.length) {
@@ -306,6 +306,12 @@
       for (var i = 0; i < lineEls.length; i++) renderLine(lineEls[i], lines[i]);
       code.classList.add('ch-sql-hl');
       code.dataset.chSqlState = 'done';
+
+      // Both generated examples and ordinary Markdown fences reach here.
+      // Mintlify can load the two custom scripts in either order.
+      customElements.whenDefined('ch-sql-example').then(function (Example) {
+        if (code.isConnected) Example.enhance(block, source, tokens);
+      });
     }).catch(function (e) {
       code.dataset.chSqlState = 'failed';
       // eslint-disable-next-line no-console
@@ -314,7 +320,7 @@
   }
 
   function scan() {
-    var blocks = document.querySelectorAll('.code-block[language="sql"]');
+    var blocks = document.querySelectorAll('.code-block[language="sql" i]');
     for (var i = 0; i < blocks.length; i++) enhanceBlock(blocks[i]);
   }
 

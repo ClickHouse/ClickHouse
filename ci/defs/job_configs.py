@@ -176,6 +176,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
+        "./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -260,6 +261,9 @@ tidy_changed_files_digest_config = Job.CacheDigestConfig(
 )
 
 TIDY_SHARDS = 4
+
+# Jobs that share the tests of `fast_test_qemu.py` between them.
+FAST_TEST_QEMU_BATCHES = 2
 
 common_build_job_config = Job.Config(
     name=JobNames.BUILD,
@@ -451,7 +455,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -523,6 +526,37 @@ class JobConfigs:
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
+    )
+    # The tests of the Fast test against servers of the big-endian s390x build, which run
+    # under QEMU user-mode emulation, with the native tools of the release build. Master only:
+    # pull requests do not build s390x. See `fast_test_qemu.py`.
+    fast_test_qemu_jobs = Job.Config(
+        name=JobNames.FAST_TEST,
+        runs_on=[],  # from parametrize()
+        command="",  # from parametrize()
+        # `binary-builder` has the emulator (as for `qemu_smoke.py`) and the s390x C library.
+        # Every server runs in namespaces of its own, which needs root in a privileged container.
+        run_in_docker="clickhouse/binary-builder+--privileged+root",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=fast_test_digest_config.include_paths
+            + [
+                "./ci/jobs/fast_test_qemu.py",
+                "./ci/jobs/scripts/functional_tests_results.py",
+                "./tests/s390x_blacklist.txt",
+            ],
+        ),
+        result_name_for_cidb="Tests",
+        timeout=int(3600 * 3.5),
+    ).parametrize(
+        *[
+            Job.ParamSet(
+                parameter=f"{BuildTypes.S390X}, qemu, {batch}/{FAST_TEST_QEMU_BATCHES}",
+                command=f"python3 ./ci/jobs/fast_test_qemu.py --batch {batch}/{FAST_TEST_QEMU_BATCHES}",
+                runs_on=RunnerLabels.ARM_LARGE,
+                requires=[ArtifactNames.CH_S390X, ArtifactNames.DEB_ARM_RELEASE],
+            )
+            for batch in range(1, FAST_TEST_QEMU_BATCHES + 1)
+        ]
     )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
@@ -1981,6 +2015,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2048,6 +2087,11 @@ class JobConfigs:
         name=JobNames.ASTFUZZER,
         runs_on=[],  # from parametrize()
         command='python3 ./ci/jobs/ast_fuzzer_job.py "{PARAMETER}"',
+        # Sanitizer shadow memory can exhaust the job cgroup independently of the
+        # server's own memory tracker, so analyze_job_logs deliberately accepts a
+        # ClickHouse process exiting 137. Keep that verdict instead of letting the
+        # runner promote the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/fuzzer",
@@ -2101,6 +2145,10 @@ class JobConfigs:
         name=JobNames.LACASADELDOLOR,
         runs_on=[],  # from parametrize()
         command="python3 ./ci/jobs/lacasadeldolor_job.py",
+        # Shares ast_fuzzer_job's analyzer, which accepts a sanitizer ClickHouse
+        # process exiting 137 (shadow memory exhausts the cgroup); keep that
+        # verdict instead of promoting the accepted cgroup OOM to ERROR.
+        ext={"allow_oom_process_re": r"^clickhouse"},
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/docker/integration",
@@ -2794,7 +2842,10 @@ class JobConfigs:
         run_in_docker=BINARY_DOCKER_COMMAND,
         timeout=8 * 3600,
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_toolchain.py"],
+            include_paths=[
+                "./ci/jobs/build_toolchain.py",
+                "./contrib/libllvmlibc-cmake/string/",
+            ],
         ),
     ).parametrize(
         Job.ParamSet(
