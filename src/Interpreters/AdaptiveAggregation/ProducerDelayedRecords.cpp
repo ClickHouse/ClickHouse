@@ -15,6 +15,8 @@ namespace DB
 
 namespace
 {
+    using Sharing = AdaptiveSharedCombiner::Result;
+
     /// Copies a string-like key of the block into a staged record. A state that exposes its padded column buffers is
     /// read directly, with `copyPaddedKeyBytes`. Another state's key holder may own the bytes in an exact-size
     /// allocation or roll its scratch-arena allocation back on discard, so its bytes are copied exactly, while the
@@ -85,12 +87,11 @@ namespace
     /// Compile both loops because every extra instruction limits the cache misses the appends can overlap.
     template <typename RecordKey, typename Record, typename Append>
     ALWAYS_INLINE void appendRecords(
-        AdaptiveAggregationProducer & producer, const Record & format, bool publish_counts, const Append & append)
+        AdaptiveAggregationProducer & producer, const Record & format, Sharing sharing, const Append & append)
     {
         auto * tails = producer.tryGetTails<RecordKey>();
-        const bool track_tails = tails && tails->tracksRecords();
-        chassert(!track_tails || !publish_counts);
-        if (!track_tails && !publish_counts)
+        const bool track_tails = sharing == Sharing::Skipped && tails && tails->tracksRecords();
+        if (!track_tails && sharing != Sharing::PublishCounts)
         {
             append(std::false_type{}, nullptr);
             return;
@@ -112,7 +113,7 @@ namespace
 /// A count past `max_count` continues in further records of the key. Only the last can grow.
 template <typename RecordKey, bool with_count>
 AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(
-    const StagedFixedKeyRecord<RecordKey, with_count> & format, bool publish_counts)
+    const StagedFixedKeyRecord<RecordKey, with_count> & format, Sharing sharing)
 {
     using Record = StagedFixedKeyRecord<RecordKey, with_count>;
     const size_t total = misses.size();
@@ -163,16 +164,16 @@ AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(
                 }
             });
     };
-    appendRecords<RecordKey>(*this, format, publish_counts, append);
+    appendRecords<RecordKey>(*this, format, sharing, append);
 
     return {.key_bytes = (total + extra_records) * format.keyBytes(0), .record_bytes = (total + extra_records) * bytes};
 }
 
 /// Direct probes of a numeric column call the writer from `Producer.cpp`.
-template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, false> &, bool);
-template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, true> &, bool);
-template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, false> &, bool);
-template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, true> &, bool);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, false> &, Sharing);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt32, true> &, Sharing);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, false> &, Sharing);
+template AdaptiveStagedBytes AdaptiveAggregationProducer::appendFixedKeyRecords(const StagedFixedKeyRecord<UInt64, true> &, Sharing);
 
 template <typename Method, typename State>
 AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
@@ -189,15 +190,15 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     if (misses.empty())
         return {};
 
-    /// Closed tails watch the batch before the shared combiner filters it, so they see when
-    /// local combining would pay.
-    bool publish_counts = false;
-    if (auto * tails = adaptive.tryGetTails<RecordKey>(); tails && !tails->startBatch(misses))
+    auto sharing = Sharing::Skipped;
+    if (auto * tails = adaptive.tryGetTails<RecordKey>())
     {
+        tails->watchClosedBatch(misses);
         if constexpr (!adaptive_key_stages_bytes<RecordKey>)
         {
-            const auto result = adaptive.session->combiner.combine(adaptive, sizeof(RecordKey), adaptive_row_selection.get(), is_simple_count);
-            publish_counts = result == AdaptiveSharedCombiner::Result::PublishCounts;
+            sharing = adaptive.session->combiner.combine(adaptive, sizeof(RecordKey), adaptive_row_selection.get(), is_simple_count);
+            if (sharing != Sharing::Skipped)
+                tails->releaseRecords();
         }
     }
 
@@ -446,10 +447,10 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         [&]<typename Record>(const Record & format) ALWAYS_INLINE -> AdaptiveStagedBytes
         {
             if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
-                return adaptive.appendFixedKeyRecords(format, publish_counts);
+                return adaptive.appendFixedKeyRecords(format, sharing);
             else
             {
-                appendRecords<RecordKey>(adaptive, format, publish_counts, [&](auto with_positions, char ** positions) ALWAYS_INLINE
+                appendRecords<RecordKey>(adaptive, format, sharing, [&](auto with_positions, char ** positions) ALWAYS_INLINE
                 {
                     if constexpr (Record::with_arguments)
                         append_argument_records(format, with_positions, positions);

@@ -420,9 +420,7 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::combine(
 AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     AdaptiveAggregationProducer & producer, size_t width, const AdaptiveRowSelection * selection, bool simple_count, DirectInput direct)
 {
-    /// A batch that rolled back a tail must write its replacement even if the tails closed later
-    /// in the same block. The replacement includes rows already counted in an earlier batch.
-    if (producers == 1 || producer.misses.replacedRecords())
+    if (producers == 1)
         return Result::Skipped;
 
     const auto shape = tableLayout(width, selection, simple_count);
@@ -442,6 +440,12 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     }
     const UInt64 current = generation;
     const bool sampling = state->sampling;
+
+    /// A replacement carries the rows of a record already rolled back from the partition buffer.
+    /// Staging accounts for both records together, so write this batch intact and release the tails
+    /// before the next batch.
+    if (!sampling && producer.misses.replacedRecords())
+        return Result::WriteOnly;
     const auto records = producer.misses.size();
     const auto part = sampling ? state->observe(producer, shape, selection) : state->combine(producer, shape, selection, direct);
     if (!sampling)
@@ -472,7 +476,7 @@ AdaptiveSharedCombiner::Result AdaptiveSharedCombiner::process(
     if (sampling)
         return Result::Skipped;
     if (!shape.counts)
-        return Result::Filtered;
+        return Result::WriteOnly;
     producer.pending_counts.generation = current;
     return Result::PublishCounts;
 }

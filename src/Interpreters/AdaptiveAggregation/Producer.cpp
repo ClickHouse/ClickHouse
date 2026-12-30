@@ -492,7 +492,7 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
                     if (adaptive.misses.empty())
                         return {};
                     const auto format = stagedKeyRecordFormat<SharedMethod, counts>(adaptive_packed_key_bytes, has_nullable_keys);
-                    return adaptive.appendFixedKeyRecords(format, result == AdaptiveSharedCombiner::Result::PublishCounts);
+                    return adaptive.appendFixedKeyRecords(format, result);
                 }
             }
 

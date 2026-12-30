@@ -17,9 +17,9 @@ struct AdaptiveRowSelection;
 /// A sample estimates how often a shared lookup would save a record. Once enabled, the combiner
 /// measures actual savings and returns to sampling when too few lookups save a record.
 ///
-/// Only batches with closed tails participate. No producer can replace a record of such a batch or
-/// change its count. The table can therefore remember where the writer put a count and add more rows
-/// to it before the records go to disk or to the merge.
+/// Sampling leaves the partition tails intact. Once the table filters a batch, the producer gives
+/// up its mutable tails. It can no longer replace a record or change a count that the shared table
+/// updates before the records go to disk or to the merge.
 class AdaptiveSharedCombiner
 {
 public:
@@ -39,12 +39,13 @@ public:
     enum class Result : UInt8
     {
         Skipped,
-        Filtered,
+        WriteOnly,
         PublishCounts,
     };
 
-    /// Filters a batch of fixed-width keys after the closed tails have watched it. On `PublishCounts`,
-    /// the writer must report the positions of the retained records with `publish`.
+    /// Filters the fixed-width records left by local combining. On `Skipped` the tails can still
+    /// follow their records. Otherwise the caller releases them even if the batch is now empty.
+    /// On `PublishCounts` the writer reports the retained records' positions with `publish`.
     [[nodiscard]] Result combine(
         AdaptiveAggregationProducer & producer, size_t key_size, const AdaptiveRowSelection * selection, bool simple_count);
 

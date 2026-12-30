@@ -45,10 +45,11 @@ protected:
 /// In different partitions the second A combines into the first, so the producer stages two records.
 ///
 /// When any row of a fixed-width key serves, the tail needs only the key, even across blocks.
-/// Otherwise the tail is pending while its record is a descriptor of the batch of misses. It becomes
-/// written when the writer reports the record's position (see `recordsWritten`). The writer appends the
-/// whole batch in order, so the last descriptor of a partition becomes its last record. Only that tail
-/// can roll back the record (see `rollback`). No pending tail outlives its block.
+/// Otherwise the tail is pending while its record is a descriptor of the batch of misses. The shared
+/// combiner can take the batch and invalidate its descriptors (see `releaseRecords`). If the batch
+/// stays local, the writer appends it in order and reports the positions (see `recordsWritten`).
+/// The last descriptor of a partition becomes its last written record. Only that tail can roll back
+/// the record (see `rollback`). No pending tail outlives its block.
 ///
 /// Fixed-width keys form a dense array so a lookup can compare the key directly. A string-like
 /// key points into the block while pending and into its record once written. Its hash filters
@@ -115,7 +116,7 @@ public:
     /// Whether the misses look the tails up.
     [[nodiscard]] bool isOpen() const { return gate.isOpen(); }
 
-    /// Whether the writer needs to report the positions of the records in the current batch.
+    /// Whether the writer needs to report the positions of records that stay local.
     [[nodiscard]] bool tracksRecords() const { return tails && isOpen(); }
 
     /// Whether the misses of the next block look the tails up: what `startBlock` will return (see
@@ -222,15 +223,21 @@ public:
             states[partition] = State::key_only;
     }
 
-    /// Returns whether the tails are open. Closed tails watch the original misses, including
-    /// those the shared combiner may remove.
-    [[nodiscard]] bool startBatch(const AdaptiveMissBatch & batch)
+    /// Closed tails measure repeats before the shared table can remove any records.
+    void watchClosedBatch(const AdaptiveMissBatch & batch)
     {
         if (gate.isOpen())
-            return true;
+            return;
         const AdaptiveRecordRepeats record_repeats{.source_rows = batch.getSourceRows().data(), .row_arguments = compared_arguments};
         gate.watchClosedBatch(batch.getHashes().data(), batch.size(), record_repeats);
-        return false;
+    }
+
+    /// Forgets descriptors that shared combining can move or remove. A key-only tail can still
+    /// match across blocks because it keeps no reference to a record.
+    void releaseRecords()
+    {
+        if (tracksRecords())
+            std::fill_n(states.get(), num_partitions, State::empty);
     }
 
     /// Turns every pending tail into the record that the writer appended for its descriptor in `format`.
