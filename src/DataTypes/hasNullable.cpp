@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -15,6 +16,8 @@ bool hasNullable(const DataTypePtr & type)
 
     if (const DataTypeArray * type_array = typeid_cast<const DataTypeArray *>(type.get()))
         return hasNullable(type_array->getNestedType());
+    if (const DataTypeFixedArray * type_fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
+        return hasNullable(type_fixed_array->getNestedType());
     if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         for (const auto & subtype : type_tuple->getElements())
@@ -39,6 +42,8 @@ bool hasTypeThatCanContainNulls(const DataTypePtr & type)
 
     if (const DataTypeArray * type_array = typeid_cast<const DataTypeArray *>(type.get()))
         return hasTypeThatCanContainNulls(type_array->getNestedType());
+    if (const DataTypeFixedArray * type_fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get()))
+        return hasTypeThatCanContainNulls(type_fixed_array->getNestedType());
     if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         for (const auto & subtype : type_tuple->getElements())

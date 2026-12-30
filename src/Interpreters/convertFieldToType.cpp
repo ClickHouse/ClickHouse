@@ -886,6 +886,8 @@ bool hasEnum(const IDataType * type)
         return true;
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
         return hasEnum(array_type->getNestedType().get());
+    if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(type))
+        return hasEnum(fixed_array_type->getNestedType().get());
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
     {
         for (const auto & element : tuple_type->getElements())
