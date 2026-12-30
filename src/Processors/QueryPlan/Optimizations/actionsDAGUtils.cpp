@@ -1049,8 +1049,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
             res = irreducible_nodes.contains(match.node);
     }
 
-    /// an exploded array element is not determined by the allowed nodes
-    if (!res && !node->isArrayJoin())
+    if (!res)
     {
         switch (node->type)
         {
