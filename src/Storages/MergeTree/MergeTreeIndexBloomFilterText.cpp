@@ -890,8 +890,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     if (!key_index && !map_key_index && !map_value_index)
         return false;
 
-    /// The map finds a key only byte for byte, so the substituted key is probed as written: padding would only change the
-    /// probe of a key no row has, and every row then reads the map value type's default, which can satisfy the predicate.
+    /// A row without the key reads the map value type's default, which can satisfy the predicate. Padding a substituted key
+    /// would add tokens such a row does not have.
     const auto constant_to_probe = [&](String & value)
     {
         if (substituted_map_key)
