@@ -488,7 +488,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDeserializeField(cons
 }
 
 template <typename FormatReaderImpl>
-bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number, bool is_errors_record)
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number)
 {
     if (in->eof())
     {
@@ -500,7 +500,7 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
         return false;
 
     /// Same as `readRow`: row 1 is preceded by the delimiter only after a header.
-    if (likely(row_number != 1 || with_names || with_types || is_header_detected || is_errors_record)
+    if (likely(row_number != 1 || with_names || with_types || is_header_detected)
         && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
         return false;
 

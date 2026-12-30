@@ -20,6 +20,8 @@ printf 'a\r\nb\nc\n' > "$DIR/carriage_return"
 printf '1,2,"q\n3,4\n"x\n5,6\n' > "$DIR/variable"
 printf '"a\nb,1"x\nc,3\n' > "$DIR/template"
 printf '\n\n2,2\n3,3\n' > "$DIR/blank_lines"
+printf 'x,1\n' > "$DIR/first_row"
+printf 'x,1;2,2;3,3' > "$DIR/first_row_of_many"
 printf '{"a":1,"b":2}\n{"a":1,"b":x}\n{"a":3,"b":4}\n' > "$DIR/json_each_row"
 printf 'a=1\tb=2\na=1\tb=x\na=3\tb=4\n' > "$DIR/tskv"
 
@@ -55,6 +57,8 @@ function queries()
     add_case variable CustomSeparated "$numbers" "$csv_rule, input_format_custom_allow_variable_number_of_columns = 1"
     add_case template Template 'a String, b UInt64' "format_template_row_format = '\${a:CSV},\${b:CSV}', format_template_rows_between_delimiter = '\\n'"
     add_case blank_lines Template "$numbers" "format_template_row_format = '\${a:CSV},\${b:CSV}'"
+    add_case first_row CustomSeparated "$numbers" "$csv_rule, format_custom_row_between_delimiter = ';'"
+    add_case first_row_of_many Template "$numbers" "format_template_row_format = '\${a:CSV},\${b:CSV}', format_template_rows_between_delimiter = ';'"
     add_case json_each_row JSONEachRow "$numbers"
     add_case tskv TSKV "$numbers"
 }
@@ -70,6 +74,8 @@ $CLICKHOUSE_LOCAL -q "SELECT replaceOne(_file, 'errors_', ''), groupArray(raw_da
     FROM file('$DIR/errors_*', CSV, 'time DateTime, database Nullable(String), table Nullable(String), offset UInt32, reason String, raw_data String')
     GROUP BY _file ORDER BY _file SETTINGS input_format_csv_detect_header = 0, max_threads = 1"
 grep '^Column 0' "$DIR/errors_CustomSeparatedIgnoreSpaces_numbers_8"
+# The recorded reason of a bad first row is the bad value, not a missing delimiter between rows.
+grep -hE '^(ERROR|Column 0,)' "$DIR"/errors_*_first_row*
 
 echo 'Diagnostics without the errors file:'
 # The read buffer is refilled while the diagnostics read the field.
