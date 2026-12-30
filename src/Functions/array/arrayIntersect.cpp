@@ -888,7 +888,8 @@ ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedAr
     /// `row * num_non_const + n` if the first `n` processed arguments of the row have the value.
     /// The previous rows leave at most `row * num_non_const`, so it is not cleared between the rows.
     VectorWithMemoryTracking<size_t> progress(positions.size(), 0);
-    VectorWithMemoryTracking<size_t> found;
+    VectorWithMemoryTracking<size_t> found(positions.size());
+    size_t found_size = 0;
 
     size_t result_offset = 0;
     auto insert_if_common = [&](size_t number, size_t row_end)
@@ -915,7 +916,7 @@ ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedAr
         const size_t row_end = row_start + num_non_const;
         bool has_common = false;
         bool scan_all_numbers = false;
-        found.clear();
+        found_size = 0;
 
         for (size_t arg_num = 0; arg_num < num_non_const; ++arg_num)
         {
@@ -939,7 +940,7 @@ ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedAr
                 progress[number] = row_start + arg_num + 1;
                 has_common = true;
                 if (fill_found)
-                    found.push_back(number);
+                    found[found_size++] = number;
             };
 
             process_elements.template operator()<false>(
@@ -969,9 +970,9 @@ ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedAr
         else if (has_common)
         {
             if (first_arg.is_const)
-                ::sort(found.begin(), found.end());
-            for (const size_t number : found)
-                insert_if_common(number, row_end);
+                ::sort(found.begin(), found.begin() + found_size);
+            for (size_t i = 0; i < found_size; ++i)
+                insert_if_common(found[i], row_end);
         }
 
         result_offsets[row] = result_offset;
