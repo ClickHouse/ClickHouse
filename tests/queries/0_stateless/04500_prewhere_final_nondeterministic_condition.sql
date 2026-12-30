@@ -102,6 +102,9 @@ SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FIN
 SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE arrayExists(x -> x IN t_prewhere_final_in_set_keys, [k])) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE arrayExists(x -> (x IN t_prewhere_final_in_set_keys) AND (x = k), [k])) WHERE explain LIKE '%Prewhere filter%';
 
+-- only the condition reading the Set table stays in WHERE, the other one is still moved
+SELECT trimLeft(replaceRegexpAll(explain, '__table1\.|_UInt8', '')) FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE k < 75 AND k IN t_prewhere_final_in_set_keys) WHERE explain LIKE '%Prewhere filter column%';
+
 -- a set the query builds itself does not change while it runs, so the condition is still moved
 SELECT count() > 0 FROM (EXPLAIN actions=1 SELECT * FROM t_prewhere_final_in_set FINAL WHERE k IN (SELECT 1)) WHERE explain LIKE '%Prewhere filter%';
 

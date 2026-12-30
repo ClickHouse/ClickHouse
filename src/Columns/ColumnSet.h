@@ -48,4 +48,8 @@ private:
     FutureSetPtr data;
 };
 
+/// Whether the column is the set of a `Set` table, which a concurrent `INSERT` changes while the query runs,
+/// or a folded lambda that captures one. A `ColumnSet` without a set counts as mutable.
+bool isSetMutableDuringQuery(const IColumn & column);
+
 }
