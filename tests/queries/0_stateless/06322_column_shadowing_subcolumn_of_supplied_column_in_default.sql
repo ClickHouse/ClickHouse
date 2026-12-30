@@ -161,3 +161,43 @@ INSERT INTO t_shadow_dual_alias (id, p, f, g) VALUES (1, [7], 10, tuple(10));
 INSERT INTO t_shadow_dual_alias (id, f, g) VALUES (2, 10, tuple(10));
 SELECT id, direct, chain, compound FROM t_shadow_dual_alias ORDER BY id;
 DROP TABLE t_shadow_dual_alias;
+
+SELECT '-- an alias in the default has the name of the subcolumn';
+DROP TABLE IF EXISTS t_shadow_alias;
+CREATE TABLE t_shadow_alias
+(
+    id UInt64,
+    a Map(String, UInt64) DEFAULT map('x.y', 13),
+    `a.key_x` Tuple(y UInt8) DEFAULT tuple(46),
+    callable UInt64 DEFAULT `a.key_x.y` + arrayMap((x -> 42) AS `a.key_x.y`, [1])[1],
+    callable_in_lambda UInt64 DEFAULT arrayMap(z -> arrayMap((x -> 42) AS `a.key_x.y`, [1])[1] + `a.key_x.y`, [1])[1],
+    itself UInt64 DEFAULT arrayMap(z -> (`a.key_x.y` AS `a.key_x.y`) + `a.key_x.y`, [1])[1],
+    value UInt64 DEFAULT arrayMap(z -> (1000 AS `a.key_x.y`) + `a.key_x.y`, [1])[1],
+    -- A compound name is not an alias: `a` is looked up first.
+    value_and_compound_name UInt64 DEFAULT arrayMap(z -> (1000 AS `a.key_x.y`) + a.key_x.y, [1])[1]
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias (id, a, `a.key_x`) VALUES (1, map('x.y', 11), tuple(44));
+INSERT INTO t_shadow_alias (id, `a.key_x`) VALUES (2, tuple(45));
+INSERT INTO t_shadow_alias (id) VALUES (3);
+SELECT id, callable, callable_in_lambda, itself, value, value_and_compound_name FROM t_shadow_alias ORDER BY id;
+DROP TABLE t_shadow_alias;
+
+SELECT '-- an alias in another default has the name of the subcolumn, that default is calculated or not';
+DROP TABLE IF EXISTS t_shadow_alias_in_another_default;
+CREATE TABLE t_shadow_alias_in_another_default
+(
+    id UInt64,
+    a Map(String, UInt64),
+    `a.key_x` Tuple(y UInt8),
+    value UInt64 DEFAULT (1000 AS `a.key_x.y`) + `a.key_x.y`,
+    d UInt64 DEFAULT `a.key_x.y`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_in_another_default (id, a, `a.key_x`) VALUES (1, map('x.y', 11), tuple(44));
+INSERT INTO t_shadow_alias_in_another_default (id, a, `a.key_x`, value) VALUES (2, map('x.y', 11), tuple(44), 0);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_alias_in_another_default (id, a, `a.key_x`) VALUES (3, map('x.y', 11), tuple(44));
+SET prefer_column_name_to_alias = 0;
+SELECT id, value, d FROM t_shadow_alias_in_another_default ORDER BY id;
+DROP TABLE t_shadow_alias_in_another_default;

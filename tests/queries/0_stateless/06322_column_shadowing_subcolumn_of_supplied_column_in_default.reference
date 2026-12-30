@@ -34,3 +34,11 @@ parameter:                      2002
 -- the alias getSubcolumn of an identifier that is a lambda and a column, in a lambda with the parameter getSubcolumn
 1	63	73	63
 2	63	73	63
+-- an alias in the default has the name of the subcolumn
+1	86	86	88	2000	1044
+2	87	87	90	2000	1045
+3	88	88	92	2000	1046
+-- an alias in another default has the name of the subcolumn, that default is calculated or not
+1	2000	44
+2	0	44
+3	1044	44
