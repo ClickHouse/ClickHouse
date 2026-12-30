@@ -1,16 +1,14 @@
 #include <Processors/QueryPlan/Optimizations/comparisonChains.h>
 
 #include <Columns/ColumnConst.h>
-#include <Common/Concepts.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/Utils.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Functions/logical.h>
-
-#include <algorithm>
+#include <Interpreters/castColumn.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -20,57 +18,51 @@ namespace
 
 using Node = ActionsDAG::Node;
 
-/// constants of one kind have an order, like all numbers or decimals of one scale
-using OrderKind = std::pair<Field::Types::Which, UInt32>;
-
-std::optional<OrderKind> tryGetOrderKind(const Field & value)
+/// the order of two constants in their common type, if the conversions to it keep the order
+std::optional<int> compareConstants(const Node * lhs, const Node * rhs)
 {
-    return Field::dispatch(
-        [&]<typename T>(const T & x) -> std::optional<OrderKind>
-        {
-            if constexpr (requires { x.getScale(); })
-                return OrderKind{Field::Types::Decimal32, x.getScale()};
-            else if constexpr (is_arithmetic_v<T>)
-                return isNaN(x) ? std::nullopt : std::optional{OrderKind{Field::Types::UInt64, 0}};
-            else if constexpr (is_any_of<T, String, UUID, IPv4, IPv6>)
-                return OrderKind{value.getType(), 0};
-            else
-                return {};
-        },
-        value);
+    const auto type = tryGetLeastSupertype(DataTypes{lhs->result_type, rhs->result_type});
+    if (!type || !conversionPreservesOrder(*lhs->result_type, *type) || !conversionPreservesOrder(*rhs->result_type, *type))
+        return {};
+
+    const auto convert = [&](const Node * constant)
+    {
+        return castColumn({constant->column->cloneResized(1), constant->result_type, {}}, type)->convertToFullColumnIfConst();
+    };
+    return convert(lhs)->compareAt(0, 0, *convert(rhs), /* nan_direction_hint */ 1);
 }
 
 /// inputs by name, the index analysis matches columns the same way
-using BoundKey = std::tuple<std::string_view, OrderKind, bool>;
+using BoundKey = std::pair<std::string_view, bool>;
 
 struct Bound
 {
     const Node * expression;
     const Node * constant;
-    Field value;
-    OrderKind kind;
     bool is_upper;
     bool is_strict;
     bool is_written;
 
-    [[nodiscard]] BoundKey key() const { return {expression->result_name, kind, !is_upper}; }
+    [[nodiscard]] BoundKey key() const { return {expression->result_name, !is_upper}; }
 };
 
-/// for bounds of one key
+/// for bounds of one key, constants without a common order are not tighter
 bool isTighter(const Bound & lhs, const Bound & rhs)
 {
-    const auto & [smaller, greater] = lhs.is_upper ? std::tie(lhs, rhs) : std::tie(rhs, lhs);
-    if (accurateLess(smaller.value, greater.value))
-        return true;
-    return !accurateLess(greater.value, smaller.value) && lhs.is_strict && !rhs.is_strict;
+    const auto order = compareConstants(lhs.constant, rhs.constant);
+    if (!order)
+        return false;
+    if (*order == 0)
+        return lhs.is_strict && !rhs.is_strict;
+    return lhs.is_upper == (*order < 0);
 }
 
 /// x <= c and x >= c are x = c
 bool areEquality(const Bound & upper, const Bound & lower)
 {
     return upper.is_upper && !lower.is_upper && !upper.is_strict && !lower.is_strict && !lower.is_written
-        && upper.kind == lower.kind && upper.expression->result_name == lower.expression->result_name
-        && accurateEquals(upper.value, lower.value);
+        && upper.expression->result_name == lower.expression->result_name
+        && compareConstants(upper.constant, lower.constant) == 0;
 }
 
 /// a bound of one input passes to the other one
@@ -131,12 +123,8 @@ struct ComparisonChains
 
     void addBound(const Node * expression, const Node * constant, bool is_strict, bool is_upper)
     {
-        if (constant->type != ActionsDAG::ActionType::COLUMN || !constant->column || !isColumnConst(*constant->column))
-            return;
-
-        auto value = (*constant->column)[0];
-        if (const auto kind = tryGetOrderKind(value))
-            written.emplace_back(expression, constant, std::move(value), *kind, is_upper, is_strict, /* is_written */ true);
+        if (constant->type == ActionsDAG::ActionType::COLUMN && constant->column && isColumnConst(*constant->column))
+            written.emplace_back(expression, constant, is_upper, is_strict, /* is_written */ true);
     }
 
     MapWithMemoryTracking<BoundKey, Bound> deriveTightest()
@@ -146,44 +134,38 @@ struct ComparisonChains
         if (links.empty())
             return tightest;
 
-        std::ranges::sort(written, [](const Bound & lhs, const Bound & rhs)
-        {
-            const auto order = std::tie(lhs.kind, lhs.is_upper) <=> std::tie(rhs.kind, rhs.is_upper);
-            return order != 0 ? order < 0 : isTighter(lhs, rhs);
-        });
-
         /// written bounds first, an equal derived one must not replace them
         for (const auto & bound : written)
-            tightest.try_emplace(bound.key(), bound);
+            if (const auto [entry, is_first] = tightest.try_emplace(bound.key(), bound); !is_first && isTighter(bound, entry->second))
+                entry->second = bound;
 
         VectorWithMemoryTracking<const Bound *> changed;
-        for (const auto & bound : written)
-        {
-            changed.push_back(&tightest.at(bound.key()));
-            while (!changed.empty())
-            {
-                /// a copy: a cycle can replace the bound
-                const auto from = *changed.back();
-                changed.pop_back();
+        for (const auto & [_, bound] : tightest)
+            changed.push_back(&bound);
 
-                const auto it = links.find({from.expression->result_name, from.is_upper});
-                if (it == links.end())
+        while (!changed.empty())
+        {
+            /// a copy: a cycle can replace the bound
+            const auto from = *changed.back();
+            changed.pop_back();
+
+            const auto it = links.find({from.expression->result_name, from.is_upper});
+            if (it == links.end())
+                continue;
+
+            for (const auto & link : it->second)
+            {
+                auto passed = from;
+                passed.expression = link.to;
+                passed.is_strict |= link.is_strict;
+                passed.is_written = false;
+
+                const auto [entry, is_first] = tightest.try_emplace(passed.key(), passed);
+                if (!is_first && !isTighter(passed, entry->second))
                     continue;
 
-                for (const auto & link : it->second)
-                {
-                    auto passed = from;
-                    passed.expression = link.to;
-                    passed.is_strict |= link.is_strict;
-                    passed.is_written = false;
-
-                    const auto [entry, is_first] = tightest.try_emplace(passed.key(), passed);
-                    if (!is_first && !isTighter(passed, entry->second))
-                        continue;
-
-                    entry->second = std::move(passed);
-                    changed.push_back(&entry->second);
-                }
+                entry->second = passed;
+                changed.push_back(&entry->second);
             }
         }
         return tightest;
