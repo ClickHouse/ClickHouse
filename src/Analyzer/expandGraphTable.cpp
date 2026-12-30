@@ -61,7 +61,8 @@ void nameAnonymousElements(Pattern & pattern)
         {
             do
             {
-                term.variable = "__anonymous_graph_element_" + std::to_string(next_id++);
+                term.variable = "__anonymous_graph_element_" + std::to_string(next_id);
+                ++next_id;
             } while (names.contains(term.variable));
         }
 }
@@ -301,7 +302,9 @@ private:
             result.metadata = table->getInMemoryMetadataPtr(context, false);
             /// Only elide lookups on plain tables. A view or a policy can hide vertices
             /// even if all foreign keys in the underlying data are valid.
-            const bool local_table = table->isMergeTree() || table->getName() == "Memory";
+            /// Check the actual engine: `isMergeTree` of an `Alias` answers for its target, and `Alias::read`
+            /// checks the access to the target, which an elided read would skip.
+            const bool local_table = dynamic_cast<const MergeTreeData *>(table.get()) || table->getName() == "Memory";
 
             result.can_skip = trusted && local_table
                 && !MergeTreeData::hasEnabledMaskingPolicies(id, context)
