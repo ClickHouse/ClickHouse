@@ -1,0 +1,13 @@
+-- most rows are in the part without the projection: the table is read
+0
+-- the same with prefer_optimize_projection: the projection is read
+1
+-- most rows are in the part with the projection: the projection is read
+1
+-- the same results from the table and from the projection
+0	299712	198188	1.5122610854340324
+1	96	244	0.39344262295081966
+2	96	244	0.39344262295081966
+0	299712	198188	1.5122610854340324
+1	96	244	0.39344262295081966
+2	96	244	0.39344262295081966
