@@ -352,7 +352,8 @@ struct RowRefList
             }
 
             /// Range mode (inline ref / rerange run): consecutive rows live in one block, only row_no advances.
-            if (--range_remaining)
+            --range_remaining;
+            if (range_remaining)
                 ++range_word;
         }
 
@@ -650,6 +651,8 @@ struct SortedLookupVectorBase
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
     virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
+    /// Safe before or during the first `findAsof`: sorting never reallocates the entries buffer.
+    virtual void prefetchSearch() const = 0;
 };
 
 

@@ -25,7 +25,7 @@ trap cleanup EXIT
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;
-    INSERT INTO t SELECT number FROM numbers(20);
+    INSERT INTO t SELECT number FROM numbers(10);
 "
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP"

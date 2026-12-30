@@ -88,6 +88,8 @@ public:
     [[nodiscard]] bool empty() const { return constraints.empty(); }
 
     void set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability);
+    [[nodiscard]] bool has(std::string_view full_name) const;
+    void erase(std::string_view full_name);
     void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
     void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
 
@@ -135,10 +137,12 @@ public:
     /// `SETTINGS name = DEFAULT`), where a violation must not throw. `names` is reduced to the resets that
     /// may be performed as written; a reset clamped by a `MIN` / `MAX` constraint is moved to
     /// `clamped_changes` as an assignment of the clamped value; a forbidden one is dropped altogether.
+    /// `unchanged_names` gets the resets dropped from `names` because they keep the current value, not because they are forbidden.
     void clampResetToDefault(
         const Settings & current_settings,
         std::vector<String> & names,
         SettingsChanges & clamped_changes,
+        std::vector<String> & unchanged_names,
         SettingSource source) const;
 
     /// Checks whether `change` violates these constraints and throws an exception if so. (setting short name is expected inside `changes`)

@@ -14,12 +14,12 @@ ColumnsDescription StorageSystemDiskTypes::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the disk type, as specified in the `type` of a disk configuration."},
-        {"description", std::make_shared<DataTypeString>(), "A high-level description of what the disk type does."},
-        {"syntax", std::make_shared<DataTypeString>(), "How the disk type is specified in a disk configuration."},
-        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
-        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the disk type was first introduced, in the form major.minor."},
-        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related disk types."},
+        {"name", make_intrusive<DataTypeString>(), "The name of the disk type, as specified in the `type` of a disk configuration."},
+        {"description", make_intrusive<DataTypeString>(), "A high-level description of what the disk type does."},
+        {"syntax", make_intrusive<DataTypeString>(), "How the disk type is specified in a disk configuration."},
+        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
+        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the disk type was first introduced, in the form major.minor."},
+        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related disk types."},
     };
 }
 
@@ -31,16 +31,22 @@ void StorageSystemDiskTypes::fillData(MutableColumns & res_columns, ContextPtr, 
         const auto documentation = factory.getDocumentation(name);
 
         size_t i = 0;
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(name);
+        ++i;
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & related_name : documentation.related)
             related.push_back(related_name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

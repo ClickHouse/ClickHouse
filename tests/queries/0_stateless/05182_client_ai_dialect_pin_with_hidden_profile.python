@@ -1,5 +1,5 @@
 # The queries of the agent are ClickHouse SQL, and the server parses with the effective `dialect`
-# of the session - which a settings profile of the user can set to KQL or PRQL. The client pins
+# of the session - which a settings profile of the user can set to KQL or PromQL. The client pins
 # `dialect = 'clickhouse'` for its own queries, and the question of whether the pin is needed used
 # to be answered from the client context. With `apply_settings_from_server = 0` that context holds
 # the local default while the server runs the session under the profile, so the pin was skipped and

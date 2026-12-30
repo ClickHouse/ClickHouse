@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <numeric>
 #include <random>
 #include <thread>
 #include <fmt/format.h>
@@ -7,6 +6,7 @@
 #include <pcg_random.hpp>
 
 #include <Common/ProfileEvents.h>
+#include <Common/iota.h>
 #include <Common/randomSeed.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
@@ -158,7 +158,7 @@ TEST(Marks, CompressedFileDecodedOnDemand)
 
                     auto plain = periodic ? generatePeriodicMarks(999 * num_columns) : generateMarks(999 * num_columns, rng);
                     std::vector<size_t> order(plain.size());
-                    std::iota(order.begin(), order.end(), 0);
+                    iota(order.data(), order.size(), size_t{0});
                     std::shuffle(order.begin(), order.end(), rng);
 
                     auto marks = createFromCompressedFile(plain, num_columns, adaptive, codec, block_size);

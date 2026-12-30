@@ -27,7 +27,7 @@ class SpillSourceTest : public testing::TestWithParam<std::tuple<SourceKind, IPr
 {
 protected:
     SharedHeader header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key")});
+        Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key")});
     InputPort completion{Block{}};
     DiskPtr disk;
     TemporaryDataOnDiskScopePtr tmp_data;
@@ -67,7 +67,7 @@ protected:
         SortDescription description;
         description.emplace_back("key", 1, 1);
         auto mode = kind == SourceKind::LimitedGroupRows ? MergeSorter::Mode::LimitGroupRows : MergeSorter::Mode::PreserveRows;
-        return std::make_unique<MergeSorterSource>(header, std::move(chunks), description, 2, 0, mode);
+        return std::make_unique<MergeSorterSource>(header, std::move(chunks), bindSortDescription(description, *header), 2, 0, mode);
     }
 };
 
