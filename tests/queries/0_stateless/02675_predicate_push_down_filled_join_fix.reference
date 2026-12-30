@@ -16,7 +16,7 @@ Positions: 3 0 1
   Type: INNER
   Strictness: ALL
   Algorithm: HashJoin
-  Clauses: [(__table1.id) = (id)]
+  Clauses: [(__table1.id) = (__table2.id)]
     Expression (Left Join Actions)
     Header: __table1.id UInt64
             __table1.value String

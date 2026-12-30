@@ -95,21 +95,28 @@ public:
     [[nodiscard]] bool isOpen() const { return open; }
 
     /// Whether the misses of the next block look the tails up: what `startBlock` will return.
-    [[nodiscard]] bool isOpenForNextBlock() const { return open || reopens(); }
+    [[nodiscard]] bool isOpenForNextBlock() const { return open || shouldReopen(); }
 
     /// Starts a block, and returns whether its misses look the tails up. Closed tails reopen when the watch
     /// has taken the credit back, or for a try.
     bool startBlock()
     {
-        if (!open && reopens())
-        {
-            open = true;
-            filling = true;
-            lookups = 0;
-            hits = 0;
-            credit = std::max(credit, credit_floor);
-        }
+        if (!open && shouldReopen())
+            reopen();
         return open;
+    }
+
+    /// Reopens closed tails for a fresh trial. An open gate keeps its current sample.
+    void reopen()
+    {
+        if (open)
+            return;
+
+        open = true;
+        filling = true;
+        lookups = 0;
+        hits = 0;
+        credit = std::max(credit, credit_floor);
     }
 
     /// Takes the lookups of a chunk through open tails, and returns whether the tails stay open. Tails that
@@ -152,7 +159,7 @@ private:
 
     /// Whether closed tails reopen at the next block: the watch has taken the credit back, or they are due
     /// for a try.
-    [[nodiscard]] bool reopens() const { return credit >= credit_floor || closed_misses >= retry_misses; }
+    [[nodiscard]] bool shouldReopen() const { return credit >= credit_floor || closed_misses >= retry_misses; }
 
     /// Ends a window. It may have more or fewer lookups than `window`, so its hits count in proportion.
     void endWindow()

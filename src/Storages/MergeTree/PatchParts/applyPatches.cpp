@@ -899,7 +899,7 @@ void applyPatchesToBlock(
     const String & part_name,
     NameSet * patched_columns)
 {
-    applyPatchesToBlockLegacy(result_block, versions_block, patch_read_results, source_data_version, patched_columns);
+    applyPatchesToBlockLegacy(result_block, versions_block, key_columns, patch_read_results, source_data_version, patched_columns);
     std::vector<MergeOnKeyGroup> merge_on_key_groups;
 
     for (const auto & [patch, read_result, updated_columns] : patch_read_results)

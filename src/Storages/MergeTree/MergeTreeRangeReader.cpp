@@ -438,6 +438,7 @@ void MergeTreeRangeReader::ReadResult::clear()
     default_intermediates.clear();
     default_intermediates_rows.clear();
     values_before_patches.clear();
+    part_offsets_for_patches = nullptr;
 }
 
 void MergeTreeRangeReader::ReadResult::shrink(Columns & old_columns, const NumRows & rows_per_granule_previous) const
@@ -713,6 +714,13 @@ void MergeTreeRangeReader::ReadResult::applyFilter(const FilterWithCachedCount &
     filterBlock(default_intermediates_rows, filter);
     filterBlock(values_before_patches, filter);
 
+    if (part_offsets_for_patches)
+    {
+        Columns part_offsets{part_offsets_for_patches};
+        filterColumns(part_offsets, filter);
+        part_offsets_for_patches = part_offsets.front();
+    }
+
     num_rows = filter.countBytesInFilter();
 
     LOG_TEST(log, "ReadResult::applyFilter() num_rows after: {}", num_rows);
@@ -805,6 +813,13 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
             shrink(default_intermediates, rows_per_granule_previous);
             shrink(default_intermediates_rows, rows_per_granule_previous);
             shrink(values_before_patches, rows_per_granule_previous);
+
+            if (part_offsets_for_patches)
+            {
+                Columns part_offsets{part_offsets_for_patches};
+                shrink(part_offsets, rows_per_granule_previous);
+                part_offsets_for_patches = part_offsets.front();
+            }
 
             num_rows = total_rows_per_granule;
 
@@ -1075,10 +1090,21 @@ MergeTreeRangeReader::MergeTreeRangeReader(
         result_sample_block.insert({name_and_type.type->createColumn(), name_and_type.type, name_and_type.name});
     }
 
-    part_offset_position = read_sample_block.findPositionByName("_part_offset");
+    /// A column of the table hides the virtual column of the same name: it is read from the part or gets its default.
+    const auto & storage_columns = merge_tree_reader->getStorageSnapshot()->metadata->getColumns();
+    auto find_virtual_column_position = [&](const String & name) -> std::optional<size_t>
+    {
+        if (storage_columns.has(name))
+            return {};
+        return read_sample_block.findPositionByName(name);
+    };
+
+    part_offset_position = find_virtual_column_position("_part_offset");
     block_offset_position = read_sample_block.findPositionByName(BlockOffsetColumn::name);
-    part_granule_offset_position = read_sample_block.findPositionByName("_part_granule_offset");
-    distance_position = read_sample_block.findPositionByName("_distance");
+    part_granule_offset_position = find_virtual_column_position("_part_granule_offset");
+    distance_position = find_virtual_column_position("_distance");
+
+    table_has_part_offset_column = storage_columns.has("_part_offset");
 
     if (prewhere_info)
     {
@@ -1443,6 +1469,13 @@ void MergeTreeRangeReader::fillVirtualColumns(Columns & columns, ReadResult & re
     /// Column _block_offset is the same as _part_offset if it's not persisted in part.
     if (block_offset_position)
         add_part_offset_column(*block_offset_position);
+
+    if (need_part_offsets_for_patches && table_has_part_offset_column)
+    {
+        if (!part_offset_column)
+            part_offset_column = createPartOffsetColumn(result);
+        result.part_offsets_for_patches = part_offset_column;
+    }
 
     if (part_granule_offset_position)
     {
