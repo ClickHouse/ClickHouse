@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Parsers/HiddenSecretsCollector.h>
 
 #include <optional>
 
@@ -21,8 +22,8 @@ public:
     {
         /// The document with its secrets hidden.
         String text;
-        /// The values that are hidden in it. The messages of the query hide them too.
-        Strings hidden_values;
+        /// What is hidden in it. The messages and the `SETTINGS` of the query hide it too.
+        HiddenSecretsCollector hidden_secrets;
     };
 
     /// `document_for_logs_` is empty when the logs can show the document as it is.

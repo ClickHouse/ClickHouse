@@ -2,7 +2,6 @@
 
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
-#include <Parsers/HiddenSecretsCollector.h>
 
 namespace DB
 {
@@ -25,10 +24,7 @@ void ASTRunPlanQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings &
     }
 
     if (settings.hidden_secrets)
-    {
-        for (const auto & value : document_for_logs->hidden_values)
-            settings.hidden_secrets->addText(value);
-    }
+        settings.hidden_secrets->addAll(document_for_logs->hidden_secrets);
     ostr << quoteString(document_for_logs->text);
 }
 

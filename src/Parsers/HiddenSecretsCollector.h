@@ -31,6 +31,10 @@ public:
     void addText(std::string_view text) { addValue(text); }
     /// The placeholders of a setting value that is hidden in part, like `disk(secret_access_key = {name:String})`.
     void addParameters(const Field & partly_hidden);
+    /// All that `other` hides.
+    void addAll(const HiddenSecretsCollector & other);
+    /// It is not known which placeholders the query hides, so hide all bindings of query parameters.
+    void hideAllBindings() { hides_all_bindings = true; }
 
     /// Whether the `SETTINGS` binding `name = value` binds a placeholder hidden so far, or is a value hidden so far,
     /// short ones included.
@@ -58,6 +62,7 @@ private:
     size_t hashed_values = 0;
     /// The names of the placeholders hidden before they are substituted.
     UnorderedSetWithMemoryTracking<String> hidden_parameters;
+    bool hides_all_bindings = false;
     bool has_visible_binding = false;
 
     friend String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets);

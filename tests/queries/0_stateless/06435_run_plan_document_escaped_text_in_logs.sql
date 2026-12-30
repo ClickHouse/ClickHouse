@@ -3,7 +3,7 @@
 --   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
 
 -- JSON can write one text in several ways, such as `https:\/\/` for `https://`. The logs hide a password in a URL of a
--- plan document whatever way the document writes it.
+-- plan document whatever way the document writes it. They also hide the value of a query parameter that is a secret there.
 
 SET allow_experimental_query_plan_document = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
@@ -42,11 +42,25 @@ RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
   {"id": "p", "op": "project", "input": "r", "columns": ["length('a \"quoted\" text \/ \\\\ \n') AS n"]}]}$plan$
 SETTINGS log_queries = 1, log_comment = 'no secret';
 
+-- A document cannot use query parameters, but a failed query is in the logs too.
+RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
+  {"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "p", "op": "project", "input": "r", "columns": ["encrypt('aes-128-ecb', 'x', {key:String}) AS e"]}]}$plan$
+SETTINGS log_queries = 1, log_comment = 'parameter', param_key = 'K06435_secretkey', param_other = 'visible'; -- { serverError UNKNOWN_QUERY_PARAMETER }
+-- The document is not JSON, so it is not known which parameters are secrets.
+RUN PLAN $plan${"version": 1, encrypt('aes-128-ecb', 'x', {key:String})$plan$
+SETTINGS log_queries = 1, log_comment = 'parameter, not JSON', param_key = 'K06435_secretkey'; -- { serverError BAD_ARGUMENTS }
+-- A short secret, which the messages of the query do not hide.
+RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
+  {"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "p", "op": "project", "input": "r", "columns": ["length(encrypt('aes-128-ecb', 'x', 'K06435_')) AS e"]}]}$plan$
+SETTINGS log_queries = 1, log_comment = 'short secret', param_key = 'K06435_'; -- { serverError BAD_ARGUMENTS }
+
 SYSTEM FLUSH LOGS query_log, text_log;
 
 SELECT log_comment, query
 FROM system.query_log
-WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND query LIKE 'RUN PLAN%'
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type != 'QueryStart' AND query LIKE 'RUN PLAN%'
 ORDER BY event_time_microseconds;
 
 SELECT '-- the lines of `system.text_log`: all, and the ones that show a secret';

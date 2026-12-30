@@ -6,13 +6,13 @@
 #include <Parsers/ASTRunPlanQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
+#include <Parsers/HiddenSecretsCollector.h>
 
 #if USE_SIMDJSON
 #    include <Common/checkStackSize.h>
 #    include <IO/WriteBufferFromString.h>
 #    include <IO/WriteHelpers.h>
 #    include <Parsers/ExpressionListParsers.h>
-#    include <Parsers/HiddenSecretsCollector.h>
 #    include <Parsers/TokenIterator.h>
 #    include <Parsers/hideSecretsInUnparsedQuery.h>
 
@@ -148,13 +148,16 @@ std::optional<ASTRunPlanQuery::DocumentForLogs> documentForLogs(
         writeValueWithHiddenSecrets(root, pos, hidden_secrets, text, has_hidden_parts);
         if (!has_hidden_parts && !canHideTextInEscapes(document, literal_has_escapes))
             return {};
-        return ASTRunPlanQuery::DocumentForLogs{std::move(text.str()), std::move(hidden_secrets).extractValues()};
+        return ASTRunPlanQuery::DocumentForLogs{std::move(text.str()), std::move(hidden_secrets)};
     }
 #endif
 
     /// The text is not JSON, or this build has no JSON parser that tells it without an exception. It is not known
     /// where the secrets are in such a text, so the whole of it is hidden.
-    return ASTRunPlanQuery::DocumentForLogs{String(HIDDEN_SECRET), {document}};
+    HiddenSecretsCollector hidden_secrets;
+    hidden_secrets.addText(document);
+    hidden_secrets.hideAllBindings();
+    return ASTRunPlanQuery::DocumentForLogs{String(HIDDEN_SECRET), std::move(hidden_secrets)};
 }
 
 }
