@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <memory>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/diskSettings.h>
 
@@ -312,6 +313,19 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     if (!is_replayed_definition)
         context->getHTTPHeaderFilter().checkHeaders(headers);
     client_configuration.headers_to_check.insert(client_configuration.headers_to_check.end(), headers.begin(), headers.end());
+
+    /// `PocoHTTPClient` applies static headers last. Keep the vended header on the SDK request only.
+    if (settings.vended_bearer_token && credentials_configuration.no_sign_request
+        && std::ranges::any_of(headers, [](const auto & header) { return header.name == "authorization"; }))
+    {
+        client_settings.vended_bearer_token = settings.vended_bearer_token;
+        headers.eraseByName("Authorization");
+
+        /// `BigLake` still authenticates catalog requests with Google OAuth. For storage,
+        /// `PocoHTTPClientGCPOAuth` would overwrite the table's vended token on every attempt.
+        if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
+            client_configuration.http_client.clear();
+    }
 
     /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
     if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
