@@ -164,7 +164,7 @@ query "
 
     SELECT 'point lookup misses originals', count() > 0
     FROM system.zookeeper_log
-    WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
+    WHERE event_date >= yesterday() AND event_time >= fromUnixTimestamp64Micro($fetch_started_at_us)
         AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
         AND path IN arrayMap(part -> concat('$source_parts_path/', part), $original_parts);
 
@@ -174,12 +174,12 @@ query "
     (
         SELECT session_id, thread_id, min(xid) AS first_missing_part_xid
         FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
+        WHERE event_date >= yesterday() AND event_time >= fromUnixTimestamp64Micro($fetch_started_at_us)
             AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
             AND path IN arrayMap(part -> concat('$source_parts_path/', part), $original_parts)
         GROUP BY session_id, thread_id
     ) AS missing USING (session_id, thread_id)
-    WHERE listing.event_date >= yesterday() AND toUnixTimestamp64Micro(listing.event_time) >= $fetch_started_at_us
+    WHERE listing.event_date >= yesterday() AND listing.event_time >= fromUnixTimestamp64Micro($fetch_started_at_us)
         AND listing.type = 'Request'
         AND listing.op_num IN ('List', 'SimpleList', 'FilteredList', 'FilteredListWithStatsAndData', 'ListWithOptions')
         AND listing.path = '$source_parts_path'

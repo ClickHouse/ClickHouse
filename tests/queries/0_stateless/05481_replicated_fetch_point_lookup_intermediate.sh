@@ -150,12 +150,12 @@ query "
     (
         SELECT session_id, thread_id, min(xid) AS first_missing_part_xid
         FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND toUnixTimestamp64Micro(event_time) >= $fetch_started_at_us
+        WHERE event_date >= yesterday() AND event_time >= fromUnixTimestamp64Micro($fetch_started_at_us)
             AND type = 'Response' AND op_num = 'Exists' AND error = 'ZNONODE'
             AND path = '$source_parts_path/$future_part'
         GROUP BY session_id, thread_id
     ) AS missing USING (session_id, thread_id)
-    WHERE listing.event_date >= yesterday() AND toUnixTimestamp64Micro(listing.event_time) >= $fetch_started_at_us
+    WHERE listing.event_date >= yesterday() AND listing.event_time >= fromUnixTimestamp64Micro($fetch_started_at_us)
         AND listing.type = 'Response' AND listing.error = 'ZOK'
         AND listing.op_num IN ('List', 'SimpleList', 'FilteredList')
         AND listing.path = '$source_parts_path' AND has(listing.children, '$merged_part')
