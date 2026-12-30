@@ -676,6 +676,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"query_plan_convert_any_join_to_semi_or_anti_join", trueOrFalseSetting},
        {"query_plan_convert_outer_join_to_inner_join", trueOrFalseSetting},
        {"query_plan_convert_outer_join_to_inner_join_transitively", trueOrFalseSetting},
+       {"query_plan_derive_filter_from_array_join", trueOrFalseSetting},
        {"query_plan_direct_read_from_text_index", trueOrFalseSetting},
        {"query_plan_enable_multithreading_after_window_functions", trueOrFalseSetting},
        {"query_plan_enable_optimizations", trueOrFalseSetting},

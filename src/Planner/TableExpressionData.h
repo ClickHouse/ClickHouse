@@ -5,6 +5,8 @@
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 
+#include <Analyzer/IQueryTreeNode.h>
+
 #include <Interpreters/ActionsDAG.h>
 
 #include <fmt/ranges.h>
@@ -234,6 +236,30 @@ public:
         row_count_only_column_identifier = column_identifier;
     }
 
+    /** The filter `arr.size0 != 0` implied by an ordinary `ARRAY JOIN arr`, null if there is none.
+      * It is not a part of the query tree. Valid only for array join node.
+      */
+    [[nodiscard]] const QueryTreeNodePtr & getArrayJoinFilter() const
+    {
+        return array_join_filter;
+    }
+
+    void setArrayJoinFilter(QueryTreeNodePtr array_join_filter_value)
+    {
+        array_join_filter = std::move(array_join_filter_value);
+    }
+
+    /// Names of the size columns of this table that the filters of the array joins above it read.
+    [[nodiscard]] const NameSet & getArrayJoinFilterColumns() const
+    {
+        return array_join_filter_columns;
+    }
+
+    void addArrayJoinFilterColumn(const std::string & column_name)
+    {
+        array_join_filter_columns.insert(column_name);
+    }
+
     /** Returns true if storage is remote, false otherwise.
       *
       * Valid only for table and table function node.
@@ -375,6 +401,12 @@ private:
     /// Set only when the column was synthesized because the query reads no column of this
     /// table expression, so no output can legitimately depend on it.
     std::optional<ColumnIdentifier> row_count_only_column_identifier;
+
+    /// Valid for array join node
+    QueryTreeNodePtr array_join_filter;
+
+    /// Valid for table, table function
+    NameSet array_join_filter_columns;
 
     /// Is storage remote
     bool is_remote = false;

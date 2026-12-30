@@ -7,10 +7,13 @@
 #include <Storages/StorageSnapshot.h>
 #include <Storages/StorageView.h>
 
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/ListNode.h>
+#include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
@@ -23,11 +26,26 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsJoinAlgorithm join_algorithm;
+    extern const SettingsBool join_use_nulls;
+    extern const SettingsUInt64 max_columns_to_read;
+    extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool query_plan_convert_outer_join_to_inner_join;
+    extern const SettingsBool query_plan_derive_filter_from_array_join;
+    extern const SettingsBool query_plan_enable_optimizations;
+    extern const SettingsBool query_plan_filter_push_down;
+    extern const SettingsBool query_plan_merge_filters;
+}
 
 namespace ErrorCodes
 {
@@ -439,6 +457,109 @@ void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpre
         table_expression_data.markColumnForAccessCheck(column_name);
 }
 
+/// Whether a filter on a column of `array_source` in front of `array_join_node` can drop rows before a join without changing the result.
+bool canFilterBeforeJoin(const ArrayJoinNode & array_join_node, const QueryTreeNodePtr & array_source, bool only_direct_join)
+{
+    bool has_join = false;
+    for (const auto & node : buildTableExpressionsStack(array_join_node.getTableExpressionNode()))
+    {
+        if (const auto * join_node = node->as<JoinNode>())
+        {
+            /// `ANY`, `SEMI` and `ASOF` take one of the matching rows and could take another one.
+            /// A filter does not always get below `RIGHT` and `FULL`, and never below `PASTE`.
+            /// `NATURAL JOIN` without common columns has the kind `CROSS`.
+            const auto kind = join_node->getKind();
+            if (join_node->getStrictness() != JoinStrictness::All || !(isInnerOrLeft(kind) || isCrossOrComma(kind)))
+                return false;
+
+            /// A direct join reads its right table by the keys of each block, so the filter would stay above the join.
+            if (only_direct_join && join_node->getRightTableExpressionNode() == array_source)
+                return false;
+
+            has_join = true;
+        }
+        else if (node->as<CrossJoinNode>())
+            has_join = true;
+    }
+    return has_join;
+}
+
+/// An ordinary `ARRAY JOIN` of one array returns no rows for an empty array, so it implies the filter `arr.size0 != 0`.
+/// Returns this filter for a stored array above a join, or nullptr.
+QueryTreeNodePtr tryDeriveFilterFromArrayJoin(
+    const ArrayJoinNode & array_join_node,
+    const TableExpressionNodes & table_expressions_nodes,
+    bool has_prewhere,
+    const PlannerContextPtr & planner_context)
+{
+    const auto & context = planner_context->getQueryContext();
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::query_plan_derive_filter_from_array_join] || !settings[Setting::query_plan_enable_optimizations]
+        || !settings[Setting::query_plan_filter_push_down] || !settings[Setting::optimize_functions_to_subcolumns])
+        return nullptr;
+
+    /// A filter which is not merged with the filters of the query would take their place in `PREWHERE`.
+    if (!settings[Setting::query_plan_merge_filters])
+        return nullptr;
+
+    /// The filter gets to the right side of a `LEFT` join only after this conversion.
+    if (!settings[Setting::query_plan_convert_outer_join_to_inner_join])
+        return nullptr;
+
+    /// `arr.size0` of the null-supplying side of a join would become `Nullable`.
+    if (settings[Setting::join_use_nulls])
+        return nullptr;
+
+    const auto & join_expressions = array_join_node.getJoinExpressions().getNodes();
+    if (array_join_node.isLeft() || join_expressions.size() != 1)
+        return nullptr;
+
+    const auto & array_expression = join_expressions.front()->as<ColumnNode &>().getExpressionOrThrow();
+    const auto * array_column_node = array_expression->as<ColumnNode>();
+    if (!array_column_node)
+        return nullptr;
+
+    const auto array_source = array_column_node->getColumnSourceOrNull();
+    if (!array_source || (!array_source->as<TableNode>() && !array_source->as<TableFunctionNode>())
+        || std::ranges::find(table_expressions_nodes, array_source) == table_expressions_nodes.end())
+        return nullptr;
+
+    /// Without a join below, the filter slows down short queries over arrays which are rarely empty.
+    const bool only_direct_join = settings[Setting::join_algorithm].value == std::vector{JoinAlgorithm::DIRECT};
+    if (!canFilterBeforeJoin(array_join_node, array_source, only_direct_join))
+        return nullptr;
+
+    /// One more column to read must not exceed the limit. The columns of an explicit `PREWHERE` are not counted yet.
+    if (const UInt64 max_columns_to_read = settings[Setting::max_columns_to_read])
+        if (has_prewhere || planner_context->getTableExpressionDataOrThrow(array_source).getColumnNames().size() >= max_columns_to_read)
+            return nullptr;
+
+    return tryBuildNotEmptyFromArraySizes(array_expression, context);
+}
+
+void collectArrayJoinFilters(
+    const QueryNode & query_node, const TableExpressionNodes & table_expressions_nodes, PlannerContextPtr & planner_context)
+{
+    for (const auto & node : extractTableExpressions(query_node.getJoinTreeNodeTyped(), /*add_array_join=*/ true))
+    {
+        const auto * array_join_node = node->as<ArrayJoinNode>();
+        if (!array_join_node)
+            continue;
+
+        auto filter = tryDeriveFilterFromArrayJoin(*array_join_node, table_expressions_nodes, query_node.hasPrewhere(), planner_context);
+        if (!filter)
+            continue;
+
+        /// The size column is read, not selected: a grant on the array is enough.
+        collectSourceColumns(filter, planner_context, /*keep_alias_columns=*/ true, /*select_added_columns=*/ false);
+
+        const auto & size_column_node = filter->as<FunctionNode &>().getArguments().getNodes().front()->as<ColumnNode &>();
+        planner_context->getOrCreateTableExpressionData(size_column_node.getColumnSource())
+            .addArrayJoinFilterColumn(size_column_node.getColumnName());
+        planner_context->getOrCreateTableExpressionData(node).setArrayJoinFilter(std::move(filter));
+    }
+}
+
 }
 
 void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr & planner_context)
@@ -479,6 +600,9 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
         if (!collect_source_columns_visitor.checkSubquery(node))
             collect_source_columns_visitor.visit(node);
     }
+
+    /// Before `PREWHERE`, which must return the size column if it reads it as well.
+    collectArrayJoinFilters(query_node_typed, table_expressions_nodes, planner_context);
 
     if (query_node_typed.hasPrewhere())
     {

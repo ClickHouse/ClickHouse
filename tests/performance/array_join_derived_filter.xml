@@ -1,0 +1,23 @@
+<test>
+    <!-- An ordinary ARRAY JOIN returns no rows for an empty array, so the filter `arr.size0 != 0` runs before the join. -->
+    <create_query>CREATE TABLE array_join_derived_filter_papers (id UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE array_join_derived_filter_sparse (id UInt64, tags Array(String), payload String) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE array_join_derived_filter_full (id UInt64, tags Array(String), payload String) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO array_join_derived_filter_papers SELECT number FROM numbers(1000000)</fill_query>
+    <!-- one of ten blocks of rows has non-empty arrays -->
+    <fill_query>INSERT INTO array_join_derived_filter_sparse SELECT number, if(intDiv(number, 40960) % 10 = 0, ['a', 'b'], []), substring(repeat(concat(toString(cityHash64(number)), ' '), 20), 1, 200) FROM numbers(1000000)</fill_query>
+    <fill_query>INSERT INTO array_join_derived_filter_full SELECT number, ['a', 'b'], substring(repeat(concat(toString(cityHash64(number)), ' '), 20), 1, 200) FROM numbers(1000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE array_join_derived_filter_papers FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE array_join_derived_filter_sparse FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE array_join_derived_filter_full FINAL</fill_query>
+
+    <query>SELECT tag, count(), sum(length(g.payload)) FROM array_join_derived_filter_sparse AS g INNER JOIN array_join_derived_filter_papers AS p ON p.id = g.id ARRAY JOIN g.tags AS tag GROUP BY tag FORMAT Null</query>
+    <query>SELECT tag, count(), max(g.payload) FROM array_join_derived_filter_sparse AS g INNER JOIN array_join_derived_filter_papers AS p ON p.id = g.id ARRAY JOIN g.tags AS tag GROUP BY tag FORMAT Null</query>
+    <!-- regression guard: no array is empty, so the filter is useless -->
+    <query>SELECT tag, count(), sum(length(g.payload)) FROM array_join_derived_filter_full AS g INNER JOIN array_join_derived_filter_papers AS p ON p.id = g.id ARRAY JOIN g.tags AS tag GROUP BY tag FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS array_join_derived_filter_papers</drop_query>
+    <drop_query>DROP TABLE IF EXISTS array_join_derived_filter_sparse</drop_query>
+    <drop_query>DROP TABLE IF EXISTS array_join_derived_filter_full</drop_query>
+</test>

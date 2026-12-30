@@ -37,4 +37,7 @@ private:
     const bool only_filter_clauses = false;
 };
 
+/// `arr.size0 != 0` for an Array or Map column that can be read by its sizes alone, else nullptr.
+QueryTreeNodePtr tryBuildNotEmptyFromArraySizes(const QueryTreeNodePtr & column_node, const ContextPtr & context);
+
 }

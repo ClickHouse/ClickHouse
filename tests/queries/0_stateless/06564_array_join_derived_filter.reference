@@ -1,0 +1,84 @@
+-- inner join
+a	100	289
+b	100	289
+a	100	289
+b	100	289
+200
+200
+0
+1
+-- map
+124500
+124500
+1
+-- left array join
+1100	900
+1100	900
+0
+-- two arrays
+-- outer joins
+100	24500
+100	24500
+100	24500
+1
+0
+0
+0
+-- direct join, natural join without common columns
+0
+1
+1
+-- any joins
+0
+0
+0
+0
+1
+1
+0
+0
+0
+0
+1
+-- chain
+198	66
+198	66
+1
+-- not derived
+a	2
+a	2
+a	1
+0
+0
+0
+0
+0
+0
+0
+0
+-- explicit prewhere, column limit
+200	99000
+200	99000
+198	99000
+-- only the sizes are read
+200	99000
+200	99000
+1	1
+-- the join sides stay
+1
+1
+-- memory, materialized view
+2	a
+2	b
+2	a
+2	b
+2	a
+2	b
+1
+-- indexes on the arrays
+6	6
+6	6
+100	49900
+100	49900
+1	1
+1	1
