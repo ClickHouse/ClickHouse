@@ -1071,7 +1071,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromS3Microseconds, "Time spent on reading from S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3InitMicroseconds, "Time spent initializing connection to S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3Bytes, "Bytes read from S3.", ValueType::Bytes) \
-    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsFailed, "Number of S3 read requests that failed with an exception that was not retried or after the last retry.", ValueType::Number) \
     M(ReadBufferFromS3RequestsCut, "Number of requests from S3 disks cut to one buffer fill because the connection group of the disks was at or above `disk_connections_soft_limit`.", ValueType::Number) \
     \
     M(WriteBufferFromS3Microseconds, "Time spent on writing to S3.", ValueType::Microseconds) \
@@ -1117,7 +1118,7 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromGCSMicroseconds, "Time spent on reading from GCS.", ValueType::Microseconds) \
     M(ReadBufferFromGCSInitMicroseconds, "Time spent opening a GCS object read stream, which includes connecting.", ValueType::Microseconds) \
     M(ReadBufferFromGCSBytes, "Bytes read from GCS.", ValueType::Bytes) \
-    M(ReadBufferFromGCSRequestsErrors, "Number of exceptions while reading from GCS.", ValueType::Number) \
+    M(ReadBufferFromGCSRequestsErrors, "Number of failed reads reported by the native GCS client. Errors that the client resolves by retrying are excluded.", ValueType::Number) \
     \
     M(WriteBufferFromGCSMicroseconds, "Time spent on writing to GCS.", ValueType::Microseconds) \
     M(WriteBufferFromGCSBytes, "Bytes written to GCS.", ValueType::Bytes) \
@@ -1154,7 +1155,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromAzureMicroseconds, "Time spent on reading from Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureInitMicroseconds, "Time spent initializing connection to Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureBytes, "Bytes read from Azure.", ValueType::Bytes) \
-    M(ReadBufferFromAzureRequestsErrors, "Number of exceptions while reading from Azure", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsErrors, "Number of errors while reading from Azure, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsFailed, "Number of Azure read requests that failed because the error was not retryable or all attempts failed.", ValueType::Number) \
     \
     M(WriteBufferFromAzureBytes, "Bytes written to Azure.", ValueType::Bytes) \
     \
@@ -1351,6 +1353,10 @@ The server successfully detected this situation and will download merged part fr
     M(MetadataFromKeeperBackgroundCleanupBlobs, "Number of times an empty blob layout part was cleaned up by background task", ValueType::Number) \
     M(MetadataFromKeeperBackgroundCleanupErrors, "Number of times an error was encountered in background cleanup task", ValueType::Number) \
     \
+    M(PersistentRemovalQueueWriterElapsedMicroseconds, "Total time batch writers spent waiting for the persistent removal log lock and flushing their batches, including log sync and in-memory queue updates.", ValueType::Microseconds) \
+    M(PersistentRemovalQueueFollowerWaitMicroseconds, "Total time other submitters spent waiting for the batch writer to complete their removal requests.", ValueType::Microseconds) \
+    M(PersistentRemovalQueueWriterRequests, "Number of removal requests that started a new batch.", ValueType::Number) \
+    M(PersistentRemovalQueueFollowerRequests, "Number of removal requests that joined an existing batch.", ValueType::Number) \
     M(BlobKillerThreadRuns, "Number of BlobKiller thread executes", ValueType::Number) \
     M(BlobKillerThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobKillerThreadLockedSingleBlobs, "Number of blobs returned from metadata storage one by one", ValueType::Number) \

@@ -69,12 +69,12 @@ def get_job_report_url(pr_number, head_sha, job_name=""):
     quoted_job_name = quote(job_name, safe="")
     if not pr_number:
         res = (
-            "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
+            "https://s3.amazonaws.com/clickhouse-test-reports/praktika.html"
             f"?REF=master&sha={head_sha}&name_0={MASTER_TESTS_WORKFLOW}"
         )
     else:
         res = (
-            "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
+            "https://s3.amazonaws.com/clickhouse-test-reports/praktika.html"
             f"?PR={pr_number}&sha={head_sha}&name_0=PR"
         )
     if job_name:

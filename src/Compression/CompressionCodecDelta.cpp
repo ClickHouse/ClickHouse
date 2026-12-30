@@ -325,7 +325,8 @@ void registerCodecDelta(CompressionCodecFactory & factory)
         return std::make_shared<CompressionCodecDelta>(delta_bytes_size);
     };
     factory.registerCompressionCodecWithType("Delta", method_code, codec_builder,
-        {.is_applicable_to_type = [](const IDataType & type) { return getDeltaBytesSize(type, /*throw_if_not_applicable=*/ false).has_value(); }});
+        {.is_applicable_to_type = [](const IDataType & type) { return getDeltaBytesSize(type, /*throw_if_not_applicable=*/ false).has_value(); },
+         .fixes_width_without_type = true});
 }
 
 CompressionCodecPtr getCompressionCodecDelta(UInt8 delta_bytes_size)

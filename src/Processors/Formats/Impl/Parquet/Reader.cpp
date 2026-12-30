@@ -3627,8 +3627,20 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             range = Range::createWholeUniverse();
             bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
 
+            const auto start_row = column.offset_index.page_locations[page_idx].first_row_index;
+            const auto end_row = page_idx + 1 < num_pages
+                ? column.offset_index.page_locations[page_idx + 1].first_row_index
+                : row_group.meta->num_rows;
+            chassert(end_row > start_row); // validated in decodeOffsetIndex
+
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
+
+            /// Polars before 2.1 can mark a page containing NaN as all NULL despite fewer NULLs than rows.
+            /// Neither the flag nor the bounds are reliable for this page.
+            if (always_null && column_index.__isset.null_counts
+                && column_index.null_counts[page_idx] < end_row - start_row)
+                continue;
 
             bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
                 && typeMayHoldNaN(output_block_type)
@@ -3680,10 +3692,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
             if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
-                size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
-                size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
-                chassert(end_row > start_row); // validated in decodeOffsetIndex
-                if (start_row > prev_row_idx)
+                if (static_cast<size_t>(start_row) > prev_row_idx)
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
                 ++pruned_pages;
