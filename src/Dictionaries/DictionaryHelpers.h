@@ -94,9 +94,13 @@ public:
         chassert(!has_default || attributes_to_fetch_size == attributes_to_fetch_default_values_columns->size());
 
         for (size_t i = 0; i < attributes_to_fetch_size; ++i)
+        {
+            /// The dictionary may have been replaced after the analysis of the query.
+            std::ignore = structure.getAttribute(attributes_to_fetch_names[i], attributes_to_fetch_types[i]);
             attributes_to_fetch_name_to_index.emplace(attributes_to_fetch_names[i], i);
+        }
 
-        if (attributes_to_fetch_name_to_index.size() != attributes_to_fetch_name_to_index.size())
+        if (attributes_to_fetch_name_to_index.size() != attributes_to_fetch_size)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Attribute names to fetch should be unique");
 
         size_t attributes_size = structure.attributes.size();
@@ -117,20 +121,10 @@ public:
 
             attributes_to_fetch_filter[attribute_index] = true;
 
-            size_t attributes_to_fetch_index = attribute_to_fetch_index_it->second;
-            const auto & attribute_to_fetch_result_type = attributes_to_fetch_types[attributes_to_fetch_index];
-
-            if (!attribute_to_fetch_result_type->equals(*dictionary_attribute.type))
-                throw Exception(ErrorCodes::TYPE_MISMATCH,
-                    "Attribute {} type does not match, expected {}, found {}",
-                    dictionary_attribute.name,
-                    attribute_to_fetch_result_type->getName(),
-                    dictionary_attribute.type->getName());
-
             if (has_default)
             {
                 const auto & attribute_to_fetch_default_value_column =
-                    (*attributes_to_fetch_default_values_columns)[attributes_to_fetch_index];
+                    (*attributes_to_fetch_default_values_columns)[attribute_to_fetch_index_it->second];
                 attributes_default_value_providers.emplace_back(dictionary_attribute.null_value,
                     attribute_to_fetch_default_value_column);
             }
