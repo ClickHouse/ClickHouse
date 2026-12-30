@@ -1,6 +1,8 @@
 <test>
     <settings>
         <max_threads>1</max_threads>
+        <!-- Decode in the query thread so unpacking contributes directly to elapsed time. -->
+        <max_parsing_threads>1</max_parsing_threads>
     </settings>
 
     <fill_query>
