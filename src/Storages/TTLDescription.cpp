@@ -1425,7 +1425,7 @@ static void markTableNamesOfJoinGetAndDictGet(ASTPtr & ast, const std::unordered
 /// reads such an identifier as the column first, so `a IN rhs.arr` would check the membership in the subcolumn `arr`
 /// of a tuple column `rhs` instead of in the table `rhs.arr`, and the TTL would delete other rows. So when an existing
 /// table has this name, and a column could have it too, the identifier is replaced with a subquery reading the table.
-/// A `Set` table cannot be read by a subquery, and it is left as is.
+/// A `Set` table cannot be read by a subquery, so the identifier is marked as a table (`ASTTableIdentifier`) instead.
 static void markTableNamesOfIn(
     ASTPtr & ast, const std::unordered_set<String> & aliases, const NamesAndTypesList & columns, const ContextPtr & context)
 {
@@ -1458,7 +1458,15 @@ static void markTableNamesOfIn(
                     table = DatabaseCatalog::instance().tryGetTable(table_id, context);
             }
 
-            if (table && table->getName() != "Set")
+            if (table && table->getName() == "Set")
+            {
+                /// A `Set` table cannot be read by a subquery: the identifier is marked as a table, which the analyzer
+                /// looks up as a table first.
+                auto table_identifier = make_intrusive<ASTTableIdentifier>(table->getStorageID());
+                table_identifier->setAlias(identifier->tryGetAlias());
+                argument = table_identifier;
+            }
+            else if (table)
             {
                 /// The subquery is executed later, maybe in another context, so the name of the database is written explicitly.
                 String query = fmt::format("(SELECT * FROM {})", table->getStorageID().getFullTableName());

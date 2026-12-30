@@ -58,6 +58,7 @@
 #include <Core/Streaming/Time/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -4499,7 +4500,17 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             IdentifierLookup identifier_lookup{unresolved_identifier, IdentifierLookupContext::EXPRESSION};
             if (node->hasOriginalAST())
                 identifier_lookup.original_ast_node = node->getOriginalAST();
-            auto resolve_identifier_expression_result = tryResolveIdentifier(identifier_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
+
+            /// An identifier that is known to name a table (`ASTTableIdentifier`, e.g. the right side of `IN` in a stored TTL,
+            /// which `TreeRewriter` marked as a table even when a column has the same name) is looked up as a table first.
+            bool resolve_as_table_first = allow_table_expression && node->hasOriginalAST()
+                && node->getOriginalAST()->as<ASTTableIdentifier>()
+                && tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::TABLE_EXPRESSION}, scope,
+                    { .allow_to_resolve_niladic_functions = allow_niladic_functions }).resolved_identifier;
+
+            IdentifierResolveResult resolve_identifier_expression_result;
+            if (!resolve_as_table_first)
+                resolve_identifier_expression_result = tryResolveIdentifier(identifier_lookup, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
 
             auto resolved_identifier_node = resolve_identifier_expression_result.resolved_identifier;
             is_resolved_from_expression_arguments = resolve_identifier_expression_result.isResolvedFromExpressionArguments();
@@ -4529,7 +4540,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
             }
 
-            if (!resolved_identifier_node && allow_lambda_expression)
+            if (!resolved_identifier_node && allow_lambda_expression && !resolve_as_table_first)
                 resolved_identifier_node = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
 
             if (!resolved_identifier_node && allow_table_expression)
