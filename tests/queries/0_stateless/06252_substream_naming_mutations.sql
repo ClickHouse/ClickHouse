@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a `Replicated` database rejects columns that collide under `basic`, which the test adds
+
 -- A mutation keeps the naming scheme of the part it changes, and only a merge moves a part to the scheme of the
 -- table. While a part of another scheme is active, ALTER checks the new structure against that scheme too.
 

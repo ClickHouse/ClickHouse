@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a `Replicated` database rejects columns that collide under `basic`, which the test adds
+
 -- A detached `basic` part cannot be attached once the columns collide in its naming scheme: a mutation would write
 -- them into it with that scheme.
 

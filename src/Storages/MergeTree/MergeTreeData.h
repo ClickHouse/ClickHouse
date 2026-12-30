@@ -2851,7 +2851,7 @@ private:
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info) const;
 
-    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const;
+    void checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error, bool other_replicas_may_have_basic_parts) const;
     /// Throws if the columns collide in file names under the naming scheme of a part to attach.
     void checkColumnFilenamesForCollisionInPartsToAttach(const MutableDataPartsVector & parts) const;
 

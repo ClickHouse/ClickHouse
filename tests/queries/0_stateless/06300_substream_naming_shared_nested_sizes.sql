@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a `Replicated` database rejects columns that collide under `basic`, which the test alters
+
 -- The array sizes the columns of a flattened Nested group share are named after the group, and the group can also be
 -- a column with sizes of its own: a `String` named `col`, or a Tuple element `size`. Under `namespaced` both would be
 -- `col.size`, so the shared sizes are `col.size-shared`. The lengths of the strings and of the arrays differ, so

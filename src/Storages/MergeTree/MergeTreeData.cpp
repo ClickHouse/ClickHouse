@@ -8956,7 +8956,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (check_unfinished_mutation_reads)
         checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, old_metadata, new_metadata, local_context);
 
-    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true);
+    /// Other replicas can hold `basic` parts this replica does not have, and they get the change when it is already committed:
+    /// the parts of a replicated table, and the own parts of a table in a `Replicated` database.
+    const bool other_replicas_may_have_basic_parts = supportsReplication() || local_context->getZooKeeperMetadataTransaction();
+    checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true, other_replicas_may_have_basic_parts);
 
     /// `checkAlterIsPossible` runs before `changeSettings`, so the live settings still hold the OLD
     /// values. Reconstruct the effective post-ALTER settings the same way the real settings-update
@@ -16133,7 +16136,8 @@ UInt64 MergeTreeData::estimateNumberOfRowsToRead(
     return total_rows;
 }
 
-void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetadata & metadata, bool throw_on_error) const
+void MergeTreeData::checkColumnFilenamesForCollision(
+    const StorageInMemoryMetadata & metadata, bool throw_on_error, bool other_replicas_may_have_basic_parts) const
 {
     auto settings = getDefaultSettings();
     if (metadata.hasSettingsChanges())
@@ -16143,8 +16147,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const StorageInMemoryMetada
         settings->applyChangesLeavingDiskUnresolved(changes);
     }
 
-    /// Other replicas apply a committed `ALTER` without this check and can hold `basic` parts this replica does not have.
-    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error, /*other_replicas_may_have_basic_parts=*/ supportsReplication());
+    checkColumnFilenamesForCollision(metadata.getColumns(), *settings, throw_on_error, other_replicas_may_have_basic_parts);
 }
 
 namespace
