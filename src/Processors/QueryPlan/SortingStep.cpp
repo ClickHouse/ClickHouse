@@ -8,6 +8,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/PrefetchingConcatProcessor.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -236,11 +237,31 @@ static ITransformingStep::Traits getTraits(size_t limit)
     };
 }
 
+SortingStep::Description::Description(const SortDescription & description, const Block & header)
+    : columns(bindSortDescription(description, header))
+{
+    for (size_t i = 0; i < description.size(); ++i)
+        if (description[i].with_fill)
+            fills.emplace(i, Fill{.alias = description[i].alias, .description = description[i].fill_description});
+}
+
+SortDescription SortingStep::Description::getNamed(const Block & header) const
+{
+    auto description = getNamedSortDescription(columns, header);
+    for (const auto & [index, fill] : fills)
+    {
+        description[index].with_fill = true;
+        description[index].alias = fill.alias;
+        description[index].fill_description = fill.description;
+    }
+    return description;
+}
+
 SortingStep::SortingStep(
-    const SharedHeader & input_header, SortDescription description_, UInt64 limit_, const Settings & settings_, bool is_sorting_for_merge_join_)
+    const SharedHeader & input_header, const SortDescription & description_, UInt64 limit_, const Settings & settings_, bool is_sorting_for_merge_join_)
     : ITransformingStep(input_header, input_header, getTraits(limit_))
     , type(Type::Full)
-    , result_description(std::move(description_))
+    , result_description(description_, *input_header)
     , is_sorting_for_merge_join(is_sorting_for_merge_join_)
     , limit(limit_)
     , sort_settings(settings_)
@@ -255,19 +276,19 @@ SortingStep::SortingStep(
         const Settings & settings_)
     : SortingStep(input_header, description_, limit_, settings_)
 {
-    partition_by_description = partition_by_description_;
+    setPartitionByDescription(partition_by_description_);
 }
 
 SortingStep::SortingStep(
     const SharedHeader & input_header,
-    SortDescription prefix_description_,
-    SortDescription result_description_,
+    const SortDescription & prefix_description_,
+    const SortDescription & result_description_,
     const Settings & settings_,
     UInt64 limit_)
     : ITransformingStep(input_header, input_header, getTraits(limit_))
     , type(Type::FinishSorting)
-    , prefix_description(std::move(prefix_description_))
-    , result_description(std::move(result_description_))
+    , prefix_description(prefix_description_, *input_header)
+    , result_description(result_description_, *input_header)
     , limit(limit_)
     , sort_settings(settings_)
 {
@@ -275,13 +296,13 @@ SortingStep::SortingStep(
 
 SortingStep::SortingStep(
     const SharedHeader & input_header,
-    SortDescription sort_description_,
+    const SortDescription & sort_description_,
     const Settings & settings_,
     UInt64 limit_,
     bool always_read_till_end_)
     : ITransformingStep(input_header, input_header, getTraits(limit_), /*collect_processors*/ false)
     , type(Type::MergingSorted)
-    , result_description(std::move(sort_description_))
+    , result_description(sort_description_, *input_header)
     , limit(limit_)
     , always_read_till_end(always_read_till_end_)
     , sort_settings(settings_)
@@ -290,31 +311,50 @@ SortingStep::SortingStep(
 
 void SortingStep::updateOutputHeader()
 {
+    /// The output header is still the previous input header here.
+    for (auto * description : {&prefix_description, &result_description, &partition_by_description})
+        *description = Description(description->getNamed(*output_header), getHeader());
+    limit_by_columns = rebindColumnPositions(limit_by_columns, *output_header, getHeader());
+
     output_header = input_headers.front();
+}
+
+SortDescription SortingStep::getSortDescription() const
+{
+    return result_description.getNamed(getHeader());
+}
+
+SortDescription SortingStep::getPartitionByDescription() const
+{
+    return partition_by_description.getNamed(getHeader());
+}
+
+void SortingStep::setPartitionByDescription(const SortDescription & partition_by_description_)
+{
+    partition_by_description = Description(partition_by_description_, getHeader());
 }
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
-    NameSet read(std::from_range, limit_by_columns);
-    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
-        read.insert_range(*description | std::views::transform(&SortColumnDescription::column_name));
-
+    const auto read_positions = getReadPositions();
     auto needed_of_input = needed;
-    std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
+    std::erase_if(needed_of_input, [&](const auto & column) { return read_positions.contains(column.first); });
     return {needed_of_input};
+}
+
+UnorderedSetWithMemoryTracking<size_t> SortingStep::getReadPositions() const
+{
+    UnorderedSetWithMemoryTracking<size_t> read_positions;
+    read_positions.insert(limit_by_columns.begin(), limit_by_columns.end());
+    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
+        for (const auto & column : description->columns)
+            read_positions.insert(column.column_number);
+    return read_positions;
 }
 
 IQueryPlanStep::UnneededInputPositions SortingStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
-    /// the sort finds its columns by name, so the first column of each name stays
-    const auto & header = *input_headers.front();
-    UnorderedSetWithMemoryTracking<size_t> read_positions;
-    for (const auto & name : limit_by_columns)
-        read_positions.insert(header.getPositionByName(name));
-    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
-        for (const auto & column : *description)
-            read_positions.insert(header.getPositionByName(column.column_name));
-
+    const auto read_positions = getReadPositions();
     auto unneeded = unneeded_output_positions;
     std::erase_if(unneeded, [&](size_t position) { return read_positions.contains(position); });
     return {std::move(unneeded)};
@@ -336,25 +376,29 @@ SortingStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unne
 }
 
 void SortingStep::updateLimitByHint(
-    Names limit_by_columns_,
+    const Names & limit_by_columns_,
     UInt64 limit_by_length_,
     UInt64 limit_by_offset_,
     UInt64 limit_by_outer_limit_,
     bool limit_by_always_read_till_end_)
 {
-    limit_by_columns = std::move(limit_by_columns_);
+    limit_by_columns = bindColumnNames(limit_by_columns_, getHeader());
     limit_by_group_length = limit_by_length_ + limit_by_offset_;
     limit_by_group_offset = limit_by_offset_;
     limit_by_outer_limit = limit_by_outer_limit_;
     limit_by_always_read_till_end = limit_by_always_read_till_end_;
 }
 
-void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc)
+void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline)
 {
     if (limit_by_columns.empty() || pipeline.getNumStreams() <= 1)
         return;
 
-    auto sort_prefix = getCollationAwareSortPrefixInColumns(stream_sort_desc, limit_by_columns, *input_headers.front());
+    /// A repeated column is once in the prefix, so the prefix can differ from the first columns of the description.
+    const auto sort_prefix = bindSortDescription(
+        getCollationAwareSortPrefixInColumns(
+            getSortDescription(), getNamesByPositions(limit_by_columns, getHeader()), getHeader()),
+        getHeader());
     if (sort_prefix.size() != limit_by_columns.size())
         return;
 
@@ -367,7 +411,7 @@ void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, c
                 header,
                 limit_by_group_length,
                 0,
-                bindSortDescription(sort_prefix, *header),
+                sort_prefix,
                 limit_by_always_read_till_end,
                 limit_by_outer_limit,
                 limit_by_group_offset);
@@ -392,10 +436,10 @@ void SortingStep::setLimitWithTies(UInt64 limit_with_ties_)
         transform_traits.preserves_number_of_rows = false;
 }
 
-void SortingStep::convertToFinishSorting(SortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
+void SortingStep::convertToFinishSorting(const SortDescription & prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
-    prefix_description = std::move(prefix_description_);
+    prefix_description = Description(prefix_description_, getHeader());
     use_buffering = use_buffering_;
     apply_virtual_row_conversions = apply_virtual_row_conversions_;
 }
@@ -414,9 +458,9 @@ static void checkScatterConnectionLimit(size_t threads, size_t streams)
 Names SortingStep::getPartitionByColumnNames() const
 {
     Names names;
-    names.reserve(partition_by_description.size());
-    for (const auto & column : partition_by_description)
-        names.push_back(column.column_name);
+    names.reserve(partition_by_description.columns.size());
+    for (const auto & column : partition_by_description.columns)
+        names.push_back(getHeader().getByPosition(column.column_number).name);
     return names;
 }
 
@@ -434,20 +478,16 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
     size_t threads = scatter_partitions > 0 ? scatter_partitions : pipeline.getNumThreads();
     size_t streams = pipeline.getNumStreams();
 
-    if (!partition_by_description.empty() && threads > 1)
+    if (hasPartitions() && threads > 1)
     {
         /// We are going to shuffle the data from streams to threads. This will create (threads * streams) connections in the pipeline.
         /// Let's limit this by some sane value to avoid explosion.
         checkScatterConnectionLimit(threads, streams);
 
-        auto stream_header = pipeline.getSharedHeader();
-
         ColumnNumbers key_columns;
-        key_columns.reserve(partition_by_description.size());
-        for (auto & col : partition_by_description)
-        {
-            key_columns.push_back(stream_header->getPositionByName(col.column_name));
-        }
+        key_columns.reserve(partition_by_description.columns.size());
+        for (const auto & column : partition_by_description.columns)
+            key_columns.push_back(column.column_number);
 
         scatterByPartition(pipeline, threads, key_columns);
     }
@@ -722,13 +762,13 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const PositionalSort
         pipeline, sort_settings, result_sort_desc, with_ties ? limit_with_ties : limit_, skip_partial_sort, threshold_tracker,
         /*sort_totals=*/ false, with_ties);
 
-    addPerStreamLimitByIfNeeded(pipeline, result_description);
+    addPerStreamLimitByIfNeeded(pipeline);
 
     /// A fixed-shard-count scatter must keep one sorted stream per shard: the join above pairs the shards
     /// of its two sides positionally, and the thread count is a per-side budget, not a shared contract.
     /// If there are several streams, then we merge them into one
     const bool merge_needed = scatter_partitions == 0 && pipeline.getNumStreams() > 1
-        && (partition_by_description.empty() || pipeline.getNumThreads() == 1);
+        && (!hasPartitions() || pipeline.getNumThreads() == 1);
     if (merge_needed && !allConstantMergeCanStall(pipeline, result_sort_desc))
     {
         sorting_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Sort));
@@ -772,13 +812,14 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// So we'll try to infer sorting to use only in case of Full sorting
     QueryPipelineProcessorsCollector collector(pipeline, this);
 
-    /// The transforms find the columns by position. None of the transforms added below changes the header.
-    const auto prefix_sort_desc = bindSortDescription(prefix_description, pipeline.getHeader());
-    const auto result_sort_desc = bindSortDescription(result_description, pipeline.getHeader());
+    /// None of the transforms added below changes the header.
+    checkHeaderLayout(pipeline.getHeader(), getHeader(), "the pipeline before SortingStep");
+    const auto & prefix_sort_desc = prefix_description.columns;
+    const auto & result_sort_desc = result_description.columns;
 
     if (type == Type::MergingSorted)
     {
-        addPerStreamLimitByIfNeeded(pipeline, result_description);
+        addPerStreamLimitByIfNeeded(pipeline);
 
         mergingSorted(pipeline, result_sort_desc, limit, limit);
         if (dataflow_cache_updater)
@@ -791,12 +832,12 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
 
     if (type == Type::FinishSorting)
     {
-        bool need_finish_sorting = (prefix_description.size() < result_description.size());
+        bool need_finish_sorting = prefix_sort_desc.size() < result_sort_desc.size();
 
         /// Do not apply `LIMIT BY` before the final sort order is known. Suffix sort
         /// keys can change which rows are first inside a `LIMIT BY` group.
         if (!need_finish_sorting)
-            addPerStreamLimitByIfNeeded(pipeline, result_description);
+            addPerStreamLimitByIfNeeded(pipeline);
 
         mergingSorted(pipeline, prefix_sort_desc, (need_finish_sorting ? 0 : limit), limit);
 
@@ -832,11 +873,11 @@ void SortingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         /// (`convertToPartitionedFinishSorting`) feeds one pre-sorted stream per shard, so each stream only
         /// needs its sort suffix finished. No scatter is inserted here - an order-preserving scatter feeding
         /// the selective per-shard merge consumers can deadlock (see `optimizeParallelFullSortingMergeJoin`).
-        bool need_finish_sorting = (prefix_description.size() < result_description.size());
+        bool need_finish_sorting = prefix_sort_desc.size() < result_sort_desc.size();
         if (need_finish_sorting)
             finishSorting(pipeline, prefix_sort_desc, result_sort_desc, limit);
 
-        addPerStreamLimitByIfNeeded(pipeline, result_description);
+        addPerStreamLimitByIfNeeded(pipeline);
 
         if (dataflow_cache_updater)
             pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -867,20 +908,20 @@ void SortingStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
 
-    if (!prefix_description.empty())
+    if (!prefix_description.columns.empty())
     {
         settings.out << prefix << "Prefix sort description: ";
-        dumpSortDescription(prefix_description, settings);
+        dumpSortDescription(prefix_description.getNamed(getHeader()), settings);
         settings.out << '\n';
 
         settings.out << prefix << "Result sort description: ";
-        dumpSortDescription(result_description, settings);
+        dumpSortDescription(getSortDescription(), settings);
         settings.out << '\n';
     }
     else
     {
         settings.out << prefix << "Sort description: ";
-        dumpSortDescription(result_description, settings);
+        dumpSortDescription(getSortDescription(), settings);
         settings.out << '\n';
     }
 
@@ -892,12 +933,12 @@ void SortingStep::describeActions(FormatSettings & settings) const
     if (skip_scatter_by_partition)
         settings.out << prefix << "Skip scatter by partition: 1\n";
 
-    if (!limit_by_columns.empty() && !(type == Type::FinishSorting && prefix_description.size() < result_description.size()))
+    if (!limit_by_columns.empty() && !(type == Type::FinishSorting && prefix_description.columns.size() < result_description.columns.size()))
     {
         settings.out << prefix << "Per-stream LIMIT BY columns: ";
 
         bool first = true;
-        for (const auto & column : limit_by_columns)
+        for (const auto & column : getNamesByPositions(limit_by_columns, getHeader()))
         {
             if (!first)
                 settings.out << ", ";
@@ -916,13 +957,13 @@ void SortingStep::describeActions(FormatSettings & settings) const
 
 void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    if (!prefix_description.empty())
+    if (!prefix_description.columns.empty())
     {
-        map.add("Prefix Sort Description", explainSortDescription(prefix_description));
-        map.add("Result Sort Description", explainSortDescription(result_description));
+        map.add("Prefix Sort Description", explainSortDescription(prefix_description.getNamed(getHeader())));
+        map.add("Result Sort Description", explainSortDescription(getSortDescription()));
     }
     else
-        map.add("Sort Description", explainSortDescription(result_description));
+        map.add("Sort Description", explainSortDescription(getSortDescription()));
 
     if (limit)
         map.add("Limit", limit);
@@ -932,10 +973,10 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
     if (skip_scatter_by_partition)
         map.add("Skip scatter by partition", true);
 
-    if (!limit_by_columns.empty() && !(type == Type::FinishSorting && prefix_description.size() < result_description.size()))
+    if (!limit_by_columns.empty() && !(type == Type::FinishSorting && prefix_description.columns.size() < result_description.columns.size()))
     {
         auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & column : limit_by_columns)
+        for (const auto & column : getNamesByPositions(limit_by_columns, getHeader()))
             columns_array->add(column);
 
         map.add("Per-stream LIMIT BY Columns", std::move(columns_array));
@@ -965,9 +1006,9 @@ void SortingStep::serialize(Serialization & ctx) const
             "Serialization of SortingStep requires query plan serialization version >= {}; "
             "all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTITIONED_SORTING);
 
-    serializeSortDescription(result_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(getSortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeSortDescription(partition_by_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(getPartitionByDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
     /// `FinishSorting` arises in distributed plans when `applyOrder` sees the step's input is already
     /// sorted by a prefix (e.g. the output of a pushed-down window, or a ReadInOrder distributed read).
@@ -988,7 +1029,7 @@ void SortingStep::serialize(Serialization & ctx) const
     writeIntBinary(flags, ctx.out);
 
     if (type == Type::FinishSorting)
-        serializeSortDescription(prefix_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(prefix_description.getNamed(getHeader()), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
     /// The limit matters for a distributed partial top-N: the sort runs on a worker below a
     /// sorted gather, and losing the limit would turn it into an unbounded full sort there.
@@ -1040,13 +1081,13 @@ QueryPlanStepPtr SortingStep::deserialize(Deserialization & ctx)
     std::unique_ptr<SortingStep> step;
     if (partition_by_description.empty())
         step = std::make_unique<SortingStep>(
-            ctx.input_headers.front(), std::move(result_description), limit, std::move(sort_settings));
+            ctx.input_headers.front(), result_description, limit, sort_settings);
     else
         step = std::make_unique<SortingStep>(
-            ctx.input_headers.front(), std::move(result_description), std::move(partition_by_description), limit, sort_settings);
+            ctx.input_headers.front(), result_description, partition_by_description, limit, sort_settings);
 
     if (finish_sorting)
-        step->convertToFinishSorting(std::move(prefix_description), use_buffering, apply_virtual_row_conversions);
+        step->convertToFinishSorting(prefix_description, use_buffering, apply_virtual_row_conversions);
 
     if (is_window_sorting)
         step->setWindowSorting();
@@ -1061,16 +1102,16 @@ QueryPlanStepPtr SortingStep::clone() const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone of SortingStep is implemented only for Full sorting");
     /// The merge-join scattered sort carries extra state (`scatter_partitions`, the skip
     /// flag) this reconstruction would drop.
-    if (!partition_by_description.empty() && (is_sorting_for_merge_join || scatter_partitions > 0 || skip_scatter_by_partition))
+    if (hasPartitions() && (is_sorting_for_merge_join || scatter_partitions > 0 || skip_scatter_by_partition))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone of a partitioned sorting with scatter state is not implemented for SortingStep");
 
     std::unique_ptr<SortingStep> cloned;
-    if (partition_by_description.empty())
+    if (!hasPartitions())
         cloned = std::make_unique<SortingStep>(
-            input_headers.front(), result_description, limit, sort_settings, is_sorting_for_merge_join);
+            input_headers.front(), getSortDescription(), limit, sort_settings, is_sorting_for_merge_join);
     else
         cloned = std::make_unique<SortingStep>(
-            input_headers.front(), result_description, partition_by_description, limit, sort_settings);
+            input_headers.front(), getSortDescription(), getPartitionByDescription(), limit, sort_settings);
     cloned->limit_with_ties = limit_with_ties;
     cloned->always_read_till_end = always_read_till_end;
     cloned->is_partial_top_n = is_partial_top_n;
