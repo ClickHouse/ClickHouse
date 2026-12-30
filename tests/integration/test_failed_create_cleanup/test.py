@@ -121,6 +121,28 @@ def test_inner_tables_are_dropped(started_cluster, definition, num_inner_tables)
     node.query(f"DROP DATABASE {db} SYNC")
 
 
+@contextmanager
+def failing_create(executor, db, create_query, inner_table, settings={}):
+    """The CREATE waits at the pipe until the block ends, and then fails, because a pipe cannot be synced."""
+    metadata_path = get_metadata_path(db)
+    pipe = os.path.join(metadata_path, "mv.sql.tmp")
+    node.exec_in_container(["mkdir", "-p", metadata_path], user="root")
+    node.exec_in_container(["mkfifo", "-m", "666", pipe], user="root")
+    create = executor.submit(
+        node.query_and_get_error,
+        create_query,
+        settings={"fsync_metadata": 1, **settings},
+        timeout=120,
+    )
+    try:
+        assert_eq_with_retry(node, f"EXISTS TABLE {inner_table}", "1")
+        yield
+    finally:
+        node.exec_in_container(["timeout", "60", "cat", pipe], user="root")
+    assert "CANNOT_FSYNC" in create.result()
+    node.exec_in_container(["rm", pipe], user="root")
+
+
 def test_table_exchanged_with_inner_table_is_kept(started_cluster):
     db = create_database()
     view_uuid = str(uuid.uuid4())
@@ -132,22 +154,39 @@ def test_table_exchanged_with_inner_table_is_kept(started_cluster):
         "ENGINE = MergeTree ORDER BY x EMPTY AS SELECT 1 AS x"
     )
 
-    # The CREATE waits here until the pipe has a reader, and then fails, because a pipe cannot be synced.
-    pipe = os.path.join(get_metadata_path(db), "mv.sql.tmp")
-    node.exec_in_container(["mkfifo", "-m", "666", pipe], user="root")
     with ThreadPoolExecutor(max_workers=1) as executor:
-        create = executor.submit(
-            node.query_and_get_error, create_query, settings={"fsync_metadata": 1}
-        )
-        try:
-            assert_eq_with_retry(node, f"EXISTS TABLE {inner_table}", "1")
+        with failing_create(executor, db, create_query, inner_table):
             node.query(f"EXCHANGE TABLES {inner_table} AND {db}.other")
-        finally:
-            node.exec_in_container(["timeout", "60", "cat", pipe], user="root")
-        assert "CANNOT_FSYNC" in create.result()
-    node.exec_in_container(["rm", pipe], user="root")
 
     assert node.query(f"SELECT count() FROM {inner_table}") == "3\n"
+    node.query(f"DROP DATABASE {db} SYNC")
+
+
+def test_rename_of_inner_table_to_view_name(started_cluster):
+    db = create_database()
+    view_uuid = str(uuid.uuid4())
+    inner_table = f"{db}.`.inner_id.{view_uuid}`"
+    create_query = (
+        f"CREATE MATERIALIZED VIEW {db}.mv UUID '{view_uuid}' "
+        "ENGINE = MergeTree ORDER BY x AS SELECT 1 AS x"
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        with failing_create(
+            executor, db, create_query, inner_table, {"lock_acquire_timeout": 0}
+        ):
+            # Holds the DDL guard of the inner table and waits for the one of the view.
+            rename = executor.submit(
+                node.query, f"RENAME TABLE {inner_table} TO {db}.mv", timeout=120
+            )
+            assert_eq_with_retry(
+                node,
+                f"SELECT count() FROM system.processes WHERE query LIKE 'RENAME TABLE {db}.%'",
+                "1",
+            )
+        rename.result()
+
+    assert node.query(f"SHOW TABLES FROM {db}") == "mv\n"
     node.query(f"DROP DATABASE {db} SYNC")
 
 

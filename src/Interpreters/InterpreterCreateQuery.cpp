@@ -3728,6 +3728,10 @@ void rollbackFailedCreate(
         auto drop_context = Context::createCopy(context);
         drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
         drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
+        /// The drop of an inner table waits for its DDL guard under the guard of this table. A RENAME takes guards in the
+        /// order of names and can hold the first while it waits for the second, so the wait must have a limit.
+        if (context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds() == 0)
+            drop_context->setSetting("lock_acquire_timeout", Field(UInt64{10}));
         storage.rollbackCreate(drop_context);
         /// `drop` leaves the directory to the database, which does not have the table yet.
         if (holdsNoTableData(table_directory))
