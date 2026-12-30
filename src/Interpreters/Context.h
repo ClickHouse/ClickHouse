@@ -133,6 +133,8 @@ class ColumnsCache;
 using ColumnsCachePtr = std::shared_ptr<ColumnsCache>;
 struct ColumnsCacheWriteBudget;
 using ColumnsCacheWriteBudgetPtr = std::shared_ptr<ColumnsCacheWriteBudget>;
+struct JoinSpillBudget;
+using JoinSpillBudgetPtr = std::shared_ptr<JoinSpillBudget>;
 class QueryMaxThreadsSnapshot;
 using QueryMaxThreadsSnapshotPtr = std::shared_ptr<QueryMaxThreadsSnapshot>;
 class IcebergMetadataFilesCache;
@@ -821,6 +823,9 @@ protected:
     /// makeQueryContext and shared across all of the query's read pools so the
     /// columns-cache write budgets apply per query rather than per pool.
     ColumnsCacheWriteBudgetPtr columns_cache_write_budget;
+
+    /// Shared by the hash joins of the query, which divide the join spill budget equally. Created in makeQueryContext.
+    JoinSpillBudgetPtr join_spill_budget;
 
     QueryMaxThreadsSnapshotPtr query_max_threads_snapshot;
 
@@ -2569,6 +2574,9 @@ public:
     /// Per-query shared accounting for columns cache writes (see ColumnsCacheWriteBudget).
     /// Shared across all read pools of the query so the write budgets apply per query.
     ColumnsCacheWriteBudgetPtr getColumnsCacheWriteBudget() const;
+
+    /// Null outside a query.
+    JoinSpillBudgetPtr getJoinSpillBudget() const;
 
     const QueryMaxThreadsSnapshotPtr & getQueryMaxThreadsSnapshot() const;
     /// For a query context made for a part of the query of `from`.

@@ -29,6 +29,7 @@ class QueryPlan;
 class ReadFromMergeTree;
 
 struct DistributedPlanLocalObject;
+struct JoinSpillBudget;
 class QueryFoldedConstantsCache;
 
 struct TableOccurrences;
@@ -307,6 +308,8 @@ struct QueryPlanOptimizationSettings
 
     UInt64 max_entries_for_hash_table_stats;
     UInt64 max_size_to_preallocate_for_joins;
+    /// Taken from the query, so the joins of all its plans divide one budget. Null outside a query.
+    std::shared_ptr<JoinSpillBudget> join_spill_budget;
     bool collect_hash_table_stats_during_joins;
     bool collect_hash_table_stats_during_aggregation;
     bool optimize_uniq_exact_radix_partitioning;

@@ -7,7 +7,7 @@
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/JoinParameters.h>
-#include <Interpreters/QueryJoinSpillBudget.h>
+#include <Interpreters/JoinSpillBudget.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <base/scope_guard.h>
 #include <Common/FailPoint.h>
@@ -75,8 +75,7 @@ SpillingHashJoin::SpillingHashJoin(
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(parameters->max_bytes_before_external_join)
 {
-    if (const size_t query_budget = parameters->max_bytes_in_query_before_external_join)
-        spill_budget = std::make_shared<QueryJoinSpillBudget>(query_budget, max_bytes_before_external_join);
+    spill_share = JoinSpillBudgetShare::tryCreate(*parameters, max_bytes_before_external_join);
 
     hash_join = HashJoin::create(parameters, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
@@ -162,11 +161,11 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     const size_t least_share
         = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
     shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
-    if (spill_budget)
-        shard_join->spill_budget = std::make_shared<QueryJoinSpillBudget>(
-            spill_budget, num_streams, total_streams, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
+    if (spill_share)
+        shard_join->spill_share = std::make_shared<JoinSpillBudgetShare>(
+            spill_share, num_streams, total_streams, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
     else
-        shard_join->spill_budget = nullptr;
+        shard_join->spill_share = nullptr;
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
@@ -227,8 +226,8 @@ bool SpillingHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
     /// the switch the live buffer (already at half) plus the conversion peak still fit under the
     /// configured cap.
     size_t threshold = max_bytes_before_external_join;
-    if (spill_budget)
-        if (const size_t share = spill_budget->getShareWhenOverBudget())
+    if (spill_share)
+        if (const size_t share = spill_share->getBytesWhenOverBudget())
             threshold = std::min(threshold, share);
 
     const auto reaches_threshold
@@ -239,7 +238,7 @@ bool SpillingHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
             LOG_DEBUG(
                 log,
                 "The query reached its join spill budget ({}), {} holds {} bytes of its share of {}",
-                spill_budget->describe(),
+                spill_share->describe(),
                 hash_join->getName(),
                 hash_join->getTotalByteCount(),
                 threshold);
@@ -452,7 +451,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             any_take_last_row,
             max_bytes_before_external_join,
             getMaxBuildThreads(),
-            spill_budget);
+            spill_share);
         grace_join->prepareJoinBloomFilter(hash_join->takeJoinBloomFilterCandidates());
         return grace_join;
     };
@@ -492,8 +491,8 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
                 switch_error_code = getCurrentExceptionCode();
                 switch_error_message = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
                 state.store(State::FAILED, std::memory_order_release);
-                if (spill_budget)
-                    spill_budget->leave();
+                if (spill_share)
+                    spill_share->leave();
                 throw;
             }
         }
@@ -501,8 +500,8 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
         state.store(target_state, std::memory_order_release);
         QueryExecutionCounters::addUsedJoinAlgorithm(target_algorithm);
 
-        if (target_state == State::MERGE_JOIN && spill_budget)
-            spill_budget->leave();
+        if (target_state == State::MERGE_JOIN && spill_share)
+            spill_share->leave();
     }
 
     if (spill_immediately)
@@ -537,8 +536,8 @@ void SpillingHashJoin::onBuildPhaseFinish()
         /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
         /// The last build thread runs this, so it halves alone.
         size_t threshold = max_bytes_before_external_join;
-        if (spill_budget && hash_join->getTotalRowCount())
-            if (const size_t share = spill_budget->getShareWhenOverBudget())
+        if (spill_share && hash_join->getTotalRowCount())
+            if (const size_t share = spill_share->getBytesWhenOverBudget())
                 threshold = std::min(threshold, share);
 
         const auto reaches_threshold = [threshold](size_t bytes) { return bytes >= threshold; };

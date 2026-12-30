@@ -180,6 +180,7 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Interpreters/JoinSpillBudget.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Interpreters/Lemmatizers.h>
@@ -4965,6 +4966,7 @@ void Context::makeQueryContext()
     query_execution_counters = std::make_shared<QueryExecutionCounters>();
     runtime_filter_lookup = createRuntimeFilterLookup();
     columns_cache_write_budget = std::make_shared<ColumnsCacheWriteBudget>();
+    join_spill_budget = std::make_shared<JoinSpillBudget>();
     query_max_threads_snapshot = std::make_shared<QueryMaxThreadsSnapshot>();
     /// A new query gets its own scheduling group on first use; its parts join it with `setParentSchedulingGroup`.
     scheduling_group.reset();
@@ -11375,6 +11377,11 @@ RuntimeFilterLookupPtr Context::getRuntimeFilterLookup() const
 ColumnsCacheWriteBudgetPtr Context::getColumnsCacheWriteBudget() const
 {
     return columns_cache_write_budget;
+}
+
+JoinSpillBudgetPtr Context::getJoinSpillBudget() const
+{
+    return join_spill_budget;
 }
 
 const QueryMaxThreadsSnapshotPtr & Context::getQueryMaxThreadsSnapshot() const

@@ -7,7 +7,7 @@
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/JoinParameters.h>
-#include <Interpreters/QueryJoinSpillBudget.h>
+#include <Interpreters/JoinSpillBudget.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -349,7 +349,7 @@ GraceHashJoin::GraceHashJoin(
     bool any_take_last_row_,
     size_t external_join_threshold_,
     size_t max_threads_,
-    std::shared_ptr<QueryJoinSpillBudget> spill_budget_)
+    std::shared_ptr<JoinSpillBudgetShare> spill_share_)
     : log{getLogger("GraceHashJoin")}
     , parameters{std::move(parameters_)}
     , left_sample_block{std::move(left_sample_block_)}
@@ -369,7 +369,7 @@ GraceHashJoin::GraceHashJoin(
     , hash_join(makeInMemoryJoin("grace0"))
     , hash_join_sample_block(hash_join->savedBlockSample())
     , hash_join_sample_positions(hash_join->savedColumnsPositions())
-    , spill_budget(std::move(spill_budget_))
+    , spill_share(std::move(spill_share_))
 {
     if (!GraceHashJoin::isSupported(*parameters->spec))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
@@ -397,9 +397,8 @@ GraceHashJoin::GraceHashJoin(
             "configured (the ratio is ignored without them). Leaving join_algorithm at its default lets ClickHouse "
             "pick an algorithm that fits the settings you have");
 
-    if (!spill_budget && external_join_threshold > 0)
-        if (const size_t query_budget = parameters->max_bytes_in_query_before_external_join)
-            spill_budget = std::make_shared<QueryJoinSpillBudget>(query_budget, external_join_threshold);
+    if (!spill_share)
+        spill_share = JoinSpillBudgetShare::tryCreate(*parameters, external_join_threshold);
 
     initBuckets();
 }
@@ -1105,10 +1104,10 @@ bool GraceHashJoin::canForceRepartition() const
 
 size_t GraceHashJoin::shareForSplit()
 {
-    if (!spill_budget)
+    if (!spill_share)
         return 0;
 
-    const size_t share = spill_budget->getShareWhenOverBudget();
+    const size_t share = spill_share->getBytesWhenOverBudget();
     /// Only the bucket that the build fills. The rows that keep a loaded bucket above the share can be ones that
     /// no split divides (NULL keys, a frequent key), and then every load would double the bucket count again.
     if (!share || current_bucket->idx != 0 || !canForceRepartition() || hash_join->getTotalByteCount() < min_bytes_for_share_split)
@@ -1301,7 +1300,7 @@ void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, bo
 
         if (split_by_share_only)
             LOG_TRACE(log, "Bucket of {} reached half of its share {} of the query's join spill budget ({})",
-                ReadableSize(hash_join->getTotalByteCount()), ReadableSize(share), spill_budget->describe());
+                ReadableSize(hash_join->getTotalByteCount()), ReadableSize(share), spill_share->describe());
 
         if (block_added)
             current_block = {};

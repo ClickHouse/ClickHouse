@@ -23,7 +23,7 @@ struct JoinParameters;
 class HashJoin;
 class GraceJoinBloomFilter;
 struct JoinBloomFilterCandidate;
-class QueryJoinSpillBudget;
+class JoinSpillBudgetShare;
 
 /**
  * Efficient and highly parallel implementation of external memory JOIN based on HashJoin.
@@ -85,7 +85,7 @@ public:
 
     /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): we rehash the
     /// buckets once the in-memory table reaches half of it. Only legacy mode passes 0.
-    /// `spill_budget_` is the budget of the `SpillingHashJoin` this join replaces; without it the join makes its own.
+    /// `spill_share_` is the share of the `SpillingHashJoin` this join replaces; without it the join makes its own.
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
@@ -95,7 +95,7 @@ public:
         bool any_take_last_row_,
         size_t external_join_threshold_,
         size_t max_threads_,
-        std::shared_ptr<QueryJoinSpillBudget> spill_budget_ = nullptr);
+        std::shared_ptr<JoinSpillBudgetShare> spill_share_ = nullptr);
 
     ~GraceHashJoin() override;
 
@@ -254,7 +254,7 @@ private:
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
 
-    std::shared_ptr<QueryJoinSpillBudget> spill_budget;
+    std::shared_ptr<JoinSpillBudgetShare> spill_share;
     /// A split decided by the share alone waits until the bucket has doubled since its previous split, so a bucket
     /// that a split cannot divide (one key) is not split again at every block. Guarded by `hash_join_mutex`.
     size_t min_bytes_for_share_split = 0;
