@@ -4589,9 +4589,10 @@ template <typename LeftColumnType, typename A, typename B>
         /// `LowCardinality` dictionary entry or a value behind a NULL. So can `divide` with an array and a `Decimal`.
         if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest || IsOperation<Op>::div_floating)
         {
+            /// This decides the result for a NULL if it is an array, so it must not depend on whether an argument is constant.
             DataTypesWithConstInfo types;
             for (const auto & argument : arguments)
-                types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+                types.push_back({argument.type, !array_element_function && argument.column && isColumnConst(*argument.column)});
             if (types.size() == 2 && (!IsOperation<Op>::div_floating || array_element_function)
                 && isSuitableForShortCircuitArgumentsExecution(types))
                 return false;
@@ -5465,8 +5466,7 @@ public:
             /// `LowCardinality(Nullable(...))` denominator the NULL-masking variant was not selected and
             /// the NULL rows divided by the nested default `0`, throwing `Division by zero` on data
             /// where the plain `Nullable(...)` denominator returns NULL.
-            ///
-            /// An array cannot be Nullable, so the default implementation for nulls has to skip the rows with NULL.
+            /// An array result has no null map, so there the default implementation for nulls skips the rows with NULL.
             const auto left_type = recursiveRemoveLowCardinality(arguments[0].type);
             const auto right_type = recursiveRemoveLowCardinality(arguments[1].type);
 
