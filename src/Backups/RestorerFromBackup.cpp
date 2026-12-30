@@ -18,6 +18,7 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
@@ -30,6 +31,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
@@ -37,7 +39,10 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -49,7 +54,6 @@
 #include <Common/setThreadName.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
 #include <ranges>
@@ -69,7 +73,6 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
-    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
@@ -164,6 +167,63 @@ namespace
 
         return {};
     }
+
+    /// The restored values of a `SimpleAggregateFunction` column are aggregated by the function of the definition in the backup.
+    void checkSimpleAggregateFunctionsAsInBackup(
+        const StoragePtr & storage,
+        const ASTCreateQuery & create_from_backup,
+        const IBackup & backup,
+        const String & data_path_in_backup,
+        const ContextPtr & context)
+    {
+        auto check = [&](const ASTColumns * columns_in_backup, const StoragePtr & table)
+        {
+            /// No data is restored into an `Alias`, and its target is a table with grants of its own.
+            if (!columns_in_backup || !columns_in_backup->columns || !table || typeid_cast<const StorageAlias *>(table.get()))
+                return;
+
+            const auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+            for (const auto & ast : columns_in_backup->columns->children)
+            {
+                const auto & column_in_backup = ast->as<const ASTColumnDeclaration &>();
+                /// The values of these columns are not stored, so the backup does not have them.
+                if (column_in_backup.default_specifier == ColumnDefaultSpecifier::Alias
+                    || column_in_backup.default_specifier == ColumnDefaultSpecifier::Ephemeral)
+                    continue;
+
+                const auto column = metadata->getColumns().tryGetPhysical(column_in_backup.name);
+                if (!column)
+                    continue;
+
+                const auto type_in_backup = InterpreterCreateQuery::getColumnType(
+                    column_in_backup, /*make_columns_nullable=*/ false, /*pin_current_state_version=*/ false, /*stored_definition=*/ true);
+                if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
+                    throw Exception(
+                        ErrorCodes::CANNOT_RESTORE_TABLE,
+                        "Column {} does not have the same SimpleAggregateFunction functions and parameters as in the backup: {}. "
+                        "Restore the table under another name and copy the data with INSERT INTO ... SELECT instead",
+                        backQuote(column_in_backup.name), type_in_backup->getName());
+            }
+        };
+
+        /// Only tables that receive data are compared: the inner tables of a TimeSeries table that have files in the backup,
+        /// and the inner table of a materialized view.
+        const auto * view = typeid_cast<const StorageMaterializedView *>(storage.get());
+        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
+        {
+            for (auto kind : StorageTimeSeries::getTargetKinds())
+                if (time_series->isInnerTable(kind)
+                    && backup.hasFiles(StorageTimeSeries::getTargetDataPathInBackup(backup, data_path_in_backup, kind)))
+                    check(create_from_backup.getTargetInnerColumns(kind), time_series->tryGetTargetTable(kind, context));
+        }
+        else if (view)
+        {
+            if (view->isInnerTableDataInBackup())
+                check(create_from_backup.columns_list, view->tryGetTargetTable());
+        }
+        else
+            check(create_from_backup.columns_list, storage);
+    }
  }
 
 
@@ -226,7 +286,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
+        for (const auto & table_name : table_infos | std::views::keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -649,8 +709,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
-                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
-                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
+                    && !context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles];
                 /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
                 /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
                 if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
@@ -736,7 +795,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false))
+                                     create.as_table_function->ptr(),
+                                     table_function_context,
+                                     /*is_replayed_definition=*/ false,
+                                     LoadingStrictnessLevel::RESTORE))
                             required_access.push_back(std::move(*access));
                     }
 
@@ -897,7 +959,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1451,11 +1513,20 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).
+        const IAST * table_function_from_backup = create_table_query->as_table_function;
         database->createTableRestoredFromBackup(
             create_table_query,
             create_query_context,
             restore_coordination,
             std::chrono::duration_cast<std::chrono::milliseconds>(create_table_timeout).count());
+
+        /// `InterpreterCreateQuery` has replaced the table function in `create_table_query` with the one it stored. A replica
+        /// of a `Replicated` database that has not created the table itself leaves it as it was in the backup.
+        if (create_table_query->as_table_function && create_table_query->as_table_function != table_function_from_backup)
+        {
+            std::lock_guard lock{mutex};
+            table_infos.at(table_name).created_table_function = create_table_query->as_table_function->clone();
+        }
     }
     catch (Exception & e)
     {
@@ -1490,7 +1561,10 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         ASTPtr table_def_from_backup;
+        ASTPtr created_table_function;
         bool is_predefined_table = false;
+        bool has_data = false;
+        String data_path_in_backup;
 
         {
             std::lock_guard lock{mutex};
@@ -1500,14 +1574,18 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             table_info.storage = storage;
             table_info.table_lock = table_lock;
             table_def_from_backup = table_info.create_table_query;
+            created_table_function = table_info.created_table_function;
             is_predefined_table = table_info.is_predefined_table;
+            has_data = table_info.has_data;
+            data_path_in_backup = table_info.data_path_in_backup;
         }
 
         if (!restore_settings.allow_different_table_def && !is_predefined_table &&
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName())
+                && !compareWithEvaluatedArgumentsOfTableFunction(*existing_table_def, *table_def_from_backup, created_table_function))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
@@ -1520,12 +1598,45 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             std::lock_guard lock{mutex};
             tables_with_same_definition.insert(storage.get());
         }
+        else if (!is_predefined_table && has_data && restore_settings.shouldRestoreTableData())
+        {
+            checkSimpleAggregateFunctionsAsInBackup(
+                storage, table_def_from_backup->as<const ASTCreateQuery &>(), *backup, data_path_in_backup, context);
+        }
     }
     catch (Exception & e)
     {
         e.addMessage("While checking {}", tableNameWithTypeToString(table_name.database, table_name.table, false));
         throw;
     }
+}
+
+bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(
+    const IAST & existing_table_def, const IAST & table_def_from_backup, const ASTPtr & created_table_function) const
+{
+    /// `CREATE TABLE ... AS f(...)` stores the values of the arguments of the table function instead of their expressions
+    /// (see `ITableFunction::evaluateArgumentsOfTableDefinition`), and so does the table that this `RESTORE` has created.
+    /// A backup made before that still has the expressions.
+    const auto * create_from_backup = table_def_from_backup.as<ASTCreateQuery>();
+    if (!create_from_backup || !create_from_backup->as_table_function)
+        return false;
+
+    auto evaluated = boost::static_pointer_cast<ASTCreateQuery>(create_from_backup->clone());
+    if (created_table_function)
+    {
+        /// The values that the table was created with: an expression can give a new value at each evaluation (`randConstant`).
+        evaluated->set(evaluated->as_table_function, created_table_function->clone());
+    }
+    else
+    {
+        /// Another host has created the table, so its expressions are evaluated as the creation did, with the context of
+        /// this `RESTORE`.
+        auto table_function = TableFunctionFactory::instance().tryGet(create_from_backup->as_table_function->as<ASTFunction &>().name, context);
+        if (!table_function)
+            return false;
+        table_function->evaluateArgumentsOfTableDefinition(evaluated->as_table_function->as<ASTFunction &>(), context);
+    }
+    return BackupUtils::compareRestoredTableDef(existing_table_def, *evaluated, context->getGlobalContext(), context->getUserName());
 }
 
 bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
@@ -1540,7 +1651,7 @@ void RestorerFromBackup::insertDataToTables()
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)
