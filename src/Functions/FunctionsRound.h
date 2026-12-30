@@ -282,7 +282,8 @@ struct FloatRoundingComputation
                 std::array<Scales, std::numeric_limits<UInt64>::digits10 + 1> res{};
                 for (int i = 0; auto & item : res)
                 {
-                    item.scale = static_cast<Float64>(intExp10(i++));
+                    item.scale = static_cast<Float64>(intExp10(i));
+                    ++i;
                     item.inverse = 1.0 / item.scale;
                     /// The smallest power of two `p` with `p * 2^-52 * scale >= 1` (`p * 2^-52 >= scale` for a negative `N`).
                     /// It is below 1 for `N > 15`. The products are exact, because `scale` is exact.
