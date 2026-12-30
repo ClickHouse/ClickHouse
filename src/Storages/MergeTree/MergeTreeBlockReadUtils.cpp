@@ -181,12 +181,16 @@ bool injectRequiredColumnsRecursively(
 
     /// Column doesn't have default value and don't exist in part
     /// don't need to add to required set.
-    auto column_default = storage_snapshot->getDefault(column_name);
+    std::optional<ColumnDefault> column_default;
+    const bool is_subcolumn = column_in_storage && column_in_storage->isSubcolumn();
+    /// The name of a stored subcolumn means the `ALIAS` column of that name only in a default expression.
+    if (!is_subcolumn || is_default_dependency)
+        column_default = storage_snapshot->getDefault(column_name);
 
     /// A subcolumn does not have its own default expression: it is extracted from the evaluated
     /// default of the column in storage (see IMergeTreeReader::evaluateMissingDefaults),
     /// so the columns required by that expression must be read as well.
-    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
+    if (!column_default && is_subcolumn)
         column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
     /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`. Expanded once: a member's default may name `n`.
