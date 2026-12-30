@@ -11,13 +11,16 @@
 namespace DB
 {
 
-/// Maintains the warning in `system.warnings` that users can connect from any host without a password while the server
-/// authenticates users on a non-loopback address. Only the users whose names a client does not need to guess are checked:
-/// the well-known `default` and the users that connections without a user name get (`default_session_user`, globally or per
-/// endpoint of the `protocols` section). A user restricted by `networks` / `HOST` (e.g. to localhost) is a deliberate setup.
+/// Maintains the warning in `system.warnings` about users without a password, while the server authenticates users on
+/// a non-loopback address. All users are checked except those with `HOST NONE`. A host restriction (`networks` / `HOST`)
+/// does not protect a user: a query can connect to this server or another server of its clusters as any user (e.g. with
+/// `remote`), and the connection comes from a server address.
+/// A `bcrypt_password` is not probed, because verifying its hash is expensive by design.
+/// The warning reports only the number of such users, not their names.
 ///
 /// The warning is re-checked when a user changes (users.xml reload, `ALTER USER`, ...), when the listeners change
-/// (`setListeners`), and when the `VALID UNTIL` of a reported login passes. A failed check is retried on the next access change.
+/// (`setListeners`), and when the `VALID UNTIL` of a reported login passes. A user that cannot be checked is logged and not
+/// counted, without stopping the check of the others. A failed check is retried on the next access change.
 /// After `TRUNCATE TABLE system.warnings` the warning stays hidden until its text changes, i.e. until the listen addresses or
 /// the reported users change, or until the server restarts.
 class UsersWithoutPasswordWarning
@@ -27,8 +30,6 @@ public:
     struct Listener
     {
         String host;
-        /// The user that a connection without a user name gets; empty if such connections are rejected.
-        String default_session_user;
     };
 
     /// Subscribes to the changes of users. Nothing is reported until `setListeners` is called.

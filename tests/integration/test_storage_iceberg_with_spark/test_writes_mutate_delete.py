@@ -173,3 +173,49 @@ def test_writes_mutate_rows_of_removed_schema(started_cluster_iceberg_with_spark
     default_download_directory(started_cluster_iceberg_with_spark, "local", f"{table_path}/", f"{table_path}/")
     rows = sorted(tuple(row) for row in spark.read.format("iceberg").load(table_path).collect())
     assert rows == [(2, "a", None), (3, "b", 3)]
+
+
+def test_writes_mutate_after_partition_evolution(started_cluster_iceberg_with_spark):
+    instance = started_cluster_iceberg_with_spark.instances["node1"]
+    spark = started_cluster_iceberg_with_spark.spark_session
+
+    def create_table(remove_old_spec_files):
+        table_name = "test_writes_mutate_after_partition_evolution_" + get_uuid_str()
+        spark.sql(
+            f"""
+            CREATE TABLE {table_name} (id long, region string, v string) USING iceberg PARTITIONED BY (region)
+            TBLPROPERTIES ('format-version' = '2', 'write.delete.mode' = 'copy-on-write')
+            """
+        )
+        spark.sql(f"INSERT INTO {table_name} VALUES (1, 'a', 'x'), (2, 'a', 'x')")
+        spark.sql(f"ALTER TABLE {table_name} ADD PARTITION FIELD bucket(2, id)")
+        spark.sql(f"INSERT INTO {table_name} VALUES (3, 'a', 'x'), (4, 'b', 'x')")
+        if remove_old_spec_files:
+            # Copy-on-write removes every spec-0 data file but keeps their manifest with only DELETED entries.
+            spark.sql(f"DELETE FROM {table_name} WHERE id <= 2")
+            manifests = spark.sql(
+                f"SELECT partition_spec_id, added_data_files_count + existing_data_files_count "
+                f"FROM spark_catalog.default.{table_name}.manifests WHERE content = 0"
+            ).collect()
+            assert [live for spec_id, live in manifests if spec_id == 0] == [0], manifests
+
+        default_upload_directory(
+            started_cluster_iceberg_with_spark,
+            "local",
+            f"/iceberg_data/default/{table_name}/",
+            f"/iceberg_data/default/{table_name}/",
+        )
+        create_iceberg_table("local", instance, table_name, started_cluster_iceberg_with_spark, use_version_hint=True)
+        return table_name
+
+    for remove_old_spec_files, expected in [(False, [(2, "a", "y"), (4, "b", "y")]), (True, [(4, "b", "y")])]:
+        table_name = create_table(remove_old_spec_files)
+        instance.query(f"ALTER TABLE {table_name} DELETE WHERE id IN (1, 3)", settings={"allow_insert_into_iceberg": 1})
+        instance.query(f"ALTER TABLE {table_name} UPDATE v = 'y' WHERE id IN (2, 4)", settings={"allow_insert_into_iceberg": 1})
+        assert instance.query(f"SELECT id, region, v FROM {table_name} ORDER BY id") == "".join(
+            f"{id}\t{region}\t{v}\n" for id, region, v in expected
+        )
+
+        table_path = f"/var/lib/clickhouse/user_files/iceberg_data/default/{table_name}"
+        default_download_directory(started_cluster_iceberg_with_spark, "local", f"{table_path}/", f"{table_path}/")
+        assert sorted(tuple(row) for row in spark.read.format("iceberg").load(table_path).collect()) == expected

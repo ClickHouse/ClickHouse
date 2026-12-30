@@ -822,7 +822,7 @@ public:
         {
             if (insert_settings.parse_date_time_strings_as_schema_inference)
             {
-                if (!tryInferDateFromString(data, date))
+                if (!tryInferDateFromString(data, date, DateLUT::instance()))
                 {
                     error = fmt::format("cannot parse Date value here: {}", data);
                     return false;
@@ -1270,7 +1270,8 @@ template <typename JSONParser>
 class Time64Node : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit Time64Node(const DataTypeTime64 & time64_type) : scale(time64_type.getScale())
+    explicit Time64Node(const DataTypeTime64 & time64_type)
+        : scale(time64_type.getScale()), max_ticks(maxTicksForTime64(time64_type.getScaleMultiplier().value))
     {
     }
 
@@ -1327,6 +1328,12 @@ public:
                     error = fmt::format("cannot read Time64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
                     return false;
             }
+
+            if (value.value < -max_ticks || value.value > max_ticks)
+            {
+                error = fmt::format("value {} is out of bounds of type Time64", jsonElementToStringForError<JSONParser>(element, format_settings));
+                return false;
+            }
         }
 
         assert_cast<ColumnTime64 &>(column).insert(value);
@@ -1346,6 +1353,7 @@ public:
 
 private:
     UInt32 scale;
+    Int64 max_ticks;
 };
 
 template <typename JSONParser, typename Type>
@@ -1743,9 +1751,9 @@ public:
             auto array = element.getArray();
             auto it = array.begin();
 
-            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index)
+            for (size_t index = 0; (index != nested.size()) && (it != array.end()); ++index, ++it)
             {
-                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it++, insert_settings, format_settings, error))
+                if (nested[index]->insertResultToColumn(tuple.getColumn(index), *it, insert_settings, format_settings, error))
                 {
                     were_valid_elements = true;
                     note_inserted_element(index);
@@ -1773,9 +1781,9 @@ public:
             if (name_to_index_map.empty())
             {
                 auto it = object.begin();
-                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index)
+                for (size_t index = 0; (index != nested.size()) && (it != object.end()); ++index, ++it)
                 {
-                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it++).second, insert_settings, format_settings, error))
+                    if (nested[index]->insertResultToColumn(tuple.getColumn(index), (*it).second, insert_settings, format_settings, error))
                     {
                         were_valid_elements = true;
                         note_inserted_element(index);
@@ -2128,7 +2136,7 @@ public:
                     if (auto it = variant_info.variant_name_to_discriminator.find("Date"); it != variant_info.variant_name_to_discriminator.end())
                     {
                         DayNum date;
-                        if (tryInferDateFromString(data, date))
+                        if (tryInferDateFromString(data, date, timeZoneForSchemaInference(format_settings)))
                         {
                             insertValueIntoDynamicVariant<ColumnDate, DayNum>(variant_info, variant_column, date, "Date");
                             return true;
@@ -2224,6 +2232,9 @@ public:
         }
 
         auto element_type_name = element_type->getName();
+        if (!variant_info.variant_name_to_discriminator.contains(element_type_name) && !checkTypeNameDepth(element_type_name, element, format_settings, error))
+            return false;
+
         if (column_dynamic.addNewVariant(element_type, element_type_name))
         {
             auto it = json_extract_nodes_cache.find(element_type_name);
@@ -2260,6 +2271,18 @@ public:
         if (format_settings.schema_inference_make_columns_nullable && type->haveSubtypes())
             type = makeNullableRecursively(type, format_settings);
         return type;
+    }
+
+    bool checkTypeNameDepth(const String & type_name, const typename JSONParser::Element & element, const FormatSettings & format_settings, String & error) const
+    {
+        if (!DataTypeFactory::isTypeNameTooDeep(type_name))
+            return true;
+
+        error = fmt::format(
+            "The type of JSON element {} is nested too deep: the data type parser would not read its name back (maximum depth {})",
+            jsonElementToStringForError<JSONParser>(element, format_settings),
+            DataTypeFactory::data_type_max_parse_depth);
+        return false;
     }
 
 private:
@@ -2382,19 +2405,13 @@ public:
     ObjectJSONNode(
         const DataTypeObject::TypedPathsMap & typed_paths_types_,
         UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
-        const std::unordered_set<String> & paths_to_skip_, /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `DataTypeObject::getPathsToSkip`.
-        const Strings & path_regexps_to_skip_,
+        const DataTypeObject::PathsToSkipPtr & paths_to_skip_,
         const DataTypePtr & type_of_nested_objects)
         : typed_paths_types(typed_paths_types_)
         , typed_path_nodes(std::move(typed_path_nodes_))
-        , paths_to_skip(paths_to_skip_.begin(), paths_to_skip_.end())
+        , paths_to_skip(paths_to_skip_)
         , dynamic_node(std::make_unique<DynamicNode<JSONParser>>(type_of_nested_objects))
     {
-        sorted_paths_to_skip.assign(paths_to_skip.begin(), paths_to_skip.end());
-        std::sort(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end());
-        for (const auto & regexp : path_regexps_to_skip_)
-            path_regexps_to_skip.emplace_back(regexp);
-
         all_typed_paths_have_trivial_defaults = std::all_of(
             typed_paths_types_.begin(), typed_paths_types_.end(),
             [](const auto & pair) { return pair.second->isDefaultInsertTrivial(); });
@@ -2438,7 +2455,7 @@ public:
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;
-        if (!traverseAndInsert(column_object, element, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
+        if (!traverseAndInsert(column_object, element, current_path, 0, insert_settings, format_settings, paths_and_values_for_shared_data, prev_size, error, true, 1))
         {
             /// If there was an error, restore previous state.
             SerializationObject::restoreColumnObject(column_object, prev_size);
@@ -2510,10 +2527,7 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-        {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            dynamic_column->insertDefaultIfSizeIs(prev_size);
 
         return true;
     }
@@ -2523,6 +2537,7 @@ private:
         ColumnObject & column_object,
         const typename JSONParser::Element & element,
         String & current_path,
+        size_t key_start,
         const JSONExtractInsertSettings & insert_settings,
         const FormatSettings & format_settings,
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> & paths_and_values_for_shared_data,
@@ -2530,7 +2545,8 @@ private:
         String & error,
         bool is_root,
         size_t depth,
-        bool skip_typed_path_check = false) const
+        bool skip_typed_path_check = false,
+        bool inside_skipped_object = false) const
     {
         /// Object nesting depth is bounded only by the input; the limit also keeps the memory spent
         /// on paths, which every level appends to, from growing quadratically with the depth.
@@ -2542,7 +2558,11 @@ private:
             return false;
         }
 
-        if (shouldSkipPath(current_path, insert_settings))
+        /// Typed paths are never skipped, so a skipped object is still traversed for the typed paths inside it.
+        /// The paths under a typed path still inherit the skip state of its ancestors.
+        const bool skipped = inside_skipped_object || shouldSkipPath(current_path, key_start, insert_settings);
+        if (skipped && !typed_path_nodes.contains(current_path)
+            && !(element.isObject() && hasTypedPathWithPrefix(current_path.empty() ? current_path : current_path + ".")))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
@@ -2556,7 +2576,8 @@ private:
                 for (auto [key, value] : element.getObject())
                 {
                     size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
-                    bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1);
+                    size_t child_key_start = is_root ? 0 : parent_size + 1;
+                    bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, false, skipped);
                     current_path.resize(parent_size);
                     if (!ok)
                         return false;
@@ -2656,7 +2677,8 @@ private:
                     && typed_path_nodes.contains(current_path)
                     && !canParseObjectValue(typed_paths_types.at(current_path));
 
-                bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed);
+                size_t child_key_start = is_root ? 0 : parent_size + 1;
+                bool ok = traverseAndInsert(column_object, value, current_path, child_key_start, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1, skip_typed, skipped);
                 current_path.resize(parent_size);
                 if (!ok)
                     return false;
@@ -2743,7 +2765,7 @@ private:
         if (!is_root)
             path += '.';
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return parent_size;
@@ -2756,39 +2778,17 @@ private:
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    [[nodiscard]] bool shouldSkipPath(const String & path, size_t key_start, const JSONExtractInsertSettings & insert_settings) const
     {
-        if (paths_to_skip.contains(path))
-            return true;
-
-        if (!sorted_paths_to_skip.empty())
-        {
-            auto it = std::lower_bound(sorted_paths_to_skip.begin(), sorted_paths_to_skip.end(), path);
-            if (it != sorted_paths_to_skip.begin() && path.starts_with(*std::prev(it) + "."))
-                return true;
-        }
-
-        for (const auto & regexp : path_regexps_to_skip)
-        {
-            if (insert_settings.use_partial_match_to_skip_paths_by_regexp)
-            {
-                if (re2::RE2::PartialMatch(path, regexp))
-                    return true;
-            }
-            else
-            {
-                if (re2::RE2::FullMatch(path, regexp))
-                    return true;
-            }
-        }
-
-        return false;
+        /// The parser descends into objects one by one and checks each of them, so only the current key is left,
+        /// which is several objects deep if it contains dots.
+        return paths_to_skip->shouldSkipKey(path, key_start, insert_settings.use_partial_match_to_skip_paths_by_regexp);
     }
 
     /// The fast-path logic for simple types (Bool, Int64, UInt64, Float64, String)
@@ -2807,7 +2807,7 @@ private:
         if (inferScalar(element, format_settings, scalar)
             && !(scalar.kind == ScalarKind::String && format_settings.json.try_infer_numbers_from_strings))
         {
-            encodeDataType(getScalarType(scalar.kind), buf);
+            writeString(getEncodedScalarType(scalar.kind), buf);
             writeScalarValue(buf, element, scalar);
             return true;
         }
@@ -2837,6 +2837,9 @@ private:
         auto builder_it = shared_data_value_builders.find(type_name);
         if (builder_it == shared_data_value_builders.end())
         {
+            if (!dynamic_node->checkTypeNameDepth(type_name, element, format_settings, error))
+                return false;
+
             /// Cap the cache so inputs with many distinct types cannot grow it without bound.
             if (shared_data_value_builders.size() >= MAX_SHARED_DATA_VALUE_BUILDERS)
                 shared_data_value_builders.clear();
@@ -2921,7 +2924,7 @@ private:
             {
                 std::string_view data = element.getString();
                 bool is_datetime64 = false;
-                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date))
+                if (format_settings.try_infer_dates && tryInferDateFromString(data, scalar.date, timeZoneForSchemaInference(format_settings)))
                     scalar.kind = ScalarKind::Date;
                 else if (format_settings.try_infer_datetimes && tryInferDateTimeOrDateTime64FromString(
                              data, format_settings, timeZoneForSchemaInference(format_settings), utc_time_zone_for_schema_inference,
@@ -2940,6 +2943,19 @@ private:
     {
         static const String names[] = {"Bool", "Int64", "UInt64", "Float64", "String", "Date", "DateTime", "DateTime64(9)"};
         return getDataTypesCache().getType(names[static_cast<size_t>(kind)]);
+    }
+
+    /// The types carry no time zone, so their binary encoding does not depend on the query.
+    [[nodiscard]] static std::string_view getEncodedScalarType(ScalarKind kind)
+    {
+        static const auto encoded = []
+        {
+            std::array<String, static_cast<size_t>(ScalarKind::DateTime64) + 1> result;
+            for (size_t i = 0; i < result.size(); ++i)
+                result[i] = encodeDataType(getScalarType(static_cast<ScalarKind>(i)));
+            return result;
+        }();
+        return encoded[static_cast<size_t>(kind)];
     }
 
     void writeScalarValue(WriteBuffer & buf, const typename JSONParser::Element & element, const InferredScalar & scalar) const
@@ -3041,9 +3057,7 @@ private:
     DataTypeObject::TypedPathsMap typed_paths_types;
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
-    UnorderedSetWithMemoryTracking<String> paths_to_skip;
-    VectorWithMemoryTracking<String> sorted_paths_to_skip;
-    ListWithMemoryTracking<re2::RE2> path_regexps_to_skip;
+    DataTypeObject::PathsToSkipPtr paths_to_skip;
     std::unique_ptr<DynamicNode<JSONParser>> dynamic_node;
 
     /// Reused per-inferred-type machinery for serializing non-scalar values into shared data.
@@ -3296,7 +3310,6 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTree(const Data
                         typed_paths,
                         std::move(typed_path_nodes),
                         object_type.getPathsToSkip(),
-                        object_type.getPathRegexpsToSkip(),
                         object_type.getTypeOfNestedObjects());
             }
         }

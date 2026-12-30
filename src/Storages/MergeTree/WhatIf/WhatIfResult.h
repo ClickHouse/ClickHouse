@@ -28,6 +28,8 @@ struct WhatIfCandidateResult
     std::optional<UInt64> estimated_marks;
     /// signed for projections, negative means more marks than the base table
     double skip_ratio = 0.0;
+    /// statistical index estimates only: the share of the rows of the selected parts that pass the filter
+    std::optional<double> row_selectivity;
 
     /// projections only, what the projection read would touch and whether the optimizer would switch to it
     std::optional<UInt64> estimated_rows;

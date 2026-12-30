@@ -55,7 +55,10 @@ Chunk CubeTransform::generate()
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);
     if (!gen_chunk.empty())
-        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), grouping_set++));
+    {
+        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), grouping_set));
+        ++grouping_set;
+    }
     return gen_chunk;
 }
 

@@ -200,6 +200,13 @@ bool isFunctionOverRange(std::string_view function_name)
 }
 
 
+bool functionOverRangeKeepsMetricName(std::string_view function_name)
+{
+    const auto * impl_info = getImplInfo(function_name);
+    return impl_info && !impl_info->drop_metric_name;
+}
+
+
 SQLQueryPiece applyFunctionOverRange(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
@@ -295,16 +302,8 @@ SQLQueryPiece applyFunctionOverRange(
     res.end_time = end_time;
     res.step = step;
 
-    if (from_scalar)
-    {
-        /// A scalar has no metric name.
-        res.metric_name_dropped = true;
-        res.single_metric_name = false;
-    }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
-    {
-        res = dropMetricName(std::move(res), context);
-    }
+    if (drop_metric_name.value_or(impl_info->drop_metric_name))
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 
     return res;
 }

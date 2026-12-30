@@ -4,6 +4,8 @@
 
 
 #include <Core/Field.h>
+#include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
@@ -50,53 +52,13 @@ struct FillColumnDescription
     StepFunction staleness_step_func;
 };
 
-/// Description of the sorting rule by one column.
-struct SortColumnDescription
+/// How the values of one sort column are ordered, without the column itself.
+struct SortColumnOrder
 {
-    std::string alias;
-    std::string column_name; /// The name of the column.
     int direction{1};           /// 1 - ascending, -1 - descending.
     int nulls_direction{1};     /// 1 - NULLs and NaNs are greater, -1 - less.
                              /// To achieve NULLS LAST, set it equal to direction, to achieve NULLS FIRST, set it opposite.
-    std::shared_ptr<Collator> collator; /// Collator for locale-specific comparison of strings
-    bool with_fill{};
-    FillColumnDescription fill_description;
-
-    SortColumnDescription() = default;
-
-    explicit SortColumnDescription(
-        std::string alias_,
-        std::string column_name_,
-        int direction_ = 1,
-        int nulls_direction_ = 1,
-        const std::shared_ptr<Collator> & collator_ = nullptr,
-        bool with_fill_ = false,
-        const FillColumnDescription & fill_description_ = {})
-        : alias(std::move(alias_))
-        , column_name(std::move(column_name_))
-        , direction(direction_)
-        , nulls_direction(nulls_direction_)
-        , collator(collator_)
-        , with_fill(with_fill_)
-        , fill_description(fill_description_)
-    {
-    }
-
-    explicit SortColumnDescription(
-        std::string column_name_,
-        int direction_ = 1,
-        int nulls_direction_ = 1,
-        const std::shared_ptr<Collator> & collator_ = nullptr,
-        bool with_fill_ = false,
-        const FillColumnDescription & fill_description_ = {})
-        : column_name(std::move(column_name_))
-        , direction(direction_)
-        , nulls_direction(nulls_direction_)
-        , collator(collator_)
-        , with_fill(with_fill_)
-        , fill_description(fill_description_)
-    {
-    }
+    std::shared_ptr<Collator> collator{}; /// Collator for locale-specific comparison of strings
 
     static bool compareCollators(const std::shared_ptr<Collator> & a, const std::shared_ptr<Collator> & b)
     {
@@ -106,10 +68,61 @@ struct SortColumnDescription
         return a == b;
     }
 
+    [[nodiscard]] bool hasSameOrder(const SortColumnOrder & other) const
+    {
+        return direction == other.direction && nulls_direction == other.nulls_direction && compareCollators(collator, other.collator);
+    }
+};
+
+/// Description of the sorting rule by one column, which is found by its name.
+struct SortColumnDescription : SortColumnOrder
+{
+    std::string alias;
+    std::string column_name; /// The name of the column.
+    bool with_fill{};
+    FillColumnDescription fill_description;
+
+    SortColumnDescription() = default;
+
+    SortColumnDescription(SortColumnOrder order, std::string column_name_)
+        : SortColumnOrder(std::move(order))
+        , column_name(std::move(column_name_))
+    {
+    }
+
+    explicit SortColumnDescription(
+        std::string alias_,
+        std::string column_name_,
+        int direction_ = 1,
+        int nulls_direction_ = 1,
+        const std::shared_ptr<Collator> & collator_ = nullptr,
+        bool with_fill_ = false,
+        const FillColumnDescription & fill_description_ = {})
+        : SortColumnOrder{direction_, nulls_direction_, collator_}
+        , alias(std::move(alias_))
+        , column_name(std::move(column_name_))
+        , with_fill(with_fill_)
+        , fill_description(fill_description_)
+    {
+    }
+
+    explicit SortColumnDescription(
+        std::string column_name_,
+        int direction_ = 1,
+        int nulls_direction_ = 1,
+        const std::shared_ptr<Collator> & collator_ = nullptr,
+        bool with_fill_ = false,
+        const FillColumnDescription & fill_description_ = {})
+        : SortColumnOrder{direction_, nulls_direction_, collator_}
+        , column_name(std::move(column_name_))
+        , with_fill(with_fill_)
+        , fill_description(fill_description_)
+    {
+    }
+
     bool operator==(const SortColumnDescription & other) const
     {
-        return column_name == other.column_name && direction == other.direction && nulls_direction == other.nulls_direction
-            && compareCollators(collator, other.collator);
+        return column_name == other.column_name && hasSameOrder(other);
     }
 
     bool operator != (const SortColumnDescription & other) const
@@ -122,30 +135,39 @@ struct SortColumnDescription
     void explain(JSONBuilder::JSONMap & map) const;
 };
 
-struct SortColumnDescriptionWithColumnIndex
+/// Description of the sorting rule by one column, which is found by its position in a header.
+struct PositionalSortColumnDescription : SortColumnOrder
 {
-    SortColumnDescription base;
-    size_t column_number;
+    size_t column_number = 0;
 
-    SortColumnDescriptionWithColumnIndex(SortColumnDescription description_, size_t column_number_)
-        : base(std::move(description_)), column_number(column_number_)
+    PositionalSortColumnDescription() = default;
+
+    PositionalSortColumnDescription(SortColumnOrder order, size_t column_number_)
+        : SortColumnOrder(std::move(order)), column_number(column_number_)
     {
     }
 
-    bool operator==(const SortColumnDescriptionWithColumnIndex & other) const
+    bool operator==(const PositionalSortColumnDescription & other) const
     {
-        return base == other.base && column_number == other.column_number;
+        return column_number == other.column_number && hasSameOrder(other);
     }
-
-    bool operator!=(const SortColumnDescriptionWithColumnIndex & other) const { return !(*this == other); }
 };
 
 class CompiledSortDescriptionFunctionHolder;
 
 /// Description of the sorting rule for several columns.
-using SortDescriptionWithPositions = VectorWithMemoryTracking<SortColumnDescriptionWithColumnIndex>;
-
 class SortDescription : public VectorWithMemoryTracking<SortColumnDescription>
+{
+public:
+    size_t min_count_to_compile_sort_description = 3;
+    bool compile_sort_description = false;
+
+    [[nodiscard]] bool hasPrefix(const SortDescription & prefix) const;
+};
+
+/// The same for the columns of one header, which are found by their positions. It has no names: a name comes from the
+/// header by the position. So it is valid only together with a header of the layout it was made for.
+class PositionalSortDescription : public VectorWithMemoryTracking<PositionalSortColumnDescription>
 {
 public:
     /// Can be safely cast into JITSortDescriptionFunc
@@ -153,9 +175,20 @@ public:
     std::shared_ptr<CompiledSortDescriptionFunctionHolder> compiled_sort_description_holder;
     size_t min_count_to_compile_sort_description = 3;
     bool compile_sort_description = false;
-
-    [[nodiscard]] bool hasPrefix(const SortDescription & prefix) const;
 };
+
+/// Finds the columns of `description` in `header`, and drops `WITH FILL` and the aliases. Throws if there is no such column.
+/// A name that several columns have is the first of them, as everywhere in `Block`.
+PositionalSortDescription bindSortDescription(const SortDescription & description, const Block & header);
+
+/// The opposite: takes the names from `header`. The names do not find the same columns if several columns have one name.
+SortDescription getNamedSortDescription(const PositionalSortDescription & description, const Block & header);
+
+/// Takes the names from `old_header`, and finds them in `new_header` as `bindSortDescription` does.
+PositionalSortDescription
+rebindSortDescription(const PositionalSortDescription & description, const Block & old_header, const Block & new_header);
+
+NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header);
 
 /// Returns a copy of lhs containing only the prefix of columns matching rhs's columns.
 SortDescription commonPrefix(const SortDescription & lhs, const SortDescription & rhs);
@@ -177,12 +210,12 @@ bool comparisonCanMergeDistinctValues(const IDataType & type);
 SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns, const Block & header);
 
 /// True when every key of `description` is constant in `header`, so all rows compare equal under it.
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header);
+bool sortDescriptionIsAllConstant(const PositionalSortDescription & description, const Block & header);
 
 /** Compile sort description for header_types.
   * Description is compiled only if compilation attempts to compile identical description is more than min_count_to_compile_sort_description.
   */
-void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts);
+void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts);
 
 /// Outputs user-readable description into `out`.
 void dumpSortDescription(const SortDescription & description, WriteBuffer & out);
@@ -204,16 +237,15 @@ String checkFillDescription(const FillColumnDescription & fill, int direction);
 class WriteBuffer;
 class ReadBuffer;
 
-/// `version` is the query-plan serialization version of the stream: a `WITH FILL` column carries its
-/// bounds only since DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP. `for_cache_key` and
-/// `input_header` make the sort columns build-independent; see `writeCacheKeyColumnName`.
+/// `version` is the query-plan serialization version of the stream. `for_cache_key` and `input_header` make the sort
+/// columns build-independent; see `writeCacheKeyColumnName`.
 void serializeSortDescription(
     const SortDescription & sort_description,
     WriteBuffer & out,
-    UInt64 version,
+    QueryPlanSerializationVersion version,
     bool for_cache_key = false,
     const Block * input_header = nullptr);
 void deserializeSortDescription(
-    SortDescription & sort_description, ReadBuffer & in, UInt64 version, size_t max_type_complexity = 0);
+    SortDescription & sort_description, ReadBuffer & in, size_t max_type_complexity = 0);
 
 }

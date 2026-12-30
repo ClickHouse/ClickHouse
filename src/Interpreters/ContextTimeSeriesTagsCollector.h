@@ -6,6 +6,7 @@
 #include <Common/SharedMutex.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
 #include <Core/Types.h>
 #include <city.h>
 
@@ -18,7 +19,8 @@ class ColumnString;
 ///
 /// Identifiers can be of any type. Lookups must use the same type of identifiers which was used to store them.
 /// Identifier columns with one of the common fixed-size layouts (UInt64, UInt128, UUID, FixedString(16),
-/// and two-element tuples with a UInt64 first component and a UInt64/UInt128/UUID second component)
+/// two-element tuples with a UInt64 first component and a UInt64/UInt128/UUID second component,
+/// and tuples of a UInt64 and a tuple (UInt64, UUID))
 /// are stored in typed maps keyed by the ids' native binary representation; identifiers of other types
 /// are stored in a generic map in serialized form.
 /// Identifiers sharing one map are treated as the same identifier if their key representations are identical
@@ -51,8 +53,8 @@ public:
     ~ContextTimeSeriesTagsCollector();
 
     /// A sorted list of tags with their values.
-    using TagNamesAndValues = VectorWithMemoryTracking<std::pair<String, String>>;
-    using TagNamesAndValuesPtr = std::shared_ptr<const TagNamesAndValues>;
+    using TagNamesAndValues = TimeSeriesTagNamesAndValues;
+    using TagNamesAndValuesPtr = TimeSeriesTagNamesAndValuesPtr;
 
     static String toString(const TagNamesAndValues & tags);
     static String toString(const TagNamesAndValuesPtr & tags);
@@ -77,9 +79,8 @@ public:
     TagNamesAndValuesPtr getTagsByGroup(Group group) const;
     VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByGroup(const VectorWithMemoryTracking<Group> & groups_) const;
 
-    /// Returns a sampling key for a specified group. The sampling key is a stable UInt64 hash
-    /// derived from the tags of a specified group. It's intended as a deterministic sort key
-    /// for sampling operations like `limitk` and `limit_ratio`.
+    /// Returns a sampling key for a specified group: the result of `getTimeSeriesTagsSamplingKey`
+    /// for the tags of the group.
     UInt64 getSamplingKeyByGroup(Group group) const;
     void getSamplingKeyByGroup(const VectorWithMemoryTracking<Group> & groups_, PaddedPODArray<UInt64> & res) const;
 
@@ -207,6 +208,7 @@ private:
         size_t operator()(const UInt128 & id) const { return DefaultHash<UInt128>{}(id); }
         size_t operator()(const std::pair<UInt64, UInt64> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, id.second}); }
         size_t operator()(const std::pair<UInt64, UInt128> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, UInt128Hash{}(id.second)}); }
+        size_t operator()(const std::pair<UInt64, std::pair<UInt64, UInt128>> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, (*this)(id.second)}); }
     };
 
     /// A typed identifier map: the keys are the ids' native binary representation.
@@ -265,6 +267,7 @@ private:
     IDMap<UInt128> id_map_uint128 TSA_GUARDED_BY(mutex);
     IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
     IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
+    IDMap<std::pair<UInt64, std::pair<UInt64, UInt128>>> id_map_pair_uint64_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
     GenericIDMap generic_id_map TSA_GUARDED_BY(mutex);
 };
 

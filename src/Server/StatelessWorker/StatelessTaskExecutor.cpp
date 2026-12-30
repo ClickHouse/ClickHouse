@@ -3,6 +3,8 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/ForwardedQueryLog.h>
+#include <Interpreters/QueryLogElement.h>
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
@@ -293,6 +295,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             DistributedQueryTaskDescription task_description;
             task_description.initial_query_id = batch.initial_query_id;
             task_description.serialized_query_plan = stage.serialized_query_plan;
+            task_description.worker_payloads = stage.worker_payloads;
             task_description.exchanges = batch.exchanges;
             task_description.settings_changes = batch.settings_changes;
             task_description.serialization_version = batch.serialization_version;
@@ -304,6 +307,10 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             auto task_state = std::make_shared<TaskState>();
             task_state->completion_future = task_promise->get_future();
             task_state->collectors = collectors;
+            /// The scans record skippable marks here; the finished status sends them to the coordinator.
+            /// Only when the coordinator asked for them, so a query without the cache collects nothing.
+            if (collectors.query_condition_cache)
+                task_state->query_condition_cache_delta = std::make_shared<QueryConditionCacheDelta>();
             prepared.push_back({std::move(unique_task_id), std::move(task_state), std::move(task_promise), std::move(task_description)});
         }
     }
@@ -383,6 +390,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
 
         auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_query_id,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
+            query_condition_cache_delta = task_state->query_condition_cache_delta, query_log_slot = task_state->query_log,
             query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
         {
             /// The promise must be fulfilled strictly after the last log line of this task:
@@ -394,8 +402,16 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                 auto [query_context, object_storage, object_storage_path, logs_queue, client_logs_level]
                     = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context);
                 logs_queue_slot->set(logs_queue);
+                if (query_condition_cache_delta)
+                    query_context->setQueryConditionCacheSink(query_condition_cache_delta);
 
                 auto query_scope = QueryScope::create(query_context);
+
+                /// Declared after the scope, so the rows are released while the thread is still attached to the query
+                /// that allocated them.
+                VectorWithMemoryTracking<QueryLogElement> query_log_rows;
+                if (collectors.query_log)
+                    query_log_rows.reserve(MAX_FORWARDED_QUERY_LOG_ROWS_PER_TASK);
 
                 if (logs_queue)
                     CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
@@ -411,7 +427,8 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     /// A dispatched task is by definition not the initiator's in-process execution, so its
                     /// exchanges use the streaming/persisted transports rather than in-memory queues.
                     doExecuteTask(task_description, object_storage, object_storage_path, distributed_query_id, query_context,
-                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure);
+                        /*execute_locally=*/false, is_task_cancelled, update_progress, report_failure,
+                        collectors.query_log ? &query_log_rows : nullptr);
                 }
                 catch (...)
                 {
@@ -425,6 +442,17 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     /// Models a task that frees its resources long after its exchange connections close.
                     if (!DistributedQueryCancellation::isConsequence(task_failure->code))
                         fiu_do_on(FailPoints::distributed_plan_delay_failed_task_release, { sleepForMilliseconds(5000); });
+                }
+
+                /// The rows are observability data: a failure to build their block does not change how the task ended.
+                try
+                {
+                    *query_log_slot = buildForwardedQueryLogBlock(query_log_rows);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(getLogger("StatelessTaskExecutor"),
+                        fmt::format("Cannot build the block of system.query_log rows of task {}", task_description.task.task_id));
                 }
             }
             catch (...)
@@ -578,7 +606,7 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
         const bool ended = hasEnded(completion_future);
         auto logs = drainLogs(task_state->logs_queue->get(), *task_state->forwarded_logs);
         Progress progress_delta = task_state->progress->fetchAndResetPiecewiseAtomically();
-        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs)};
+        TaskStatus status{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), {}, nullptr};
         if (ended)
         {
             if (const auto & failure = completion_future.get())
@@ -588,7 +616,13 @@ StatelessTaskExecutor::QueryStatuses StatelessTaskExecutor::getStatuses(const St
                 status.error_code = failure->code;
             }
             else
+            {
                 status.result = Result::TaskFinished;
+                /// Shared, not moved out: the status of an ended task is sent until the coordinator acknowledges it.
+                if (task_state->query_condition_cache_delta)
+                    status.query_condition_cache_entries = task_state->query_condition_cache_delta->getEntries();
+            }
+            status.query_log = *task_state->query_log;
             result.tasks.push_back({std::move(task_id), std::move(status)});
             continue;
         }

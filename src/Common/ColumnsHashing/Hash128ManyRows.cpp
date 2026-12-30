@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Common/SipHashStrings.h>
 
@@ -23,7 +24,7 @@ namespace
 
 /// Without NEON or AVX2 the kernel hashes the rows one by one, so copying them first would gain nothing. On big-endian
 /// platforms, `updateHashWithValue` swaps the bytes of a number to little-endian order before it hashes them.
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 constexpr bool hashes_many_rows = std::endian::native == std::endian::little;
 #else
 constexpr bool hashes_many_rows = false;
@@ -363,7 +364,8 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                *pos++ = part.null_map[row];
+                *pos = part.null_map[row];
+                ++pos;
                 if (part.null_map[row])
                     continue;
             }

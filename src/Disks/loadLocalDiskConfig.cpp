@@ -64,7 +64,7 @@ void loadDiskLocalConfig(const String & name,
 void checkCustomLocalDiskPath(const String & path, ContextPtr context)
 {
     static constexpr auto custom_local_disks_base_dir_in_config = "custom_local_disks_base_directory";
-    auto disk_path_expected_prefix = context->getConfigRef().getString(custom_local_disks_base_dir_in_config, "");
+    auto disk_path_expected_prefix = context->getConfigRefSlow().getString(custom_local_disks_base_dir_in_config, "");
 
     if (disk_path_expected_prefix.empty())
         throw Exception(

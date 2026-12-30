@@ -1,7 +1,8 @@
 #!/usr/bin/expect -f
 
-# The predictive autocomplete model can be turned on in the configuration file as well as with the option
-# `--autocomplete_model`: the default value of the option does not replace the value of the configuration.
+# The predictive autocomplete model is on by default, and it can be turned off in the configuration file as well
+# as with the option `--autocomplete_model`: the default value of the option does not replace the value of the
+# configuration.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]
@@ -16,7 +17,7 @@ set config_file $CLICKHOUSE_TMP/$basename.config.xml
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -24,19 +25,33 @@ expect_after {
     -i $any_spawn_id timeout { exit 1 }
 }
 
-# The hints need the highlighting and the suggestions, so they are not turned off here.
-exec bash -c "rm -f $history_file"
-exec bash -c "echo '<clickhouse><autocomplete_model>true</autocomplete_model></clickhouse>' > $config_file"
-spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --config-file=$config_file --progress-table off --progress no --history_file=$history_file"
-expect ":) "
+# Starts `clickhouse-local` and runs a query for the model to learn. The hints need the highlighting and the
+# suggestions, so they are not turned off here.
+proc start_local {options} {
+    global basedir history_file spawn_id
+    exec bash -c "rm -f $history_file"
+    spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL $options --progress-table off --progress no --history_file=$history_file"
+    expect ":) "
 
-send -- "SELECT toTypeName(1) AS learned_alias\r"
-expect -re {UInt8}
-expect ":) "
+    send -- "SELECT toTypeName(1) AS learned_alias\r"
+    expect -re {UInt8}
+    expect ":) "
+}
 
+proc stop_local {} {
+    send -- "\003"
+    expect ":) "
+    send -- "\004"
+    expect eof
+    wait
+}
+
+# Neither the option nor the configuration: the model is on.
+#
 # The model is built in the background, and it predicts nothing before that, so the line is typed again
 # until its hint is shown: `AS` in the color of the hints, right after the cursor. Without the model there is
 # no hint after a space.
+start_local ""
 set attempts 0
 while {1} {
     send -- "SELECT toTypeName(2) "
@@ -51,10 +66,45 @@ while {1} {
         }
     }
 }
+stop_local
 
-send -- "\003"
-expect ":) "
+# The configuration turns the model off, and the option is not given: the same line gets no hint. The session
+# above is the control of this check: it has shown that the line gets the hint when the model is on.
+exec bash -c "echo '<clickhouse><autocomplete_model>false</autocomplete_model></clickhouse>' > $config_file"
+start_local "--config-file=$config_file"
+for {set attempt 0} {$attempt < 3} {incr attempt} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS\e} {
+            puts "The model is on although the configuration turns it off"
+            exit 1
+        }
+        timeout {}
+    }
+    send -- "\003"
+    expect ":) "
+}
 send -- "\004"
 expect eof
+wait
+
+# The option turns the model on again over the configuration.
+start_local "--config-file=$config_file --autocomplete_model 1"
+set attempts 0
+while {1} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS\e} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+stop_local
 
 exec bash -c "rm -f $history_file $config_file"

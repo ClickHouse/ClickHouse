@@ -29,10 +29,20 @@ manifests()
 }
 
 # Declared partition field types, stored values with their record counts, and bound widths of the manifest lists.
-describe()
+describe() # describe <table> <content> [<table> <content> ...]
+{
+    local queries=""
+    while [ $# -ge 2 ]; do
+        queries+="$(describe_query "$1" "$2")"
+        shift 2
+    done
+    ${CH} --query "${queries}"
+}
+
+describe_query()
 {
     local table_path="${LAKE}/$1"
-    ${CH} --query "
+    echo "
         SELECT 'types', groupUniqArray(toTypeName(tupleElement(data_file.partition, 1)))
         FROM file('${table_path}/metadata/{$(manifests "${table_path}")}', Avro) WHERE data_file.content = $2;
         SELECT 'values', groupArray((value, records)) FROM (
@@ -40,7 +50,7 @@ describe()
             FROM file('${table_path}/metadata/{$(manifests "${table_path}")}', Avro) WHERE data_file.content = $2 AND status != 2
             GROUP BY value ORDER BY value);
         SELECT 'bounds', arraySort(groupUniqArray((length(p.lower_bound), length(p.upper_bound))))
-        FROM file('${table_path}/metadata/snap-*.avro', Avro) ARRAY JOIN partitions AS p WHERE p.lower_bound IS NOT NULL"
+        FROM file('${table_path}/metadata/snap-*.avro', Avro) ARRAY JOIN partitions AS p WHERE p.lower_bound IS NOT NULL;"
 }
 
 echo '--- truncate[10] of Int32'
@@ -76,9 +86,10 @@ ${CH} --query "
     CREATE TABLE t_too_wide_long (id Int32, x Int64)
     ENGINE = IcebergLocal('${LAKE}/t_too_wide_long', 'Parquet') PARTITION BY icebergTruncate(1073741825, x);"
 ${CH} --query "INSERT INTO t_too_wide VALUES (1, 1073741824)" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CH} --query "SELECT count() FROM t_too_wide"
-${CH} --query "INSERT INTO t_too_wide_long VALUES (1, 1073741824)"
-${CH} --query "SELECT count() FROM t_too_wide_long"
+${CH} --query "
+    SELECT count() FROM t_too_wide;
+    INSERT INTO t_too_wide_long VALUES (1, 1073741824);
+    SELECT count() FROM t_too_wide_long"
 
 echo '--- truncate[10] of Int64 and truncate[3] of String keep their types'
 ${CH} --query "
@@ -86,33 +97,33 @@ ${CH} --query "
     INSERT INTO t_long VALUES (1, -2147483648), (2, 5);
     CREATE TABLE t_string (id Int32, s String) ENGINE = IcebergLocal('${LAKE}/t_string', 'Parquet') PARTITION BY icebergTruncate(3, s);
     INSERT INTO t_string VALUES (1, 'abcdef'), (2, 'xy');"
-describe t_long 0
-describe t_string 0
+describe t_long 0 t_string 0
 
 echo '--- reads with partition pruning'
+queries=""
 for predicate in '1' 'x = -1' 'x = 5' 'x IN (-11, 15)' 'x BETWEEN -5 AND 7' 'x = -2147483648' 'x IN (-2147483648, 5)' 'x <= -2147483641'; do
-    ${CH} --use_iceberg_partition_pruning=1 --query "
-        SELECT '${predicate}', groupArray(id) FROM (SELECT id FROM t_int WHERE ${predicate} ORDER BY id)"
+    queries+="
+        SELECT '${predicate}', groupArray(id) FROM (SELECT id FROM t_int WHERE ${predicate} ORDER BY id);"
 done
+${CH} --use_iceberg_partition_pruning=1 --query "${queries}"
 
 echo '--- DELETE and UPDATE'
 ${CH} --query "
     ALTER TABLE t_int DELETE WHERE x = 5;
     ALTER TABLE t_int UPDATE id = 20 WHERE x = -1;"
-describe t_int 1
-${CH} --query "SELECT id, x FROM t_int ORDER BY id"
-${CH} --use_iceberg_partition_pruning=1 --query "SELECT groupArray(id) FROM (SELECT id FROM t_int WHERE x IN (-1, 5) ORDER BY id)"
+${CH} --query "
+    $(describe_query t_int 1)
+    SELECT id, x FROM t_int ORDER BY id;
+    SELECT groupArray(id) FROM (SELECT id FROM t_int WHERE x IN (-1, 5) ORDER BY id) SETTINGS use_iceberg_partition_pruning = 1"
 
 echo '--- legacy table with a long partition value outside the int range'
 cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy"
-${CH} --query "CREATE TABLE legacy ENGINE = IcebergLocal('${LAKE}/legacy', 'Parquet')"
-legacy_state()
-{
-    ${CH} --query "
-        SELECT count(), groupArray(id) FROM (SELECT id FROM legacy ORDER BY id);
-        SELECT count() FROM file('${LAKE}/legacy/metadata/*.metadata.json', 'JSONAsString')"
-}
-legacy_state
+legacy_state="
+    SELECT count(), groupArray(id) FROM (SELECT id FROM legacy ORDER BY id);
+    SELECT count() FROM file('${LAKE}/legacy/metadata/*.metadata.json', 'JSONAsString');"
+${CH} --query "
+    CREATE TABLE legacy ENGINE = IcebergLocal('${LAKE}/legacy', 'Parquet');
+    ${legacy_state}"
 # The cloud build runs `OPTIMIZE` as a background compaction, which does not return its error.
 if [[ "${IS_CLOUD}" = "1" ]]; then
     echo 'ICEBERG_SPECIFICATION_VIOLATION'
@@ -126,12 +137,11 @@ ${CH} --allow_experimental_iceberg_compaction=1 \
     | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "ALTER TABLE legacy DELETE WHERE x = -2147483648" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
 ${CH} --query "ALTER TABLE legacy UPDATE id = 3 WHERE id = 1" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-legacy_state
-${CH} --query "INSERT INTO legacy VALUES (4, 5)"
-${CH} --use_iceberg_partition_pruning=1 --query "
-    SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = -2147483648 ORDER BY id);
-    SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = 5 ORDER BY id)"
 ${CH} --query "
+    ${legacy_state}
+    INSERT INTO legacy VALUES (4, 5);
+    SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = -2147483648 ORDER BY id) SETTINGS use_iceberg_partition_pruning = 1;
+    SELECT groupArray(id) FROM (SELECT id FROM legacy WHERE x = 5 ORDER BY id) SETTINGS use_iceberg_partition_pruning = 1;
     ALTER TABLE legacy DROP PARTITION -2147483650;
     SELECT groupArray(id) FROM (SELECT id FROM legacy ORDER BY id)"
 
@@ -180,22 +190,24 @@ cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long" "${LAKE}/legacy_p
 for name in legacy_v3_del legacy_v3_upd; do
     cp -r "${CUR_DIR}/data_minio/iceberg_truncate_int_legacy_long_v3" "${LAKE}/${name}"
 done
+queries=""
 for name in legacy_promoted legacy_v3_del legacy_v3_upd; do
-    ${CH} --query "
+    queries+="
         CREATE TABLE ${name} ENGINE = IcebergLocal('${LAKE}/${name}', 'Parquet');
-        ALTER TABLE ${name} MODIFY COLUMN x Int64"
+        ALTER TABLE ${name} MODIFY COLUMN x Int64;"
 done
-${CH} --allow_experimental_iceberg_compaction=1 \
-    --query "OPTIMIZE TABLE legacy_promoted MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1"
-${CH} --query "
+queries+="
+    OPTIMIZE TABLE legacy_promoted MANIFEST SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_manifest_min_count_to_compact = 1;
     DELETE FROM legacy_v3_del WHERE id = 1;
     ALTER TABLE legacy_v3_upd UPDATE id = 4 WHERE id = 1;"
 for name in legacy_promoted legacy_v3_del legacy_v3_upd; do
-    ${CH} --query "SELECT '${name}', groupArray(id) FROM (SELECT id FROM ${name} ORDER BY id)"
+    queries+="
+        SELECT '${name}', groupArray(id) FROM (SELECT id FROM ${name} ORDER BY id);"
 done
+${CH} --query "${queries}"
 
 echo '--- manifest-list pruning'
-${CH} --query "
+queries="
     CREATE TABLE t_ml (id Int32, x Int32) ENGINE = IcebergLocal('${LAKE}/t_ml', 'Parquet') PARTITION BY icebergTruncate(10, x);
     INSERT INTO t_ml VALUES (1, 5);
     INSERT INTO t_ml VALUES (2, 25);
@@ -203,16 +215,17 @@ ${CH} --query "
 n=0
 for predicate in 'x = 5' 'x = 25' 'x = -2147483648'; do
     n=$((n + 1))
-    ${CH} --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_${n}" --use_iceberg_partition_pruning=1 --query "
-        SELECT '${predicate}', groupArray(id) FROM (SELECT id FROM t_ml WHERE ${predicate} ORDER BY id)"
+    queries+="
+        SELECT '${predicate}', groupArray(id) FROM (SELECT id FROM t_ml WHERE ${predicate} ORDER BY id)
+        SETTINGS use_iceberg_partition_pruning = 1, log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_${n}';"
 done
-${CH} --query "
+${CH} --query "${queries}
     SYSTEM FLUSH LOGS query_log;
-    SELECT replaceOne(query_id, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''), ProfileEvents['IcebergPartitionPrunedManifestFiles']
+    SELECT replaceOne(log_comment, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''), ProfileEvents['IcebergPartitionPrunedManifestFiles']
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-        AND query_id IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_1', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_2', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_3')
-    ORDER BY query_id"
+        AND log_comment IN ('${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_1', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_2', '${CLICKHOUSE_TEST_UNIQUE_NAME}_ml_3')
+    ORDER BY log_comment"
 
 echo '--- DELETE and UPDATE after promoting the int column to long'
 # The position deletes keep 2147483646, the key of -2147483648 and -2147483647, while truncate[10] of a long gives -2147483650.
@@ -224,8 +237,7 @@ ${CH} --query "
     ALTER TABLE t_promoted MODIFY COLUMN x Int64;
     ALTER TABLE t_promoted DELETE WHERE id = 1;
     ALTER TABLE t_promoted UPDATE id = 20 WHERE id = 2;
-    SELECT id, x FROM t_promoted ORDER BY id;"
-${CH} --query "
+    SELECT id, x FROM t_promoted ORDER BY id;
     CREATE TABLE t_promoted_ok (id Int32, x Int32)
     ENGINE = IcebergLocal('${LAKE}/t_promoted_ok', 'Parquet') PARTITION BY icebergTruncate(10, x);
     INSERT INTO t_promoted_ok VALUES (1, -2147483638), (2, 5);
@@ -244,11 +256,13 @@ for name in py_del_promoted py_upd_promoted; do
     cp -r "${WRAP}/promoted" "${LAKE}/${name}"
 done
 cp -r "${WRAP}/java_wide" "${LAKE}/java_wide"
+queries=""
 for name in py_del_control py_del_wrapped py_upd_wrapped py_del_promoted py_upd_promoted java_wide; do
-    ${CH} --query "CREATE TABLE ${name} ENGINE = IcebergLocal('${LAKE}/${name}')"
+    queries+="
+    CREATE TABLE ${name} ENGINE = IcebergLocal('${LAKE}/${name}');"
 done
 # `promoted` keeps the wrapped key 2147483646 of ids 0 and 1 after `int` -> `long` promotion.
-${CH} --query "
+${CH} --query "${queries}
     DELETE FROM py_del_control WHERE id = 3;
     DELETE FROM py_del_wrapped WHERE id = 0;
     ALTER TABLE py_upd_wrapped UPDATE id = 100 WHERE id = 1;

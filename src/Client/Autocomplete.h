@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -10,6 +11,7 @@
 #include <Client/ConnectionParameters.h>
 #include <Client/IServerConnection.h>
 #include <Common/ThreadWithStackSize.h>
+#include <Core/ProtocolDefines.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
@@ -26,32 +28,54 @@ struct Settings;
 
 /// Predictive autocomplete for the interactive client: seeds a Markov model from the user's recent
 /// query history (loaded in the background) and updates it with every query that finishes in this
-/// session, then predicts the next tokens for the line being typed. It is a separate, opt-in source
-/// layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
+/// session, then predicts the next tokens for the line being typed. It is a separate source, on by
+/// default, layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
+///
+/// The model knows only which tokens have followed each other, not the grammar, so in a place of
+/// a query that it has not seen it predicts what has followed the last few tokens somewhere else:
+/// `FROM` after `ORDER BY a, b`, because `SELECT a, b FROM` is in the history. Every prediction is
+/// therefore checked by the parser, and it is given only if the query with it is still a query or
+/// the beginning of one (see `predictNextTokens`).
 class Autocomplete : boost::noncopyable
 {
 public:
-    Autocomplete() = default;
+    /// `get_settings_` gives the settings of the session at the time of a prediction. The parser
+    /// that checks the predictions is the one that parses the queries of the session, and its
+    /// settings (e.g. `implicit_select`) can change from one query to another.
+    explicit Autocomplete(std::function<const Settings &()> get_settings_) : get_settings(std::move(get_settings_)) {}
 
     ~Autocomplete()
     {
+        /// The client is leaving, and it does not wait for a history that it will not use.
+        stop_requested = true;
         if (loading_thread.joinable())
             loading_thread.join();
     }
+
+    /// The history is read from `system.user_query_log`, which the servers have since version 26.8.
+    /// They speak this revision of the protocol or a newer one, while the servers of version 26.7
+    /// and older speak an older one. The client does not ask such a server for the history, because
+    /// the query can only fail there (see `startWithoutHistory`).
+    static constexpr UInt64 MIN_SERVER_REVISION = DBMS_MIN_REVISION_WITH_HTTP_HANDLER_IN_CLIENT_INFO;
 
     /// Seed the model from the query history in a background thread, through a connection of its own.
     template <typename ConnectionType>
     void load(ContextPtr context, const ConnectionParameters & connection_parameters);
 
+    /// Start with an empty model, without reading the history: for a server that does not have it
+    /// (see `MIN_SERVER_REVISION`). The model learns the queries of this session, as it does when
+    /// the history is unavailable for another reason.
+    void startWithoutHistory();
+
     /// Seed the model from the query history through an already established connection,
-    /// synchronously. Errors are reported to `error_stream` (inside the embedded client, `std::cerr`
+    /// synchronously. Errors are reported to `error_stream` (inside the embedded client, the standard error stream
     /// belongs to the server process, not to the user's terminal).
     void load(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
         const Settings & settings,
-        std::ostream & error_stream);
+        WriteBuffer & error_stream);
 
     int getLastError() const { return last_error.load(); }
 
@@ -62,7 +86,8 @@ public:
 
     /// Predict the token that follows `prefix` (the text up to the cursor, without the word that
     /// is being typed), most likely first. Returns an empty list until the model is loaded or when
-    /// there is nothing to predict.
+    /// there is nothing to predict. The text is all that is typed of the input: with the lines
+    /// that were entered before the one with the cursor, if it is typed in several lines.
     ///
     /// `typed_word` is what is typed of that token already, if anything: only the tokens that begin
     /// with it are predicted (the comparison ignores the case if it has no upper case letters, like
@@ -76,6 +101,14 @@ public:
     /// (`` SELECT `my `` or `WHERE name = 'my`), the predictions are the quoted identifiers or the
     /// string literals that begin this way, without the part that is in `prefix` already, so that
     /// they continue the text like the predictions for a bare word do.
+    ///
+    /// A token is predicted only if the parser reads it: the query that is being typed, with this
+    /// token in place of what is typed of it, is parsed as a query, or the parser fails only at the
+    /// end of the text, for the lack of what comes next. A token that the parser stops at, or before,
+    /// is a syntax error whatever is typed after it, so it is not predicted. In particular, nothing
+    /// is predicted after a syntax error, and inside the data of an `INSERT`, which the parser
+    /// does not read. A token that can continue the query is never rejected this way, while a few
+    /// that cannot do pass: the ones that a parser has looked at ahead without reading them.
     std::vector<std::string> predictNextTokens(const String & prefix, std::string_view typed_word = {});
 
     /// Let the model learn a query that has finished in this session.
@@ -88,8 +121,10 @@ public:
     static std::string_view withoutInsertData(std::string_view query, const IAST & parsed_query);
 
 private:
-    /// Reads the history through `connection` into `history`, oldest query first.
-    void fetch(
+    /// Reads the history through `connection` into `history`, oldest query first. Returns false if
+    /// it was stopped because the client is leaving (see `stop_requested`): the query is cancelled
+    /// then, and `history` is not complete.
+    [[nodiscard]] bool fetch(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
@@ -103,6 +138,8 @@ private:
     void seed(const std::vector<String> & history, bool final);
 
     void addQueryToModel(const String & query) TSA_REQUIRES(mutex);
+
+    std::function<const Settings &()> get_settings;
 
     /// The background loader and the foreground (`addQuery`, `predictNextTokens`) both use the
     /// model, whose maps are not thread-safe.
@@ -126,6 +163,12 @@ private:
     using LoadingThread = std::thread;
 #endif
     LoadingThread loading_thread;
+
+    /// Set when the client is leaving. The model is on by default, so every interactive session
+    /// reads the history, and on a server with a large query log this takes a while: the background
+    /// loader checks this flag while it waits for the server and cancels the query, so that the exit
+    /// of the client is not delayed by a history that nobody needs anymore.
+    std::atomic<bool> stop_requested{false};
 
     std::atomic<int> last_error{-1};
 

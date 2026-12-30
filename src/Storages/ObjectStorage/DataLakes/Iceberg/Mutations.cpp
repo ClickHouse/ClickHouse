@@ -67,6 +67,7 @@ namespace DB::ErrorCodes
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
@@ -811,7 +812,7 @@ static DeletionVectorPlan planDeletionVectors(
         const auto & manifest = manifest_list[manifest_index];
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_table_components, context, log, manifest, current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version), tryGetPartitionSpecs(metadata));
 
         for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -857,7 +858,7 @@ static DeletionVectorPlan planDeletionVectors(
 
         auto object_info = std::make_shared<IcebergDataObjectInfo>(
             matched_file.entry, path_resolver.resolve(data_file_path), current_schema_id,
-            std::vector<std::pair<String, Field>>{});
+            PartitionColumnValues{});
         auto add_position_delete = [&](const ProcessedManifestFileEntryPtr & position_delete, PositionDeleteScope scope)
         {
             const auto & delete_entry = *position_delete->parsed_entry;
@@ -1062,7 +1063,7 @@ static bool writeMetadataFiles(
     const DataLakeStorageSettings & data_lake_settings,
     String write_format,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    StorageID table_id,
+    const StorageID & table_id,
     Poco::JSON::Object::Ptr metadata,
     const String & base_catalog_metadata_location,
     Poco::JSON::Object::Ptr partititon_spec,
@@ -1076,7 +1077,7 @@ static bool writeMetadataFiles(
 
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
     Int64 parent_snapshot = -1;
-    if (metadata->has(Iceberg::f_current_snapshot_id))
+    if (metadata->has(Iceberg::f_current_snapshot_id) && !metadata->isNull(Iceberg::f_current_snapshot_id))
         parent_snapshot = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
 
     auto sum_files = [](const auto & set) -> std::tuple<Int64, Int64, Int64>
@@ -1301,7 +1302,7 @@ static bool writeMetadataFiles(
                 persistent_table_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
             return getMetadataJSONObject(
-                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), latest.compression_method, std::nullopt);
+                latest.path, object_storage, nullptr, context, getLogger("IcebergMutations"), std::nullopt);
         };
 
         if (!commitMetadataFile(
@@ -1410,7 +1411,8 @@ void validateSnapshotForMutation(
             log,
             manifest_list_entry,
             current_schema_id,
-            metadata->getValue<Int32>(f_format_version));
+            metadata->getValue<Int32>(f_format_version),
+            tryGetPartitionSpecs(metadata));
 
         for (const auto & file_entry : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
@@ -1489,7 +1491,7 @@ void mutate(
     ContextPtr context,
     StoragePtr storage_ptr,
     StorageMetadataPtr storage_metadata,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -1503,9 +1505,8 @@ void mutate(
     if (!common_path.starts_with('/'))
         common_path = "/" + common_path;
 
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
     int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (--max_retries; max_retries > 0; --max_retries)
     {
         auto log = getLogger("IcebergMutations");
 
@@ -1529,7 +1530,9 @@ void mutate(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
+        const bool write_statistics
+            = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
         const auto format_version = metadata->getValue<Int32>(f_format_version);
         if (format_version < 2)
@@ -1559,9 +1562,22 @@ void mutate(
             }
         }
 
+        /// Reject a malformed table for every mutation kind before dereferencing current_schema.
+        if (!current_schema)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no schema matching current-schema-id {}",
+                current_schema_id);
+
+        /// partititon_spec is dereferenced below for every mutation kind (UPDATE and DELETE).
+        if (!partititon_spec)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Iceberg table metadata has no partition spec matching default-spec-id {}",
+                partition_spec_id);
+
         /// The validation resolves source types in this schema, which a concurrent commit may have just added.
-        if (current_schema)
-            persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
+        persistent_table_components.schema_processor->addIcebergTableSchema(current_schema);
 
         /// Validate against the freshly-fetched snapshot. Bound to this exact
         /// metadata version, so a concurrent writer that commits non-Parquet
@@ -1581,7 +1597,7 @@ void mutate(
         current_iceberg_snapshot.metadata_file_path = metadata_path;
         current_iceberg_snapshot.metadata_version = last_version;
         current_iceberg_snapshot.schema_id = static_cast<Int32>(current_schema_id);
-        if (metadata->has(Iceberg::f_current_snapshot_id))
+        if (metadata->has(Iceberg::f_current_snapshot_id) && !metadata->isNull(Iceberg::f_current_snapshot_id))
         {
             Int64 snapshot_id_val = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
             if (snapshot_id_val >= 0)
@@ -1591,6 +1607,17 @@ void mutate(
         fresh_storage_metadata->setDataLakeTableState(DataLakeTableStateSnapshot{current_iceberg_snapshot});
 
         const auto sample_block = std::make_shared<const Block>(fresh_storage_metadata->getSampleBlock());
+
+        /// UPDATE writes data files through the positional INSERT-sink mapping, and both UPDATE and
+        /// DELETE build ChunkPartitioner from the current schema against this (possibly stale) header,
+        /// so guard every mutation against stale-schema drift.
+        validateInputSchemaMatchesCurrentIcebergSchema(
+            persistent_table_components.schema_processor,
+            current_schema,
+            static_cast<Int32>(current_schema_id),
+            sample_block->getNamesAndTypesList(),
+            /*allow_missing_fields=*/false);
+
         std::optional<ChunkPartitioner> chunk_partitioner;
         if (partititon_spec->has(Iceberg::f_fields) && partititon_spec->getArray(Iceberg::f_fields)->size() > 0)
             chunk_partitioner = ChunkPartitioner(partititon_spec->getArray(Iceberg::f_fields), current_schema->getArray(Iceberg::f_fields), context, sample_block);
@@ -1772,7 +1799,7 @@ static std::optional<String> findFieldWithoutSourceColumn(const Poco::JSON::Obje
 void alter(
     const AlterCommands & params,
     ContextPtr context,
-    StorageID storage_id,
+    const StorageID & storage_id,
     ObjectStoragePtr object_storage,
     const DataLakeStorageSettings & data_lake_settings,
     const PersistentTableComponents & persistent_table_components,
@@ -1807,7 +1834,7 @@ void alter(
         filename_generator.setVersion(last_version + 1);
         filename_generator.setCompressionMethod(compression_method);
 
-        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
 
         /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
         const auto & command = params[0];

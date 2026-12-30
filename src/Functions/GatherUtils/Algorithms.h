@@ -189,7 +189,9 @@ inline ALWAYS_INLINE void writeSlice(const NumericValueSlice<T> & slice, Generic
 template <typename SourceA, typename SourceB, typename Sink>
 void NO_INLINE concat(SourceA && src_a, SourceB && src_b, Sink && sink)
 {
-    sink.reserve(src_a.getSizeForReserve() + src_b.getSizeForReserve());
+    size_t size_to_reserve = 0;
+    if (!common::addOverflow(src_a.getSizeForReserve(), src_b.getSizeForReserve(), size_to_reserve))
+        sink.reserve(size_to_reserve);
 
     while (!src_a.isEnd())
     {
@@ -218,17 +220,20 @@ void concat(const VectorWithMemoryTracking<std::unique_ptr<IArraySource>> & arra
     };
 
     size_t size_to_reserve = 0;
+    bool size_overflow = false;
     for (size_t i = 0; i < sources_num; ++i)
     {
         const auto & source = array_sources[i];
         is_const[i] = source->isConst();
-        if (is_const[i])
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get());
-        else
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        const size_t source_size = is_const[i]
+            ? check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get())
+            : check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        size_overflow |= common::addOverflow(size_to_reserve, source_size, size_to_reserve);
     }
 
-    sink.reserve(size_to_reserve);
+    /// Only elements that take no memory (`Tuple()`, `Nothing`) can overflow the sum, and their sink refuses such a result.
+    if (!size_overflow)
+        sink.reserve(size_to_reserve);
 
     auto write_next = [& sink] (auto source)
     {
@@ -478,9 +483,9 @@ void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, Pad
 
 
 template <typename T>
-bool insliceEqualElements(const NumericArraySlice<T> & first [[maybe_unused]],
-                          size_t first_ind [[maybe_unused]],
-                          size_t second_ind [[maybe_unused]])
+bool insliceEqualElements(const NumericArraySlice<T> & first,
+                          size_t first_ind,
+                          size_t second_ind)
 {
     if constexpr (is_decimal<T>)
         return accurate::equalsOp(first.data[first_ind].value, first.data[second_ind].value);

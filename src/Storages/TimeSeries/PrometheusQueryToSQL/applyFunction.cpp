@@ -14,7 +14,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMinMaxOfFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
@@ -31,6 +30,13 @@ namespace DB::ErrorCodes
 
 namespace DB::PrometheusQueryToSQL
 {
+
+bool isLabelPreservingRangeFunction(std::string_view function_name)
+{
+    return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
+        || isFunctionDoubleExponentialSmoothing(function_name) || isFunctionIntegral(function_name);
+}
+
 
 SQLQueryPiece applyFunction(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
@@ -70,8 +76,8 @@ SQLQueryPiece applyFunction(
     if (isFunctionPi(function_name))
         return fromFunctionPi(function_node, std::move(arguments), context);
 
-    if (isLabelManipulationFunction(function_name))
-        return applyLabelManipulationFunction(function_node, std::move(arguments), context);
+    /// The functions `label_replace` and `label_join` aren't handled here: the converter applies a chain of such functions
+    /// at once by calling `applyLabelManipulationFunction`.
 
     if (isFunctionPredictLinear(function_name))
         return applyFunctionPredictLinear(function_node, std::move(arguments), context);
