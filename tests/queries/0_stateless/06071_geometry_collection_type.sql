@@ -13,7 +13,8 @@ SELECT variantElement(c[1], 'Point'), variantElement(c[2], 'LineString'), varian
 FROM (SELECT readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))') AS c);
 
 -- A value of the type is an array of the geo types, so it can be built by a cast.
-SELECT CAST([(1, 2)::Point, [(0, 0), (1, 1)]::LineString], 'GeometryCollection') AS c, toTypeName(c), wkt(c) SETTINGS allow_suspicious_variant_types = 1;
+-- The common type of distinct geo types is `Geometry`, which has more alternatives than the members, so the members are cast first.
+SELECT CAST([CAST((1, 2)::Point, 'Variant(LineString, Point)'), CAST([(0, 0), (1, 1)]::LineString, 'Variant(LineString, Point)')], 'GeometryCollection') AS c, toTypeName(c), wkt(c) SETTINGS allow_suspicious_variant_types = 1;
 SELECT CAST(c, 'Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))') AS a, toTypeName(a), CAST(a, 'GeometryCollection') AS c2, toTypeName(c2), wkt(c2)
 FROM (SELECT readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))') AS c);
 
