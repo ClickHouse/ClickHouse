@@ -55,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
+#include <base/unaligned.h>
 #include <base/sanitizer_defs.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
@@ -445,8 +446,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not a Parquet file (wrong magic bytes at the end of file)");
 
-    int32_t metadata_size_i32 = 0;
-    memcpy(&metadata_size_i32, buf.data() + initial_read_size - 8, 4);
+    const int32_t metadata_size_i32 = unalignedLoadLittleEndian<int32_t>(buf.data() + initial_read_size - 8);
     if (metadata_size_i32 <= 0 || size_t(metadata_size_i32) + 8 > file_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Bad metadata size in parquet file: {} bytes", metadata_size_i32);
 
@@ -3119,7 +3119,7 @@ bool Reader::BloomFilterLookup::probe(const VectorWithMemoryTracking<uint64_t> &
         for (size_t i = 0; i < 8; ++i)
         {
             size_t bit_idx = common::mulIgnoreOverflow(UInt32(h), salt[i]) >> 27;
-            UInt32 word = unalignedLoad<UInt32>(data.data() + i * 4);
+            UInt32 word = unalignedLoadLittleEndian<UInt32>(data.data() + i * 4);
             if (!(word & (1u << bit_idx)))
             {
                 miss = true;
@@ -3627,8 +3627,20 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
             range = Range::createWholeUniverse();
             bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
 
+            const auto start_row = column.offset_index.page_locations[page_idx].first_row_index;
+            const auto end_row = page_idx + 1 < num_pages
+                ? column.offset_index.page_locations[page_idx + 1].first_row_index
+                : row_group.meta->num_rows;
+            chassert(end_row > start_row); // validated in decodeOffsetIndex
+
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
+
+            /// Polars before 2.1 can mark a page containing NaN as all NULL despite fewer NULLs than rows.
+            /// Neither the flag nor the bounds are reliable for this page.
+            if (always_null && column_index.__isset.null_counts
+                && column_index.null_counts[page_idx] < end_row - start_row)
+                continue;
 
             bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
                 && typeMayHoldNaN(output_block_type)
@@ -3680,10 +3692,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
             if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
-                size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
-                size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
-                chassert(end_row > start_row); // validated in decodeOffsetIndex
-                if (start_row > prev_row_idx)
+                if (static_cast<size_t>(start_row) > prev_row_idx)
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
                 ++pruned_pages;
@@ -4878,7 +4887,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
             {
                 if (page.data.size() < 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep size)");
-                memcpy(&n, page.data.data(), 4);
+                n = unalignedLoadLittleEndian<UInt32>(page.data.data());
                 if (n > page.data.size() - 4)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (rep)");
                 encoded_rep = page.data.data() + 4;
@@ -4888,7 +4897,7 @@ bool Reader::initializeDataPage(const char * & data_ptr, const char * data_end, 
 
             if (page.data.size() < 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def size)");
-            memcpy(&n, page.data.data(), 4);
+            n = unalignedLoadLittleEndian<UInt32>(page.data.data());
             if (n > page.data.size() - 4)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Decompressed data is too short (def)");
             encoded_def = page.data.data() + 4;

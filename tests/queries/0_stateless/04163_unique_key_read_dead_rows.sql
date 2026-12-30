@@ -8,7 +8,7 @@
 --   6. make_distributed_plan: the read falls back to local execution, which applies the bitmap
 --   7. top-k: a skip-index top-k read returns the live top row, not the dead one its minmax holds
 --   8. vector index: a nearest-neighbour read returns the live nearest row, not the dead one the index shortlists
---   9. transactions: a read is refused at a snapshot older than the one the transaction began with, and after the transaction failed
+--   9. transactions: a read is refused after the transaction failed, also when it failed setting a snapshot below the watermark
 
 SET enable_unique_key = 1;
 
@@ -225,7 +225,7 @@ SETTINGS vector_search_with_rescoring = 0, vector_search_index_fetch_multiplier 
 DROP TABLE uk_vector;
 
 -- 9. transactions: red if either read runs (no error). Snapshots up to 32 are reserved, so 33 is the first one a commit
--- gets: older than the snapshot of a transaction that begins after the writes above.
+-- gets: below the watermark after the writes above, so `SET TRANSACTION SNAPSHOT` fails and the transaction with it.
 DROP TABLE IF EXISTS uk_snapshot;
 
 CREATE TABLE uk_snapshot (k UInt64)
@@ -234,7 +234,7 @@ UNIQUE KEY (k)
 ORDER BY (k);
 
 BEGIN TRANSACTION;
-SET TRANSACTION SNAPSHOT 33;
+SET TRANSACTION SNAPSHOT 33;  -- { serverError INVALID_TRANSACTION }
 SELECT count() FROM uk_snapshot;  -- { serverError INVALID_TRANSACTION }
 ROLLBACK;
 

@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
 #include <Common/Logger.h>
 #include <Common/assert_cast.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -50,5 +47,3 @@ private:
 };
 
 }
-
-#endif

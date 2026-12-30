@@ -38,18 +38,17 @@ struct GroupingKeys
     VectorWithMemoryTracking<size_t> positions;
 };
 
-GroupingKeys filterNonConstKeys(const SharedHeader & header, const Names & column_names)
+GroupingKeys filterNonConstKeys(const SharedHeader & header, const ColumnNumbers & columns)
 {
     GroupingKeys out;
-    out.names.reserve(column_names.size());
-    out.positions.reserve(column_names.size());
-    for (const auto & name : column_names)
+    out.names.reserve(columns.size());
+    out.positions.reserve(columns.size());
+    for (const auto position : columns)
     {
-        auto position = header->getPositionByName(name);
-        const auto & column = header->getByPosition(position).column;
-        if (!(column && isColumnConst(*column)))
+        const auto & column = header->getByPosition(position);
+        if (!(column.column && isColumnConst(*column.column)))
         {
-            out.names.emplace_back(name);
+            out.names.emplace_back(column.name);
             out.positions.emplace_back(position);
         }
     }
@@ -106,12 +105,12 @@ void releaseHashTable(AggregatedDataVariants & data)
 }
 
 NegativeLimitByTransform::NegativeLimitByTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const ColumnNumbers & columns)
     : IAccumulatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    auto grouping_keys = filterNonConstKeys(header, column_names);
+    auto grouping_keys = filterNonConstKeys(header, columns);
     key_positions = std::move(grouping_keys.positions);
 
     data.keys_size = grouping_keys.names.size();
@@ -363,16 +362,18 @@ Chunk NegativeLimitByTransform::generate()
 
 
 NegativeLimitBySortedStreamTransform::NegativeLimitBySortedStreamTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr)
     : IInflatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    Names key_names;
-    key_names.reserve(sorted_columns_descr.size());
-    for (const auto & column_description : sorted_columns_descr)
-        key_names.push_back(column_description.column_name);
-    key_positions = filterNonConstKeys(header, key_names).positions;
+    for (const auto & key : sorted_columns_descr)
+    {
+        /// A constant key has the same value in every row, so it does not tell the groups apart.
+        const auto & column = header->getByPosition(key.column_number).column;
+        if (!column || !isColumnConst(*column))
+            key_positions.push_back(key.column_number);
+    }
 
     prev_key_columns.reserve(key_positions.size());
     for (size_t position : key_positions)

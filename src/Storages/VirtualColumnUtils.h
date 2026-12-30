@@ -49,6 +49,7 @@ void filterBlockWithPredicate(const ActionsDAG::Node * predicate, Block & block,
 
 /// Just filters block. Block should contain all the required columns.
 /// See `buildSetsForDAG` for `keep_set_elements_within_limits`.
+/// If the time limit stopped the build of a set in the `break` mode, the returned expression accepts nothing.
 ExpressionActionsPtr
 buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block);
