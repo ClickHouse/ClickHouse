@@ -700,6 +700,14 @@ private:
     {
         chassert(defaults);
 
+        /// A default naming `a.size0` next to an `EPHEMERAL` column `a.size0` means that column, not the subcolumn of `a`.
+        const auto & columns_description = defaults->storage_snapshot->metadata->getColumns();
+        auto is_named_as_ephemeral = [&](const NameAndTypePair & column)
+        {
+            const auto * description = column.isSubcolumn() ? columns_description.tryGet(column.name) : nullptr;
+            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        };
+
         Block block;
         NamesAndTypesList required;
         NameSet required_names;
@@ -709,6 +717,9 @@ private:
         {
             if (result[i])
             {
+                if (is_named_as_ephemeral(*it))
+                    continue;
+
                 if (required_names.emplace(it->name).second)
                     required.emplace_back(it->name, it->type);
                 block.insert({result[i], it->type, it->name});
@@ -769,7 +780,7 @@ private:
 
                 MemorySourceDefaults::Evaluation new_evaluation;
                 bool is_stateful = false;
-                auto dag = DB::evaluateMissingDefaults(header, required, cache.storage_snapshot->metadata->getColumns(), cache.context);
+                auto dag = DB::evaluateMissingDefaults(header, required, columns_description, cache.context);
                 if (dag)
                 {
                     /// An input is a stored column or a subcolumn of one: the actions read `t.a` for a default naming it.
@@ -827,7 +838,7 @@ private:
             if (!is_missing[i])
                 continue;
 
-            if (block.has(it->name))
+            if (block.has(it->name) && !is_named_as_ephemeral(*it))
                 result[i] = block.getByName(it->name).column;
             else if (it->isSubcolumn())
                 result[i] = tryGetSubcolumnFromBlock(block, it->getTypeInStorage(), *it);

@@ -97,3 +97,10 @@ a read resolves only the defaults it evaluates
 2	3	x!
 1	2	x!
 2	3	x!
+a default naming an EPHEMERAL column that has the name of a subcolumn
+8
+2	8
+8	2
+8	2
+3	9
+3	9	[1,2,3]

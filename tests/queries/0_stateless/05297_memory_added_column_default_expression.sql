@@ -246,3 +246,20 @@ SELECT k, c, c2 FROM t_memory_add_default_unread ORDER BY k;
 SELECT k, c, c2 FROM t_memory_add_default_unread PREWHERE k >= 1 ORDER BY k;
 SELECT k, d FROM t_memory_add_default_unread ORDER BY k; -- { serverError FUNCTION_NOT_ALLOWED }
 DROP TABLE t_memory_add_default_unread;
+
+SELECT 'a default naming an EPHEMERAL column that has the name of a subcolumn';
+DROP TABLE IF EXISTS t_memory_add_default_ephemeral;
+CREATE TABLE t_memory_add_default_ephemeral (k UInt64, a Array(UInt64), `a.size0` UInt64 EPHEMERAL k + 1) ENGINE = Memory;
+INSERT INTO t_memory_add_default_ephemeral (k, a) VALUES (7, [10, 20]);
+ALTER TABLE t_memory_add_default_ephemeral ADD COLUMN c UInt64 DEFAULT `a.size0`;
+SELECT c FROM t_memory_add_default_ephemeral;
+SELECT `a.size0`, c FROM t_memory_add_default_ephemeral;
+SELECT c, length(a) FROM t_memory_add_default_ephemeral WHERE length(a) = 2 SETTINGS optimize_functions_to_subcolumns = 1, optimize_move_to_prewhere = 0;
+SELECT c, `a.size0` FROM t_memory_add_default_ephemeral PREWHERE k = 7;
+-- The array is missing in the block too.
+ALTER TABLE t_memory_add_default_ephemeral ADD COLUMN b Array(UInt64) DEFAULT [1, 2, 3];
+ALTER TABLE t_memory_add_default_ephemeral ADD COLUMN `b.size0` UInt64 EPHEMERAL k + 2;
+ALTER TABLE t_memory_add_default_ephemeral ADD COLUMN d UInt64 DEFAULT `b.size0`;
+SELECT `b.size0`, d FROM t_memory_add_default_ephemeral;
+SELECT `b.size0`, d, b FROM t_memory_add_default_ephemeral;
+DROP TABLE t_memory_add_default_ephemeral;
