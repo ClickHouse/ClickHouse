@@ -1,8 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/RequestResponse.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <mutex>
@@ -25,10 +26,7 @@ public:
     explicit ParallelReplicasReadingCoordinator(size_t replicas_count_);
     ~ParallelReplicasReadingCoordinator();
 
-    /// `progress_callback` is the announcing replica's: the total rows to read are reported through it.
-    /// The initiator's local read passes none, as it sets the total itself.
-    InitialAllRangesAnnouncementResponse
-    handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback = {});
+    InitialAllRangesAnnouncementResponse handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement);
     ParallelReadResponse handleRequest(ParallelReadRequest request);
 
     /// Called when some replica is unavailable and we skipped it.
@@ -41,6 +39,10 @@ public:
     /// the replica as it is, if it has been given some, or if it is the last replica that could read: then the error of
     /// the replica, not a lost connection, is why the query cannot run.
     bool markReplicaAsUnavailableIfUnused(size_t replica_number);
+
+    /// Register each remote replica's callback before it announces any ranges.
+    /// Only the first announcement for a stream uses it to report the stream's total rows.
+    void setProgressCallback(size_t replica_number, ProgressCallback callback);
 
     std::optional<size_t> getSnapshotReplicaNum() const { return snapshot_replica_num; }
 
@@ -69,6 +71,8 @@ private:
 
     mutable std::mutex mutex;
     const size_t replicas_count{0};
+    /// Indexed by replica number. The local replica reports its own total and leaves its slot empty.
+    VectorWithMemoryTracking<ProgressCallback> progress_callbacks;
     SetWithMemoryTracking<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;

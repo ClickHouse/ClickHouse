@@ -1299,7 +1299,7 @@ void RemoteQueryExecutor::processMergeTreeInitialReadAnnouncement(InitialAllRang
 
     announcement_received = true;
 
-    auto response = extension->parallel_reading_coordinator->handleInitialAllRangesAnnouncement(std::move(announcement), progress_callback);
+    auto response = extension->parallel_reading_coordinator->handleInitialAllRangesAnnouncement(std::move(announcement));
     if (send_response)
         connections->sendMergeTreeAllRangesAnnouncementResponse(response);
 }
@@ -1707,6 +1707,15 @@ bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)
 {
     LockAndBlocker guard(was_cancelled_mutex);
+
+    if (extension && extension->parallel_reading_coordinator)
+    {
+        if (!extension->replica_info)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Replica info is not initialized");
+
+        extension->parallel_reading_coordinator->setProgressCallback(extension->replica_info->number_of_current_replica, callback);
+    }
+
     progress_callback = std::move(callback);
 }
 

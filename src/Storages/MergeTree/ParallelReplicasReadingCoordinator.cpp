@@ -16,6 +16,7 @@
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <base/scope_guard.h>
 #include <boost/algorithm/string/split.hpp>
 #include <fmt/core.h>
 #include <fmt/format.h>
@@ -24,8 +25,8 @@
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
-#include <Common/logger_useful.h>
 #include <Common/iota.h>
+#include <Common/logger_useful.h>
 
 #include <fmt/ranges.h>
 
@@ -186,6 +187,8 @@ public:
     /// Total number of marks a replica wants per coordinator request, announced once by the first replica.
     size_t announced_min_marks_per_request{0};
 
+    ProgressCallback progress_callback;
+
     struct ReplicaStatus
     {
         bool is_finished{false};
@@ -208,8 +211,7 @@ public:
     [[nodiscard]] CoordinationMode getCoordinationMode() const { return mode; }
 
     virtual ParallelReadResponse handleRequest(ParallelReadRequest request) = 0;
-    virtual void
-    doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) = 0;
+    virtual void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) = 0;
     virtual void markReplicaAsUnavailable(size_t replica_number) = 0;
     [[nodiscard]] virtual bool isReadingCompleted() const = 0;
 
@@ -225,7 +227,7 @@ public:
     /// and echoed back to followers as the authoritative set they should construct sources for.
     [[nodiscard]] virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
 
-    void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
+    void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
     {
         ++received_initial_requests;
         if (received_initial_requests > replicas_count)
@@ -243,8 +245,10 @@ public:
         if (announced_min_marks_per_request == 0 && announcement.min_marks_per_request > 0)
             announced_min_marks_per_request = announcement.min_marks_per_request;
 
-        doHandleInitialAllRangesAnnouncement(std::move(announcement), progress_callback);
+        doHandleInitialAllRangesAnnouncement(std::move(announcement));
     }
+
+    void setProgressCallback(ProgressCallback callback) { progress_callback = std::move(callback); }
 };
 
 using Parts = std::set<Part>;
@@ -276,8 +280,7 @@ public:
 
     ParallelReadResponse handleRequest(ParallelReadRequest request) override;
 
-    void
-    doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) override;
+    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
 
     void markReplicaAsUnavailable(size_t replica_number) override;
 
@@ -363,7 +366,7 @@ private:
     /// The second and all subsequent announcements needed only to understand if we can schedule reading from the given part to the given replica.
     void initializeReadingState(InitialAllRangesAnnouncement announcement);
 
-    void updateQueryProgress(const ProgressCallback & progress_callback);
+    void updateQueryProgress();
 
     enum class ScanMode : uint8_t
     {
@@ -509,7 +512,7 @@ void DefaultCoordinator::markReplicaAsUnavailable(size_t replica_number)
     distribution_by_hash_queue[replica_number].clear();
 }
 
-void DefaultCoordinator::updateQueryProgress(const ProgressCallback & progress_callback)
+void DefaultCoordinator::updateQueryProgress()
 {
     // Update progress with total rows
     if (progress_callback)
@@ -526,8 +529,7 @@ void DefaultCoordinator::updateQueryProgress(const ProgressCallback & progress_c
     }
 }
 
-void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(
-    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
+void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
 {
     LOG_TRACE(log, "Initial request: {}", announcement.describe());
     LOG_TEST(log, "Initial request ranges: {}", announcement.description.describe());
@@ -546,7 +548,7 @@ void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(
 
     /// Update total rows to read as soon as snapshot is initialized
     if (received_initial_requests == 1)
-        updateQueryProgress(progress_callback);
+        updateQueryProgress();
 
     /// Sift the queue to move out all invisible segments
     for (auto segment_it = distribution_by_hash_queue[replica_num].begin(); segment_it != distribution_by_hash_queue[replica_num].end();)
@@ -1002,8 +1004,7 @@ public:
     }
 
     ParallelReadResponse handleRequest(ParallelReadRequest request) override;
-    void
-    doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) override;
+    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
     [[nodiscard]] bool isReadingCompleted() const override;
 
@@ -1048,8 +1049,7 @@ void InOrderCoordinator::markReplicaAsUnavailable(size_t replica_number)
     }
 }
 
-void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(
-    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
+void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
 {
     LOG_TRACE(log, "Received an announcement: {}", announcement.describe());
     LOG_TEST(log, "Announcement ranges: {}", announcement.description.describe());
@@ -1235,8 +1235,7 @@ ParallelReadResponse InOrderCoordinator::handleRequest(ParallelReadRequest reque
 
 
 InitialAllRangesAnnouncementResponse
-ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(
-    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
+ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
 {
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParallelReplicasHandleAnnouncementMicroseconds);
@@ -1306,7 +1305,15 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(
     if (is_reading_completed)
         return response;
 
-    coordinator->handleInitialAllRangesAnnouncement(std::move(announcement), progress_callback);
+    {
+        /// Only the `RemoteSource` processing the first announcement is known to be running.
+        /// Its callback captures the source, so do not keep it for later requests.
+        if (first_announcement_for_stream)
+            coordinator->setProgressCallback(progress_callbacks[announcement.replica_num]);
+        SCOPE_EXIT({ coordinator->setProgressCallback({}); });
+
+        coordinator->handleInitialAllRangesAnnouncement(std::move(announcement));
+    }
 
     /// Capture the authoritative parts list AFTER the coordinator has processed the first
     /// announcement. Within a single MergeTree replica's announcement, parts are non-overlapping
@@ -1602,7 +1609,9 @@ void ParallelReplicasReadingCoordinator::setSnapshotReplicaNum(size_t replica_nu
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Replica {} is set as the snapshot replica", replica_num);
 }
 
-ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_) : replicas_count(replicas_count_)
+ParallelReplicasReadingCoordinator::ParallelReplicasReadingCoordinator(size_t replicas_count_)
+    : replicas_count(replicas_count_)
+    , progress_callbacks(replicas_count_)
 {
     LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"), "Creating parallel replicas coordinator with replicas_count={}", replicas_count);
 }
@@ -1634,6 +1643,16 @@ ParallelReplicasReadingCoordinator::~ParallelReplicasReadingCoordinator()
         summary_span.addAttribute("clickhouse.requests", total_requests);
         summary_span.addAttribute("clickhouse.marks_assigned", total_marks_assigned);
     }
+}
+
+void ParallelReplicasReadingCoordinator::setProgressCallback(size_t replica_number, ProgressCallback callback)
+{
+    if (replica_number >= replicas_count)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Replica number ({}) is bigger than total replicas count ({})", replica_number, replicas_count);
+
+    std::lock_guard lock(mutex);
+    progress_callbacks[replica_number] = std::move(callback);
 }
 
 void ParallelReplicasReadingCoordinator::setReadCompletedCallback(ReadCompletedCallback callback)
