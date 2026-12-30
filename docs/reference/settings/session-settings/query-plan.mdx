@@ -21,7 +21,9 @@ These settings are available in [system.settings](/reference/system-tables/setti
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "New setting to toggle the plan optimization that materializes only each two-level bucket's best n groups when a final aggregation feeds ORDER BY over its outputs with LIMIT n and the per-bucket selection is provably exact."}]}]}/>
 
-Toggles a query-plan-level optimization which, when a final aggregation feeds `ORDER BY` over the aggregation's outputs with `LIMIT n` and the plan proves the per-bucket selection exact, keeps only each two-level bucket's best n groups during the aggregation's final merge or conversion. The result is exact: a group outside its own bucket's best n has at least n groups ahead of it globally, so it cannot be in the global top n.
+Enables top-K selection when a final aggregation feeds `ORDER BY` on an aggregate followed by `LIMIT n`. Each bucket can keep its best n groups during the final merge or conversion. With an `OFFSET`, the selection adds the offset to n.
+
+If `ORDER BY` has more columns, the aggregation also keeps every group tied at the cutoff on the first column. For example, with `ORDER BY count() DESC, user_id LIMIT 10`, a group can lose by count only if at least ten groups have a larger count. The final sort breaks ties by `user_id`. When too many groups tie, the entire bucket can go to the final sort. The optimization does not apply to `LIMIT WITH TIES` or `WITH FILL`.
 
 A `HAVING` comparison on the same aggregate can narrow the selection before the first n groups are found. For example, with `HAVING count() > 100 ORDER BY count() DESC LIMIT 10`, the merge can skip groups whose count cannot exceed 100. The comparison must keep the leading range of the sort order (`>` or `>=` for descending, `<` or `<=` for ascending), with a constant that can be represented exactly in the aggregate's result type. The query still applies `HAVING` to the groups the aggregation returns.
 
@@ -454,9 +456,9 @@ decide which join reorderings are valid. The following values are available:
 
 ## query_plan_optimize_join_order_limit {#query_plan_optimize_join_order_limit}
 
-<SettingsInfoBlock type="UInt64" default_value="10" />
+<SettingsInfoBlock type="UInt64" default_value="12" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1"},{"label": "New setting"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "10"},{"label": "Allow JOIN reordering with more tables by default"}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "12"},{"label": "Reorder up to 12 tables of a join together, as many as the DPsub join order algorithm plans"}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1"},{"label": "New setting"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "10"},{"label": "Allow JOIN reordering with more tables by default"}]}]}/>
 
 Optimize the order of joins within the same subquery. Currently only supported for very limited cases.
 Value is the maximum number of tables to optimize.
@@ -471,7 +473,7 @@ Value is the maximum number of tables to optimize.
 
 Maximum number of partial plans the join order optimizer may enumerate before giving up and falling back to the next algorithm in `query_plan_optimize_join_order_algorithm`.
 This bounds optimization time deterministically (independent of wall-clock) on dense join graphs such as cliques or stars, where the search space grows exponentially.
-Set to 0 to disable the limit. Has no effect on the default `query_plan_optimize_join_order_limit`, where the search always stays well below this bound.
+Set to 0 to disable the limit. It applies to the algorithms `dpsize` and `dphyp`.
 
 ## query_plan_optimize_join_order_randomize {#query_plan_optimize_join_order_randomize}
 
