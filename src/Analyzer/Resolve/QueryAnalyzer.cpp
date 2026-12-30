@@ -1233,10 +1233,10 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                 if (scope.context && !scope.context->getSettingsRef()[Setting::enable_streaming_queries])
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Streaming Queries are an experimental feature. Set `enable_streaming_queries = 1` to enable");
 
-                if (!storage->supportsStreaming())
-                    throw Exception(ErrorCodes::ILLEGAL_STREAM, "Storage {} doesn't support STREAM", storage->getName());
-
                 const auto & stream_settings = table_expression_modifiers->getStreamSettings();
+                if (!storage->supportsStreaming(*stream_settings))
+                    throw Exception(ErrorCodes::ILLEGAL_STREAM, "Storage {} doesn't support STREAM with these settings", storage->getName());
+
                 const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
                 if (stream_settings->time)
@@ -8048,6 +8048,9 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     auto view_query_tree = buildQueryTree(view_ast, view_context);
     QueryAnalyzer view_analyzer(this->only_analyze);
     view_analyzer.resolve(view_query_tree, {}, view_context);
+
+    if (isUnboundedStream(view_query_tree))
+        return;
 
     /// Mark the inlined query as a subquery so it is wrapped in parentheses when serialized to AST
     /// (e.g. for sending to parallel replicas). Without this, it produces `FROM SELECT ...` instead

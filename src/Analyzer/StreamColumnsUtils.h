@@ -11,6 +11,9 @@
 namespace DB
 {
 
+/// Returns whether the rows of node, a query, a union or a table expression, are an unbounded stream.
+bool isUnboundedStream(const QueryTreeNodePtr & node);
+
 /// Returns the stream column that a function node reads, or nothing if the node is not a call of an accessor.
 std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNodePtr & node);
 

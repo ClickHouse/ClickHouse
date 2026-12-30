@@ -97,6 +97,31 @@ WindowSettingsPtr tryGetWindowSettingsOfFirst(const QueryTreeNodes & table_expre
     return nullptr;
 }
 
+bool isUnboundedStreamOfTable(const std::optional<TableExpressionModifiers> & modifiers)
+{
+    return modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates;
+}
+
+}
+
+bool isUnboundedStream(const QueryTreeNodePtr & node)
+{
+    if (const auto * table_node = node->as<TableNode>())
+        return isUnboundedStreamOfTable(table_node->getTableExpressionModifiers());
+    else if (const auto * table_function_node = node->as<TableFunctionNode>())
+        return isUnboundedStreamOfTable(table_function_node->getTableExpressionModifiers());
+    else if (const auto * query_node = node->as<QueryNode>())
+        return query_node->getJoinTreeNode() && isUnboundedStream(query_node->getJoinTreeNode());
+    else if (const auto * union_node = node->as<UnionNode>())
+        return !union_node->hasRecursiveCTETable() && std::ranges::any_of(union_node->getQueries().getNodes(), isUnboundedStream);
+    else if (const auto * array_join_node = node->as<ArrayJoinNode>())
+        return isUnboundedStream(array_join_node->getTableExpressionNode());
+    else if (const auto * join_node = node->as<JoinNode>())
+        return isUnboundedStream(join_node->getLeftTableExpressionNode()) || isUnboundedStream(join_node->getRightTableExpressionNode());
+    else if (const auto * cross_join_node = node->as<CrossJoinNode>())
+        return std::ranges::any_of(cross_join_node->getTableExpressions(), isUnboundedStream);
+    else
+        return false;
 }
 
 std::optional<StreamColumn> tryGetStreamColumnOfFunctionNode(const QueryTreeNodePtr & node)
