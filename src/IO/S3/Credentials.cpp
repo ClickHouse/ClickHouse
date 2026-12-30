@@ -1551,12 +1551,36 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::SetNeedRefresh()
     AWSCredentialsProvider::SetNeedRefresh();
 }
 
+namespace
+{
+
+/// STS rejected the base credentials that signed the `AssumeRole` request, so new base credentials can help.
+bool isRejectedBaseCredentialsError(const Aws::S3::S3Error & error)
+{
+    const auto & name = error.GetExceptionName();
+    const auto code = error.GetResponseCode();
+    return name == "ExpiredToken" || name == "InvalidClientTokenId" || name == "SignatureDoesNotMatch" || name == "AccessDenied"
+        || code == Aws::Http::HttpResponseCode::UNAUTHORIZED || code == Aws::Http::HttpResponseCode::FORBIDDEN;
+}
+
+}
+
 void AwsAuthSTSAssumeRoleCredentialsProvider::Reload()
 {
     LOG_INFO(logger, "Credentials are empty or expired, attempting to renew with AssumeRole");
 
     AssumeRoleRequest request(role_arn, session_name, external_id, /* policy_ */ "", /* web_identity_token_ */ std::nullopt);
     auto outcome = client->assumeRole(request);
+    /// The base credentials can expire before the role session, e.g. the keys of a catalog. In a fiber nothing else
+    /// refreshes them, because the request fails before S3 can reject it. So refresh them and repeat the request once.
+    if (!outcome.IsSuccess() && refreshable_base_provider && isRejectedBaseCredentialsError(outcome.GetError()))
+    {
+        LOG_INFO(logger, "STS rejected the base credentials (HTTP status {}, error '{}'), refreshing them and repeating AssumeRole",
+            static_cast<int>(outcome.GetError().GetResponseCode()), outcome.GetError().GetExceptionName());
+        refreshable_base_provider->SetNeedRefresh();
+        outcome = client->assumeRole(request);
+    }
+
     if (!outcome.IsSuccess())
     {
         /// Keep the base refresh state and cached `credentials` so the next call retries STS.

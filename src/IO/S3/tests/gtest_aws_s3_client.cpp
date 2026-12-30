@@ -3655,6 +3655,56 @@ TEST(IOTestAwsS3Client, RejectedRoleCredentialsRefreshBaseCredentials)
     EXPECT_EQ(test.requests, 2);
 }
 
+/// STS rejects the base credentials A, for example catalog keys that expired before the role session, and accepts the
+/// refreshed base credentials B. The request runs in a fiber, where a failed `AssumeRole` fails it before S3 is asked.
+TEST(IOTestAwsS3Client, RejectedBaseCredentialsAreRefreshedForAssumeRole)
+{
+    initializeFiberSchedulerForTests();
+    const std::vector<std::pair<std::string, HTTPStatus>> errors{
+        {"ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST},
+        {"InvalidClientTokenId", HTTPStatus::HTTP_FORBIDDEN}};
+
+    for (const auto & [error_code, status] : errors)
+    {
+        SCOPED_TRACE(error_code);
+        std::atomic<size_t> sts_requests = 0;
+        FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++sts_requests;
+            if (getCredentialString(request).starts_with("Credential=refreshed_access_key/"))
+            {
+                std::optional<StsRequestInfo> request_info;
+                MockStsRequestHandler(request_info, "rejected_base_role_access_key", "role_secret_key")
+                    .handleRequest(request, response, ProfileEvents::end());
+                return;
+            }
+            std::string body;
+            DB::readStringUntilEOF(body, *request.getStream());
+            response.setContentType("text/xml");
+            sendHTTPBody(response, status,
+                R"(<ErrorResponse><Error><Type>Sender</Type><Code>)" + error_code
+                    + R"(</Code><Message>Rejected</Message></Error><RequestId>1</RequestId></ErrorResponse>)");
+        });
+
+        RefreshableCredentialsTest test(
+            "ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, "AWS4-HMAC-SHA256 Credential=rejected_base_role_access_key/");
+        auto client = test.createClient({
+            .role_arn = "arn::role/rejected_base_role",
+            .sts_endpoint_override = sts.getUrl(),
+            .credentials_provider = test.createKeysProvider()});
+
+        EXPECT_NO_THROW(EXPECT_EQ(Silk::runBlocking([&]
+        {
+            doReadRequest(client, test.uri);
+            return 0;
+        }), 0));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(sts_requests, 2);
+        /// S3 did not reject the role credentials.
+        EXPECT_EQ(test.requests, 1);
+    }
+}
+
 /// Concurrent fibers that need assumed role credentials wait for one `AssumeRole` refresh, which the STS endpoint holds
 /// until all of them have started, and sign their requests with its credentials. If the refresh held a native lock
 /// across the STS request, the fibers waiting for that lock would block every scheduler thread.
