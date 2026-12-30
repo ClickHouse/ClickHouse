@@ -230,8 +230,9 @@ TEST(FixedAndPackedStringKeysPlanSetting, NotEmittedWhenTheMethodIsUnreachable)
     EXPECT_FALSE(aggregatingStepCarriesSetting(header, {}, true, pre_hash_version_version));
 
     /// A lone `String` key, which has the packed method.
-    EXPECT_FALSE(aggregatingStepCarriesSetting(header, {"s"}, true, pre_hash_version_version));
-    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(header, {"s"}, true, pre_hash_version_version));
+    const Block only_string = makeHeader({{"s", stringType()}});
+    EXPECT_FALSE(aggregatingStepCarriesSetting(only_string, {"s"}, true, pre_hash_version_version));
+    EXPECT_FALSE(mergingAggregatedStepCarriesSetting(only_string, {"s"}, true, pre_hash_version_version));
     EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"s"}, true, current_version));
     EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"s"}, true, current_version));
 }

@@ -720,7 +720,13 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 
 void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before AggregatingStep");
+    if (!description.only_merge)
+        checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before AggregatingStep");
+    /// `requestOnlyMergeForAggregateProjection` gives the types of the output to the columns of the input header.
+    else if (pipeline.getHeader().getNames() != input_headers.front()->getNames())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The pipeline before AggregatingStep has the columns {}, expected {}",
+            pipeline.getHeader().dumpNames(), input_headers.front()->dumpNames());
 
     /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
