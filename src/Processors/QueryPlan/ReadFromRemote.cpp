@@ -671,12 +671,15 @@ static bool addFilters(
     /// The predicate is added to the remote query, and the shard checks the whole query against `max_ast_elements` and
     /// `max_ast_depth`. Only the elements left by the remote query are given to the predicate, so that the conjuncts that
     /// do not fit are left out and the rest is still pushed down.
+    /// `query_ast` is an `ASTSelectQuery` (possibly under an `EXPLAIN`), but the shard parses the query text, which puts
+    /// the `SELECT` under an `ASTSelectWithUnionQuery` and its `ASTExpressionList`: two more elements and two more levels.
+    constexpr size_t parsed_query_wrapper_size = 2;
     const size_t max_ast_elements = settings[Setting::max_ast_elements];
     const size_t max_ast_depth = settings[Setting::max_ast_depth];
     size_t predicate_elements_budget = 0;
     if (max_ast_elements)
     {
-        const size_t query_elements = query_ast->size();
+        const size_t query_elements = query_ast->size() + parsed_query_wrapper_size;
         if (query_elements >= max_ast_elements)
             return false;
         predicate_elements_budget = max_ast_elements - query_elements;
@@ -767,8 +770,11 @@ static bool addFilters(
         PredicateRewriteVisitor::Data trial_data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
         if (!trial_data.rewriteSubquery(getSelectQuery(rewritten_query), table_with_columns.columns.getNames()))
             return false;
-        if ((max_ast_elements && rewritten_query->size() > max_ast_elements)
-            || (max_ast_depth && rewritten_query->checkDepth(std::numeric_limits<size_t>::max()) > max_ast_depth))
+        /// `IAST::checkSize` rejects more than `max_ast_elements` elements, and `IAST::checkDepth` rejects a depth equal to
+        /// `max_ast_depth` or more.
+        if ((max_ast_elements && rewritten_query->size() + parsed_query_wrapper_size > max_ast_elements)
+            || (max_ast_depth
+                && rewritten_query->checkDepth(std::numeric_limits<size_t>::max()) + parsed_query_wrapper_size >= max_ast_depth))
             return false;
     }
 

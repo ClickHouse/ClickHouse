@@ -32,4 +32,11 @@ WHERE x > 1
 ORDER BY ALL
 SETTINGS prefer_localhost_replica = 0, max_ast_elements = 200, allow_push_predicate_ast_for_distributed_subqueries = 1;
 
+-- The shard parses the query under an `ASTSelectWithUnionQuery` and an `ASTExpressionList`, which are counted too.
+SELECT count() FROM (
+    SELECT number + 1 + 1 + 1 + 1 + 1 AS x
+    FROM remote('127.0.0.{2,3}', numbers(3)) ORDER BY number)
+WHERE x > 1
+SETTINGS prefer_localhost_replica = 0, max_ast_elements = 49, allow_push_predicate_ast_for_distributed_subqueries = 1;
+
 DROP TABLE t;
