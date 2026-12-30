@@ -6492,23 +6492,36 @@ size_t ReadFromMergeTree::getNumStreamsWhenNothingToRead(const AnalysisResult & 
 ColumnSize ReadFromMergeTree::estimateSelectedDataSize(const AnalysisResult & result) const
 {
     Names column_names = result.column_names_to_read.empty() ? all_column_names : result.column_names_to_read;
+    NameSet names(column_names.begin(), column_names.end());
+    auto add_columns = [&](const Names & columns)
+    {
+        for (const auto & column : columns)
+            if (names.emplace(column).second)
+                column_names.push_back(column);
+    };
+
+    /// The sampling filter reads the columns of the sampling expression (see `spreadMarkRanges`).
+    if (result.sampling.use_sampling && result.sampling.filter_expression)
+        add_columns(result.sampling.filter_expression->getRequiredColumns().getNames());
 
     /// The merging transform of `FINAL` reads the sorting key and the columns of the merging parameters as well
     /// (see `spreadMarkRanges`), whether the query selects them or not.
     if (query_info.isFinal())
     {
-        NameSet names(column_names.begin(), column_names.end());
-        for (const auto & column : storage_snapshot->metadata->getColumnsRequiredForSortingKey())
-            if (names.emplace(column).second)
-                column_names.push_back(column);
-        for (const auto & column : getMergingParamsColumns(data.merging_params))
-            if (names.emplace(column).second)
-                column_names.push_back(column);
+        add_columns(storage_snapshot->metadata->getColumnsRequiredForSortingKey());
+        add_columns(getMergingParamsColumns(data.merging_params));
     }
 
     const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical)
         .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
         .withSubcolumns();
+
+    /// The columns the index reader produces instead of reading them, which are not columns of the table,
+    /// are not handed to the mutation interpreter, as in `MergeTreeReadPoolBase::buildReadTaskInfo`.
+    NameSet columns_produced_by_index_reader;
+    for (const auto & [_, index_read_task] : index_read_tasks)
+        for (const auto & column : index_read_task.columns)
+            columns_produced_by_index_reader.insert(column.name);
 
     UInt128 total_compressed = 0;
     UInt128 total_uncompressed = 0;
@@ -6531,16 +6544,46 @@ ColumnSize ReadFromMergeTree::estimateSelectedDataSize(const AnalysisResult & re
 #endif
             );
 
-        /// The columns the reader of this part reads: the requested ones the part has, and the inputs of the
-        /// defaults of the ones it lacks.
-        Names part_column_names = column_names;
         const LoadedMergeTreeDataPartInfoForReader part_info(data_part, alter_conversions);
-        injectRequiredColumns(part_info, storage_snapshot, index_read_tasks, /*with_subcolumns=*/ true, part_column_names);
 
-        /// The subcolumns to read of each stored column of the part, empty if the whole column is read.
-        /// Several subcolumns of one column may share streams, so they are never charged more than the column.
-        UnorderedMapWithMemoryTracking<String, NameSet> subcolumns_by_column;
-        for (const auto & column_name : part_column_names)
+        /// The steps of the mutations applied on the fly read the inputs of their expressions,
+        /// as in `MergeTreeReadPoolBase::buildReadTaskInfo`.
+        PrewhereExprSteps mutation_steps;
+        if (alter_conversions)
+        {
+            if (reader_settings.apply_deleted_mask && (data_part->hasLightweightDelete() || alter_conversions->hasLightweightDelete()))
+                mutation_steps.push_back(createLightweightDeleteStep(/*remove_filter_column=*/ true));
+
+            if (alter_conversions->hasMutations())
+            {
+                Names mutation_column_names;
+                for (const auto & column_name : column_names)
+                    if (!columns_produced_by_index_reader.contains(column_name))
+                        mutation_column_names.push_back(column_name);
+
+                auto columns_list = storage_snapshot->getColumnsByNames(options, mutation_column_names);
+                auto steps = alter_conversions->getMutationSteps(part_info, columns_list, storage_snapshot->metadata, context);
+                std::move(steps.begin(), steps.end(), std::back_inserter(mutation_steps));
+            }
+        }
+
+        /// The columns the reader of this part reads: the requested ones the part has, the inputs of the defaults of
+        /// the ones it lacks, and the inputs of the `PREWHERE` and mutation steps.
+        const auto task_columns = getReadTaskColumns(
+            part_info,
+            storage_snapshot,
+            column_names,
+            query_info.row_level_filter,
+            query_info.prewhere_info,
+            mutation_steps,
+            index_read_tasks,
+            actions_settings,
+            reader_settings,
+            /*with_subcolumns=*/ true);
+
+        /// The columns and subcolumns to read of each stored column of the part; the whole column alone if it is read.
+        UnorderedMapWithMemoryTracking<String, NamesAndTypesList> columns_by_name_in_part;
+        for (const auto & column_name : task_columns.getAllColumnNames())
         {
             const auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
             if (!column_in_storage)
@@ -6551,40 +6594,30 @@ ColumnSize ReadFromMergeTree::estimateSelectedDataSize(const AnalysisResult & re
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
 
             /// Virtual columns and the columns the part lacks (filled from the defaults) are not read from the part.
-            if (!data_part->getColumnsDescription().tryGetPhysical(name_in_part))
+            const auto column_in_part = data_part->getColumnsDescription().tryGetPhysical(name_in_part);
+            if (!column_in_part)
                 continue;
 
-            auto [it, inserted] = subcolumns_by_column.try_emplace(name_in_part);
+            auto & columns = columns_by_name_in_part[name_in_part];
             if (!column_in_storage->isSubcolumn())
             {
-                it->second.clear();
-                it->second.emplace(String{});
+                columns = NamesAndTypesList{*column_in_part};
             }
-            else if (!it->second.contains(String{}))
+            else if (columns.empty() || columns.front().isSubcolumn())
             {
-                it->second.emplace(Nested::concatenateName(name_in_part, column_in_storage->getSubcolumnName()));
+                /// A subcolumn the part cannot resolve on its own is charged for the whole column.
+                if (auto subcolumn = data_part->tryGetColumn(Nested::concatenateName(name_in_part, column_in_storage->getSubcolumnName())))
+                    columns.push_back(*subcolumn);
+                else
+                    columns = NamesAndTypesList{*column_in_part};
             }
         }
 
-        ColumnSize part_size;
-        for (const auto & [name_in_part, subcolumns] : subcolumns_by_column)
-        {
-            const auto column_size = data_part->getColumnSize(name_in_part);
-            ColumnSize size;
-            if (!subcolumns.contains(String{}))
-            {
-                for (const auto & subcolumn : subcolumns)
-                    if (data_part->tryGetColumn(subcolumn))
-                        size.add(data_part->getSubcolumnSize(subcolumn));
-            }
+        NamesAndTypesList columns_to_read;
+        for (const auto & [_, columns] : columns_by_name_in_part)
+            columns_to_read.insert(columns_to_read.end(), columns.begin(), columns.end());
 
-            /// The streams of the subcolumns are unknown (e.g. in a `Compact` part), or they add up to more than the column.
-            if ((!size.data_compressed && !size.data_uncompressed) || size.data_compressed > column_size.data_compressed
-                || size.data_uncompressed > column_size.data_uncompressed)
-                size = column_size;
-
-            part_size.add(size);
-        }
+        ColumnSize part_size = data_part->getReadSizeOfColumns(columns_to_read);
 
         /// A part that does not store per-column sizes, such as a `Compact` part, is charged for all of its columns.
         if (!part_size.data_compressed && !part_size.data_uncompressed)

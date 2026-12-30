@@ -1095,9 +1095,9 @@ private:
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
 
-    /// The size of the data `EXPLAIN ESTIMATE` expects the read of `result` to fetch: the stored columns the reader of each part
-    /// reads, the columns that `FINAL` adds and the inputs of the defaults of the columns the part lacks among them, scaled by
-    /// the share of the rows of the part that are selected.
+    /// The size of the data `EXPLAIN ESTIMATE` expects the read of `result` to fetch: the streams of the stored columns the reader
+    /// of each part reads, with the columns that sampling and `FINAL` add and the inputs of the defaults of the columns the part
+    /// lacks, of `PREWHERE` and of the mutations applied on the fly, scaled by the share of the rows of the part that are selected.
     ColumnSize estimateSelectedDataSize(const AnalysisResult & result) const;
 
     Pipe spreadMarkRangesAmongStreams(

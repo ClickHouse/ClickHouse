@@ -1448,6 +1448,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
             /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
             optimization_settings.make_distributed_plan = false;
+            /// The bytes are estimated from the columns of `ReadFromMergeTree`, so the columns that lazy materialization
+            /// would move to a separate later read must stay in it. This does not change the selected parts, rows and marks.
+            optimization_settings.optimize_lazy_materialization = false;
             BuildQueryPipelineSettings build_settings(context);
             build_settings.collect_read_estimates = true;
             auto builder = plan.buildQueryPipeline(optimization_settings, build_settings);

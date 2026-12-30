@@ -73,6 +73,7 @@ private:
 
     /// The sum of the per-column read sizes.
     ColumnSize calculateTotalColumnsReadSize() const override;
+    ColumnSize calculateReadSizeOfColumns(const NamesAndTypesList & columns) const override;
 
     /// The read size of one column, cached per column.
     ColumnSize getColumnReadSize(const NameAndTypePair & column) const;
