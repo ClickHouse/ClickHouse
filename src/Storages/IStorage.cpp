@@ -4,6 +4,7 @@
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
+#include <Common/SettingsChanges.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
@@ -212,6 +213,45 @@ SinkToStoragePtr IStorage::write(
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method write is not supported by storage {}", getName());
 }
 
+namespace
+{
+
+/// The sinks from `IStorage::write` finish their part of the insert themselves.
+class StorageWriteSessionWithoutCommit final : public IStorageWriteSession
+{
+public:
+    StorageWriteSessionWithoutCommit(
+        StoragePtr storage_, ASTPtr query_, StorageMetadataPtr metadata_snapshot_, ContextPtr context_, bool async_insert_)
+        : storage(std::move(storage_))
+        , query(std::move(query_))
+        , metadata_snapshot(std::move(metadata_snapshot_))
+        , context(std::move(context_))
+        , async_insert(async_insert_)
+    {
+    }
+
+    SinkToStoragePtr createSink() override { return storage->write(query, metadata_snapshot, context, async_insert); }
+    void commit(const QuerySnapshotPtr & /*snapshot*/) override {}
+
+private:
+    const StoragePtr storage;
+    const ASTPtr query;
+    const StorageMetadataPtr metadata_snapshot;
+    const ContextPtr context;
+    const bool async_insert;
+};
+
+}
+
+StorageWriteSessionPtr IStorage::beginWrite(
+    const ASTPtr & query,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context,
+    bool async_insert)
+{
+    return std::make_shared<StorageWriteSessionWithoutCommit>(shared_from_this(), query, metadata_snapshot, context, async_insert);
+}
+
 void IStorage::truncate(
     const ASTPtr & /*query*/,
     const StorageMetadataPtr & /* metadata_snapshot */,
@@ -310,6 +350,16 @@ void IStorage::alter(const AlterCommands & params, ContextPtr context, AlterLock
     setInMemoryMetadata(new_metadata);
 }
 
+SettingsChanges IStorage::prepareLocalGroupSettings(const SettingsChanges &, const AlterCommands &, ContextPtr) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
+}
+
+void IStorage::setLocalGroupSettings(SettingsChanges, AlterLockHolder &, bool)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
+}
+
 void IStorage::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const
 {
     for (const auto & command : commands)
@@ -391,6 +441,22 @@ StorageID IStorage::getStorageID() const
 {
     std::lock_guard lock(id_mutex);
     return storage_id;
+}
+
+NamesAndTypesList IStorage::removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const
+{
+    const auto unreadable = getUnreadableColumns(query_context);
+    if (unreadable.empty())
+        return columns;
+
+    NamesAndTypesList readable;
+    for (const auto & column : columns)
+        if (!unreadable.contains(column.getNameInStorage()))
+            readable.push_back(column);
+
+    if (readable.empty())
+        return columns;
+    return readable;
 }
 
 bool IStorage::supportsSampling() const

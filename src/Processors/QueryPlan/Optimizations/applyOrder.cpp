@@ -2,8 +2,6 @@
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 #include <Processors/QueryPlan/AggregatingStep.h>
-#include <Processors/QueryPlan/ArrayJoinStep.h>
-#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -17,11 +15,10 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
-#include <Storages/StorageMerge.h>
 
 #include <Functions/IFunction.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 
 
 namespace DB
@@ -48,102 +45,6 @@ struct SortingProperty
     SortScope sort_scope = SortScope::Stream;
 };
 
-/// Whether `step` is a join that emits the rows of its probe side (`children.front()`) in their
-/// original order, with the same conditions as `findReadingStep` in `optimizeReadInOrder`.
-static bool isOrderPreservingJoinStep(const IQueryPlanStep & step)
-{
-    const IJoin * join = nullptr;
-    if (const auto * join_step = typeid_cast<const JoinStep *>(&step))
-        join = join_step->getJoin().get();
-    else if (const auto * filled_join_step = typeid_cast<const FilledJoinStep *>(&step))
-        join = filled_join_step->getJoin().get();
-
-    if (!join)
-        return false;
-
-    const auto & table_join = join->getTableJoin();
-    auto strictness = table_join.strictness();
-    return (strictness == JoinStrictness::Any || strictness == JoinStrictness::All) && isInnerOrLeft(table_join.kind())
-        && !join->hasDelayedBlocks() && join->preservesLeftBlockOrder();
-}
-
-/// Marks the reading step below `node` as preferring multiple streams, so that per-stream work
-/// installed above it (the pre-distinct transforms of distinct-in-order, the per-stream `LIMIT BY`
-/// pre-filter of `pushLimitByIntoSort`) is not collapsed into a single stream and serialized by
-/// `PrefetchingConcatProcessor`.
-///
-/// Distinct-in-order can be installed either here (from plan sorting properties) or by
-/// `optimizeDistinctInOrder`. The latter sets `prefer_multiple_streams` on the underlying
-/// `ReadFromMergeTree` itself. When distinct order is applied from sorting properties instead, the
-/// reading step does not get that signal, so we propagate it here by descending through
-/// order-preserving steps (into every branch of a `UnionStep`, and into the probe side of an
-/// order-preserving join) to the reading steps.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node)
-{
-    while (node)
-    {
-        IQueryPlanStep * step = node->step.get();
-
-        if (auto * reading = typeid_cast<ReadFromMergeTree *>(step))
-        {
-            reading->setPreferMultipleStreams();
-            return;
-        }
-
-        /// A `Merge` table hides the actual reads inside child plans - forward the opt-out to them.
-        if (auto * merge = typeid_cast<ReadFromMerge *>(step))
-        {
-            merge->setPreferMultipleStreams();
-            return;
-        }
-
-        if (node->children.empty())
-            return;
-
-        /// A set-building step keeps the main pipeline in `children.front()` and adds one more child
-        /// per set subquery, so it usually has several children. Follow only the main child, the same
-        /// way `findReadingStep` in `optimizeReadInOrder` does.
-        if (typeid_cast<CreatingSetsStep *>(step) || typeid_cast<DelayedCreatingSetsStep *>(step))
-        {
-            node = node->children.front();
-            continue;
-        }
-
-        /// Each branch of a `UnionStep` has its own reading step, and `optimizeReadInOrder` reads every
-        /// branch in order, so each of them may choose `PrefetchingConcatProcessor` - forward the opt-out
-        /// to all branches.
-        if (typeid_cast<UnionStep *>(step))
-        {
-            for (auto * child : node->children)
-                preferMultipleStreamsForReadingBelow(child);
-            return;
-        }
-
-        /// A `JoinStep` or a `FilledJoinStep` that keeps the order of its probe side runs one
-        /// `JoiningTransform` per probe-side stream, and `optimizeReadInOrder` reads the probe side in
-        /// order through it (see `findReadingStep`), so the per-stream work above the join depends on
-        /// the probe-side read staying parallel. Follow the probe side, which is `children.front()`.
-        if (isOrderPreservingJoinStep(*step))
-        {
-            node = node->children.front();
-            continue;
-        }
-
-        if (node->children.size() != 1)
-            return;
-
-        /// Only descend through steps that keep a single underlying reading pipeline
-        /// and preserve its per-stream order, mirroring `findReadingStep` in `optimizeReadInOrder`.
-        if (!typeid_cast<ExpressionStep *>(step)
-            && !typeid_cast<FilterStep *>(step)
-            && !typeid_cast<ArrayJoinStep *>(step)
-            && !typeid_cast<DistinctStep *>(step))
-            return;
-
-        node = node->children.front();
-    }
-}
-
 /// A full sorting merge join emits its result in the order of one of its sorted inputs: `MergeJoinAlgorithm`
 /// walks both inputs with cursors that only move forward, so for an INNER or LEFT join the output rows follow
 /// the left input (an INNER join emits a subsequence of it, a LEFT join emits every left row, repeated for
@@ -166,70 +67,40 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     if (merge_join->isParallel())
         return {};
 
-    const auto & table_join = merge_join->getTableJoin();
-    const auto kind = table_join.kind();
+    const auto & join_spec = merge_join->getJoinSpec();
+    const auto kind = join_spec.kind;
     if (!isInner(kind) && !isLeft(kind) && !isRight(kind))
         return {};
 
-    /// With `swap_streams` the plan's right child feeds the algorithm's left input and vice versa.
-    const size_t algorithm_left_child = join_step.swap_streams ? 1 : 0;
-    const size_t ordered_child = isRight(kind) ? 1 - algorithm_left_child : algorithm_left_child;
-    const auto & clause = table_join.getOnlyClause();
-    const Names & key_names = isRight(kind) ? clause.key_names_right : clause.key_names_left;
+    const size_t ordered_child = isRight(kind) ? 1 : 0;
+    const auto & clause = join_spec.getOnlyClause();
+    const auto key_names = join_spec.getKeyNames(clause, isRight(kind) ? JoinTableSide::Right : JoinTableSide::Left);
 
     const auto & ordered_input_header = *join_step.getInputHeaders()[ordered_child];
     auto sort_description
         = getCollationAwareSortPrefixInColumns(children_properties[ordered_child].sort_description, key_names, ordered_input_header);
 
-    /// Keep the key columns that reach the output under their own, unambiguous name. The legacy planner lets
-    /// both inputs carry a column of the same name - `JOIN ... USING (k)` is the common shape - and renames
-    /// the copy of the right side out of the way (`TableJoin::renamedRightColumnName`), so a name carried by
-    /// both inputs denotes the column of the left side in the output. That is the ordered column itself when
-    /// the left side is the ordered one, and a different column when the right side is: there the ordered key
-    /// reaches the output under its renamed name, which is not the name we are sorted by.
-    const bool ordered_side_is_left = ordered_child == algorithm_left_child;
+    /// Keep the key columns that reach the output under their own, unambiguous name:
+    /// a name that both inputs carry does not say which of the two columns the output has.
     const auto & output_header = *join_step.getOutputHeader();
     const auto & other_input_header = *join_step.getInputHeaders()[1 - ordered_child];
-
-    /// A name carried by both inputs does denote the ordered column of the right side in one case: when the
-    /// renamed copy of the right key is not selected, the legacy planner merges the two key columns of a
-    /// `USING` clause into the single output column of the left side, and `MergeJoinAlgorithm` fills it from
-    /// the right key for the rows that have no match on the left (`TableJoin::leftToRightKeyRemap`). For a
-    /// RIGHT join the left key column then holds the value of the right key on every row, so the ordered key
-    /// does reach the output - only under the name of the left key, while the renamed right copy is the
-    /// column that carries defaults there.
-    NameToNameMap right_key_to_merged_output;
-    if (isRight(kind))
-    {
-        for (const auto & [left_key, right_key] : table_join.leftToRightKeyRemap())
-            right_key_to_merged_output.emplace(right_key, left_key);
-    }
 
     /// Every row of an INNER join has equal keys on both sides, so a key of the other side carries the same
     /// order as the ordered key it is compared with. That matters when the ordered key itself is not needed
     /// above the join and only the other one is kept, as in `a JOIN b ON a.id = b.id JOIN c ON b.id = c.id`.
     /// It does not hold for the last key of an ASOF join, which is not compared for equality.
     NameToNameMap ordered_key_to_equal_key;
-    if (isInner(kind) && table_join.strictness() != JoinStrictness::Asof)
+    if (isInner(kind) && join_spec.strictness != JoinStrictness::Asof)
     {
-        for (size_t i = 0; i < clause.key_names_left.size(); ++i)
-            ordered_key_to_equal_key.emplace(clause.key_names_left[i], clause.key_names_right[i]);
+        for (const auto & key : clause.keys)
+            ordered_key_to_equal_key.emplace(
+                join_spec.left_header->getByPosition(key.left).name, join_spec.right_header->getByPosition(key.right).name);
     }
 
     size_t num_columns_in_output = 0;
     for (; num_columns_in_output < sort_description.size(); ++num_columns_in_output)
     {
         auto & name = sort_description[num_columns_in_output].column_name;
-
-        if (auto it = right_key_to_merged_output.find(name); it != right_key_to_merged_output.end())
-        {
-            /// The merged column is the ordered one under the name of the other side, so the check for a key
-            /// shadowed by that side does not apply to it.
-            if (!output_header.has(it->second))
-                break;
-            name = it->second;
-            continue;
-        }
 
         if (!output_header.has(name))
         {
@@ -240,7 +111,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
             name = it->second;
             continue;
         }
-        if (other_input_header.has(name) && (!ordered_side_is_left || table_join.renamedRightColumnName(name) == name))
+        if (other_input_header.has(name))
             break;
     }
     sort_description.resize(num_columns_in_output);
@@ -287,12 +158,6 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         {
             distinct_step->applyOrder(getCollationAwareSortPrefixInColumns(
                 properties->sort_description, distinct_step->getColumnNames(), *distinct_step->getInputHeaders().front()));
-
-            /// Only preliminary distinct performs per-stream deduplication. A final distinct merges
-            /// its input into one stream, so keeping the read parallel would only disable the
-            /// `PrefetchingConcatProcessor` fast path without preserving parallel work.
-            if (distinct_step->isPreliminary())
-                preferMultipleStreamsForReadingBelow(parent);
         }
 
         /// Distinct never breaks global order: the steps above may rely on it, so the final `DISTINCT`,
@@ -366,8 +231,16 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
-        if (prefix.size() == limit_by_step->getColumns().size())
+        if (prefix.size() == limit_by_step->getColumnPositions().size())
             limit_by_step->applyOrder(prefix);
+
+        /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
+        /// restore the order after the spill (see `LimitByStep::preserveInputOrder`). An empty description
+        /// carries no order to preserve. An order that the planner recorded for the `ORDER BY` of the query
+        /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
+        /// could break the requested order, while restoring the recorded order also keeps this one.
+        if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
+            limit_by_step->preserveInputOrder(properties->sort_description);
 
         return std::move(*properties);
     }
@@ -379,7 +252,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, negative_limit_by_step->getColumns(), *negative_limit_by_step->getInputHeaders().front());
-        if (prefix.size() == negative_limit_by_step->getColumns().size())
+        if (prefix.size() == negative_limit_by_step->getColumnPositions().size())
             negative_limit_by_step->applyOrder(prefix);
 
         return std::move(*properties);

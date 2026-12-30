@@ -134,6 +134,7 @@ GlueCatalog::GlueCatalog(
     DB::ContextPtr context_,
     const CatalogSettings & settings_,
     const DB::SecretString & table_engine_definition_,
+    DB::LoadingStrictnessLevel table_definition_mode_,
     bool allow_server_credentials_in_user_queries_)
     : ICatalog("")
     , DB::WithContext(context_)
@@ -141,6 +142,7 @@ GlueCatalog::GlueCatalog(
     , region(settings_.region)
     , settings(settings_)
     , table_engine_definition(table_engine_definition_)
+    , table_definition_mode(table_definition_mode_)
 {
     DB::S3::CredentialsConfiguration creds_config;
     creds_config.use_environment_credentials = true;
@@ -576,6 +578,7 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     DB::ASTs args;
     if (storage->engine->arguments)
         args = storage->engine->arguments->children;
+    DataLake::rewriteS3CredentialArguments(args);
 
     String storage_endpoint = !settings.storage_endpoint.empty() ? settings.storage_endpoint : encodeLocationForURI(s3_location);
     if (args.empty())
@@ -599,7 +602,11 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     auto storage_settings = std::make_shared<DB::DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
     auto configuration = std::make_shared<DB::StorageS3IcebergConfiguration>(storage_settings);
-    DB::StorageObjectStorageConfiguration::initialize(*configuration, args, getContext(), false);
+    /// The engine arguments are the `CREATE DATABASE` arguments passed through verbatim, so the
+    /// fresh-definition validations apply only when the user supplied the database definition
+    /// in this server run (see `DatabaseDataLake::table_definition_mode`).
+    DB::StorageObjectStorageConfiguration::initialize(
+        *configuration, args, getContext(), /* with_table_structure */ false, /* table_id */ nullptr, table_definition_mode);
 
     auto object_storage = configuration->createObjectStorage(getContext(), true, {});
 
@@ -945,8 +952,12 @@ bool GlueCatalog::commitTableUpdate(
         request.SetDatabaseName(namespace_name);
         request.SetTableInput(buildUpdatedTableInput(existing, new_metadata_path, new_schema, new_metadata));
         /// Without it, a delayed retry could move the pointer back and drop the columns of a newer commit.
-        if (existing.VersionIdHasBeenSet())
-            request.SetVersionId(existing.GetVersionId());
+        if (!existing.VersionIdHasBeenSet())
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Glue did not return the version of table {}.{}, so the commit of {} cannot be conditional",
+                namespace_name, table_name, new_metadata_path);
+        request.SetVersionId(existing.GetVersionId());
         bool request_retried = false;
         request.SetRequestRetryHandler([&request_retried](const Aws::AmazonWebServiceRequest &) { request_retried = true; });
 

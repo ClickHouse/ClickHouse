@@ -111,12 +111,18 @@ void BaseSettingsHelpers::throwValuelessSettingHasValue(std::string_view name)
 
 String BaseSettingsHelpers::formatValueForErrorMessage(const Field & value)
 {
+    /// Masked before quoting: a quoted URL does not start with its scheme.
+    if (value.getType() == Field::Types::String)
+        return applyVisitor(FieldVisitorToString(), Field(formatValueForErrorMessage(value.safeGet<String>())));
+    /// `FieldVisitorToString` shows the secrets of a custom type, like the arguments of `disk`.
+    if (value.getType() == Field::Types::CustomType)
+        return formatValueForErrorMessage(value.safeGet<CustomType>().toString(/*show_secrets=*/false));
     return formatValueForErrorMessage(applyVisitor(FieldVisitorToString(), value));
 }
 
 String BaseSettingsHelpers::formatValueForErrorMessage(String str)
 {
-    maskURIPassword(str);
+    maskURICredentials(str);
     return str;
 }
 
@@ -127,8 +133,6 @@ void BaseSettingsHelpers::warningSettingNotFound(std::string_view name)
 
     if (!unknown_settings_warning_logged)
     {
-        static size_t MAX_UNKNOWN_SETTINGS_FOR_LOGGING = 3;
-
         if (unknown_settings.size() > MAX_UNKNOWN_SETTINGS_FOR_LOGGING)
         {
             Strings first_few(unknown_settings.begin(), unknown_settings.begin() + MAX_UNKNOWN_SETTINGS_FOR_LOGGING);
