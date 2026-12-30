@@ -765,14 +765,14 @@ void addInToJoinStepsIfPossible(
         }
 
         /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
-        auto [in_actions, rest_actions, split_nodes_mapping] = actions.split(
+        auto split = actions.split(
             {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
-        in_subquery->in_node = split_nodes_mapping.at(in_subquery->in_node);
-        in_subquery->actions = std::move(in_actions);
+        in_subquery->in_node = split.split_nodes_mapping.at(in_subquery->in_node);
+        in_subquery->actions = std::move(split.first);
 
         buildQueryPlanForUncorrelatedInSubquery(planner_context, query_plan, std::move(*in_subquery), std::move(subquery_plan), useful_sets);
 
-        actions = std::move(rest_actions);
+        actions = std::move(split.second);
     }
 
     /// Drop the extra columns the joins output, such as the key of the `IN`.
@@ -1967,7 +1967,7 @@ void addWindowSteps(QueryPlan & query_plan,
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == window_descriptions_size);
 
         auto window_step
-            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings));
+            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings), query_context);
         window_step->setStepDescription("Window step for window '" + window_description.window_name + "'", max_step_description_length);
         query_plan.addStep(std::move(window_step));
     }
