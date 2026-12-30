@@ -151,8 +151,8 @@ protected:
       *
       * Also used when executing on Nullable columns: `createBlockWithNestedColumns` leaves the rows
       * behind a NULL untouched, so a function that declines this contract is not executed on them
-      * either - they are filtered out first, and their result is masked out as NULL anyway. This
-      * means the nested value under a NULL is not observable for such a function, e.g.:
+      * either - they are filtered out first and get NULL, or the default if the result type cannot be
+      * `Nullable`. This means the nested value under a NULL is not observable for such a function, e.g.:
       *   select assumeNotNull(materialize(null::Nullable(Int32)) + 42) as x
       *   ┌──x─┐
       *   │ 42 │
@@ -604,7 +604,7 @@ public:
     /// For higher-order functions (functions, that have lambda expression as at least one argument).
     /// You pass data types with empty DataTypeFunction for lambda arguments.
     /// This function will replace it with DataTypeFunction containing actual types.
-    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments [[maybe_unused]]) const;
+    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments) const;
 
     /// Returns indexes of arguments, that must be ColumnConst
     virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }

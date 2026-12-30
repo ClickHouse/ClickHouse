@@ -139,6 +139,7 @@ TEST(Statistics, TryConvertToFloat64)
     EXPECT_FALSE(StatisticsUtils::tryConvertToFloat64(Field(Float64(1.0)), make_intrusive<DataTypeArray>(data_type)).has_value());
 }
 
+#if USE_DATASKETCHES
 TEST(Statistics, Estimator)
 {
     /// Register scalar functions used while interpreting estimator expressions so this
@@ -231,6 +232,7 @@ TEST(Statistics, Estimator)
     test_f("((a > 3 and a < 1000) or (a > 3 and a < 1011)) and (b = 500)", 503);
     test_f("a = 5 and a != 6", 1);
 }
+#endif
 
 TEST(Statistics, MinMaxEstimateLess)
 {
@@ -879,7 +881,7 @@ TEST(Statistics, BuildTypeMismatchThrows)
 
     /// A Decimal256 block, to reproduce STID 2404-35eb: an `Int64`-declared `uniq` collector
     /// (`AggregateFunctionUniq<long>`, column type `ColumnVector<long>`) fed a `ColumnDecimal<Decimal256>`.
-    auto decimal256_type = make_intrusive<DataTypeDecimal256>(20, 0);
+    auto decimal256_type = createDecimalMaxPrecision<Decimal256>(0);
     auto decimal256_block = [&](const String & column_name)
     {
         MutableColumnPtr col = decimal256_type->createColumn();

@@ -104,9 +104,12 @@ Int64 evaluateFunctions(
     return first_row;
 }
 
-Chunk packBlock(const SlidingBlock & block, MutableColumns results)
+Chunk packBlock(const SlidingBlock & block, MutableColumns results, const VectorWithMemoryTracking<size_t> & passthrough_indices)
 {
-    Columns columns = block.input_columns;
+    Columns columns;
+    columns.reserve(passthrough_indices.size() + results.size());
+    for (size_t index : passthrough_indices)
+        columns.push_back(block.input_columns[index]);
     columns.insert(columns.end(), std::make_move_iterator(results.begin()), std::make_move_iterator(results.end()));
 
     Chunk chunk;
@@ -234,7 +237,7 @@ void WindowTransform::evaluateRowsBatch()
 
     const bool block_complete = batch_start.row + bounds.rows == block.rows_count;
     if (block_complete)
-        pending_outputs.push_back(packBlock(block, std::exchange(current_results, {})));
+        pending_outputs.push_back(packBlock(block, std::exchange(current_results, {}), params.passthrough_indices));
 
     clearBounds(bounds);
 }

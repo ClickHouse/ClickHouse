@@ -35,6 +35,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CountAffectedRowsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -1071,36 +1072,6 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     return res;
 }
 
-Names MutationsInterpreter::getStoredNestedMembers(const String & table, const NameSet & excluded) const
-{
-    const auto * data = source.getMergeTreeData();
-    const auto & part = source.getMergeTreeDataPart();
-    if (!data || !part)
-        return {};
-
-    const bool share_nested_offsets = (*data->getSettings())[MergeTreeSetting::share_nested_offsets];
-    const auto & alter_conversions = source.getAlterConversions();
-
-    Names members;
-    for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
-    {
-        auto [column_table, member] = Nested::splitName(column.name);
-        if (member.empty() || column_table != table || excluded.contains(column.name) || !isArray(column.type))
-            continue;
-
-        String name_in_part = column.name;
-        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
-            name_in_part = alter_conversions->getColumnOldName(name_in_part);
-
-        auto column_in_part = part->getColumnsDescription().tryGetPhysical(name_in_part);
-        if (column_in_part && isArray(column_in_part->type)
-            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
-            members.push_back(column.name);
-    }
-
-    return members;
-}
-
 void MutationsInterpreter::prepare(bool dry_run)
 {
     auto component_guard = Coordination::setCurrentComponent("MutationsInterpreter");
@@ -1610,6 +1581,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 stages.back().column_to_updated.emplace(column_name, updated_column);
             }
+            stages.back().has_command_assignments = true;
 
             emit_materialized_recompute_stages(affected_materialized, command.mutation_version);
 
@@ -1724,9 +1696,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 /// Skipped only while executing, so an already-queued mutation drains instead of
                 /// retrying forever. Validation still reaches the throw below.
-                if (!dry_run && columns_desc.has(stat_column_name) && !columns_desc.hasPhysical(stat_column_name))
+                if (!dry_run && (!columns_desc.hasPhysical(stat_column_name) || columns_desc.get(stat_column_name).statistics.empty()))
                 {
-                    LOG_WARNING(logger, "Column {} is not physically stored, skipping statistics materialization", stat_column_name);
+                    LOG_WARNING(logger, "Column {} does not exist, is not physically stored or has no statistics, skipping statistics materialization", stat_column_name);
                     continue;
                 }
 
@@ -2137,9 +2109,13 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
             return {};
 
-        auto stored_members = getStoredNestedMembers(table, clear_column_names);
-        if (!stored_members.empty())
-            return stored_members.front();
+        for (const auto & sizes_source : getNestedSizesSourcesInPart(
+                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 /*share_nested_offsets=*/ true))
+        {
+            if (!clear_column_names.contains(sizes_source.name))
+                return sizes_source.name;
+        }
 
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {
@@ -2465,6 +2441,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             break;
         }
     }
+    /// A part read skips the optimizer's text index transforms; a validation applies them too, so that `ALTER` rejects what they reject.
+    const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
 
     /// Now, calculate the chain of actions for each stage except the first.
     /// Do it backwards to propagate information about columns required as input for a stage to the previous stage.
@@ -2696,6 +2674,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             dag_outputs.push_back(expression_nodes[0]);
 
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
+            if (text_index_table)
+                QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(filter_actions)));
         }
@@ -2799,6 +2779,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 stage.affected_rows_counting.updating_command_index_column_name = updating_command_index_dag_node->result_name;
             }
 
+            if (text_index_table && stage.has_command_assignments)
+                QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(update_actions)));
         }
@@ -3444,7 +3426,7 @@ QueryPipelineBuilder MutationsInterpreter::execute()
         {
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<CheckSortedTransform>(header, *sort_desc);
+                return std::make_shared<CheckSortedTransform>(header, bindSortDescription(*sort_desc, *header));
             });
         }
     }
