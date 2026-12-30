@@ -343,6 +343,23 @@ T decodeArrayLikeField(ReadBuffer & buf, size_t & complexity, size_t max_complex
     return value;
 }
 
+/// The paths and values of an `Object`, after its type byte.
+Object decodeObjectField(ReadBuffer & buf, size_t & complexity, size_t max_complexity)
+{
+    checkStackSize();
+
+    size_t size = 0;
+    readVarUInt(size, buf);
+    Object value;
+    for (size_t i = 0; i != size; ++i)
+    {
+        String name;
+        readStringBinaryGrowing(name, buf);
+        value[name] = decodeFieldImpl(buf, complexity, max_complexity);
+    }
+    return value;
+}
+
 Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexity)
 {
     ++complexity;
@@ -434,28 +451,18 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
             return map;
         }
         case FieldBinaryTypeIndex::Object:
-        {
-            checkStackSize();
-
-            size_t size = 0;
-            readVarUInt(size, buf);
-            Object value;
-            for (size_t i = 0; i != size; ++i)
-            {
-                String name;
-                readStringBinaryGrowing(name, buf);
-                value[name] = decodeFieldImpl(buf, complexity, max_complexity);
-            }
-            return value;
-        }
+            return decodeObjectField(buf, complexity, max_complexity);
         case FieldBinaryTypeIndex::ObjectWithSource:
         {
-            Field object = decodeFieldImpl(buf, complexity, max_complexity);
-            if (object.getType() != Field::Types::Object)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Expected an Object in a value of a JSON type with the source, got {}", object.getTypeName());
+            /// The object is checked before it's decoded, so malformed data cannot nest this type.
+            UInt8 object_type = 0;
+            readBinary(object_type, buf);
+            if (FieldBinaryTypeIndex(object_type) != FieldBinaryTypeIndex::Object)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Expected an Object in a value of a JSON type with the source, got Field type {0:#04x}", UInt64(object_type));
+            Object object = decodeObjectField(buf, complexity, max_complexity);
             String source;
             readStringBinaryGrowing(source, buf);
-            return ObjectWithSource(std::move(object.safeGet<Object>()), std::move(source));
+            return ObjectWithSource(std::move(object), std::move(source));
         }
         case FieldBinaryTypeIndex::AggregateFunctionState:
         {
