@@ -6,6 +6,8 @@
 #include <Access/User.h>
 
 #include <Core/Settings.h>
+#include <Common/FieldVisitorToString.h>
+#include <Common/SettingsChanges.h>
 
 #include <Common/HashTable/HashMap.h>
 #include <Common/SipHash.h>
@@ -1317,8 +1319,9 @@ bool settingCanAffectQueryRows(std::string_view setting_name)
     /// not invalidate a watermark either.
     /// `extremes` only adds a separate block of minimums and maximums next to the result and never
     /// changes its rows. `max_table_size_to_drop` / `max_partition_size_to_drop` only guard `DROP` and
-    /// `TRUNCATE`, and `allow_reserved_column_names` only relaxes the validation of column names in
-    /// `CREATE` and `ALTER`; a replacing refresh sets all three between its two source hashes (see
+    /// `TRUNCATE`, and `allow_reserved_column_names`, `allow_default_expressions_that_always_fail` and
+    /// `allow_nondeterministic_engine_arguments` only relax the validation of a definition in `CREATE`
+    /// and `ALTER`; a replacing refresh sets all of them between its two source hashes (see
     /// `StorageMaterializedView::prepareRefresh`). The result limits `max_result_rows` / `max_result_bytes` are deliberately not
     /// here: `StorageView`'s `getViewContext` pins them to zero, so they fold in as a constant for a
     /// plain view, but `StorageMaterializedView::readImpl` and a refresh run under the effective
@@ -1363,6 +1366,8 @@ bool settingCanAffectQueryRows(std::string_view setting_name)
         "max_table_size_to_drop",
         "max_partition_size_to_drop",
         "allow_reserved_column_names",
+        "allow_default_expressions_that_always_fail",
+        "allow_nondeterministic_engine_arguments",
     };
 
     if (settings_not_affecting_rows.contains(setting_name))
@@ -1389,7 +1394,7 @@ bool settingCanAffectQueryRows(std::string_view setting_name)
 void updateHashWithRowAffectingSettings(
     SipHash & hash, const Settings & settings, const NameSet * additional_table_filters_matchable_names, bool include_additional_result_filter)
 {
-    /// `changedToFlatMap` returns the changed settings in declaration order, which shifts whenever a
+    /// `changes` returns the changed settings in declaration order, which shifts whenever a
     /// setting is added in the middle of `Settings.cpp`. A refresh watermark outlives an upgrade, so
     /// the fold is sorted by name here: the hash then depends only on which settings are set to what,
     /// not on the order they were applied in nor on the version that computed it.
@@ -1397,18 +1402,17 @@ void updateHashWithRowAffectingSettings(
     /// value would make two distinct credentials hash the same, and a setting that does change the
     /// rows a query reads - a different account behind `s3_*` credentials, for example - would then
     /// leave the hash unmoved and a stale result would be served as up to date.
-    const FlatStringMap changed = settings.changedToFlatMap(/* show_secrets */ true);
-    std::vector<std::pair<std::string_view, std::string_view>> row_affecting;
+    const SettingsChanges changed = settings.changes();
+    std::vector<std::pair<std::string_view, String>> row_affecting;
     row_affecting.reserve(changed.size());
-    /// Keeps the canonical form of the matching `additional_table_filters` entries alive for the views below.
-    String matching_additional_table_filters;
-    changed.forEach([&](std::string_view name, std::string_view value)
+    for (const auto & change : changed)
     {
+        const std::string_view name = change.name;
         if (!settingCanAffectQueryRows(name))
-            return;
+            continue;
 
         if (!include_additional_result_filter && name == "additional_result_filter")
-            return;
+            continue;
 
         /// An `additional_table_filters` entry only takes effect on a table whose name or alias matches
         /// its key, so with the set of names the query can reach, an entry keyed by any other table
@@ -1427,13 +1431,14 @@ void updateHashWithRowAffectingSettings(
             }
             /// No entry applies: the same as not having the setting at all.
             if (matching.empty())
-                return;
+                continue;
             /// The matching entries are not sorted: the planner applies only the first entry whose key
             /// matches a table (`parseAdditionalFilterAstIfNeeded`), and two different keys can match the
             /// same one - its bare and its qualified name, or an alias and a name - so reversing them can
             /// change the rows. Which keys refer to the same table is not known here, so the order of all
             /// the matching entries is kept: reordering them can move the hash without changing a row,
             /// but never the other way around.
+            String matching_additional_table_filters;
             WriteBufferFromString out(matching_additional_table_filters);
             for (const auto & [table, filter] : matching)
             {
@@ -1441,13 +1446,13 @@ void updateHashWithRowAffectingSettings(
                 writeStringBinary(filter, out);
             }
             out.finalize();
-            row_affecting.emplace_back(name, matching_additional_table_filters);
-            return;
+            row_affecting.emplace_back(name, std::move(matching_additional_table_filters));
+            continue;
         }
 
-        row_affecting.emplace_back(name, value);
-    });
-    /// The views point into `changed.data`, which outlives this loop.
+        row_affecting.emplace_back(name, applyVisitor(FieldVisitorToString(), change.value));
+    }
+    /// The names point into `changed`, which outlives this loop.
     std::sort(row_affecting.begin(), row_affecting.end());
 
     /// Frame the collection and each name and value with its length: `SipHash::update` of a string
