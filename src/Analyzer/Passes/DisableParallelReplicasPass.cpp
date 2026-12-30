@@ -15,6 +15,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMemory.h>
+#include <Storages/StorageView.h>
 
 namespace DB
 {
@@ -32,6 +33,11 @@ static bool canUseParallelReplicas(const ContextPtr & context)
 }
 
 /// Only `Memory` temporary tables are sent to the replicas, other temporary tables and temporary views are not.
+static bool isTemporaryTableNotSentToReplicas(const IStorage & storage)
+{
+    return storage.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE && !typeid_cast<const StorageMemory *>(&storage);
+}
+
 class FindTemporaryTableNotSentToReplicasVisitor : public InDepthQueryTreeVisitorWithContext<FindTemporaryTableNotSentToReplicasVisitor>
 {
 public:
@@ -42,9 +48,9 @@ public:
         , parallel_replicas_possible(canUseParallelReplicas(context))
     {}
 
-    [[nodiscard]] bool found() const { return parallel_replicas_possible && reads_temporary_table; }
+    [[nodiscard]] bool found() const { return reads_temporary_table; }
 
-    bool needChildVisit(QueryTreeNodePtr &, QueryTreeNodePtr &) const { return !found(); }
+    bool needChildVisit(QueryTreeNodePtr &, QueryTreeNodePtr &) const { return !reads_temporary_table; }
 
     void enterImpl(QueryTreeNodePtr & node)
     {
@@ -54,15 +60,27 @@ public:
             return;
         }
 
+        if (!parallel_replicas_possible)
+            return;
+
         const auto * table_node = node->as<TableNode>();
-        if (reads_temporary_table || !table_node)
+        const auto * table_function_node = node->as<TableFunctionNode>();
+        if (!table_node && !table_function_node)
             return;
 
-        const auto & storage = table_node->getStorage();
-        if (storage->getStorageID().database_name != DatabaseCatalog::TEMPORARY_DATABASE || typeid_cast<const StorageMemory *>(storage.get()))
-            return;
-
-        reads_temporary_table = true;
+        const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        if (isTemporaryTableNotSentToReplicas(*storage))
+        {
+            reads_temporary_table = true;
+        }
+        else if (
+            typeid_cast<const StorageView *>(storage.get())
+            || (table_function_node && !table_function_node->getUnresolvedArgumentIndexes().empty()))
+        {
+            /// The tree does not show what a view or an unresolved argument reads, it may be any temporary table of the session.
+            for (const auto & [_, external_table] : getContext()->getExternalTables())
+                reads_temporary_table |= isTemporaryTableNotSentToReplicas(*external_table);
+        }
     }
 
 private:

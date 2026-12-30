@@ -29,6 +29,9 @@ SELECT count() FROM t_regular WHERE a GLOBAL IN (SELECT a FROM t_temporary) SETT
 SELECT count() FROM t_regular WHERE a IN (SELECT a FROM v_temporary) SETTINGS parallel_replicas_local_plan = 0;
 SELECT * FROM (SELECT sum(a) FROM t_temporary SETTINGS enable_parallel_replicas = 1, parallel_replicas_local_plan = 0) SETTINGS enable_parallel_replicas = 0;
 SELECT sum(a) FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_stored SETTINGS parallel_replicas_allow_view_over_mergetree = 1, parallel_replicas_local_plan = 0;
+SELECT count() FROM t_regular WHERE a IN (SELECT a FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_stored) SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_regular WHERE a IN (SELECT a FROM view(SELECT a FROM t_temporary)) SETTINGS parallel_replicas_local_plan = 0;
+SELECT count() FROM t_regular WHERE toString(a) NOT IN (SELECT explain FROM (EXPLAIN SELECT a FROM t_temporary)) SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_regular WHERE a IN t_memory SETTINGS parallel_replicas_local_plan = 1) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
 
 DROP TEMPORARY VIEW v_temporary;
