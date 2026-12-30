@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# no-darwin: the file system is case-insensitive, and names that differ only in case need separate metadata files.
 # Mixed-case database, access control and real-name logging with enable_case_insensitive_syntax.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

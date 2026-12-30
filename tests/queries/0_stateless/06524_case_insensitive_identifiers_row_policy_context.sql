@@ -1,4 +1,5 @@
--- Tags: no-fasttest, no-parallel-replicas
+-- Tags: long, no-fasttest, no-parallel-replicas
+-- long: the thread fuzzer of the flaky check slows down every one of the many small reads.
 -- no-fasttest: `transactionLatestSnapshot` needs the transaction log.
 -- no-parallel-replicas: every read of `t` becomes a remote read, which needs far more memory than the limit.
 -- With `enable_case_insensitive_syntax` a row policy is analyzed in a context of its own. It must live as long as the read:

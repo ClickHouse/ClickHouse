@@ -1,3 +1,5 @@
+-- Tags: no-darwin
+-- no-darwin: the file system is case-insensitive, and tables such as `foo` and `Foo` need separate metadata files.
 -- Database and table name resolution with enable_case_insensitive_syntax.
 -- Columns here are lower-case only.
 

@@ -1,3 +1,5 @@
+-- Tags: no-darwin
+-- no-darwin: the file system is case-insensitive, so `SHOW CREATE TABLE T_LIM` finds the metadata file of `t_lim`.
 -- Limitations and case-sensitive corners of `enable_case_insensitive_syntax` that need evidence.
 
 -- A replica resolves the query text ignoring case too, so names that differ only in case collide there.
