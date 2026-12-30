@@ -7637,6 +7637,7 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "timeSeriesIncreaseToGrid",
              "timeSeriesInstantDeltaToGrid",
              "timeSeriesInstantRateToGrid",
+             "timeSeriesLastSampleToGrid",
              "timeSeriesLastToGrid",
              "timeSeriesMaxToGrid",
              "timeSeriesMinToGrid",

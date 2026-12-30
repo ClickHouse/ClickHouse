@@ -77,6 +77,7 @@ namespace Setting
     extern const SettingsBool allow_default_expressions_that_always_fail;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool allow_statistics;
+    extern const SettingsBool allow_suspicious_codecs;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool flatten_nested;
@@ -1386,7 +1387,8 @@ void AlterCommand::apply(
             context,
             metadata.primary_key,
             context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
-                                                                                 : TTLValidationMode::Validate);
+                                                                                 : TTLValidationMode::Validate,
+            /*trust_recompression_codec=*/ isSecondaryDDLReplay(context));
     }
     else if (type == REMOVE_TTL)
     {
@@ -2307,6 +2309,37 @@ void AlterCommands::apply(
         try
         {
             validateColumnCodecs(metadata_copy.columns, CodecValidationSettings::trusted());
+
+            /// The codecs of a column that this `ALTER` adds or gives a type are checked with its final type, as `CREATE` checks
+            /// them: an earlier command may have set them for another type. The codecs of any other column are stored definitions.
+            if (!is_secondary_ddl_replay && !context->getSettingsRef()[Setting::allow_suspicious_codecs])
+            {
+                NameSet columns_typed_by_alter;
+                for (const AlterCommand & command : *this)
+                    if (!command.ignore
+                        && (command.type == AlterCommand::ADD_COLUMN || (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)))
+                        columns_typed_by_alter.insert(command.column_name);
+
+                const auto & factory = CompressionCodecFactory::instance();
+                for (const auto & column : metadata_copy.columns)
+                {
+                    if (!columns_typed_by_alter.contains(column.name))
+                        continue;
+                    try
+                    {
+                        if (column.codec)
+                            factory.checkCodecIsApplicableToDataTypesKnownAtInsert(column.codec, *column.type);
+                        for (const auto & [subcolumn_name, subcolumn_codec] : column.subcolumn_codecs)
+                            if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+                                factory.checkCodecIsApplicableToDataTypesKnownAtInsert(subcolumn_codec, *subcolumn_type);
+                    }
+                    catch (Exception & exception)
+                    {
+                        exception.addMessage("while validating the codecs of column {}", backQuote(column.name));
+                        throw;
+                    }
+                }
+            }
         }
         catch (const Exception & exception)
         {
@@ -2558,7 +2591,8 @@ void validateSubcolumnCodecCommand(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 
     CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-        command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
+        command.codec, subcolumn.type,
+        isSecondaryDDLReplay(context) ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef()));
 }
 
 void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
@@ -2629,7 +2663,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet renamed_columns;
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
-    const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    /// A secondary replay re-executes what its initiator already validated.
+    const CodecValidationSettings codec_validation_settings = isSecondaryDDLReplay(context)
+        ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
     auto check_codec_is_applied = [&](const AlterCommand & command)
     {
         if (isSecondaryDDLReplay(context))
