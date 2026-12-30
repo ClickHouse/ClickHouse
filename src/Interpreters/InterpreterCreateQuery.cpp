@@ -2382,6 +2382,16 @@ namespace
             setNullTableEngine(storage);
     }
 
+    /// The same for the table function of `CREATE TABLE ... AS f(...)`, with `restore_replace_external_table_functions_to_null`.
+    bool isExternalTableFunctionReplacedWithNull(const IAST & table_function, const ContextPtr & context)
+    {
+        if (!context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+            return false;
+
+        auto properties = TableFunctionFactory::instance().tryGetProperties(table_function.as<const ASTFunction &>().name);
+        return !properties || !properties->allow_readonly;
+    }
+
     void setNullDictionarySourceIfExternal(ASTCreateQuery & create_query, const ContextPtr & context)
     {
         /// Nothing to replace: a definition without a source is rejected later by `getDictionaryConfigurationFromAST`.
@@ -2523,13 +2533,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 {
     if (create.as_table_function)
     {
-        if (getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+        if (isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
         {
-            const auto & factory = TableFunctionFactory::instance();
-
-            auto properties = factory.tryGetProperties(create.as_table_function->as<ASTFunction>()->name);
-            if (properties && properties->allow_readonly)
-                return;
             if (!create.storage)
             {
                 auto storage_ast = make_intrusive<ASTStorage>();
@@ -5124,7 +5129,10 @@ BlockIO InterpreterCreateQuery::execute()
     /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
     /// The arguments are checked to be deterministic before they are replaced with their values, which hides the
     /// functions that computed them.
-    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    /// `setEngine` discards the arguments of a function that it replaces with `Null`, before the query is sent to other hosts.
+    /// Such arguments may have no value here, e.g. if they read a dictionary that `RESTORE` does not restore.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())
+        && !isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
     {
         checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
         evaluateArgumentsOfTableFunction(create, getContext());
