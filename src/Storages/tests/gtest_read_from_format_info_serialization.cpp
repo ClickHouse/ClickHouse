@@ -9,6 +9,7 @@
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
+#include <Storages/SelectQueryInfo.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/tests/gtest_global_context.h>
 
@@ -86,4 +87,43 @@ TEST(ReadFromFormatInfoSerialization, CurrentStepVersionRoundTrips)
     }
 
     EXPECT_NE(serialize(makeInfo({}), legacy_step_version), serialize(makeInfo({}), current_step_version));
+}
+
+/// A column consumed only by `PREWHERE` and removed from the read info must lose its serialization hint as well,
+/// otherwise `deserialize` rejects the hint of a column absent from `columns_description`.
+TEST(ReadFromFormatInfoSerialization, RemovedPrewhereInputDropsHint)
+{
+    NamesAndTypesList columns{{"a", DB::make_intrusive<DataTypeUInt8>()}, {"b", DB::make_intrusive<DataTypeUInt64>()}};
+
+    ReadFromFormatInfo info;
+    ActionsDAG prewhere_actions;
+    for (const auto & column : columns)
+    {
+        info.source_header.insert({column.type->createColumn(), column.type, column.name});
+        info.format_header.insert({column.type->createColumn(), column.type, column.name});
+        prewhere_actions.getOutputs().push_back(&prewhere_actions.addInput(column.name, column.type));
+    }
+    info.columns_description = ColumnsDescription(columns);
+    info.requested_columns = columns;
+
+    SerializationInfo::Settings settings;
+    settings.ratio_of_defaults_for_sparse = 0.9;
+    info.serialization_hints = SerializationInfoByName(columns, settings);
+    ASSERT_TRUE(info.serialization_hints.contains("a"));
+    ASSERT_TRUE(info.serialization_hints.contains("b"));
+
+    info.prewhere_info = std::make_shared<PrewhereInfo>(std::move(prewhere_actions), "a");
+    info.prewhere_info->need_filter = true;
+
+    auto dropped = removeUnusedPrewhereInputsFromFormatInfo(info, nullptr, {0});
+    ASSERT_TRUE(dropped.has_value());
+    EXPECT_FALSE(info.columns_description.has("a"));
+    EXPECT_FALSE(info.serialization_hints.contains("a"));
+    EXPECT_TRUE(info.serialization_hints.contains("b"));
+
+    const String bytes = serialize(info, current_step_version);
+    auto restored = deserialize(bytes, current_step_version);
+    EXPECT_FALSE(restored.serialization_hints.contains("a"));
+    EXPECT_TRUE(restored.serialization_hints.contains("b"));
+    EXPECT_EQ(bytes, serialize(restored, current_step_version));
 }
