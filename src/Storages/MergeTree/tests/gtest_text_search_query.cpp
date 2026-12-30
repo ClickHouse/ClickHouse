@@ -13,8 +13,8 @@ UInt128 hashOfPattern(const String & pattern)
     std::vector<OptimizedRegularExpression> patterns;
     patterns.emplace_back(pattern);
 
-    const TextSearchQuery query("like", TextSearchMode::Any, TextIndexDirectReadMode::None, {}, std::move(patterns));
-    return query.getHash();
+    const auto query = TextSearchQuery::fromPatterns("like", TextIndexDirectReadMode::None, std::move(patterns), /*automaton_budget=*/ nullptr);
+    return query->getHash();
 }
 
 }

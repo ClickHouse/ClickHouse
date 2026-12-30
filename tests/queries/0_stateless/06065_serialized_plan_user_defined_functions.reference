@@ -1,0 +1,23 @@
+-- serialize_query_plan
+2
+2
+3
+3
+[1]
+[1]
+[2]
+[2]
+[3]
+[3]
+2
+2
+3
+3
+-- make_distributed_plan
+1	
+0	make_distributed_plan does not support user defined function test_function: it is an object of the initiator
+0	make_distributed_plan does not support user defined function wasm_f: it is an object of the initiator
+1	
+0	make_distributed_plan does not support user defined function test_function: it is an object of the initiator
+6
+6

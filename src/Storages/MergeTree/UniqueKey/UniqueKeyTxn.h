@@ -6,6 +6,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Common/Logger.h>
 
+#include <functional>
 #include <unordered_map>
 #include <mutex>
 #include <memory>
@@ -36,7 +37,8 @@ class PartitionWriteGuard;
 ///      committing transaction, so this precedes the commit;
 ///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
-/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write.
+/// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write. A write that staged nothing, or
+/// that `abort` refused, waits for the newest committed part instead, so it reads the rows it lost to.
 /// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
 /// `stage` and `publish`, and optionally `prepare`.
 class IUniqueKeyCommit
@@ -70,6 +72,9 @@ public:
     /// Work that needs no partition guard, run before it is taken; a throw rolls the transaction back like one from `stage`
     virtual void prepare() {}
 
+    /// Whether to repeat `prepare` while this write is pending; `prepare` must then be repeatable
+    [[nodiscard]] virtual bool optimizeRepeatedPrepare() const { return false; }
+
     /// Put everything on disk inside the part this write will publish
     virtual std::optional<StagedWrite> stage(const PartitionWriteGuard & guard) = 0;
 
@@ -88,6 +93,31 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context,
 /// mutation tasks, which are handed the statement's transaction. Prefer the overload above: it
 /// cannot be passed the wrong transaction.
 MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
+
+/// A partition's write lock. One waiter at a time is pending, as in Linux's `qspinlock`, and does its work before it
+/// gets the lock:
+///
+///   A  |-------- locked --------|
+///   B  |-- while_pending() --|  |-------- locked --------|
+///   C     waits for `pending`   |-- while_pending() --|  |-- locked --
+///
+/// time ->
+class PartitionLock
+{
+public:
+    [[nodiscard]] std::unique_lock<std::mutex> lock() { return std::unique_lock(locked); }
+
+    [[nodiscard]] std::unique_lock<std::mutex> lock(const std::function<void()> & while_pending)
+    {
+        std::lock_guard pending_lock(pending);
+        while_pending();
+        return std::unique_lock(locked);
+    }
+
+private:
+    std::mutex locked;
+    std::mutex pending;
+};
 
 class UniqueKeyTxnManager
 {
@@ -112,12 +142,16 @@ private:
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
 
+    /// Waits until the committed Active parts are visible. Their csn is read under the guard, as a merge in flight could hide
+    /// the winner's part afterwards; the wait is outside it, so it blocks no other writer.
+    void waitForCommittedPartsVisible(const String & partition_id, std::optional<PartitionWriteGuard> & write_guard) const;
+
     /// The pessimistic write lock for a partition
-    std::mutex & partitionLock(const String & partition_id);
+    PartitionLock & partitionLock(const String & partition_id);
 
     /// Created on demand, never evicted. Node-based, so a reference survives a rehash.
     std::mutex partition_locks_mutex;
-    std::unordered_map<String, std::mutex> partition_locks;
+    std::unordered_map<String, PartitionLock> partition_locks;
 
     const MergeTreeData & data;
     DeleteBitmapStorePtr delete_bitmap_store;

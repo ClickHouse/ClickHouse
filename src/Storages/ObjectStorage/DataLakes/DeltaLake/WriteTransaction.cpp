@@ -174,7 +174,6 @@ void WriteTransaction::create(const DB::Names & partition_columns)
     engine = kernel_helper->getEngine();
 
     /// The transaction starts from the latest version of the table.
-    using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
     using KernelTransactionBuilder
         = DeltaLake::KernelPointerWrapper<::ExclusiveUpdateTableTransactionBuilder, ::free_update_table_txn_builder>;
 
@@ -184,7 +183,7 @@ void WriteTransaction::create(const DB::Names & partition_columns)
             engine.get()),
         "get_snapshot_builder");
     /// `snapshot_builder_build` consumes the builder on both success and failure.
-    KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
+    snapshot = DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build");
 
     KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
         ::new_update_table_txn_builder(
@@ -252,10 +251,38 @@ void WriteTransaction::validateSchema(const DB::Block & header) const
     }
 }
 
+void WriteTransaction::createStatisticsWriter(const DB::Block & header, DB::ObjectStoragePtr object_storage, DB::ContextPtr context)
+{
+    assertTransactionCreated();
+    statistics_writer = TableStatisticsNdvWriter::create(
+        snapshot.get(), engine.get(), header, path_prefix, std::move(object_storage), std::move(context));
+}
+
 void WriteTransaction::commit(const std::vector<CommitFile> & files)
 {
     assertTransactionCreated();
 
+    std::optional<String> statistics_configuration;
+    if (statistics_writer)
+        statistics_configuration = statistics_writer->write();
+
+    try
+    {
+        commitImpl(files, statistics_configuration);
+    }
+    catch (...)
+    {
+        if (statistics_writer)
+            statistics_writer->onCommitFailed();
+        throw;
+    }
+
+    if (statistics_writer)
+        statistics_writer->onCommitted();
+}
+
+void WriteTransaction::commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration)
+{
     LOG_TEST(log, "Will commit {} files", files.size());
     auto write_metadata = getWriteMetadata(files, log);
 
@@ -308,6 +335,15 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
         ::update_table_txn_add_files(transaction.get(), engine_data.release());
     } while (begin < write_metadata.num_rows);
 
+    if (statistics_configuration)
+        transaction = DeltaLake::KernelUtils::unwrapResult(
+            ::update_table_txn_with_domain_metadata(
+                transaction.release(),
+                DeltaLake::KernelUtils::toDeltaString(TABLE_STATISTICS_DOMAIN),
+                DeltaLake::KernelUtils::toDeltaString(*statistics_configuration),
+                engine.get()),
+            "update_table_txn_with_domain_metadata");
+
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
@@ -331,15 +367,13 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
 
     try
     {
-        using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
-
         auto post_commit_snapshot = ::committed_transaction_post_commit_snapshot(&committed);
         if (post_commit_snapshot.tag != decltype(post_commit_snapshot)::Tag::Some)
             return;
-        KernelSnapshot snapshot(post_commit_snapshot.some._0);
+        KernelSnapshot committed_snapshot(post_commit_snapshot.some._0);
 
         UInt64 interval = default_checkpoint_interval;
-        ::visit_metadata_configuration(snapshot.get(), &interval, &visitCheckpointInterval);
+        ::visit_metadata_configuration(committed_snapshot.get(), &interval, &visitCheckpointInterval);
         if (version % interval != 0)
             return;
 
@@ -348,7 +382,7 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
         KernelExternEngine checkpoint_engine(DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build"));
 
         auto result = DeltaLake::KernelUtils::unwrapResult(
-            ::checkpoint_snapshot(snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
+            ::checkpoint_snapshot(committed_snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
         const bool written = result.tag == ::FfiCheckpointWriteResult::Tag::FfiCheckpointWriteResultWritten;
         KernelSnapshot checkpointed_snapshot(written ? result.written._0 : result.already_exists._0);
 
