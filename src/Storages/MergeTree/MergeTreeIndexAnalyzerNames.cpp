@@ -61,6 +61,19 @@ namespace
 /// their types and values (one-row constant columns), see `foldedConstantMatches`.
 using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, ColumnPtr>>;
 
+/// Whether two types describe the same values that functions compute the same on, ignoring the
+/// top-level `LowCardinality` (only a representation of the same values). `IDataType::equals` is not
+/// enough: it ignores the parameters that do not change the representation, but change the results
+/// of functions, such as the time zone of `DateTime` (`toString` formats the same timestamp
+/// differently in `UTC` and in `Europe/Berlin`), also inside composite types. The name of a type
+/// includes all its parameters.
+bool isSameValueType(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    const auto lhs_type = removeLowCardinality(lhs);
+    const auto rhs_type = removeLowCardinality(rhs);
+    return lhs_type->equals(*rhs_type) && lhs_type->getName() == rhs_type->getName();
+}
+
 /// Whether two one-row columns of a constant of the type `type` hold the same value. `Field` comparison
 /// is not enough: it equates `-0.0` with `+0.0`, but functions can distinguish them (e.g. `cityHash64`
 /// hashes the bits), so the binary representations are compared. These are taken from the columns,
@@ -104,7 +117,7 @@ bool isSameKeyExpressionNode(const ActionsDAG::Node * lhs, const ActionsDAG::Nod
     while (rhs->type == ActionsDAG::ActionType::ALIAS)
         rhs = rhs->children.front();
 
-    if (lhs->type != rhs->type || !removeLowCardinality(lhs->result_type)->equals(*removeLowCardinality(rhs->result_type)))
+    if (lhs->type != rhs->type || !isSameValueType(lhs->result_type, rhs->result_type))
         return false;
 
     const bool lhs_is_const = lhs->column && isColumnConst(*lhs->column);
@@ -243,7 +256,7 @@ bool foldedConstantMatches(const ConstantNode & constant_node, const FoldedConst
         return isEnumCastIntroducedByRewrite(constant_node, folded_constants);
 
     const auto & [type, value] = it->second;
-    return type->equals(*constant_node.getResultType()) && isSameConstantValue(type, *value, *constant_node.getColumn());
+    return isSameValueType(type, constant_node.getResultType()) && isSameConstantValue(type, *value, *constant_node.getColumn());
 }
 
 bool foldedConstantsMatch(const QueryTreeNodePtr & node, const FoldedConstants & folded_constants)
@@ -517,7 +530,7 @@ AlternativeKeyExpressionPtr computeAlternativeExpression(
         /// keeps its source columns), so look the key column up by name.
         const auto * original_output = expression->getActionsDAG().tryFindInOutputs(column_names[i]);
         if (!original_output
-            || !removeLowCardinality(outputs[i]->result_type)->equals(*removeLowCardinality(original_output->result_type))
+            || !isSameValueType(outputs[i]->result_type, original_output->result_type)
             || getRequiredStorageColumns(outputs[i], storage_columns) != getRequiredStorageColumns(original_output, storage_columns))
             return nullptr;
     }

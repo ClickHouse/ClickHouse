@@ -1,0 +1,8 @@
+primary key, by name	1
+primary key, by structure	1
+primary key, without index	1
+minmax, by name	1
+minmax, by structure	1
+minmax, without index	1
+partition key, by name	1
+partition key, by structure	1
