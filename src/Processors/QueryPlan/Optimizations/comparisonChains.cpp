@@ -97,6 +97,9 @@ struct ComparisonChains
         if (atom.type != ActionsDAG::ActionType::FUNCTION || atom.children.size() != 2
             || !atom.function_base->getComparisonOrderDomain().isValid())
             return;
+        /// a comparison with a Nullable result compares nested values at run time, without one order
+        if (atom.result_type->isNullable())
+            return;
         /// an equality bounds from both sides, so its types need an order
         if (!std::ranges::all_of(atom.children, [](const Node * child) { return child->result_type->isComparable(); }))
             return;

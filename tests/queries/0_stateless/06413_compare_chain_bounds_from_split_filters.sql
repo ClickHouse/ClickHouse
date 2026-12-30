@@ -55,3 +55,9 @@ CREATE TABLE t_chain_qbit (a QBit(Float32, 1), b QBit(Float32, 1)) ENGINE = Merg
 INSERT INTO t_chain_qbit SELECT [1]::QBit(Float32, 1), [1]::QBit(Float32, 1);
 SELECT 'equality without an order', count() FROM t_chain_qbit PREWHERE a = b WHERE a = [1]::QBit(Float32, 1) AND b = [2]::QBit(Float32, 1);
 DROP TABLE t_chain_qbit;
+
+-- the comparison of Dynamic values in a tuple has no single order, so it makes no chain
+CREATE TABLE t_chain_dynamic (a Tuple(Dynamic), b Tuple(Dynamic), INDEX ia a TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_chain_dynamic SELECT tuple(toDecimal64('36028797018963966.9', 1)::Dynamic), tuple(toInt64(36028797018963967)::Dynamic);
+SELECT 'comparison without one order', count() FROM t_chain_dynamic PREWHERE a < b WHERE b < tuple(toFloat64(36028797018963968)::Dynamic);
+DROP TABLE t_chain_dynamic;
