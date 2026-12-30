@@ -16,6 +16,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
@@ -171,6 +172,7 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     addRule(createDistinctImplementation());
     addRule(createMergingAggregationImplementation());
     addRule(createLocalReadImplementation());
+    addRule(createCommonBufferImplementation());
     addRule(createParallelReadImplementation());
     addRule(createReplicatedReadImplementation());
     addRule(createReplicatedSubplanImplementation());
@@ -233,6 +235,8 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
 
     auto group_expression = std::make_shared<GroupExpression>(std::move(node.step));
     auto group_id = memo.addGroup(group_expression);
+    if (const auto * writer = typeid_cast<const SaveSubqueryResultToBufferStep *>(group_expression->getQueryPlanStep()))
+        memo.setCommonBufferWriterGroup(writer->getBufferId(), group_id);
     for (auto * child_node : node.children)
     {
         auto [input_group_id, pending_props] = addGroup(*child_node);
@@ -425,7 +429,7 @@ static void addLocalTopNLimitAbovePartialSort(QueryPlan & plan)
     plan.getRootNode()->cost_estimation = sort_estimation;
 }
 
-QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, ExpressionProperties required_properties)
+QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, const ExpressionProperties & required_properties)
 {
     const auto & cost_config = memo.getContext().cost_config;
 

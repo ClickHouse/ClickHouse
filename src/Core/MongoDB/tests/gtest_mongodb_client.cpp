@@ -394,7 +394,6 @@ TEST(MongoDBAuthentication, SASLPrep)
 #endif
 }
 
-#if USE_SSL
 TEST(MongoDBAuthentication, Scram)
 {
     {
@@ -457,6 +456,5 @@ TEST(MongoDBAuthentication, Scram)
     EXPECT_EQ(final_message_code("r=nonceSERVER,i=4096"), ErrorCodes::MONGODB_ERROR);
     EXPECT_EQ(final_message_code("e=unknown-user"), ErrorCodes::MONGODB_ERROR);
 }
-#endif
 
 #endif

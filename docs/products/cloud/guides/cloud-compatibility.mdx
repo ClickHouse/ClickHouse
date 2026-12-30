@@ -1,5 +1,4 @@
 ---
-slug: /whats-new/cloud-compatibility
 sidebarTitle: 'Cloud compatibility'
 title: 'Cloud compatibility'
 description: 'This guide provides an overview of what to expect functionally and operationally in ClickHouse Cloud.'
@@ -110,6 +109,8 @@ This means:
 Experimental features are disabled in ClickHouse Cloud services to ensure the stability of service deployments.
 
 ### Named collections {#named-collections}
+
+In ClickHouse Cloud, named collections are designed to store secrets, and once stored, the values aren't visible to any user.
 
 DDL-created [named collections](/concepts/features/configuration/server-config/named-collections) are in private preview in ClickHouse Cloud. Enablement is per service: each new service starts with DDL-created named collections disabled, even if other services in the same organization already have them enabled. Contact Support to enable them for each service that needs them. Named collections defined in configuration files aren't available because users can't modify server configuration files in ClickHouse Cloud.
 
