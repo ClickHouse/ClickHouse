@@ -2,6 +2,7 @@
 
 #include <Databases/DatabaseMetadataDiskSettings.h>
 #include <Databases/DatabaseOnDisk.h>
+#include <Common/ThreadPool.h>
 
 
 namespace DB
@@ -68,9 +69,7 @@ public:
     DatabaseDetachedTablesSnapshotIteratorPtr getDetachedTablesIterator(
         ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
-    VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
-
-    StoragePtr detachTableUnlocked(const String & table_name) TSA_REQUIRES(mutex) override;
+    Strings getAllTableNames(ContextPtr context) const override;
 
     void alterTable(
         ContextPtr context,
@@ -88,15 +87,15 @@ public:
 
     static void setMergeTreeEngine(ASTCreateQuery & create_query, ContextPtr context, bool replicated);
 
+    /// The name of the engine that `setMergeTreeEngine` sets for a table of the engine `engine_name`.
+    /// For `replicated = false`, `engine_name` must start with `Replicated`.
+    static String getConvertedMergeTreeEngineName(const String & engine_name, bool replicated);
+
     /// Rejects a conversion to a replicated engine whose Keeper path would not be a safe one.
     /// Contacts nothing and mutates nothing, so a caller can run it before its own side effects.
     static void checkReplicaPathIsSafe(const ASTCreateQuery & create_query, ContextPtr context);
 
 protected:
-    /// Erase pending async load/startup task references for a table. Must hold `mutex`.
-    /// Shared by detachTableUnlocked and the Atomic rename detach path (issue #91777).
-    void eraseAsyncLoadState(const String & table_name) TSA_REQUIRES(mutex);
-
     virtual void commitAlterTable(
         const StorageID & table_id,
         const String & table_metadata_tmp_path,
@@ -116,6 +115,10 @@ protected:
     DatabaseMetadataDiskSettings database_metadata_disk_settings;
     DiskPtr metadata_disk_ptr;
 
+    /// The CREATE queries of the `Replicated*MergeTree` tables of a database with `lazy_load_tables`, found by the
+    /// metadata scan and consumed by `restoreMetadataAfterConvertingToReplicated` at table startup.
+    std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
+
 private:
     bool shouldLazyLoad(const ASTCreateQuery & query, LoadingStrictnessLevel mode) const;
     void loadTableLazy(
@@ -127,6 +130,7 @@ private:
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     String getConvertToReplicatedFlagPath(const String & name, bool tableStarted);
+    StoragePolicyPtr getStoragePolicyFromCreateQuery(const ASTCreateQuery & create_query, bool create_custom_disk) const;
 };
 
 }

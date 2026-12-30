@@ -16,6 +16,8 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
+    extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int TYPE_MISMATCH;
     extern const int UNKNOWN_TYPE;
 }
@@ -25,7 +27,7 @@ CassandraSource::CassandraSource(
     const String & query_str,
     SharedHeader & sample_block,
     size_t max_block_size_)
-    : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
+    : ISource(sample_block)
     , session(session_)
     , statement(query_str.c_str(), /*parameters count*/ 0)
     , max_block_size(max_block_size_)
@@ -41,70 +43,70 @@ void CassandraSource::insertValue(IColumn & column, ValueType type, const CassVa
     {
         case ValueType::vtUInt8:
         {
-            cass_int8_t value = 0;
+            cass_int8_t value;
             cass_value_get_int8(cass_value, &value);
             assert_cast<ColumnUInt8 &>(column).insertValue(static_cast<UInt8>(value));
             break;
         }
         case ValueType::vtUInt16:
         {
-            cass_int16_t value = 0;
+            cass_int16_t value;
             cass_value_get_int16(cass_value, &value);
             assert_cast<ColumnUInt16 &>(column).insertValue(static_cast<UInt16>(value));
             break;
         }
         case ValueType::vtUInt32:
         {
-            cass_int32_t value = 0;
+            cass_int32_t value;
             cass_value_get_int32(cass_value, &value);
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(value));
             break;
         }
         case ValueType::vtUInt64:
         {
-            cass_int64_t value = 0;
+            cass_int64_t value;
             cass_value_get_int64(cass_value, &value);
             assert_cast<ColumnUInt64 &>(column).insertValue(static_cast<UInt64>(value));
             break;
         }
         case ValueType::vtInt8:
         {
-            cass_int8_t value = 0;
+            cass_int8_t value;
             cass_value_get_int8(cass_value, &value);
             assert_cast<ColumnInt8 &>(column).insertValue(value);
             break;
         }
         case ValueType::vtInt16:
         {
-            cass_int16_t value = 0;
+            cass_int16_t value;
             cass_value_get_int16(cass_value, &value);
             assert_cast<ColumnInt16 &>(column).insertValue(value);
             break;
         }
         case ValueType::vtInt32:
         {
-            cass_int32_t value = 0;
+            cass_int32_t value;
             cass_value_get_int32(cass_value, &value);
             assert_cast<ColumnInt32 &>(column).insertValue(value);
             break;
         }
         case ValueType::vtInt64:
         {
-            cass_int64_t value = 0;
+            cass_int64_t value;
             cass_value_get_int64(cass_value, &value);
             assert_cast<ColumnInt64 &>(column).insertValue(value);
             break;
         }
         case ValueType::vtFloat32:
         {
-            cass_float_t value = 0;
+            cass_float_t value;
             cass_value_get_float(cass_value, &value);
             assert_cast<ColumnFloat32 &>(column).insertValue(value);
             break;
         }
         case ValueType::vtFloat64:
         {
-            cass_double_t value = 0;
+            cass_double_t value;
             cass_value_get_double(cass_value, &value);
             assert_cast<ColumnFloat64 &>(column).insertValue(value);
             break;
@@ -114,21 +116,21 @@ void CassandraSource::insertValue(IColumn & column, ValueType type, const CassVa
         case ValueType::vtString:
         {
             const char * value = nullptr;
-            size_t value_length = 0;
+            size_t value_length;
             cass_value_get_string(cass_value, &value, &value_length);
             assert_cast<ColumnString &>(column).insertData(value, value_length);
             break;
         }
         case ValueType::vtDate:
         {
-            cass_uint32_t value = 0;
+            cass_uint32_t value;
             cass_value_get_uint32(cass_value, &value);
             assert_cast<ColumnUInt16 &>(column).insertValue(static_cast<UInt16>(value));
             break;
         }
         case ValueType::vtDateTime:
         {
-            cass_int64_t value = 0;
+            cass_int64_t value;
             cass_value_get_int64(cass_value, &value);
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(value / 1000));
             break;
@@ -137,7 +139,7 @@ void CassandraSource::insertValue(IColumn & column, ValueType type, const CassVa
         {
             CassUuid value;
             cass_value_get_uuid(cass_value, &value);
-            std::array<char, CASS_UUID_STRING_LENGTH> uuid_str{};
+            std::array<char, CASS_UUID_STRING_LENGTH> uuid_str;
             cass_uuid_string(value, uuid_str.data());
             assert_cast<ColumnUUID &>(column).insert(parse<UUID>(uuid_str.data(), uuid_str.size()));
             break;
@@ -164,7 +166,10 @@ Chunk CassandraSource::generate()
     cassandraWaitAndCheck(result_future);
     CassResultPtr result = cass_future_get_result(result_future);
 
-    chassert(cass_result_column_count(result) == columns.size());
+    /// The loop below reads a value for each column of the sample block, and a missing value is a null pointer.
+    if (cass_result_column_count(result) != columns.size())
+        throw Exception(ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
+            "The query to Cassandra returned {} columns, expected {}", cass_result_column_count(result), columns.size());
 
     assertTypes(result);
 
@@ -196,7 +201,10 @@ Chunk CassandraSource::generate()
     }
 
     size_t num_rows = columns.front()->size();
-    chassert(cass_result_row_count(result) == num_rows);
+    /// The driver stops the iteration without an error when it cannot decode a row.
+    if (cass_result_row_count(result) != num_rows)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The result from Cassandra has {} rows, but only {} rows were read", cass_result_row_count(result), num_rows);
 
     return Chunk(std::move(columns), num_rows);
 }

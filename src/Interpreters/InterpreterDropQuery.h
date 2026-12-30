@@ -24,24 +24,22 @@ public:
     /// Drop table or database.
     BlockIO execute() override;
 
-    static void executeDropQuery(ASTDropQuery::Kind kind, ContextPtr global_context, ContextPtr current_context,
+    /// Runs `kind` on a table owned by another table, such as an inner table of a materialized view.
+    ///
+    /// The caller has authorized the operation on the owner, so the grant on the owned table itself is not required.
+    /// Apart from that, the query runs with the access rights of `current_context`: pass the context of the query
+    /// that asked for the operation, so that whatever the owned table does further is authorized for its user.
+    static void executeDropQuery(ASTDropQuery::Kind kind, ContextPtr current_context,
                                  const StorageID & target_table_id, bool sync, bool ignore_sync_setting = false, bool need_ddl_guard = false);
 
     bool supportsTransactions() const override;
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context_) const override;
 
-    void setInternal(bool internal_)
-    {
-        internal = internal_;
-    }
-
 private:
     AccessRightsElements getRequiredAccessForDDLOnCluster() const;
     ASTPtr query_ptr;
     ASTPtr current_query_ptr;
-    /// Is this a step of another statement rather than a DROP the user issued.
-    bool internal = false;
 
     BlockIO executeSingleDropQuery(const ASTPtr & drop_query_ptr);
     BlockIO executeToDatabase(const ASTDropQuery & query);
@@ -54,6 +52,6 @@ private:
 
     BlockIO executeToDictionary(const String & database_name, const String & dictionary_name, ASTDropQuery::Kind kind, bool if_exists, bool is_temporary, bool no_ddl_lock);
 
-    BlockIO executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind);
+    BlockIO executeToTemporaryTable(const String & table_name, const ASTDropQuery & query);
 };
 }

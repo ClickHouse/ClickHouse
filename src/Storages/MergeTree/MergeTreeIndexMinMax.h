@@ -14,7 +14,7 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     MergeTreeIndexGranuleMinMax(
         const String & index_name_,
         const Block & index_sample_block_,
-        Ranges && hyperrectangle_);
+        std::vector<Range> && hyperrectangle_);
 
     ~MergeTreeIndexGranuleMinMax() override = default;
 
@@ -28,7 +28,7 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     const String & index_name;
     const Block & index_sample_block;
 
-    Ranges hyperrectangle;
+    std::vector<Range> hyperrectangle;
     Serializations serializations;
     DataTypes datatypes;
     FormatSettings format_settings;
@@ -46,7 +46,7 @@ struct MergeTreeIndexAggregatorMinMax final : IMergeTreeIndexAggregator
 
     String index_name;
     Block index_sample_block;
-    Ranges hyperrectangle;
+    std::vector<Range> hyperrectangle;
 };
 
 
@@ -74,8 +74,8 @@ private:
 class MergeTreeIndexMinMax : public IMergeTreeIndex
 {
 public:
-    MergeTreeIndexMinMax(StorageMetadataPtr metadata_snapshot_, const IndexDescription & index_)
-        : IMergeTreeIndex(std::move(metadata_snapshot_), index_)
+    explicit MergeTreeIndexMinMax(const IndexDescription & index_)
+        : IMergeTreeIndex(index_)
     {}
 
     ~MergeTreeIndexMinMax() override = default;
@@ -87,15 +87,7 @@ public:
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
 
     MergeTreeIndexSubstreams getSubstreams() const override { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}; }
-    using IMergeTreeIndex::getPhysicalFormat;
-    MergeTreeIndexFormat getPhysicalFormat(
-        const MergeTreeDataPartChecksums & checksums,
-        const IDataPartStorage & storage,
-        const std::string & relative_path_prefix) const override;
-    MergeTreeIndexSubstreams getAllSubstreamsInPart(
-        const MergeTreeDataPartChecksums & checksums,
-        const std::string & path_prefix,
-        const IDataPartStorage * storage) const override;
+    MergeTreeIndexFormat getDeserializedFormat(const MergeTreeDataPartChecksums & checksums, const std::string & path_prefix) const override; /// NOLINT
 };
 
 struct MergeTreeIndexBulkGranulesMinMax final : public IMergeTreeIndexBulkGranules
@@ -122,6 +114,7 @@ struct MergeTreeIndexBulkGranulesMinMax final : public IMergeTreeIndexBulkGranul
     explicit MergeTreeIndexBulkGranulesMinMax(const String & index_name_, const Block & index_sample_block_,
                                               size_t index_granularity_, int direction_, size_t size_hint_, size_t last_part_granule_, bool store_map_ = false);
     void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) override;
+    [[nodiscard]] size_t numValues() const override { return granules.size(); }
 
     void getTopKMarks(size_t n, bool handle_ties, std::vector<MinMaxGranule> & result);
     static void getTopKMarks(int direction, size_t n, size_t index_granularity, bool handle_ties,

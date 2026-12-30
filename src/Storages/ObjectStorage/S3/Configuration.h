@@ -7,9 +7,6 @@
 #include <Storages/ObjectStorage/Common.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
-#if CLICKHOUSE_CLOUD
-#include <Storages/ObjectStorage/S3/Serde.h>
-#endif
 #include <Parsers/IAST_fwd.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
@@ -111,6 +108,7 @@ public:
 
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return url.storage_name; }
+    const std::vector<String> & getNamedCollectionDestinationKeys() const override;
     std::string getNamespaceType() const override { return namespace_name; }
 
     const S3::S3AuthSettings & getAuthSettings() const { return s3_settings->auth_settings; }

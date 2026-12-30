@@ -2,8 +2,9 @@
 
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/BackgroundSchedulePool.h>
+#include <Core/NamesAndTypes.h>
 #include <Storages/IStorage.h>
-#include <Common/ThreadPool_fwd.h>
+#include <Common/ThreadPool.h>
 
 #include <Poco/Event.h>
 
@@ -16,6 +17,8 @@ namespace Poco { class Logger; }
 
 namespace DB
 {
+
+struct BufferWriteIdentity;
 
 
 /** During insertion, buffers the data in the RAM until certain thresholds are exceeded.
@@ -44,8 +47,6 @@ class StorageBuffer final : public IStorage, WithContext
 {
 friend class BufferSource;
 friend class BufferSink;
-
-    static VirtualColumnsDescription createVirtuals();
 
 public:
     struct Thresholds
@@ -88,11 +89,11 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
     bool isRemote() const override;
-    bool readsFromOtherTables() const override { return static_cast<bool>(destination_id); }
 
     bool supportsParallelInsert() const override { return true; }
 
     bool supportsSubcolumns() const override { return true; }
+    bool hasBucketedMapSerialization() const override;
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
@@ -122,17 +123,6 @@ public:
         return true;
     }
     bool supportsPrewhere() const override;
-    /// read() hands the built PREWHERE to the destination (converting declared-type differences
-    /// with a prefix), so a column must exist there and be allowed by the destination's own
-    /// contract. Fails closed like supportsPrewhere(): no destination means nothing is supported.
-    std::optional<NameSet> supportedPrewhereColumns() const override;
-    bool supportedPrewhereColumnsIncludeSubcolumns() const override;
-    bool canMoveConditionsToPrewhere() const override;
-    /// read() forwards the already-analyzed query straight to the destination table, so the
-    /// initiator must not rewrite functions to subcolumns when the destination opts out (e.g.
-    /// Distributed). Fails closed like supportsPrewhere(): no destination means no rewrite.
-    bool supportsOptimizationToSubcolumns() const override;
-    bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool supportsFinal() const override { return true; }
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
@@ -152,6 +142,9 @@ private:
     {
         time_t first_write_time = 0;
         Block data;
+
+        /// The identity the shard's rows are flushed under; null while the shard holds no rows.
+        std::shared_ptr<const BufferWriteIdentity> write_identity;
 
         /// Schema version, checked to avoid mixing blocks with different sets of columns, from
         /// before and after an ALTER. There are some remaining mild problems if an ALTER happens
@@ -203,14 +196,14 @@ private:
     bool checkThresholdsImpl(bool direct, size_t rows, size_t bytes, time_t time_passed) const;
 
     /// `table` argument is passed, as it is sometimes evaluated beforehand. It must match the `destination`.
-    void writeBlockToDestination(const Block & block, StoragePtr table);
+    void writeBlockToDestination(const Block & block, StoragePtr table, const std::shared_ptr<const BufferWriteIdentity> & write_identity);
 
     void backgroundFlush();
     void reschedule(size_t min_delay);
 
     StoragePtr getDestinationTable() const;
 
-    BackgroundSchedulePoolPtr bg_pool;
+    BackgroundSchedulePool & bg_pool;
     BackgroundSchedulePoolTaskHolder flush_handle;
 
     static constexpr size_t BACKGROUND_RESCHEDULE_MIN_DELAY = 1;

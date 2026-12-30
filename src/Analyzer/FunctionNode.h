@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/IFunction.h>
 #include <Parsers/NullsAction.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -190,7 +191,7 @@ public:
                 function_name);
         auto type = function->getResultType();
         if (wrap_with_nullable)
-          return makeNullableOrLowCardinalityNullableSafe(type);
+          return makeNullableSafe(type);
         return type;
     }
 
@@ -202,6 +203,9 @@ public:
         if (kind == FunctionKind::ORDINARY)
             wrap_with_nullable = true;
     }
+
+    /// Whether `convertToNullable` was called, also when the result type cannot be `Nullable` and did not change.
+    bool isConvertedToNullable() const { return wrap_with_nullable; }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 

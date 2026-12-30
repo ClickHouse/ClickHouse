@@ -1,5 +1,11 @@
+#include "config.h"
+
+#include <base/scope_guard.h>
 #include <filesystem>
+#include <functional>
 #include <Formats/FormatSchemaInfo.h>
+#include <Formats/CapnProtoSchema.h>
+#include <Formats/ProtobufSchemas.h>
 
 #include <fcntl.h>
 
@@ -8,6 +14,10 @@
 #include <Core/Block.h>
 #include <Disks/IO/WriteBufferFromTemporaryFile.h>
 #include <Formats/FormatSettings.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQuery.h>
@@ -18,19 +28,23 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <boost/algorithm/hex.hpp>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
-#include <Common/atomicRename.h>
+#include <Common/StringUtils.h>
+#include <Common/createHardLink.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_LINK;
+    extern const int FILE_ALREADY_EXISTS;
 }
 
 
@@ -43,6 +57,62 @@ namespace
         if (format == "CapnProto")
             return "capnp";
         return "";
+    }
+
+    /// The CapnProto generator starts every schema with a random file ID line, which does not take part in the encoding.
+    bool isSameGeneratedSchema(const fs::path & path, const String & schema, bool skip_file_id_line)
+    {
+        if (!fs::is_regular_file(path) || fs::file_size(path) != schema.size())
+            return false;
+
+        String existing;
+        ReadBufferFromFile in(path.string());
+        readStringUntilEOF(existing, in);
+
+        if (!skip_file_id_line)
+            return existing == schema;
+
+        size_t first_line_end = schema.find('\n');
+        return first_line_end != String::npos && existing.starts_with("@0x") && existing.find('\n') == first_line_end
+            && std::string_view(existing).substr(first_line_end) == std::string_view(schema).substr(first_line_end);
+    }
+
+    /// Returns false if the file exists and holds another schema.
+    /// `check` receives the temporary file with the schema before it is published under `path`, so a schema
+    /// that `check` refuses does not leave a file which blocks the name for the next queries.
+    bool storeGeneratedSchemaWithoutReplacing(
+        const fs::path & path, const String & schema, bool skip_file_id_line, const std::function<void(const fs::path &)> & check)
+    {
+        if (fs::exists(path))
+            return isSameGeneratedSchema(path, schema, skip_file_id_line);
+
+        auto temp_path = path.parent_path() / (getRandomASCIIString(16) + ".tmp");
+        SCOPE_EXIT({
+            std::error_code ec;
+            fs::remove(temp_path, ec);
+        });
+
+        {
+            WriteBufferFromFile out(temp_path.string(), schema.size(), O_WRONLY | O_CREAT | O_EXCL);
+            writeString(schema, out);
+            out.next();
+            out.sync();
+            out.close();
+        }
+
+        check(temp_path);
+
+        try
+        {
+            createHardLink(temp_path.string(), path.string());
+            return true;
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::CANNOT_LINK || !fs::exists(path))
+                throw;
+        }
+        return isSameGeneratedSchema(path, schema, skip_file_id_line);
     }
 }
 
@@ -187,8 +257,24 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
 void FormatSchemaInfo::handleSchemaSourceQuery(
     const String & format_schema, const String & format, bool is_server, const String & format_schema_path)
 {
+    auto query_context = CurrentThread::get().tryGetQueryContext();
+    auto user_id = query_context ? query_context->getUserID() : std::nullopt;
+
+    /// The query comes from the user-controlled `format_schema` setting, and a context without a user
+    /// has full access, so an unattributed execution would run an arbitrary SELECT with all privileges.
+    /// The check is on the user, not on the presence of a query context: streaming engines do build a
+    /// query context of their own, just without a user.
+    if (!user_id)
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "The schema query of format_schema_source='query' can only be executed on behalf of a user, "
+            "and the current context has none. This is the case in background tasks, such as streaming "
+            "engine consumers, and when INSERT data is parsed on the client side");
+
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
-    auto file_name = generateSchemaFileName(format_schema, default_file_extension);
+    /// The query is access-checked only when it is actually executed, so an entry cached for one user
+    /// must not be served to another one.
+    auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
     auto cached_file_path = fs::path(CACHE_DIR_NAME) / file_name;
     auto file_path = fs::path(format_schema_path) / cached_file_path;
     if (fs::exists(file_path))
@@ -197,18 +283,14 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
     }
     else
     {
-        auto content = querySchema(format_schema);
+        auto content = querySchema(format_schema, query_context);
         storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
     }
     processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
 }
 
-String FormatSchemaInfo::querySchema(const String & query)
+String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & current_query_context)
 {
-    auto current_query_context = CurrentThread::get().tryGetQueryContext();
-    if (!current_query_context)
-        current_query_context = Context::getGlobalContextInstance();
-
     ParserSelectQuery parser;
     ASTPtr select_ast = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
@@ -228,12 +310,6 @@ String FormatSchemaInfo::querySchema(const String & query)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected the schema query result to have one column");
 
         auto & column = block.getByPosition(0).column;
-        if (column->size() != 1)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Expected the schema query result to have one row, got {}",
-                column->size());
-
         if (const auto * col_str = typeid_cast<const ColumnString *>(column.get()))
         {
             result = col_str->getDataAt(0);
@@ -285,12 +361,8 @@ void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const Strin
         out.sync();
         out.close();
 
-        if (fs::exists(file_path))
-            DB::renameExchange(temp_path, file_path);
-        else
-            DB::renameNoReplace(temp_path, file_path);
-
-        fs::remove(temp_path);
+        /// `rename` replaces the target atomically, so a concurrent writer of the same schema cannot make it fail.
+        fs::rename(temp_path, file_path);
     }
     catch (...)
     {
@@ -337,15 +409,16 @@ void FormatSchemaInfo::processSchemaFile(
     }
 }
 
-String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention)
+String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)
 {
+    const String salted_content = key_salt + hashing_content;
 #if USE_SSL
     String content_hash_hex;
-    auto hash = encodeSHA256(hashing_content);
+    auto hash = encodeSHA256(salted_content);
     content_hash_hex.resize(hash.size() * 2);
     boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
 #else
-    String content_hash_hex = getHexUIntLowercase(sipHash64(hashing_content));
+    String content_hash_hex = getHexUIntLowercase(sipHash64(salted_content));
 #endif
 
     static constexpr size_t CONTENT_SAMPLE_MAX_LEN = 32;
@@ -353,12 +426,38 @@ String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, 
 
     String content_sample;
     content_sample.resize(content_sample_len * 2);
-    boost::algorithm::hex(hashing_content.begin(), hashing_content.begin() + content_sample_len, content_sample.data());
+    boost::algorithm::hex(content_sample.begin(), content_sample.begin() + content_sample_len, content_sample.data());
 
     if (file_extention.empty())
         return fmt::format("{}-{}", content_sample, content_hash_hex);
     else
         return fmt::format("{}-{}.{}", content_sample, content_hash_hex, file_extention);
+}
+
+namespace
+{
+    /// Compiles a generated schema the same way as the format will, to refuse it before it is published.
+    template <typename SchemaGenerator>
+    void checkGeneratedSchema(const FormatSchemaInfo & info, const FormatSettings & settings, bool with_envelope);
+
+    template <>
+    void checkGeneratedSchema<StructureToCapnProtoSchema>([[maybe_unused]] const FormatSchemaInfo & info, const FormatSettings &, bool)
+    {
+#if USE_CAPNP
+        CapnProtoSchemaParser parser;
+        parser.getMessageSchema(info);
+#endif
+    }
+
+    template <>
+    void checkGeneratedSchema<StructureToProtobufSchema>(
+        [[maybe_unused]] const FormatSchemaInfo & info, [[maybe_unused]] const FormatSettings & settings, [[maybe_unused]] bool with_envelope)
+    {
+#if USE_PROTOBUF
+        ProtobufSchemas::instance().getMessageTypeForFormatSchema(
+            info, with_envelope ? ProtobufSchemas::WithEnvelope::Yes : ProtobufSchemas::WithEnvelope::No, settings.protobuf.google_protos_path);
+#endif
+    }
 }
 
 template <typename SchemaGenerator>
@@ -374,7 +473,11 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
     String schema_path;
     fs::path default_schema_directory_path(fs::canonical(settings.schema.format_schema_path) / "");
     fs::path path;
-    if (!settings.schema.output_format_schema.empty())
+    /// A query that fails creates its output format with an empty header to write the exception. Its empty schema
+    /// is of no use, and on the server it would take the name in `format_schema_path` for the next queries.
+    bool write_to_output_format_schema
+        = !settings.schema.output_format_schema.empty() && !(settings.schema.is_server && header.columns() == 0);
+    if (write_to_output_format_schema)
     {
         schema_path = settings.schema.output_format_schema;
         path = schema_path;
@@ -398,6 +501,18 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
         {
             path = default_schema_directory_path / path;
         }
+
+        if (settings.schema.is_server)
+        {
+            auto relative_path = fs::relative(path, default_schema_directory_path);
+            if (!relative_path.empty()
+                && equalsCaseInsensitive(relative_path.begin()->string(), FormatSchemaInfo::CACHE_DIR_NAME))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "The 'output_format_schema' setting cannot name a file in the '{}' directory of 'format_schema_path': {}",
+                    FormatSchemaInfo::CACHE_DIR_NAME,
+                    schema_path);
+        }
     }
     else
     {
@@ -415,9 +530,48 @@ MaybeAutogeneratedFormatSchemaInfo<SchemaGenerator>::MaybeAutogeneratedFormatSch
         path = tmp_file_path;
     }
 
-    WriteBufferFromFile buf(path.string());
-    SchemaGenerator::writeSchema(buf, "Message", header.getNamesAndTypesList(), with_envelope);
-    buf.finalize();
+    WriteBufferFromOwnString schema_buf;
+    SchemaGenerator::writeSchema(schema_buf, "Message", header.getNamesAndTypesList(), with_envelope);
+    const String & schema = schema_buf.str();
+
+    /// On the server the file is shared with the queries of other users, which read it through `format_schema`.
+    if (settings.schema.is_server && write_to_output_format_schema)
+    {
+        auto check = [&](const fs::path & temp_path)
+        {
+            FormatSchemaInfo temp_info(
+                /*format_schema_source=*/FormatSettings::FORMAT_SCHEMA_SOURCE_FILE,
+                /*format_schema=*/temp_path.lexically_relative(default_schema_directory_path).string(),
+                /*format_schema_message_name=*/"Message",
+                /*format=*/format,
+                /*require_message=*/true,
+                /*is_server*/ true,
+                /*format_schema_path=*/settings.schema.format_schema_path,
+                /*generated*/ true);
+            try
+            {
+                checkGeneratedSchema<SchemaGenerator>(temp_info, settings, with_envelope);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("while checking the schema generated for '{}'", schema_path);
+                throw;
+            }
+        };
+
+        if (!storeGeneratedSchemaWithoutReplacing(path, schema, /*skip_file_id_line=*/format == "CapnProto", check))
+            throw Exception(
+                ErrorCodes::FILE_ALREADY_EXISTS,
+                "The file '{}' in 'format_schema_path' already exists and holds a different schema. "
+                "The 'output_format_schema' setting does not replace an existing file on the server, choose another name",
+                schema_path);
+    }
+    else
+    {
+        WriteBufferFromFile buf(path.string());
+        writeString(schema, buf);
+        buf.finalize();
+    }
 
     schema_info = std::make_unique<FormatSchemaInfo>(
         /*format_schema_source=*/FormatSettings::FORMAT_SCHEMA_SOURCE_FILE,

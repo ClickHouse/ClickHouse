@@ -11,7 +11,7 @@ namespace DB
 
 class Block;
 
-class TTLTransform final : public IAccumulatingTransform
+class TTLTransform : public IAccumulatingTransform
 {
 public:
     TTLTransform(
@@ -57,6 +57,7 @@ private:
         DataTypePtr type;
         ExpressionActionsPtr default_expression;
         String default_column_name;
+        bool shares_nested_offsets;
     };
     std::unordered_map<String, ExpiredColumnData> expired_columns_data;
     LoggerPtr log;

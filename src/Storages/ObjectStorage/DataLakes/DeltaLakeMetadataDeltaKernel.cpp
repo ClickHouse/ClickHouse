@@ -13,6 +13,8 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/WriteTransaction.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/transformTypesRecursively.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
@@ -55,7 +57,6 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_version;
 }
 
-void tracingCallback(struct ffi::Event event);
 void tracingCallback(struct ffi::Event event)
 {
     /// Do not pollute logs with very long messages
@@ -368,13 +369,13 @@ void DeltaLakeMetadataDeltaKernel::modifyFormatSettings(FormatSettings & format_
 /// Returns non virtual column names, and virtual columns names and types.
 static std::pair<Names, NamesAndTypesList> splitVirtualColumns(
     const Names & columns,
-    const VirtualColumnsDescription & virtual_columns_description)
+    VirtualsDescriptionPtr virtual_columns_description)
 {
     Names non_virtual_columns;
     NamesAndTypesList virtual_columns;
     for (const auto & column_name : columns)
     {
-        if (auto virtual_column = virtual_columns_description.tryGet(column_name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+        if (auto virtual_column = virtual_columns_description->tryGet(column_name))
             virtual_columns.emplace_back(std::move(*virtual_column));
         else
             non_virtual_columns.push_back(column_name);
@@ -388,6 +389,25 @@ static DataTypePtr replaceTypeNamesToPhysicalRecursively(
     const std::string & parent_physical_name,
     const NameToNameMap & physical_names_map)
 {
+    if (physical_names_map.empty())
+        return type;
+
+    /// The fields of a struct inside an array or a map have physical names of their own. The schema visitor
+    /// stores them under the special names the kernel gives to an array element and to a map key and value,
+    /// and, as the element, key and value have no physical names, without a physical parent prefix.
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        return std::make_shared<DataTypeArray>(replaceTypeNamesToPhysicalRecursively(
+            array_type->getNestedType(), parent_logical_name + ".array_element", "", physical_names_map));
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        return std::make_shared<DataTypeMap>(
+            replaceTypeNamesToPhysicalRecursively(map_type->getKeyType(), parent_logical_name + ".map_key", "", physical_names_map),
+            replaceTypeNamesToPhysicalRecursively(map_type->getValueType(), parent_logical_name + ".map_value", "", physical_names_map));
+    }
+
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
     if (!tuple_type || !tuple_type->hasExplicitNames())
         return type;
@@ -439,15 +459,55 @@ static DataTypePtr replaceTypeNamesToPhysicalRecursively(
     return std::make_shared<DataTypeTuple>(result_elements, result_element_names);
 }
 
+/// Returns the name in `physical_type` of the subcolumn `subcolumn_name` of `type`. The types differ only in tuple element
+/// names, so they have the same subcolumns in the same order.
+static String getPhysicalSubcolumnName(const DataTypePtr & type, const DataTypePtr & physical_type, const String & subcolumn_name)
+{
+    if (type->equals(*physical_type))
+        return subcolumn_name;
+
+    const auto names = type->getSubcolumnNames();
+    const auto physical_names = physical_type->getSubcolumnNames();
+    if (names.size() != physical_names.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Types {} and {} have different subcolumns", type->getName(), physical_type->getName());
+
+    for (size_t i = 0; i < names.size(); ++i)
+        if (names[i] == subcolumn_name)
+            return physical_names[i];
+
+    throw Exception(
+        ErrorCodes::LOGICAL_ERROR, "Cannot find subcolumn {} of type {} in type {}", subcolumn_name, type->getName(), physical_type->getName());
+}
+
+/// A requested subcolumn can come as an ordinary column named by its full name. If the name is not a struct field
+/// in `physical_names_map`, e.g. a field of a struct inside an array or a map (`array_of_structs.field`),
+/// returns it as a subcolumn of its table column, so that its physical name is derived from the physical type.
+static NameAndTypePair resolveSubcolumn(
+    const NameAndTypePair & column,
+    const ColumnsDescription & table_columns,
+    const NameToNameMap & physical_names_map)
+{
+    if (column.isSubcolumn() || physical_names_map.empty() || physical_names_map.contains(column.name))
+        return column;
+
+    auto found = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name);
+    if (!found || !found->isSubcolumn())
+        return column;
+
+    return NameAndTypePair(found->getNameInStorage(), found->getSubcolumnName(), found->getTypeInStorage(), column.type);
+}
+
 /// Returns physical column and whether it is readable from data file.
 /// We do not change given column actual type,
 /// but can only change names inside the type (in case of Tuple).
 static std::pair<NameAndTypePair, bool> getPhysicalNameAndType(
-    const NameAndTypePair & column,
+    const NameAndTypePair & requested_column,
     const NamesAndTypesList & read_schema,
     const NameToNameMap & physical_names_map,
+    const ColumnsDescription & table_columns,
     LoggerPtr log)
 {
+    const auto column = resolveSubcolumn(requested_column, table_columns, physical_names_map);
     auto physical_name_in_storage = DeltaLake::getPhysicalName(column.getNameInStorage(), physical_names_map);
     auto physical_type_in_storage = replaceTypeNamesToPhysicalRecursively(column.getTypeInStorage(), column.getNameInStorage(), physical_name_in_storage, physical_names_map);
 
@@ -471,7 +531,7 @@ static std::pair<NameAndTypePair, bool> getPhysicalNameAndType(
     {
         result_column = NameAndTypePair(
             physical_name_in_storage,
-            column.getSubcolumnName(),
+            getPhysicalSubcolumnName(column.getTypeInStorage(), physical_type_in_storage, column.getSubcolumnName()),
             physical_type_in_storage,
             column.type);
     }
@@ -479,6 +539,10 @@ static std::pair<NameAndTypePair, bool> getPhysicalNameAndType(
     {
         result_column = NameAndTypePair(physical_name_in_storage, physical_type_in_storage);
     }
+
+    /// Keep the form of the requested column: a subcolumn requested by its full name is read by its full physical name.
+    if (!requested_column.isSubcolumn() && result_column.isSubcolumn())
+        result_column = NameAndTypePair(result_column.name, result_column.type);
 
     return {result_column, /* readable */read_schema_column.has_value()};
 }
@@ -518,6 +582,7 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     /// 1. we have partition columns (they are not stored in the actual data)
     /// 2. columnMapping.mode = 'name' or 'id'.
     const auto physical_names_map = snapshot->getPhysicalNamesMap();
+    const auto & storage_columns = storage_snapshot->metadata->getColumns();
     const auto read_columns_desc = ColumnsDescription(snapshot->getReadSchema());
     std::unordered_set<std::string> partition_columns;
     {
@@ -527,7 +592,7 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
 
     Names columns_to_read;
     std::tie(columns_to_read, info.requested_virtual_columns) =
-        splitVirtualColumns(requested_columns, storage_snapshot->metadata->virtuals);
+        splitVirtualColumns(requested_columns, storage_snapshot->virtual_columns);
 
     /// Create header for Source with non virtual columns
     /// and add virtual columns at the end of the header.
@@ -559,6 +624,7 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             name_and_type,
             readable_columns_with_subcolumns,
             physical_names_map,
+            storage_columns,
             log);
         name_and_type = result_name_and_type;
     }
@@ -595,16 +661,25 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             name_and_type,
             readable_columns_with_subcolumns,
             physical_names_map,
+            storage_columns,
             log);
 
         if (readable)
             info.format_header.insert(ColumnWithTypeAndName{result_name_and_type.type, result_name_and_type.name});
     }
 
-    for (const auto & name_and_type : info.columns_description)
-        info.columns_description.rename(
-            name_and_type.name,
-            DeltaLake::getPhysicalName(name_and_type.name, physical_names_map));
+    /// Build a new description rather than rename in place: the physical name of a column may be the logical name of
+    /// another column that is not renamed yet (`k` renamed to `k_old` under column mapping keeps the physical name `k`),
+    /// and `ColumnsDescription::rename` to an existing name erases the column, under the iteration over the description.
+    ColumnsDescription physical_columns_description;
+    for (const auto & column : info.columns_description)
+    {
+        ColumnDescription physical_column = column;
+        physical_column.name = getPhysicalNameAndType(
+            NameAndTypePair(column.name, column.type), readable_columns_with_subcolumns, physical_names_map, storage_columns, log).first.name;
+        physical_columns_description.add(std::move(physical_column));
+    }
+    info.columns_description = std::move(physical_columns_description);
 
     LOG_TEST(log, "Format header: {}", info.format_header.dumpStructure());
     LOG_TEST(log, "Source header: {}", info.source_header.dumpStructure());
@@ -626,8 +701,7 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     {
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
-            "Delta Lake writes are a Beta feature disabled by default. "
-            "To enable them, set allow_delta_lake_writes = 1");
+            "To enable delta lake writes, use allow_experimental_delta_lake_writes = 1");
     }
 
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());

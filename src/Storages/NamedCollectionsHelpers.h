@@ -4,7 +4,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <Common/NamedCollections/NamedCollections.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
@@ -17,23 +16,67 @@
 namespace DB
 {
 
+class ASTSetQuery;
+
+/// Keys of a named collection that choose where its stored credentials are sent. Supplying one requires
+/// `SHOW NAMED COLLECTIONS SECRETS` on the collection, even if the collection does not store it.
+using NamedCollectionDestinationKeys = std::vector<String>;
+/// Keys of a named collection that choose which data a dictionary source reads.
+using NamedCollectionDataKeys = std::vector<String>;
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
 }
 
+/// Throws `BAD_ARGUMENTS` if `key` replaces a stored key (including an alias) that is `NOT OVERRIDABLE`.
+/// Does not check privileges. Used where the override was already authorized when the object was created,
+/// for example when a dictionary source is loaded in the background.
+void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key);
+
+/// Checks the lock as `checkNamedCollectionOverrideLock` does.
+/// Then, replacing a stored key (including an alias) or supplying one of the `destination_keys` of the consumer
+/// requires `SHOW NAMED COLLECTIONS SECRETS` in `context`, unless the key replaces a stored key explicitly marked `OVERRIDABLE`.
+/// Replacing a stored `'auto'` value of `format` or `structure` is exempt, because ClickHouse appends the inferred values itself.
+/// The context is required and must not be null: a caller that loads an already authorized object uses `checkNamedCollectionOverrideLock`.
+void checkNamedCollectionOverride(
+    const NamedCollection & collection,
+    const std::string & key,
+    ContextPtr context,
+    const NamedCollectionDestinationKeys & destination_keys);
+
+/// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
+/// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
+/// Every key is checked with `checkNamedCollectionOverride` in `context` with the `destination_keys` of the source type.
+/// SQL added to the source over a collection that stores one of the `data_keys` requires `SHOW NAMED COLLECTIONS SECRETS`.
+/// `applies_dictionary_settings`: the source applies the `SETTINGS` of the dictionary to its queries.
+/// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
+void checkNamedCollectionOverridesInDictionarySource(
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix,
+    ContextPtr context,
+    const NamedCollectionDestinationKeys & destination_keys,
+    const NamedCollectionDataKeys & data_keys,
+    bool applies_dictionary_settings);
+
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
-/// If dependent_table_id is provided, registers the table as a dependency of the named collection.
+/// If `dependent_table_id` is provided, registers the table as a dependency of the named collection.
+/// Checks every override, in the arguments and in `SETTINGS`, with `checkNamedCollectionOverride` and the `destination_keys` of the consumer.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
+    const NamedCollectionDestinationKeys & destination_keys,
     bool throw_unknown_collection = true,
-    VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args = nullptr,
-    const StorageID * dependent_table_id = nullptr);
+    std::vector<std::pair<std::string, ASTPtr>> * complex_args = nullptr,
+    const StorageID * dependent_table_id = nullptr,
+    const ASTSetQuery * settings = nullptr);
 
 /// Helper function to get named collection for dictionary source.
-/// Dictionaries have collection name as name argument of dict configuration and other arguments are overrides.
+/// Dictionaries have the collection name as the `name` argument of their configuration.
+/// Other arguments may add missing keys or replace stored keys that are not `NOT OVERRIDABLE`.
+/// Privileges are not checked here: they are checked when the dictionary is created
+/// (see `checkNamedCollectionOverridesInDictionarySource`).
 /// Also registers the dictionary as a dependency of the named collection, so that
 /// DROP NAMED COLLECTION is blocked while the dictionary exists.
 /// The dictionary's identity is derived from config_prefix, which has the form
@@ -54,6 +97,46 @@ std::pair<std::string, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
 std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
+
+/// Appends `filename` to the `url` of a named collection. Throws `BAD_ARGUMENTS` if `filename` is absolute:
+/// it would replace the whole URL, including the host the stored credentials are sent to.
+String appendFilenameToNamedCollectionURL(const String & url, const String & filename);
+
+/// The destination keys of the `MySQL` and `PostgreSQL` engines, table functions, databases and dictionary sources.
+inline const NamedCollectionDestinationKeys & mysqlPostgreSQLDestinationKeys()
+{
+    static const NamedCollectionDestinationKeys keys{"host", "port"};
+    return keys;
+}
+
+/// The destination keys of the `URL` engine and table function.
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
+inline const NamedCollectionDestinationKeys & urlDestinationKeys()
+{
+    static const NamedCollectionDestinationKeys keys{"url", "headers"};
+    return keys;
+}
+
+/// The destination keys of the `S3` engines, table functions, database and backups.
+inline const NamedCollectionDestinationKeys & s3DestinationKeys()
+{
+    static const NamedCollectionDestinationKeys keys{"url", "metadata_service"};
+    return keys;
+}
+
+/// The destination keys of the `AzureBlobStorage` engines, table functions and backups.
+inline const NamedCollectionDestinationKeys & azureDestinationKeys()
+{
+    static const NamedCollectionDestinationKeys keys{"connection_string", "storage_account_url"};
+    return keys;
+}
+
+/// The destination keys of the `HDFS` engines and table functions.
+inline const NamedCollectionDestinationKeys & hdfsDestinationKeys()
+{
+    static const NamedCollectionDestinationKeys keys{"url"};
+    return keys;
+}
 
 struct ExternalDatabaseEqualKeysSet
 {

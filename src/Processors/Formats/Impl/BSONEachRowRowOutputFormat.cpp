@@ -3,6 +3,8 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/BSONTypes.h>
 
+#include <Common/checkStackSize.h>
+
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -41,11 +43,6 @@ static String toValidUTF8String(const String & name, const FormatSettings & sett
     {
         WriteBufferValidUTF8 validating_buf(buf);
         writeJSONString(name, validating_buf, settings);
-        /// The destructor of `WriteBufferValidUTF8` catches and suppresses a failure of the final
-        /// flush, which would leave `buf` empty (or partial) and make the `substr` below throw
-        /// `std::out_of_range` - an exception in a release build instead of the real error. Flush
-        /// explicitly so a failure propagates as itself.
-        validating_buf.finalize();
     }
     /// Return value without quotes
     return buf.str().substr(1, buf.str().size() - 2);
@@ -205,6 +202,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
@@ -224,6 +222,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(data_type.get());
@@ -245,6 +244,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
@@ -543,7 +543,6 @@ void BSONEachRowRowOutputFormat::write(const Columns & columns, size_t row_num)
             document_size);
 }
 
-void registerOutputFormatBSONEachRow(FormatFactory & factory);
 void registerOutputFormatBSONEachRow(FormatFactory & factory)
 {
     factory.registerOutputFormat(

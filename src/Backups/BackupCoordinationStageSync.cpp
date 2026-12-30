@@ -3,22 +3,17 @@
 #include <base/chrono_io.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Common/ProfileEvents.h>
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupConcurrencyCheck.h>
 #include <Poco/URI.h>
 #include <boost/algorithm/string/join.hpp>
 
-
-namespace ProfileEvents
-{
-    extern const Event ZooKeeperWatchTriggeredBackupCoordination;
-}
 
 namespace DB
 {
@@ -29,6 +24,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+}
+
+namespace FailPoints
+{
+    extern const char backup_coordination_finish_zk_fail_before_op[];
 }
 
 namespace
@@ -589,10 +589,7 @@ void BackupCoordinationStageSync::readCurrentState(Coordination::ZooKeeperWithFa
     (*zk_nodes_changed).reset();
 
     /// Get zk nodes and subscribe on their changes.
-    Strings new_zk_nodes = zookeeper->getChildrenWatch(
-        zookeeper_path,
-        nullptr,
-        Coordination::WatchCallbackPtrOrEventPtr{zk_nodes_changed, ProfileEvents::ZooKeeperWatchTriggeredBackupCoordination});
+    Strings new_zk_nodes = zookeeper->getChildren(zookeeper_path, nullptr, zk_nodes_changed);
     std::sort(new_zk_nodes.begin(), new_zk_nodes.end()); /// Sorting is necessary because we compare the list of zk nodes with its previous versions.
 
     State new_state;
@@ -714,7 +711,7 @@ void BackupCoordinationStageSync::readCurrentState(Coordination::ZooKeeperWithFa
 
 int BackupCoordinationStageSync::parseStartNode(const String & start_node_contents, const String & host) const
 {
-    int version = 0;
+    int version;
     if (start_node_contents.empty())
     {
         version = kInitialVersion;
@@ -769,7 +766,7 @@ void BackupCoordinationStageSync::cancelQueryIfDisconnectedTooLong()
 
     {
         std::lock_guard lock{mutex};
-        if (state.host_with_error || (failure_after_host_disconnected_for_seconds.count() == 0))
+        if (state.host_with_error || ((failure_after_host_disconnected_for_seconds.count() == 0)))
             return;
 
         auto monotonic_now = std::chrono::steady_clock::now();
@@ -985,16 +982,6 @@ bool BackupCoordinationStageSync::checkIfHostsReachStage(const Strings & hosts, 
 
 void BackupCoordinationStageSync::finish(bool throw_if_error)
 {
-    WithRetries::Kind retries_kind = WithRetries::kNormal;
-    if (throw_if_error)
-        retries_kind = WithRetries::kErrorHandling;
-
-    finishImpl(throw_if_error, retries_kind);
-}
-
-
-void BackupCoordinationStageSync::finishImpl(bool throw_if_error, WithRetries::Kind retries_kind)
-{
     {
         std::lock_guard lock{mutex};
 
@@ -1041,10 +1028,12 @@ void BackupCoordinationStageSync::finishImpl(bool throw_if_error, WithRetries::K
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationStageSync::finish");
     try
     {
-        auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::finish", retries_kind);
+        auto holder = with_retries.createRetriesControlHolder(
+            "BackupCoordinationStageSync::finish", WithRetries::kindForThrowIfError(throw_if_error));
         holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
         {
             with_retries.renewZooKeeper(zookeeper);
+            fiu_do_on(FailPoints::backup_coordination_finish_zk_fail_before_op, { zookeeper->forceFailureBeforeOperation(); });
             createFinishNodeAndRemoveAliveNode(zookeeper, throw_if_error);
         });
     }

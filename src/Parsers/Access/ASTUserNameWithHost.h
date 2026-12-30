@@ -16,26 +16,22 @@ namespace DB
 class ASTUserNameWithHost : public IAST
 {
 public:
-    ASTUserNameWithHost() = default;
     explicit ASTUserNameWithHost(const String & name_);
     explicit ASTUserNameWithHost(ASTPtr && name_ast_, String && host_pattern_ = "");
 
     String getHostPattern() const;
     String toString() const;
+    String getBaseName() const;
 
     String getID(char) const override { return "UserNameWithHost"; }
     ASTPtr clone() const override;
     void replace(String name_);
-
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;
@@ -62,9 +58,6 @@ public:
         clone->cloneChildren();
         return clone;
     }
-
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

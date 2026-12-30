@@ -1,13 +1,13 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Utils.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 
 
@@ -15,7 +15,7 @@ namespace DB
 {
 
 ArrayJoinNode::ArrayJoinNode(QueryTreeNodePtr table_expression_, QueryTreeNodePtr join_expressions_, bool is_left_)
-    : ITableExpressionNode(children_size)
+    : IQueryTreeNode(children_size)
     , is_left(is_left_)
 {
     children[table_expression_child_index] = std::move(table_expression_);
@@ -24,6 +24,8 @@ ArrayJoinNode::ArrayJoinNode(QueryTreeNodePtr table_expression_, QueryTreeNodePt
 
 void ArrayJoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "ARRAY_JOIN id: " << format_state.getNodeId(this);
     buffer << ", is_left: " << is_left;
 
@@ -31,7 +33,7 @@ void ArrayJoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_stat
         buffer << ", alias: " << getAlias();
 
     buffer << '\n' << std::string(indent + 2, ' ') << "TABLE EXPRESSION\n";
-    children[table_expression_child_index]->dumpTreeImpl(buffer, format_state, indent + 4);
+    getTableExpression()->dumpTreeImpl(buffer, format_state, indent + 4);
 
     buffer << '\n' << std::string(indent + 2, ' ') << "JOIN EXPRESSIONS\n";
     getJoinExpressionsNode()->dumpTreeImpl(buffer, format_state, indent + 4);
@@ -50,7 +52,7 @@ void ArrayJoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
 
 QueryTreeNodePtr ArrayJoinNode::cloneImpl() const
 {
-    return std::make_shared<ArrayJoinNode>(getTableExpressionNode(), getJoinExpressionsNode(), is_left);
+    return std::make_shared<ArrayJoinNode>(getTableExpression(), getJoinExpressionsNode(), is_left);
 }
 
 ASTPtr ArrayJoinNode::toASTImpl(const ConvertToASTOptions & options) const

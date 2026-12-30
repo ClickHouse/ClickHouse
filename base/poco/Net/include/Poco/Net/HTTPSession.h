@@ -206,6 +206,9 @@ namespace Net
         int buffered() const;
         /// Returns the number of bytes in the buffer.
 
+        void consumeBuffered(int length) { _pCurrent += length; }
+        /// Marks `length` unread bytes of the read buffer as read.
+
         void refill();
         /// Refills the internal buffer.
 
