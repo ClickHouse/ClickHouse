@@ -2123,8 +2123,8 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
     /// the other one reads without parallel replicas. Any subquery (table expression, `IN` set, CTE,
     /// correlated subquery) has its own context, so it can set a different `parallel_replicas_plan_based`.
     /// A (sub)query that cannot read with parallel replicas is skipped: the setting has no effect there. That is parallel
-    /// replicas disabled, `max_parallel_replicas = 1` with `parallel_replicas_prefer_local_replica`, or no
-    /// `cluster_for_parallel_replicas` (see `Context::mayUseTaskBasedParallelReplicas`).
+    /// replicas disabled, `max_parallel_replicas = 1` with `parallel_replicas_prefer_local_replica`, no
+    /// `cluster_for_parallel_replicas` (see `Context::mayUseTaskBasedParallelReplicas`), or a read of an unbounded stream.
     if (!query_context->mayUseTaskBasedParallelReplicas())
         return;
     if (query_context->getClientInfo().collaborate_with_initiator)
@@ -2144,6 +2144,9 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
 
     traverseQueryTree(node, Everything{}, [&check](const QueryTreeNodePtr & current_node)
     {
+        if (isUnboundedStream(current_node))
+            return;
+
         if (const auto * query_node = current_node->as<QueryNode>())
             check(query_node->getContext());
         else if (const auto * union_node = current_node->as<UnionNode>())

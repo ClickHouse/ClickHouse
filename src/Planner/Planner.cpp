@@ -1160,6 +1160,7 @@ VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> Planner::buildPlansOfUnionA
         if (!allow_propagation_to_arms)
             query_planner.disableQueryCacheForSubqueriesPropagation();
 
+        query_planner.addStorageLimits(storage_limits);
         query_planner.buildQueryPlanIfNeeded();
         for (const auto & row_policy : query_planner.getUsedRowPolicies())
             used_row_policies.insert(row_policy);
