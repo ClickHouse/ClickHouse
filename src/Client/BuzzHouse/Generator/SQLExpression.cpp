@@ -1290,7 +1290,7 @@ void StatementGenerator::generateExpression(RandomGenerator & rg, Expr * expr)
     }
 
     /// A shaped query reaches the replicas only if it runs: keep most of its expressions plain column references
-    const auto next_op = this->distributed_shapes && rg.nextMediumNumber() < 71 ? ExpOp::ColumnRef : static_cast<ExpOp>(expGen.nextOp());
+    const auto next_op = this->shapes.enabled && rg.nextMediumNumber() < 71 ? ExpOp::ColumnRef : static_cast<ExpOp>(expGen.nextOp());
 
     switch (next_op) /// drifts over time
     {

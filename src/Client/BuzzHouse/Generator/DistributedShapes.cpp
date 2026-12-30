@@ -165,7 +165,7 @@ std::vector<std::pair<String, String>> StatementGenerator::parallelReplicasSetti
         add("automatic_parallel_replicas_ignore_thresholds", "1");
         /// Without one storage snapshot shared by the query, the automatic mode cannot adopt the plan with parallel replicas
         add("enable_shared_storage_snapshot_in_query", "1");
-        this->repeat_statement = true;
+        this->shapes.repeat_statement = true;
     }
     if (rg.nextSmallNumber() < 4)
     {
@@ -922,11 +922,11 @@ DB::Strings StatementGenerator::generateShapeSetup(RandomGenerator & rg) const
     DB::Strings res;
 
     /// Created again now and then: the fuzzer may drop or truncate them, knowing nothing about them
-    if (!shape_tables_created || rg.nextMediumNumber() < 4)
+    if (!shapes.tables_created || rg.nextMediumNumber() < 4)
     {
         for (uint32_t i = 0; i < num_shape_tables; i++)
         {
-            if (!shape_tables_created)
+            if (!shapes.tables_created)
             {
                 /// After a failed setup statement: a mutation it left queued could change the rows between two compared runs
                 res.emplace_back(fmt::format("DROP TABLE IF EXISTS `default`.`shape{}` SYNC;", i));
@@ -952,7 +952,7 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     /// The automatic mode runs the query twice, and the first run never uses parallel replicas. The two runs return the
     /// same rows if the query is deterministic, reads tables whose rows do not change between the runs, and every replica
     /// is this server. Compared only when the query oracles are on, otherwise the query reads any of the tables
-    bool compare = fc.allow_query_oracles && repeat_statement && rg.nextBool() && cluster != settings.end()
+    bool compare = fc.allow_query_oracles && shapes.repeat_statement && rg.nextBool() && cluster != settings.end()
         && std::ranges::any_of(fc.same_server_clusters, [&](const String & c) { return DB::quoteString(c) == cluster->second; });
     std::vector<ShapeTable> sources;
 
@@ -1015,7 +1015,7 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     {
         query += " FORMAT Null;";
     }
-    compare_shape_runs = compare;
+    shapes.compare_runs = compare;
     return query;
 }
 

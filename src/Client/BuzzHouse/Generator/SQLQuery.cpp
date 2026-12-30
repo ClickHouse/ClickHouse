@@ -693,19 +693,10 @@ StatementGenerator::FromSourceInfo StatementGenerator::joinedTableOrFunction(
         = fc.allow_infinite_tables && this->allow_not_deterministic && this->allow_engine_udf && can_recurse;
 
     /// Parallel replicas read only MergeTree tables: keep most sources of a distributed shape on them
-    const bool shape_on_mergetree = this->distributed_shapes && !under_remote && has_mergetree_table && rg.nextMediumNumber() < 81;
+    const bool shape_on_mergetree = this->shapes.enabled && !under_remote && has_mergetree_table && rg.nextMediumNumber() < 81;
     if (shape_on_mergetree)
     {
-        /// A copy: some entries of the mask are never reset
-        std::vector<bool> mask = queryMask;
-
-        for (size_t i = 0; i < mask.size(); i++)
-        {
-            const auto op = static_cast<QueryOp>(i);
-
-            mask[i] = mask[i] && (op == QueryOp::Table || op == QueryOp::DerivatedTable || op == QueryOp::CTE);
-        }
-        queryGen.setEnabled(mask);
+        queryGen.setEnabled(maskOnly(queryMask, {QueryOp::Table, QueryOp::DerivatedTable, QueryOp::CTE}));
     }
     else
     {
@@ -755,9 +746,9 @@ StatementGenerator::FromSourceInfo StatementGenerator::joinedTableOrFunction(
         break;
         case QueryOp::Table:
             /// A table read twice in one query: the reads must be told apart when the plans are paired
-            if (this->distributed_shapes && !this->distributed_shape_tables.empty() && rg.nextBool())
+            if (this->shapes.enabled && !this->shapes.tables.empty() && rg.nextBool())
             {
-                t = rg.pickRandomly(this->distributed_shape_tables);
+                t = rg.pickRandomly(this->shapes.tables);
             }
             else if (shape_on_mergetree)
             {
@@ -767,9 +758,9 @@ StatementGenerator::FromSourceInfo StatementGenerator::joinedTableOrFunction(
             {
                 t = &rg.pickRandomly(filterCollection<SQLTable>(has_table_lambda)).get();
             }
-            if (this->distributed_shapes && t->isMergeTreeFamily(true))
+            if (this->shapes.enabled && t->isMergeTreeFamily(true))
             {
-                this->distributed_shape_tables.emplace_back(t);
+                this->shapes.tables.emplace_back(t);
             }
             t->setName(tof->mutable_est(), false);
             addTableRelation(rg, true, rel_name, *t);
@@ -1585,7 +1576,7 @@ void StatementGenerator::addWhereFilter(RandomGenerator & rg, const std::vector<
                 ein->set_not_(rg.nextBool());
                 ein->set_global(rg.nextBool());
                 expr1 = ein->mutable_expr()->mutable_expr();
-                if (this->distributed_shapes && this->allow_subqueries && rg.nextBool())
+                if (this->shapes.enabled && this->allow_subqueries && rg.nextBool())
                 {
                     /// A set from a subquery is built on the initiator and paired between the local and distributed plans
                     generateSubquery(rg, ein->mutable_in_type()->mutable_sel());
@@ -2566,20 +2557,20 @@ void StatementGenerator::generateTopSelect(
     const uint32_t ncols = std::max(std::min(remainingWidth(), rg.randomInt<uint32_t>(1, 5)), UINT32_C(1));
 
     /// A nested top query, e.g. of a `CREATE TABLE ... AS SELECT` in a query, is decided by the outer one
-    const bool outer_shapes = this->distributed_shapes;
+    const bool outer_shapes = this->shapes.enabled;
 
-    this->distributed_shapes = !outer_shapes && !fc.parallel_replicas_clusters.empty() && rg.nextMediumNumber() < 21;
+    this->shapes.enabled = !outer_shapes && !fc.parallel_replicas_clusters.empty() && rg.nextMediumNumber() < 21;
     this->levels[this->current_level] = QueryLevel(this->current_level);
     generateSelect(rg, true, force_global_agg, ncols, allowed_clauses, std::nullopt, ts->mutable_sel());
     this->levels.clear();
-    if (this->distributed_shapes)
+    if (this->shapes.enabled)
     {
         injectDistributedShapes(rg, *ts->mutable_sel(), false);
         /// Appended after the generated settings, so these win
         addParallelReplicasSettings(rg, ts->mutable_sel()->mutable_setting_values());
-        this->distributed_shape_tables.clear();
+        this->shapes.tables.clear();
     }
-    this->distributed_shapes = outer_shapes;
+    this->shapes.enabled = outer_shapes;
     if (fc.truncate_output || rg.nextSmallNumber() < 3)
     {
         SelectIntoFile * sif = ts->mutable_intofile();

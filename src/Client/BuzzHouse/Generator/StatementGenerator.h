@@ -220,16 +220,21 @@ private:
     bool enforce_final = false;
     bool allow_engine_udf = true;
     bool chain_views = false; ///< When set, next joinedTableOrFunction call picks a view (for MV chaining)
-    /// The top query being generated gets the shapes that make a distributed plan diverge from the local one
-    bool distributed_shapes = false;
-    /// The last statement must run twice, so that automatic parallel replicas can decide on collected statistics
-    bool repeat_statement = false;
-    /// Tables read by the query being generated with distributed shapes, to read them again for self-joins
-    std::vector<const SQLTable *> distributed_shape_tables;
-    /// Set once the tables of the shapes are created and filled, unset after any of their setup statements fails
-    bool shape_tables_created = false;
-    /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
-    bool compare_shape_runs = false;
+    /// The state of the distributed shapes, see DistributedShapes.cpp
+    struct DistributedShapesState
+    {
+        /// The top query being generated gets the shapes that make a distributed plan diverge from the local one
+        bool enabled = false;
+        /// The last statement must run twice, so that automatic parallel replicas can decide on collected statistics
+        bool repeat_statement = false;
+        /// Tables read by the query being generated with the shapes, to read them again for self-joins
+        std::vector<const SQLTable *> tables;
+        /// Set once the tables of the shapes are created and filled, unset after any of their setup statements fails
+        bool tables_created = false;
+        /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
+        bool compare_runs = false;
+    };
+    DistributedShapesState shapes;
 
     uint32_t depth = 0;
     uint32_t width = 0;
@@ -842,6 +847,21 @@ private:
     void generateExprIn(RandomGenerator & rg, bool allow_empty, ExprInType * expr);
 
     void generateTopSelect(RandomGenerator & rg, bool force_global_agg, uint32_t allowed_clauses, TopSelect * ts);
+    /// A copy of the mask of an op generator with only the given ops left enabled. The masks are not changed in place:
+    /// some of their entries are never reset, and others are read elsewhere
+    template <typename Op>
+    static std::vector<bool> maskOnly(const std::vector<bool> & mask, const std::initializer_list<Op> ops)
+    {
+        std::vector<bool> res(mask.size(), false);
+
+        for (const Op op : ops)
+        {
+            const auto i = static_cast<size_t>(op);
+
+            res[i] = mask[i];
+        }
+        return res;
+    }
     /// Rules that target the differences between local and distributed execution, see DistributedShapes.cpp
     void injectDistributedShapes(RandomGenerator & rg, google::protobuf::Message & message, bool in_subquery);
     void addParallelReplicasSettings(RandomGenerator & rg, SettingValues * svs);
@@ -1147,15 +1167,15 @@ public:
     void generateNextCreateDatabase(RandomGenerator & rg, CreateDatabase * cd);
     void generateNextStatement(RandomGenerator & rg, SQLQuery & sq);
     /// Whether the statement generated last must run twice, resets the request
-    bool takeRepeatStatement() { return std::exchange(repeat_statement, false); }
+    bool takeRepeatStatement() { return std::exchange(shapes.repeat_statement, false); }
     /// The statements that create and fill the tables of the shapes when needed, or change their parts now and then.
     /// They create the tables from scratch until `setShapeTablesCreated` reports that all statements succeeded
     DB::Strings generateShapeSetup(RandomGenerator & rg) const;
-    void setShapeTablesCreated(const bool success) { shape_tables_created = success; }
+    void setShapeTablesCreated(const bool success) { shapes.tables_created = success; }
     /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas
     String generateShapedQuery(RandomGenerator & rg);
     /// Whether the two runs of the shaped query generated last must return the same rows, resets the request
-    bool takeCompareShapeRuns() { return std::exchange(compare_shape_runs, false); }
+    bool takeCompareShapeRuns() { return std::exchange(shapes.compare_runs, false); }
     [[nodiscard]] std::filesystem::path shapeResultFile() const { return fc.client_file_path / "shape.data"; }
 
     void updateGenerator(const SQLQuery & sq, ExternalIntegrations & ei, bool success);

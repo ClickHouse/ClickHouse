@@ -3708,16 +3708,7 @@ void StatementGenerator::generateNextQuery(RandomGenerator & rg, const bool in_p
     /// whatever distribution was drawn, disabling the other statements now and then
     if (!in_parallel && !fc.parallel_replicas_clusters.empty() && rg.nextMediumNumber() < 36)
     {
-        /// A copy: some entries of the mask are never reset, and `generateAttach` reads it
-        std::vector<bool> mask = SQLMask;
-
-        for (size_t i = 0; i < mask.size(); i++)
-        {
-            const auto op = static_cast<SQLOp>(i);
-
-            mask[i] = mask[i] && (op == SQLOp::SelectQuery || op == SQLOp::Insert);
-        }
-        SQLGen.setEnabled(mask);
+        SQLGen.setEnabled(maskOnly(SQLMask, {SQLOp::SelectQuery, SQLOp::Insert}));
     }
     else
     {
@@ -3921,7 +3912,7 @@ void StatementGenerator::generateNextExplain(RandomGenerator & rg, bool in_paral
 void StatementGenerator::generateNextStatement(RandomGenerator & rg, SQLQuery & sq)
 {
     /// A request left by a query generated elsewhere, e.g. by an oracle, is not for this statement
-    this->repeat_statement = false;
+    this->shapes.repeat_statement = false;
     const uint32_t nqueries = rg.randomInt<uint32_t>(1, fc.max_parallel_queries);
     const uint32_t start_transaction = 2 * static_cast<uint32_t>(fc.allow_transactions && nqueries == 1 && !this->in_transaction);
     const uint32_t commit = 50 * static_cast<uint32_t>(fc.allow_transactions && nqueries == 1 && this->in_transaction);
