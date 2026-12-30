@@ -386,7 +386,7 @@ sequenceDiagram
 A reset makes a fresh session context for the existing authenticated connection. It keeps the authentication method's grants and expiry, external roles, and the external authentication response from login; it does not authenticate again. The server rebuilds the session from the current local access control data:
 
 - The user is the authenticated user.
-- The settings, settings profiles, constraints and current roles are those of the user, with the settings that an external authentication server returned at login. This includes settings that the session cannot change back itself, such as `readonly` and `allow_ddl`.
+- The settings, settings profiles, constraints and current roles are those of the user, with the settings that an external authentication server returned at login.
 - The current database is the database from [`ClientHello`](#clienthello). If `ClientHello` had no database, it is the default database of the user.
 - Temporary tables, query parameters and in-memory backups (`BACKUP ... TO Memory`) are dropped.
 - The connection data (client name and version, address, quota key) does not change.
@@ -396,9 +396,12 @@ The reset fails, and the session does not change, in these cases:
 - The session is inside a transaction (`INVALID_TRANSACTION`). The client must send `COMMIT` or `ROLLBACK` first.
 - The database from `ClientHello` does not exist any more, or the constraints of the user do not allow it. A new connection with the same `ClientHello` fails in the same way.
 - The authentication method of the user has expired (`USER_EXPIRED`).
-- The session runs as another user after `EXECUTE AS` (`ACCESS_DENIED`). A reset would give back the rights that `EXECUTE AS` dropped, without the credentials of the authenticated user. The client must open a new connection. After `EXECUTE AS` back to the authenticated user, the session can be reset.
+- The session runs as another user after `EXECUTE AS` (`ACCESS_DENIED`). After `EXECUTE AS` back to the authenticated user, the session can be reset.
+- The session changed `readonly` to a value other than `0`, or `allow_ddl` to `0`, and the reset would change it back (`ACCESS_DENIED`). A user whose own settings have these values can reset the session.
 
-A SQL statement cannot send `ResetSession`, so the SQL that runs in a session cannot undo `EXECUTE AS`, `readonly` or `allow_ddl` with it. Only the client that owns the connection can reset the session. A proxy that forwards the packets of a less trusted client on its own connection must not forward `ResetSession`.
+SQL cannot undo `EXECUTE AS`, `readonly` and `allow_ddl = 0`, so a session can use them to drop rights before it runs less trusted SQL. A reset does not give these rights back: the client must open a new connection, which needs the credentials of the user. Constraints that `SET profile` added to the session are not checked, and a reset removes them. A SQL statement cannot send `ResetSession`: only the client that owns the connection can reset the session. A proxy that forwards the packets of a less trusted client on its own connection must not forward `ResetSession`.
+
+If `system.session_log` is enabled, each successful reset adds a row with the type `SessionReset` and the `auth_id` of the login.
 
 A pool must wait for `EndOfStream` before reusing the connection as clean. An `Exception` can leave the previous session state intact; discard the connection if cleanup cannot be completed.
 

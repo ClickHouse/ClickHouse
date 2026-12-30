@@ -72,16 +72,23 @@ def test_authentication_grants(admin):
 
 
 def test_restrictive_settings(admin):
-    with NativeSessionClient() as client:
-        for readonly in (1, 2):
-            client.query(f"SET readonly = {readonly}")
-            expect_error("READONLY", client.query, "SET readonly = 0")
-            client.reset_session()
-            assert client.value("SELECT toString(getSetting('readonly'))") == "0"
-        client.query("SET allow_ddl = 0")
-        expect_error("QUERY_IS_PROHIBITED", client.query, "SET allow_ddl = 1")
-        client.reset_session()
-        assert client.value("SELECT toString(getSetting('allow_ddl'))") == "true"
+    # SQL cannot undo these settings, so a reset is refused and the session does not change.
+    for setting, value, undo_error in (
+        ("readonly", "1", "READONLY"),
+        ("readonly", "2", "READONLY"),
+        ("allow_ddl", "false", "QUERY_IS_PROHIBITED"),
+    ):
+        with NativeSessionClient() as client:
+            default = client.value(f"SELECT toString(getSetting('{setting}'))")
+            client.query("SET max_block_size = 12345")
+            client.query(f"SET {setting} = {value}")
+            expect_error(undo_error, client.query, f"SET {setting} = {default}")
+            expect_error("ACCESS_DENIED", client.reset_session)
+            assert client.query(
+                f"SELECT toString(getSetting('{setting}')), toString(getSetting('max_block_size'))"
+            ) == [[value, "12345"]]
+    print("reset is refused when it would undo readonly or allow_ddl")
+
     admin.query(f"CREATE USER {READONLY} SETTINGS readonly = 1, allow_ddl = 0")
     with NativeSessionClient(user=READONLY) as client:
         client.reset_session()
@@ -89,7 +96,7 @@ def test_restrictive_settings(admin):
             "SELECT toString(getSetting('readonly')), toString(getSetting('allow_ddl'))"
         ) == [["1", "false"]]
         expect_error("READONLY", client.query, "SET readonly = 0")
-    print("reset restores policy defaults without relaxing restrictive defaults")
+    print("a user with restrictive settings can reset the session")
 
 
 def test_quota(admin):

@@ -66,13 +66,6 @@ def main():
             expect_error("SETTING_CONSTRAINT_VIOLATION", client.query, "SET max_threads = 8")
             print("new constraint applies")
 
-            # The settings come from the profile, as at a new login, also a setting that the session
-            # cannot change back itself.
-            client.query("SET readonly = 1")
-            expect_error("READONLY", client.query, "SET readonly = 0")
-            client.reset_session()
-            print("readonly from the profile:", client.value("SELECT toString(getSetting('readonly'))") == "0")
-
             # A session that runs as another user cannot be reset. It does not change, and the
             # connection stays open.
             client.query(f"EXECUTE AS {TARGET_USER}")

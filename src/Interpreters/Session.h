@@ -9,7 +9,6 @@
 #include <Poco/Net/SocketAddress.h>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -108,11 +107,15 @@ public:
     /// user, the external roles, and the settings from the authentication server. Settings changed
     /// during the session, the current roles and database, temporary tables and query parameters
     /// are not kept. The client info of the connection is kept.
-    /// `prepare` is called for the new context before it replaces the current one. If an exception
-    /// is thrown, the current context stays unchanged.
-    /// Throws `INVALID_TRANSACTION` if the session is inside a transaction, and `ACCESS_DENIED`
-    /// if the session runs as another user after `EXECUTE AS`.
-    void resetSessionContext(const std::function<void(const ContextMutablePtr &)> & prepare);
+    /// `handshake_database` is the database that the client chose when it connected, or an empty string.
+    /// If an exception is thrown, the current context stays unchanged.
+    /// Throws `INVALID_TRANSACTION` if the session is inside a transaction, and `ACCESS_DENIED` if the reset
+    /// would undo `EXECUTE AS`, `readonly` or `allow_ddl = 0`, which SQL cannot undo.
+    void resetSessionContext(const String & handshake_database);
+
+    /// Sets the database that the client chose when it connected as the current database of `context`.
+    /// Does nothing if `database` is empty.
+    static void applyHandshakeDatabase(const ContextMutablePtr & context, const String & database);
 
     ContextPtr  sessionOrGlobalContext() const { return session_context ? session_context : global_context; }
     ContextPtr  globalContext() const { return global_context; }

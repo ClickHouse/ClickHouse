@@ -479,7 +479,7 @@ void TCPHandler::runImpl()
             /// So it's better to update the connection settings for flexibility.
             extractConnectionSettingsFromContext(session->sessionContext());
 
-            applyHandshakeDatabase(session->sessionContext());
+            Session::applyHandshakeDatabase(session->sessionContext(), default_database);
         }
     }
     catch (const Exception & e) /// Typical for an incorrect username, password, or address.
@@ -1322,35 +1322,15 @@ void TCPHandler::logQueryDuration(QueryState & state)
 }
 
 
-void TCPHandler::applyHandshakeDatabase(const ContextMutablePtr & context) const
-{
-    /// When connecting, the default database could be specified.
-    if (default_database.empty())
-        return;
-
-    /// `database` is a real setting, so enforce its constraints on the connect-time
-    /// database too: a profile that makes `database` `const` or restricts its values
-    /// must reject a database chosen in the connection handshake consistently with
-    /// `USE`, `SET database = ...` and the HTTP `?database=...` parameter.
-    SettingsChanges database_change;
-    database_change.setSetting("database", default_database);
-    context->checkSettingsConstraints(database_change, SettingSource::QUERY);
-    context->setCurrentDatabase(default_database);
-}
-
-
 void TCPHandler::processResetSession()
 {
     /// In interserver mode queries are executed without a session context.
     if (is_interserver_mode)
-        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Unexpected packet ResetSession received from client in interserver mode");
+        throwUnexpectedPacket(Protocol::Client::ResetSession);
 
     try
     {
-        /// The new context gets the database from the handshake before it replaces the current one.
-        /// If the database is gone or the constraints reject it, the session stays unchanged,
-        /// the same as a new connection with this handshake fails.
-        session->resetSessionContext([this](const ContextMutablePtr & context) { applyHandshakeDatabase(context); });
+        session->resetSessionContext(default_database);
     }
     catch (const Exception & e)
     {
@@ -1498,10 +1478,8 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExe
             case Protocol::Client::Query:
             case Protocol::Client::Hello:
             case Protocol::Client::TablesStatusRequest:
-                throwUnexpectedPacket(packet_type);
-
             case Protocol::Client::ResetSession:
-                throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Unexpected packet ResetSession received from client during a query");
+                throwUnexpectedPacket(packet_type);
 
             case Protocol::Client::IgnoredPartUUIDs:
                 processObsoleteIgnoredPartUUIDs();
@@ -3490,8 +3468,7 @@ void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)
                     processObsoleteIgnoredPartUUIDs();
 
                 case Protocol::Client::ResetSession:
-                    /// The packet has no body, so the input is in sync, and the client gets the exception.
-                    throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Unexpected packet ResetSession received from client during a query");
+                    throwUnexpectedPacket(packet_type);
 
                 default:
                     throw NetException(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT, "Unknown packet from client {}", toString(packet_type));

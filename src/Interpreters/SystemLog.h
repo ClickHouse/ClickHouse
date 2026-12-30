@@ -894,7 +894,7 @@ children:         ['query-0000000006','query-0000000005','query-0000000004','que
 
 inline constexpr char SYSTEM_LOG_DOCUMENTATION_SESSION_LOG[] = R"DOCS_MD(
 .description
-Contains information about all successful and failed login and logout events.
+Contains information about all successful and failed login and logout events, and about session resets with the `ResetSession` packet of the native protocol.
 
 <Info>
 **Availability**
