@@ -58,6 +58,7 @@
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
@@ -914,8 +915,13 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     /// A caller without ALTER privileges must not learn whether the target database exists or supports
     /// UUIDs from how the declarations below are normalized. The normalization is only an optimization
     /// for the authorized execution path; the access check that follows rejects the query otherwise.
+    /// An `Alias` forwards the commands to its target without re-entering this interpreter, so the
+    /// policy has to be applied according to the final target's database; require ALTER on the whole
+    /// alias chain before consulting it.
+    const auto * column_uuid_alias = table ? table->as<StorageAlias>() : nullptr;
     const bool may_normalize_column_uuids = getContext()->isDDLOrOnClusterInternal() || skip_access_check
-        || getContext()->getAccess()->isGranted(getRequiredAccess(table));
+        || (getContext()->getAccess()->isGranted(getRequiredAccess(table))
+            && (!column_uuid_alias || column_uuid_alias->isTargetTableGranted(getContext(), AccessType::ALTER, {})));
 
     if (table_id && alter.command_list && may_normalize_column_uuids)
     {
@@ -923,7 +929,15 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// On a `Replicated` database the statement is applied by the initiator only, and `ON CLUSTER`
         /// sends this very query to every host, so the UUID has to be chosen here to be identical everywhere.
         const bool is_initiator = !alter.cluster.empty();
-        DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+        String column_uuid_database_name = table_id.database_name;
+        if (column_uuid_alias)
+        {
+            /// For an alias chain, the table that receives the forwarded ALTER is the last target.
+            const auto target_chain = column_uuid_alias->getTargetChain();
+            if (!target_chain.empty())
+                column_uuid_database_name = target_chain.back().first;
+        }
+        DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(column_uuid_database_name);
         /// An unknown database is the normal case for `ON CLUSTER` when the submitting host does not have it.
         /// The hosts may support UUIDs, so only a database that exists here and reports no UUID drops them.
         const bool database_is_known = database != nullptr;

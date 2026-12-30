@@ -2539,6 +2539,125 @@ def test_alter_duplicate_column_uuid_does_not_leak_database(started_cluster):
         node_1.query(f"DROP USER IF EXISTS {user}")
 
 
+def test_alter_through_alias_uses_target_database_uuid_support(started_cluster):
+    """
+    An Alias forwards ALTER commands without re-entering InterpreterAlterQuery, so column UUID
+    generation/clearing must follow the final target database rather than the alias's database;
+    the resolver follows legacy alias chains as well. Covers automatic UUID generation too.
+    """
+    atomic_db = "uuid_alias_target_atomic"
+    memory_db = "uuid_alias_target_memory"
+    explicit_atomic = "11111111-1111-4111-8111-111111111111"
+    explicit_memory = "33333333-3333-4333-8333-333333333333"
+
+    node_1.query(f"DROP DATABASE IF EXISTS {atomic_db} SYNC")
+    node_1.query(f"DROP DATABASE IF EXISTS {memory_db}")
+    try:
+        node_1.query(f"CREATE DATABASE {atomic_db} ENGINE = Atomic")
+        node_1.query(f"CREATE DATABASE {memory_db} ENGINE = Memory")
+        node_1.query(f"CREATE TABLE {atomic_db}.t (x UInt8) ENGINE = Memory")
+        node_1.query(
+            f"CREATE TABLE {memory_db}.alias_to_atomic ENGINE = Alias('{atomic_db}', 't')"
+        )
+        node_1.query(f"CREATE TABLE {memory_db}.mem_target (x UInt8) ENGINE = Memory")
+        node_1.query(
+            f"CREATE TABLE {atomic_db}.alias_to_memory ENGINE = Alias('{memory_db}', 'mem_target')"
+        )
+
+        node_1.query(
+            f"ALTER TABLE {memory_db}.alias_to_atomic "
+            f"ADD COLUMN y UInt8 COLUMN_UUID '{explicit_atomic}'"
+        )
+        assert column_uuid(node_1, "t", "y", database=atomic_db) == explicit_atomic
+
+        node_1.query(
+            f"ALTER TABLE {atomic_db}.alias_to_memory "
+            f"ADD COLUMN y UInt8 COLUMN_UUID '{explicit_memory}'"
+        )
+        zero_uuids(
+            node_1.query(
+                "SELECT uuid FROM system.columns "
+                f"WHERE database = '{memory_db}' AND table = 'mem_target' AND name = 'y'"
+            )
+        )
+
+        node_1.query(f"ALTER TABLE {memory_db}.alias_to_atomic ADD COLUMN generated_atomic UInt8")
+        assert (
+            column_uuid(node_1, "t", "generated_atomic", database=atomic_db)
+            != "00000000-0000-0000-0000-000000000000"
+        )
+        node_1.query(f"ALTER TABLE {atomic_db}.alias_to_memory ADD COLUMN generated_memory UInt8")
+        zero_uuids(
+            node_1.query(
+                "SELECT uuid FROM system.columns "
+                f"WHERE database = '{memory_db}' AND table = 'mem_target' AND name = 'generated_memory'"
+            )
+        )
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {atomic_db} SYNC")
+        node_1.query(f"DROP DATABASE IF EXISTS {memory_db}")
+
+
+def test_on_cluster_alter_through_alias_uses_target_database_uuid_support(started_cluster):
+    """
+    A worker replaying `ALTER ... ON CLUSTER` through an Alias must clear or preserve the
+    initiator's chosen column UUID according to the final target database, not the alias database.
+    """
+    atomic_db = "uuid_alias_cluster_atomic"
+    memory_db = "uuid_alias_cluster_memory"
+    explicit_atomic = "55555555-5555-4555-8555-555555555555"
+    explicit_memory = "66666666-6666-4666-8666-666666666666"
+
+    node_1.query(f"DROP DATABASE IF EXISTS {atomic_db} ON CLUSTER 'cluster'")
+    node_1.query(f"DROP DATABASE IF EXISTS {memory_db} ON CLUSTER 'cluster'")
+    try:
+        node_1.query(f"CREATE DATABASE {atomic_db} ON CLUSTER 'cluster' ENGINE = Atomic")
+        node_1.query(f"CREATE DATABASE {memory_db} ON CLUSTER 'cluster' ENGINE = Memory")
+        node_1.query(
+            f"CREATE TABLE {atomic_db}.t ON CLUSTER 'cluster' "
+            "(x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node_1.query(
+            f"CREATE TABLE {memory_db}.alias_to_atomic ON CLUSTER 'cluster' "
+            f"ENGINE = Alias('{atomic_db}', 't')"
+        )
+        node_1.query(
+            f"CREATE TABLE {memory_db}.mem_target ON CLUSTER 'cluster' "
+            "(x UInt8) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node_1.query(
+            f"CREATE TABLE {atomic_db}.alias_to_memory ON CLUSTER 'cluster' "
+            f"ENGINE = Alias('{memory_db}', 'mem_target')"
+        )
+
+        node_1.query(
+            f"ALTER TABLE {memory_db}.alias_to_atomic ON CLUSTER 'cluster' "
+            f"ADD COLUMN y UInt8 COLUMN_UUID '{explicit_atomic}'"
+        )
+        assert column_uuid(node_1, "t", "y", database=atomic_db) == explicit_atomic
+        assert column_uuid(node_2, "t", "y", database=atomic_db) == explicit_atomic
+
+        node_1.query(
+            f"ALTER TABLE {atomic_db}.alias_to_memory ON CLUSTER 'cluster' "
+            f"ADD COLUMN y UInt8 COLUMN_UUID '{explicit_memory}'"
+        )
+        zero_uuids(
+            node_1.query(
+                "SELECT uuid FROM system.columns "
+                f"WHERE database = '{memory_db}' AND table = 'mem_target' AND name = 'y'"
+            )
+        )
+        zero_uuids(
+            node_2.query(
+                "SELECT uuid FROM system.columns "
+                f"WHERE database = '{memory_db}' AND table = 'mem_target' AND name = 'y'"
+            )
+        )
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {atomic_db} ON CLUSTER 'cluster'")
+        node_1.query(f"DROP DATABASE IF EXISTS {memory_db} ON CLUSTER 'cluster'")
+
+
 def test_iceberg_refresh_preserves_column_uuid(started_cluster):
     """
     An ordinary INSERT refreshes the data-lake schema metadata. The explicit identity of a
