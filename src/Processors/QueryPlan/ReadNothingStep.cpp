@@ -7,6 +7,8 @@
 
 #include <Storages/StorageSnapshot.h>
 
+#include <Interpreters/Streaming/Utils.h>
+
 #include <Core/Streaming/Settings.h>
 #include <Core/Streaming/StreamColumns.h>
 
@@ -17,12 +19,9 @@ static Block makeTableExpressionHeader(const StorageSnapshotPtr & storage_snapsh
 {
     auto header = storage_snapshot->getSampleBlockForColumns(column_names);
 
-    const bool has_time_attribute = modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark;
-    if (has_time_attribute)
-    {
-        const auto type = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, modifiers->getStreamSettings()->watermark->time_attribute_column).type;
-        header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
-    }
+    if (modifiers && modifiers->hasStream())
+        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
+            header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
 
     return header;
 }
