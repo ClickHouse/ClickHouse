@@ -16,3 +16,4 @@ OR is not a chain	Condition: true
 executed bounds	0
 final, prewhere	1	2
 final, row policy	1	2
+equality without an order	0

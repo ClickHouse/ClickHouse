@@ -10,6 +10,8 @@
 #include <Functions/logical.h>
 #include <Interpreters/castColumn.h>
 
+#include <algorithm>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -94,6 +96,9 @@ struct ComparisonChains
         /// only comparisons of one order domain make a chain
         if (atom.type != ActionsDAG::ActionType::FUNCTION || atom.children.size() != 2
             || !atom.function_base->getComparisonOrderDomain().isValid())
+            return;
+        /// an equality bounds from both sides, so its types need an order
+        if (!std::ranges::all_of(atom.children, [](const Node * child) { return child->result_type->isComparable(); }))
             return;
 
         const auto name = atom.function_base->getName();

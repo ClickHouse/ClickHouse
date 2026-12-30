@@ -48,3 +48,10 @@ SELECT 'final, row policy', * FROM t_chain_final FINAL WHERE b > 1 SETTINGS appl
 DROP ROW POLICY 06413_chain_final ON t_chain_final;
 
 DROP TABLE t_chain_final;
+
+-- QBit has an equality and no order, so its equalities give no bounds
+SET allow_experimental_qbit_type = 1;
+CREATE TABLE t_chain_qbit (a QBit(Float32, 1), b QBit(Float32, 1)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_chain_qbit SELECT [1]::QBit(Float32, 1), [1]::QBit(Float32, 1);
+SELECT 'equality without an order', count() FROM t_chain_qbit PREWHERE a = b WHERE a = [1]::QBit(Float32, 1) AND b = [2]::QBit(Float32, 1);
+DROP TABLE t_chain_qbit;
