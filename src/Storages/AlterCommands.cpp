@@ -1645,8 +1645,8 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
 /// (e.g. `Date`<->`UInt16`, enum widening). Safe everywhere, including positionally-persisted
 /// values. Recurses through `Array`/`Nullable`.
 /// @reinterprets_values is set when the stored values are read as another type (`Enum8` -> `Int8`), or with another
-/// time zone (`DateTime('UTC')` -> `DateTime('Asia/Tokyo')`, equal types), not when the types are the same or an Enum
-/// only gains values.
+/// time zone (`DateTime('UTC')` -> `DateTime('Asia/Tokyo')`, equal types), or when the default of the type changes, not when
+/// the types are the same or an Enum only gains values that keep its default.
 bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, bool * reinterprets_values = nullptr)
 {
     if (reinterprets_values)
@@ -1694,7 +1694,13 @@ bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, 
 
         /// We just adding something to enum, nothing changed on disk
         if (is_compatible_enum_types_conversion(from, to))
+        {
+            /// The default of an Enum is its smallest value, so a new value below it changes what is read from a part that does
+            /// not store the column.
+            if (reinterprets_values && from->getDefault() != to->getDefault())
+                *reinterprets_values = true;
             return true;
+        }
 
         /// Types changed, but representation on disk didn't
         auto it_range = allowed_conversions.equal_range(typeid(*from));
