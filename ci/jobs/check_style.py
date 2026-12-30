@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -936,6 +937,52 @@ def check_embedded_doc_snippets():
     return out
 
 
+def check_server_settings_reloadability():
+    # Require every server setting a change ADDS to be classified reloadable/restart-required. The
+    # Style job cannot compute the added set itself (no .git history, and its checkout is the PR
+    # merge commit), so the store_data.py hook precomputes it per PR/merge-queue run into the kv
+    # data: `server_settings_added_names` (empty when the file is untouched) or, on failure,
+    # `server_settings_base_fetch_error`. Non-PR runs get no added set; a local run has no kv data
+    # and lets the script compute the added set from the working tree and git.
+    info = Info()
+    kv = info.get_kv_data() or {}
+    extra = ""
+    tmp_added_file = None
+    if not kv:
+        extra = ""  # local run: the script computes the added set itself
+    elif not (info.pr_number or info.is_merge_queue_event):
+        extra = " --lists-only"  # non-PR run: no added set, only validate the lists
+    else:
+        added_names = kv.get("server_settings_added_names")
+        if added_names is None:
+            # Fail open: the hook could not compute the added set (it logged why). Do not block the
+            # PR on that - validate the lists only.
+            extra = " --lists-only"
+        else:
+            fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(added_names) + "\n")
+            extra = f" --added-names-file {tmp_added_file}"
+    try:
+        res, out, err = Shell.get_res_stdout_stderr(
+            "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
+        )
+    finally:
+        if tmp_added_file:
+            os.remove(tmp_added_file)
+    # Decide pass/fail by exit code only: the script exits 0 on the fail-open path (warning on
+    # stderr), and the result framework treats any non-empty return as failure, so return "" on
+    # success and log the warning instead; return diagnostics only on a nonzero exit.
+    if res == 0:
+        if err.strip():
+            print(err.rstrip())
+        return ""
+    out = (out + err).strip()
+    if not out:
+        out = f"check_server_settings_reloadability.py exited with code {res}"
+    return out
+
+
 def check_ruff():
     # Configuration lives under [tool.ruff] in pyproject.toml.
     # --quiet suppresses the "All checks passed!" success message so the result
@@ -1795,6 +1842,14 @@ if __name__ == "__main__":
             Result.from_commands_run(
                 name=testname,
                 command=check_embedded_doc_snippets,
+            )
+        )
+    testname = "server_settings_reloadability"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            Result.from_commands_run(
+                name=testname,
+                command=check_server_settings_reloadability,
             )
         )
     testname = "ruff"
