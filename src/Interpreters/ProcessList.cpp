@@ -262,8 +262,13 @@ ProcessList::EntryPtr ProcessList::insert(
                                 max_size);
         }
 
-        if (!is_unlimited_query)
+        /// The limits that do not wait. They are checked again after every wait below, because a wait releases the lock,
+        /// and other queries can take the free slots meanwhile.
+        auto check_concurrency_limits = [&]
         {
+            if (is_unlimited_query)
+                return;
+
             QueryAmount amount = getQueryKindAmount(query_kind);
             if (max_insert_queries_amount && query_kind == IAST::QueryKind::Insert && amount >= max_insert_queries_amount)
                 throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
@@ -273,9 +278,7 @@ ProcessList::EntryPtr ProcessList::insert(
                 throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
                                 "Too many simultaneous select queries. Maximum: {}, current: {}",
                                 max_select_queries_amount, amount);
-        }
 
-        {
             /**
              * `max_size` check above is controlled by `max_concurrent_queries` server setting and is a "hard" limit for how many
              * queries the server can process concurrently. It is configured at startup. When the server is overloaded with queries and the
@@ -295,7 +298,7 @@ ProcessList::EntryPtr ProcessList::insert(
              * once is already processing 50+ concurrent queries (including analysts or any other users).
              */
 
-            if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_all_users]
+            if (settings[Setting::max_concurrent_queries_for_all_users]
                 && non_internal_processes >= settings[Setting::max_concurrent_queries_for_all_users])
                 throw Exception(
                     ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
@@ -303,7 +306,22 @@ ProcessList::EntryPtr ProcessList::insert(
                     "Current: {}, maximum: {}",
                     non_internal_processes,
                     settings[Setting::max_concurrent_queries_for_all_users].toString());
-        }
+
+            /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
+            if (auto user_process_list = user_to_queries.find(client_info.current_user);
+                user_process_list != user_to_queries.end() && !query_context->isDDLOrOnClusterInternal()
+                && settings[Setting::max_concurrent_queries_for_user]
+                && user_process_list->second.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
+                throw Exception(
+                    ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                    "Too many simultaneous queries for user {}. "
+                    "Current: {}, maximum: {}",
+                    client_info.current_user,
+                    user_process_list->second.non_internal_queries,
+                    settings[Setting::max_concurrent_queries_for_user].toString());
+        };
+
+        check_concurrency_limits();
 
         /** Why we use current user?
           * Because initial one is passed by client and credentials for it is not verified,
@@ -320,17 +338,6 @@ ProcessList::EntryPtr ProcessList::insert(
 
             if (user_process_list != user_to_queries.end())
             {
-                /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
-                if (!is_unlimited_query && !query_context->isDDLOrOnClusterInternal() && settings[Setting::max_concurrent_queries_for_user]
-                    && user_process_list->second.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
-                    throw Exception(
-                        ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                        "Too many simultaneous queries for user {}. "
-                        "Current: {}, maximum: {}",
-                        client_info.current_user,
-                        user_process_list->second.non_internal_queries,
-                        settings[Setting::max_concurrent_queries_for_user].toString());
-
                 auto running_query = user_process_list->second.queries.find(client_info.current_query_id);
 
                 if (running_query != user_process_list->second.queries.end())
@@ -368,7 +375,8 @@ ProcessList::EntryPtr ProcessList::insert(
         /// query may send several identical queries to one server (e.g. `remote('127.0.0.{1,2}', ...)`).
         /// It is checked after the `replace_running_query` wait, because that wait releases the lock, and no other wait follows,
         /// so the limit cannot be exceeded by queries that passed the check concurrently.
-        /// The wait releases the lock, so it also waits for the `max_concurrent_queries` limit checked above.
+        /// The wait releases the lock, so it also waits for the `max_concurrent_queries` limit checked above,
+        /// and the other concurrency limits are checked again after it.
         const bool limit_by_normalized_query_hash = !is_unlimited_query && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
         if (const UInt64 max_for_hash = settings[Setting::max_concurrent_queries_for_normalized_query_hash]; limit_by_normalized_query_hash && max_for_hash)
         {
@@ -393,6 +401,8 @@ ProcessList::EntryPtr ProcessList::insert(
                 if (auto user_process_list = user_to_queries.find(client_info.current_user);
                     user_process_list != user_to_queries.end() && user_process_list->second.queries.contains(client_info.current_query_id))
                     throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
+
+                check_concurrency_limits();
             }
         }
 
