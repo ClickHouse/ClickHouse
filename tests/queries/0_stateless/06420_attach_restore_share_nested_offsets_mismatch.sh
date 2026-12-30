@@ -98,7 +98,7 @@ CREATE TABLE proj_shared (id UInt64, x UInt64, $projection) ENGINE = ReplicatedM
 INSERT INTO proj_unshared VALUES (0, 0), (1, 5), (2, 7);
 ALTER TABLE proj_shared FETCH PARTITION tuple() FROM '$zk/proj_unshared';
 "
-$CLICKHOUSE_CLIENT -q "ALTER TABLE proj_shared ATTACH PARTITION tuple()" 2>&1 | grep -c -m1 "Projection p of part .* was written with share_nested_offsets = false"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE proj_shared ATTACH PARTITION tuple()" 2>&1 | grep -c -m1 "Projection p of part .* was written with share_nested_offsets = false .*, but table ${CLICKHOUSE_DATABASE}.proj_shared .*has share_nested_offsets = true"
 $CLICKHOUSE_CLIENT -q "SELECT 'projection unshared -> shared', count() FROM proj_shared"
 
 # SYSTEM RESTORE REPLICA attaches the table's own parts again.

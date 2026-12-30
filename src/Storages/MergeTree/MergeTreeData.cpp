@@ -11486,11 +11486,12 @@ void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const Merge
         if (part_shares && *part_shares != table_shares)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "{} was written with share_nested_offsets = {} (column {}), but the table has share_nested_offsets = {}. "
-                "To copy its data, attach it to a table with share_nested_offsets = {} and use INSERT ... SELECT",
+                "{} was written with share_nested_offsets = {} (column {}), but table {} has share_nested_offsets = {}. "
+                "To copy its data, attach or restore it into a table with share_nested_offsets = {} and use INSERT ... SELECT",
                 part_description,
                 *part_shares,
                 backQuoteIfNeed(column.name),
+                part.storage.getStorageID().getNameForLogs(),
                 table_shares,
                 *part_shares);
     }
