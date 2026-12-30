@@ -4265,6 +4265,15 @@ static BlockIO executeQueryImpl(
                     }
                 }
             }
+            else if (check_external_data_after_deferred_continue && http_continue_callback && !internal)
+            {
+                /// A query result cache hit returns the cached result without executing the query, but a request body
+                /// that a misclassified foreign-dialect query would silently drop must still be rejected, as on a cache
+                /// miss. The quota was already charged for the hit above, so the deferred HTTP `100 Continue` response
+                /// can be sent now to receive the body and inspect it.
+                http_continue_callback();
+                check_external_data_after_deferred_continue_callback();
+            }
         }
 
         /// A query without a pipeline has done all its work in the interpreter, so it has finished even if it was killed meanwhile.

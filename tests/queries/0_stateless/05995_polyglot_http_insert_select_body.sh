@@ -42,4 +42,14 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=poly
 echo "--- the body is not dropped when the query switches its own dialect (expect: NOT_IMPLEMENTED) ---"
 ${CLICKHOUSE_CURL} -sS --data-binary '+ 1' "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=clickhouse&input_format_max_block_wait_ms=1000&query=WITH%20c%20AS%20(SELECT%201%20%23comment%20)%20INSERT%20INTO%20ignored%0A)%20SELECT%2010%20SETTINGS%20dialect%3D%27clickhouse%27" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
 
+# The same misclassified `SELECT` served from the query result cache: the request body is still rejected, with a deferred
+# HTTP `100 Continue` and a chunked body, instead of returning the cached result and dropping the body.
+cache_url="${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=bigquery&input_format_max_block_wait_ms=1000&async_insert=0&use_query_cache=1&query_cache_min_query_runs=0&query_cache_min_query_duration=0&query_cache_ttl=600&query_cache_tag=${CLICKHOUSE_DATABASE}&query=WITH%20c%20AS%20(SELECT%201%20%23comment%20)%20INSERT%20INTO%20ignored%0A)%20SELECT%2010"
+echo "--- the SELECT populates the query result cache (expect: 10) ---"
+${CLICKHOUSE_CURL} -sS -d '' "${cache_url}"
+echo "--- the body is not dropped on a query result cache hit (expect: NOT_IMPLEMENTED) ---"
+echo '+ 1' | ${CLICKHOUSE_CURL} -sS -X POST "${cache_url}" "${defer_headers[@]}" -T - 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+echo "--- the cache hit without a body (expect: 10) ---"
+${CLICKHOUSE_CURL} -sS -X POST "${cache_url}" "${defer_headers[@]}" -T - < /dev/null
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE t"
