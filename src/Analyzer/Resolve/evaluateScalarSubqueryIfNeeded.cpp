@@ -125,22 +125,20 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     node_without_alias->removeAlias();
 
     QueryTreeNodePtrWithHash node_with_hash(node_without_alias);
-    auto str_hash = DB::toString(node_with_hash.hash);
-
-    /// The tuple takes its element names from the display names, which the tree hash does not include.
-    const auto & display_names = query_node ? query_node->getProjectionColumnDisplayNames() : union_node->getProjectionColumnDisplayNames();
-    if (!display_names.empty())
-    {
-        SipHash display_names_hash;
-        for (const auto & display_name : display_names)
-        {
-            display_names_hash.update(display_name.size());
-            display_names_hash.update(display_name);
-        }
-        str_hash += "_" + DB::toString(display_names_hash.get128());
-    }
 
     const bool is_local_scalar = !only_analyze_subquery && subtreeMayReadViewSource(node_without_alias.get(), context);
+
+    /// The same subquery has another value in a scope where `additional_table_filters` do not apply to the inserted block.
+    if (is_local_scalar && context->ignoresAdditionalTableFilters(*context->getViewSource()))
+    {
+        SipHash hash;
+        hash.update(node_with_hash.hash);
+        hash.update("ignores additional_table_filters");
+        node_with_hash.hash = getSipHash128AsPair(hash);
+    }
+
+    auto str_hash = DB::toString(node_with_hash.hash);
+
     bool can_use_global_scalars = !only_analyze_subquery && !is_local_scalar;
 
     auto & scalars_cache = early_short_circuit_type_inference_in_process
@@ -235,7 +233,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             replaceStorageInQueryTree(query_tree, subquery_context, storage);
         auto interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(query_tree, subquery_context, options);
 
-        auto wrap_with_nullable_or_tuple = [&display_names](Block & block)
+        auto wrap_with_nullable_or_tuple = [](Block & block)
         {
             block = materializeBlock(block);
             if (block.columns() == 1)
@@ -251,11 +249,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 }
             } else
             {
-                /// Tuple element names come from the display names, not from the internal unique names of duplicate columns.
-                if (display_names.size() == block.columns())
-                    for (size_t i = 0; i < display_names.size(); ++i)
-                        block.getByPosition(i).name = display_names[i];
-
                 /** Make unique column names for tuple.
                 *
                 * Example: SELECT (SELECT 2 AS x, x)
@@ -473,7 +466,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     auto & nearest_query_scope_query_node = nearest_query_scope->scope_node->as<QueryNode &>();
     auto & mutable_context = nearest_query_scope_query_node.getMutableContext();
 
-    auto scalar_query_hash_string = str_hash + (only_analyze_subquery ? "_analyze" : "");
+    auto scalar_query_hash_string = DB::toString(node_with_hash.hash) + (only_analyze_subquery ? "_analyze" : "");
 
     if (mutable_context->hasQueryContext())
         mutable_context->getQueryContext()->addScalar(scalar_query_hash_string, scalar_block);

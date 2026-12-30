@@ -123,7 +123,7 @@ size_t tryPushHavingPrefilterIntoAggregation(
     /// buckets in one output block, which `rowNumberInBlock` can see.
     if (aggregating->isMergingSkipped())
         return 0;
-    if (params.bucket_top_k || params.top_k || params.having_prefilter_op != Op::Disabled)
+    if (params.bucket_top_k.hasRank() || params.top_k || params.having_prefilter_op != Op::Disabled)
         return 0;
 
     const auto & expression = filter->getExpression();

@@ -356,10 +356,18 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         || worthConvertingScalarToLiteral(scalar, data.max_literal_size) || !data.getContext()->hasQueryContext())
     {
         const auto & value = scalar.safeGetByPosition(0);
-        ASTPtr lit = typeNeedsExactLiteralSerialization(*value.type)
-            ? columnConstantToExactLiteralAST(value.column, 0, value.type, /*date_time_as_numbers=*/true)
-            : make_intrusive<ASTLiteral>((*value.column)[0]);
-        ast = makeCastToTypeNameAST(std::move(lit), value.type->getName());
+        if (data.replace_only_to_literals)
+        {
+            /// A mutation command is stored as text, so the literal must read back as the same value.
+            ast = columnConstantToCompactExactLiteralAST(value.column, 0, value.type);
+        }
+        else
+        {
+            ASTPtr lit = typeNeedsExactLiteralSerialization(*value.type)
+                ? columnConstantToExactLiteralAST(value.column, 0, value.type, /*date_time_as_numbers=*/true)
+                : make_intrusive<ASTLiteral>((*value.column)[0]);
+            ast = makeCastToTypeNameAST(std::move(lit), value.type->getName());
+        }
         auto & cast = ast->as<ASTFunction &>();
         cast.alias = subquery_alias;
         cast.setPreferAliasToColumnName(prefer_alias_to_column_name);

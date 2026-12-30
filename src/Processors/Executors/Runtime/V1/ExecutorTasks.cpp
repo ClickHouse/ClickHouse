@@ -309,7 +309,7 @@ void ExecutorTasks::init(size_t num_threads_, size_t use_threads_, const SlotAll
     }
 }
 
-size_t ExecutorTasks::fill(Queue & queue, [[maybe_unused]] Queue & async_queue)
+size_t ExecutorTasks::fill(Queue & queue, Queue & async_queue)
 {
     std::lock_guard lock(mutex);
 

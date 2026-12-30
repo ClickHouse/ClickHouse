@@ -1149,6 +1149,10 @@ ASTPtr parseAdditionalTableFilter(const IStorage & storage, const String & table
     if (storage.isSyntheticDataSource())
         return nullptr;
 
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (context->ignoresAdditionalTableFilters(storage))
+        return nullptr;
+
     const auto & settings = context->getSettingsRef();
 
     const auto & additional_filters = settings[Setting::additional_table_filters].value;
