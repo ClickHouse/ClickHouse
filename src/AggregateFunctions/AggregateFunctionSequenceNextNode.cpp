@@ -23,6 +23,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <base/range.h>
 
+#include <algorithm>
 #include <bitset>
 
 
@@ -353,6 +354,9 @@ public:
         value.resize(size, arena);
         for (UInt64 i = 0; i < size; ++i)
             value[i] = Node::read(buf, arena);
+
+        /// The state could be written by a version that ordered the values only up to the first zero byte.
+        data(place).sorted = data(place).sorted && std::is_sorted(value.begin(), value.end(), typename Data::Comparator{});
     }
 
     std::optional<size_t> getBaseIndex(Data & data) const
