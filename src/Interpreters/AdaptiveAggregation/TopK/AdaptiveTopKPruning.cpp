@@ -7,40 +7,32 @@
 namespace DB
 {
 
-AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(AdaptiveTopKCountBins && counts)
+AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerBins(AdaptiveTopKBins && bins)
 {
-    ProducerBins producer{.counts = std::move(counts)};
-    if (producer.counts.isPositiveSum())
+    ProducerBins producer{.bins = std::move(bins)};
+    const auto maxima = [&](const auto * values, size_t bins_per_bucket)
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
         {
-            const UInt32 * bucket_bins = producer.counts.sums.get() + bucket * adaptive_count_bins_per_bucket;
-            producer.max_extreme_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_count_bins_per_bucket);
+            const auto * first = values + bucket * bins_per_bucket;
+            producer.max_per_bucket[bucket] = *std::max_element(first, first + bins_per_bucket);
         }
-        return producer;
-    }
-    if (producer.counts.isExtremum())
-    {
-        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
-        {
-            const UInt64 * bucket_bins = producer.counts.extremes.get() + bucket * adaptive_extreme_bins_per_bucket;
-            producer.max_extreme_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_extreme_bins_per_bucket);
-        }
-        return producer;
-    }
-    for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
-    {
-        const UInt16 * bucket_bins = producer.counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
-        producer.max_bin_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_count_bins_per_bucket);
-    }
+    };
+    if (producer.bins.extremes)
+        maxima(producer.bins.extremes.get(), adaptive_extreme_bins_per_bucket);
+    else if (producer.bins.sums)
+        maxima(producer.bins.sums.get(), adaptive_count_bins_per_bucket);
+    else
+        maxima(producer.bins.row_counts.get(), adaptive_count_bins_per_bucket);
     return producer;
 }
 
 void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 {
     chassert(producer_bins.size() + merge_counted_tables.size() == producers);
+
     /// The bound of a positive-sum rank is a key, which the bucket's bound takes in the units of the values.
-    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], positive_sum ? magnitudeOfKey(null_key_bound) : null_key_bound);
+    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], adaptiveSumMagnitudeOfKey(null_key_bound, bound_kind == Bound::SignedSum));
     iota(bucket_order.data(), bucket_order.size(), UInt8{0});
     std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return rank_bound_per_bucket[lhs] > rank_bound_per_bucket[rhs]; });
 }
@@ -48,7 +40,7 @@ void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const
 {
     BucketBounds bounds{};
-    if (positive_sum)
+    if (usesSumBins())
     {
         for (const auto & producer : producer_bins)
         {
@@ -63,7 +55,7 @@ AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bu
         }
         return bounds;
     }
-    if (extremum)
+    if (bound_kind == Bound::Maximum)
     {
         for (const auto & producer : producer_bins)
         {
@@ -73,9 +65,9 @@ AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bu
         }
         return bounds;
     }
-    for (const auto & counts : producer_bins)
+    for (const auto & producer : producer_bins)
     {
-        const UInt16 * bins = counts.bins.get() + bucket * adaptive_count_bins_per_bucket;
+        const UInt16 * bins = producer.row_counts.get() + bucket * adaptive_count_bins_per_bucket;
         for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
         {
             if (bins[bin] == std::numeric_limits<UInt16>::max())
