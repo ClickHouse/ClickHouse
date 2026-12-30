@@ -2006,7 +2006,7 @@ static bool tryUseAggregateProjectionThroughJoin(
     const auto metadata = reading->getStorageMetadata();
     const Block key_virtual_columns = reading->getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
     ContextPtr context = reading->getContext();
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const auto aggregates = aggregating.getAggregateDescriptions();
 
     const bool relax_projection_checks
         = context->getSettingsRef()[Setting::force_optimize_projection] || context->getSettingsRef()[Setting::prefer_optimize_projection];
@@ -2195,12 +2195,10 @@ static bool tryUseAggregateProjectionThroughJoin(
         auto & table_aggregating_step = typeid_cast<AggregatingStep &>(*step);
         /// The step is under the joins now: it must return every group, and to an aggregation that merges them.
         table_aggregating_step.setStatsCacheKey(0);
-        table_aggregating_step.disableThresholdTopK();
         table_aggregating_step.disableBucketTopK();
         table_aggregating_step.disableKeptKeysCutoff();
 
-        const auto & params = table_aggregating_step.getParams();
-        if (params.overflow_row || params.max_rows_to_group_by != 0 || table_aggregating_step.explicitSortingRequired())
+        if (table_aggregating_step.getDescription().overflow_row || table_aggregating_step.getSettings().max_rows_to_group_by != 0 || table_aggregating_step.explicitSortingRequired())
             return reject_best(
                 "the table is under a join, some of its parts do not have the projection, and the aggregation limits the number of keys, has an overflow row or requires sorting");
 
@@ -2310,7 +2308,7 @@ UseProjectionsResult optimizeUseAggregateProjectionsThroughJoin(
     UseProjectionsResult result;
 
     auto * aggregating = typeid_cast<AggregatingStep *>(node.step.get());
-    if (!aggregating || !aggregating->canUseProjection() || aggregating->getParams().only_merge)
+    if (!aggregating || !aggregating->canUseProjection() || aggregating->getDescription().only_merge)
         return result;
 
     for (const auto & path : AggregationThroughJoin::findPaths(node))

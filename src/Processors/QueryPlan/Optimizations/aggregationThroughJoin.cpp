@@ -226,7 +226,7 @@ std::expected<void, String> AggregationThroughJoin::trace()
     }
 
     /// The aggregation reads the keys, and the arguments of the aggregate functions, which the states replace.
-    const auto & params = aggregating.getParams();
+    const auto params = aggregating.makeAggregatorParams();
     const auto & top_header = *path.steps.front().node->step->getOutputHeader();
     auto & top = infos.front();
     top.needed.assign(top_header.columns(), false);
@@ -615,7 +615,7 @@ ActionsDAG AggregationThroughJoin::getActionsBeforeAggregationByGroupKeys() cons
 
     auto outputs = group_key_nodes;
     NameSet names(group_keys.begin(), group_keys.end());
-    for (const auto & aggregate : aggregating.getParams().aggregates)
+    for (const auto & aggregate : aggregating.getAggregateDescriptions())
         for (const auto & argument : aggregate.argument_names)
             if (names.insert(argument).second)
                 outputs.push_back(argument_nodes.at(argument));
@@ -649,7 +649,7 @@ bool AggregationThroughJoin::mayThrowBeforeAggregationByGroupKeys() const
 
 std::expected<void, String> AggregationThroughJoin::prepare(const SharedHeader & replacement_header)
 {
-    const auto & params = aggregating.getParams();
+    const auto params = aggregating.makeAggregatorParams();
     const size_t added = moved_keys.size() + params.aggregates.size();
 
     {
@@ -840,7 +840,7 @@ AggregationThroughJoin::Rebuilt AggregationThroughJoin::rebuildJoin(size_t index
     auto dropped_positions = join.removeUnusedColumns(positionsOfFalse(info.needed), inputs).dropped_output_positions;
 
     for (size_t position = first_added; position < child_header.columns(); ++position)
-        join.addPassThroughColumn(child_header.getByPosition(position), side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
+        join.addPassThroughColumn(child_header.getByPosition(position), side == 0 ? JoinTableSide::Left : JoinTableSide::Right, position);
 
     auto headers = join.getInputHeaders();
     headers[side] = child.header;
