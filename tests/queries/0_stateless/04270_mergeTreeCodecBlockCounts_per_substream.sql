@@ -26,7 +26,7 @@ CREATE TABLE t_order
     ) CODEC(LZ4)
 )
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, min_compress_block_size = 0, max_compress_block_size = 65536;
+SETTINGS min_bytes_for_wide_part = 0, min_compress_block_size = 0, max_compress_block_size = 65536, substream_naming_version = 'basic';
 
 INSERT INTO t_order
 SELECT (

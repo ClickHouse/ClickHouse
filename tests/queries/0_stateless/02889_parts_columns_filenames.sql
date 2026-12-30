@@ -9,7 +9,8 @@ SETTINGS
     min_bytes_for_wide_part = 0,
     replace_long_file_name_to_hash = 1,
     max_file_name_length = 8,
-    ratio_of_defaults_for_sparse_serialization = 0.9;
+    ratio_of_defaults_for_sparse_serialization = 0.9,
+    substream_naming_version = 'basic';
 
 INSERT INTO t_parts_columns_filenames SELECT number, 0, 0, range(number % 5), range(number % 5) FROM numbers(10);
 

@@ -15,7 +15,8 @@ SETTINGS allow_tuple_element_aggregation = 1; -- { serverError BAD_ARGUMENTS }
 
 -- Feature disabled (default): same rejection — it is a storage-level check, not feature-gated.
 CREATE TABLE t_leaf_collision_disabled (k UInt32, n Tuple(a UInt32), `n.a` UInt32)
-ENGINE = SummingMergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
+ENGINE = SummingMergeTree ORDER BY k
+SETTINGS substream_naming_version = 'basic'; -- { serverError BAD_ARGUMENTS }
 
 -- A deeper leaf colliding with a quoted dotted physical column is rejected too.
 CREATE TABLE t_leaf_collision_nested (k UInt32, n Tuple(a Tuple(b UInt32)), `n.a.b` UInt32)

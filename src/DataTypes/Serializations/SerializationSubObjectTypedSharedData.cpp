@@ -87,7 +87,7 @@ bool SerializationSubObjectTypedSharedData::supportsPooling() const
 void SerializationSubObjectTypedSharedData::enumerateStreams(
     EnumerateStreamsSettings & settings, const StreamCallback & callback, const SubstreamData & data) const
 {
-    /// The caller has pushed ObjectData and ObjectTypedSharedData.
+    /// The caller has pushed ObjectTypedSharedData.
     const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateSubObjectTypedSharedData>(data.deserialize_state) : nullptr;
 
     /// Without a reader's state the layout of the part is not known, only the header.
@@ -174,7 +174,7 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Unknown)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sub-object {} of the typed shared data of Object is read outside a data part", paths_prefix);
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. The structure state of the column is shared with its
+    /// The caller has pushed ObjectTypedSharedData. The structure state of the column is shared with its
     /// other readers.
     auto structure_state = SerializationObjectTypedSharedData::deserializeStructureStatePrefix(settings, cache, num_paths);
     if (!structure_state)
@@ -249,9 +249,9 @@ void SerializationSubObjectTypedSharedData::deserializeBinaryBulkWithMultipleStr
         return;
     }
 
-    /// The caller has pushed ObjectData and ObjectTypedSharedData. A path read over its regions is read on its own, and
-    /// shares its streams with the other readers of the path through the substreams cache, as a Wide column does.
-    /// Another reader may have flagged some of the paths for the plain layout, so the sub-object can read from both.
+    /// The caller has pushed ObjectTypedSharedData. A path read over its regions is read on its own, and shares its
+    /// streams with the other readers of the path through the substreams cache, as a Wide column does. Another reader
+    /// may have flagged some of the paths for the plain layout, so the sub-object can read from both.
     std::vector<size_t> plain_layout_paths;
     for (size_t i = 0; i != paths.size(); ++i)
     {

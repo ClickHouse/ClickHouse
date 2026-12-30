@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/NamesAndTypes.h>
+#include <DataTypes/Serializations/SerializationStreamFileNameSettings.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -52,7 +53,7 @@ public:
 
     [[nodiscard]] size_t getSubstreamPosition(size_t column_position, const String & substream) const;
     [[nodiscard]] std::optional<size_t> tryGetSubstreamPosition(size_t column_position, const String & substream) const;
-    [[nodiscard]] std::optional<size_t> tryGetSubstreamPosition(size_t column_position, const NameAndTypePair & name_and_type, const SerializationSubstreamPath & substream_path, const MergeTreeSettingsPtr & storage_settings) const;
+    [[nodiscard]] std::optional<size_t> tryGetSubstreamPosition(size_t column_position, const NameAndTypePair & name_and_type, const SerializationSubstreamPath & substream_path, const SerializationStreamFileNameSettings & stream_file_name_settings) const;
     [[nodiscard]] std::optional<size_t> tryGetSubstreamPosition(const String & substream) const;
     [[nodiscard]] size_t getFirstSubstreamPosition(size_t column_position) const;
     [[nodiscard]] size_t getLastSubstreamPosition(size_t column_position) const;

@@ -11,7 +11,7 @@
 DROP TABLE IF EXISTS mem; CREATE TABLE mem (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = Memory; INSERT INTO mem SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(40);
 DROP TABLE IF EXISTS nmem; CREATE TABLE nmem (x UInt64, json JSON(a.x UInt64, a.y String, b UInt64)) ENGINE = Memory; INSERT INTO nmem SELECT number, concat('{"a":{"x":', toString(number), ',"y":"', repeat('y', number % 5), '"},"b":', toString(number * 2), ',"e":', toString(number), '}') FROM numbers(40);
 SELECT '-- w: shape A, the plain type to SHARED and back, lazily';
-DROP TABLE IF EXISTS a_w; CREATE TABLE a_w (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1;
+DROP TABLE IF EXISTS a_w; CREATE TABLE a_w (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1, substream_naming_version = 'basic';
 INSERT INTO a_w SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20);
 ALTER TABLE a_w MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8)) SETTINGS enable_json_lazy_type_hints = 1;
 SELECT 'a_w mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'a_w';
@@ -97,7 +97,7 @@ SELECT 'b_w [(json.c.size0, json.a)] max_block_size = 5', (SELECT arraySort(grou
 CHECK TABLE b_w SETTINGS check_query_single_value_result = 1;
 DROP TABLE b_w; DROP TABLE bmem;
 SELECT '-- w: shape C, the same ALTER as a mutation, every part rewritten';
-DROP TABLE IF EXISTS c_w; CREATE TABLE c_w (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1;
+DROP TABLE IF EXISTS c_w; CREATE TABLE c_w (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1, substream_naming_version = 'basic';
 INSERT INTO c_w SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20); INSERT INTO c_w SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20, 20);
 ALTER TABLE c_w MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8)) SETTINGS enable_json_lazy_type_hints = 0, mutations_sync = 2;
 SELECT 'c_w mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'c_w';
@@ -113,7 +113,7 @@ SELECT 'c_w [json]', (SELECT arraySort(groupArray((x, toString(json)))) FROM c_w
 CHECK TABLE c_w SETTINGS check_query_single_value_result = 1;
 DROP TABLE c_w;
 SELECT '-- cn: shape A, the plain type to SHARED and back, lazily';
-DROP TABLE IF EXISTS a_cn; CREATE TABLE a_cn (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0;
+DROP TABLE IF EXISTS a_cn; CREATE TABLE a_cn (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0, substream_naming_version = 'basic';
 INSERT INTO a_cn SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20);
 ALTER TABLE a_cn MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8)) SETTINGS enable_json_lazy_type_hints = 1;
 SELECT 'a_cn mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'a_cn';
@@ -199,7 +199,7 @@ SELECT 'b_cn [(json.c.size0, json.a)] max_block_size = 5', (SELECT arraySort(gro
 CHECK TABLE b_cn SETTINGS check_query_single_value_result = 1;
 DROP TABLE b_cn; DROP TABLE bmem;
 SELECT '-- cn: shape C, the same ALTER as a mutation, every part rewritten';
-DROP TABLE IF EXISTS c_cn; CREATE TABLE c_cn (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0;
+DROP TABLE IF EXISTS c_cn; CREATE TABLE c_cn (x UInt64, json JSON(a UInt64, b String, c Array(UInt8))) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0, substream_naming_version = 'basic';
 INSERT INTO c_cn SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20); INSERT INTO c_cn SELECT number, concat('{"a":', toString(number * 10), ',"b":"', repeat('x', number % 7), '","c":', toString(range(number % 4)), if(number % 2 = 0, concat(',"d":', toString(number)), ''), '}') FROM numbers(20, 20);
 ALTER TABLE c_cn MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b String, SHARED c Array(UInt8)) SETTINGS enable_json_lazy_type_hints = 0, mutations_sync = 2;
 SELECT 'c_cn mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'c_cn';
@@ -244,7 +244,7 @@ SELECT 'cont', sum(m['k'].a), sum(t.j.a), count() FROM cont SETTINGS max_threads
 CHECK TABLE cont SETTINGS check_query_single_value_result = 1;
 DROP TABLE cont;
 SELECT '-- path type changes and SHARED paths added or removed one at a time';
-DROP TABLE IF EXISTS p_w; CREATE TABLE p_w (x UInt64, json JSON(SHARED a UInt64, SHARED c String)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1;
+DROP TABLE IF EXISTS p_w; CREATE TABLE p_w (x UInt64, json JSON(SHARED a UInt64, SHARED c String)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1, substream_naming_version = 'basic';
 INSERT INTO p_w SELECT number, concat('{"a":', toString(number), ',"b":', toString(number * 2), ',"c":"c', toString(number), '","q":{"r":"r', toString(number), '"}}') FROM numbers(20);
 ALTER TABLE p_w MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b UInt64, SHARED c String) SETTINGS enable_json_lazy_type_hints = 1;
 SELECT 'p_w mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'p_w';
@@ -269,7 +269,7 @@ ALTER TABLE p_w MODIFY COLUMN json String SETTINGS mutations_sync = 2;
 SELECT 'p_w to String', count(), sum(length(json) > 0), argMin(json, x) FROM p_w SETTINGS max_threads = 1;
 CHECK TABLE p_w SETTINGS check_query_single_value_result = 1;
 DROP TABLE p_w;
-DROP TABLE IF EXISTS p_cn; CREATE TABLE p_cn (x UInt64, json JSON(SHARED a UInt64, SHARED c String)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0;
+DROP TABLE IF EXISTS p_cn; CREATE TABLE p_cn (x UInt64, json JSON(SHARED a UInt64, SHARED c String)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0, substream_naming_version = 'basic';
 INSERT INTO p_cn SELECT number, concat('{"a":', toString(number), ',"b":', toString(number * 2), ',"c":"c', toString(number), '","q":{"r":"r', toString(number), '"}}') FROM numbers(20);
 ALTER TABLE p_cn MODIFY COLUMN json JSON(SHARED a UInt64, SHARED b UInt64, SHARED c String) SETTINGS enable_json_lazy_type_hints = 1;
 SELECT 'p_cn mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 'p_cn';

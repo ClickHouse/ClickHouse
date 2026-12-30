@@ -6,7 +6,7 @@ DROP TABLE IF EXISTS t_json_codec;
 -- A JSON serialises its typed paths as separate dynamic substreams (no static subcolumns), so each gets its own per-stream codec counts.
 CREATE TABLE t_json_codec (j JSON)
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, substream_naming_version = 'basic';
 
 INSERT INTO t_json_codec SELECT '{"a":' || toString(number) || ',"b":' || toString(number * 2) || '}'
 FROM numbers(100000);

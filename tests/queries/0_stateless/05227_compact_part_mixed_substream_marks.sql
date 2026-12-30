@@ -8,7 +8,7 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000,
          index_granularity = 128, index_granularity_bytes = '100Gi',
          ratio_of_defaults_for_sparse_serialization = 1.0,
-         write_marks_for_substreams_in_compact_parts = 0;
+         write_marks_for_substreams_in_compact_parts = 0, substream_naming_version = 'basic';
 
 SYSTEM STOP MERGES t_mixed_substream_marks;
 

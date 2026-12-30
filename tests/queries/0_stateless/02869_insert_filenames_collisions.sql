@@ -46,6 +46,8 @@ SELECT * FROM t_collisions ORDER BY e798545eefc8b7a1c2c81ff00c064ad8;
 
 DROP TABLE IF EXISTS t_collisions;
 
+-- Under 'basic' the sizes of `col` and the sizes `col.s` and `col.u` share are both `col.size0`. Under 'namespaced'
+-- they differ, see 06300_substream_naming_shared_nested_sizes.
 CREATE TABLE t_collisions
 (
     `id` Int,
@@ -54,7 +56,8 @@ CREATE TABLE t_collisions
     `col.u` Array(LowCardinality(String))
 )
 ENGINE = MergeTree
-ORDER BY id; -- { serverError BAD_ARGUMENTS }
+ORDER BY id
+SETTINGS substream_naming_version = 'basic'; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE IF EXISTS t_collisions;
 
@@ -66,7 +69,8 @@ CREATE TABLE t_collisions
     `col.u` Array(LowCardinality(String))
 )
 ENGINE = MergeTree
-ORDER BY id;
+ORDER BY id
+SETTINGS substream_naming_version = 'basic';
 
 ALTER TABLE t_collisions MODIFY COLUMN col Array(String); -- { serverError BAD_ARGUMENTS }
 

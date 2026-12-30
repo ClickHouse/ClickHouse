@@ -1079,12 +1079,9 @@ static bool columnMatchesTypeStructure(const IColumn & column, const IDataType &
 }
 
 static std::unordered_map<String, ColumnPtr> collectOffsetsColumns(
-    const NamesAndTypesList & available_columns, const Columns & res_columns, bool share_nested_offsets)
+    const NamesAndTypesList & available_columns, const Columns & res_columns, const ISerialization::StreamFileNameSettings & stream_settings)
 {
     std::unordered_map<String, ColumnPtr> offsets_columns;
-
-    ISerialization::StreamFileNameSettings stream_settings;
-    stream_settings.share_nested_offsets = share_nested_offsets;
 
     auto available_column = available_columns.begin();
     for (size_t i = 0; i < available_columns.size(); ++i, ++available_column)
@@ -1239,6 +1236,7 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns,
     bool share_nested_offsets,
+    MergeTreeSubstreamNamingVersion substream_naming_version,
     const NameSet & additional_available_columns)
 {
     size_t num_columns = requested_columns.size();
@@ -1251,11 +1249,14 @@ void fillMissingColumns(
     /// we must create not a column of empty arrays,
     /// but a column of arrays of correct length.
 
-    /// First, collect offset columns for all arrays in the block.
-    auto offsets_columns = collectOffsetsColumns(available_columns, res_columns, share_nested_offsets);
-
+    /// The offsets are matched by their stream names, which only the naming scheme of the part keeps apart for every
+    /// accepted set of columns.
     ISerialization::StreamFileNameSettings stream_settings;
     stream_settings.share_nested_offsets = share_nested_offsets;
+    stream_settings.substream_naming_version = substream_naming_version;
+
+    /// First, collect offset columns for all arrays in the block.
+    auto offsets_columns = collectOffsetsColumns(available_columns, res_columns, stream_settings);
 
     /// Insert default values only for columns without default expressions.
     auto requested_column = requested_columns.begin();

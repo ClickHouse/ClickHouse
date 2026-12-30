@@ -162,7 +162,7 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
     }
 
     /// Reuse the nested Map column from the cache if SerializationMap or another key-value subcolumn already read this range.
-    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings))
     {
         std::tie(nested_column, num_read_rows) = *cached_column_with_num_read_rows;
     }
@@ -175,7 +175,7 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
         nested_column = std::move(mutable_nested_column);
         if (read_whole_map)
             nested_column = assert_cast<const ColumnMap &>(*nested_column).getNestedColumnPtr();
-        addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, nested_column, num_read_rows);
+        addColumnWithNumReadRowsToSubstreamsCache(cache, settings, nested_column, num_read_rows);
     }
 
     /// Extract the value for the requested key from the deserialized Map data.

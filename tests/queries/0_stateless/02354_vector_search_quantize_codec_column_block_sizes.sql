@@ -23,7 +23,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granular
     min_compress_block_size = 65536, max_compress_block_size = 1048576,
     min_columns_to_activate_adaptive_write_buffer = 0, max_memory_ratio_to_activate_adaptive_write_buffer = 0,
     enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
-    vertical_merge_algorithm_min_bytes_to_activate = 0;
+    vertical_merge_algorithm_min_bytes_to_activate = 0, substream_naming_version = 'basic';
 
 -- Table-level blocks are small; the column-level ones are large.
 CREATE TABLE tab_big
@@ -35,7 +35,7 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 64, index_granularity_bytes = '10Mi',
     min_compress_block_size = 256, max_compress_block_size = 1048576,
     min_columns_to_activate_adaptive_write_buffer = 0, max_memory_ratio_to_activate_adaptive_write_buffer = 0,
-    enable_vertical_merge_algorithm = 0;
+    enable_vertical_merge_algorithm = 0, substream_naming_version = 'basic';
 
 INSERT INTO tab_small SELECT number, v, v, v, v, v, v, v FROM (SELECT number, arrayMap(j -> toFloat32(sipHash64(number, j) % 2000 / 1000.0 - 1.0), range(64)) AS v FROM numbers(4096))
 SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;

@@ -32,7 +32,7 @@ SELECT arrayJoin([1]) AS x, json.a.:`Array(JSON)`.b.:`Array(JSON)`.size1 FROM t0
 DROP TABLE t04812_json;
 
 DROP TABLE IF EXISTS t04812_json3;
-CREATE TABLE t04812_json3 (json JSON) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t04812_json3 (json JSON) ENGINE = MergeTree ORDER BY tuple() SETTINGS substream_naming_version = 'basic';
 INSERT INTO t04812_json3 FORMAT JSONAsObject {"a" : [{"b" : [{"c" : [42, 43]}]}]}
 ;
 

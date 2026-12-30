@@ -20,7 +20,7 @@ CREATE TABLE t_first_applicable
     e Array(Int64) CODEC(FirstApplicable(FPC, T64))
 )
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic';
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, ratio_of_defaults_for_sparse_serialization = 1, serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream', nullable_serialization_version = 'basic', substream_naming_version = 'basic';
 
 SHOW CREATE TABLE t_first_applicable;
 

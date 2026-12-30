@@ -263,7 +263,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
             return;
 
-        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+        auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, settings.stream_file_name_settings);
 
         /// Types that are known only from the data, like the variants of `Dynamic`, are not checked for collisions
         /// at `CREATE`, and two streams of one column with the same file name would be written into one file.
@@ -370,7 +370,7 @@ MergeTreeDataPartWriterWide::ColumnStreamNames & MergeTreeDataPartWriterWide::ge
     if (inserted)
     {
         it->second.column_name = &it->first;
-        it->second.settings = ISerialization::StreamFileNameSettings(*storage_settings);
+        it->second.settings = settings.stream_file_name_settings;
         it->second.prefix = ISerialization::getStreamFileNamePrefix(column.getNameInStorage(), it->second.settings);
     }
     return it->second;
@@ -696,6 +696,7 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
     serialize_settings.object_shared_data_max_paths_in_statistics = settings.object_shared_data_max_paths_in_statistics;
     serialize_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    serialize_settings.substream_naming_version = settings.stream_file_name_settings.substream_naming_version;
     serialize_settings.serialization_spill_max_bytes_to_buffer = settings.serialization_spill_max_bytes_to_buffer;
     serialize_settings.serialization_spill_buffered_bytes = serialization_spill_buffered_bytes;
     serialize_settings.serialization_spill_max_temporary_data_size = settings.serialization_spill_max_temporary_data_size;

@@ -172,6 +172,8 @@ public:
     struct DeserializeBinaryBulkStateObjectTypedSharedDataStructure : public DeserializeBinaryBulkState
     {
         HeaderPtr header;
+        /// The naming scheme of the part, in which the header names the substreams of the regions.
+        MergeTreeSubstreamNamingVersion substream_naming_version = MergeTreeSubstreamNamingVersion::BASIC;
         size_t num_paths = 0;
         /// The read state of each path a reader asked for, by its position among the sorted SHARED paths (the decode
         /// order of a granule).
@@ -233,8 +235,9 @@ public:
         const std::function<IColumn *(size_t path_index)> & own_destination);
 
     /// The name of a substream of a path in the region record: the stream name of a substream path of the path's
-    /// serialization, which starts after the path's identity element, rendered without a column name.
-    static String getSubstreamName(std::span<const Substream> path_substream_path);
+    /// serialization, which starts after the path's identity element, rendered without a column name in the part's
+    /// naming scheme. Only that scheme keeps the names of the substreams of every accepted type apart.
+    static String getSubstreamName(std::span<const Substream> path_substream_path, MergeTreeSubstreamNamingVersion naming_version);
 
     /// Over the regions, a path is read like a column of a Wide part by `path_serialization` (of the path,
     /// or of a subcolumn of the path type) with the state `path_state`, every substream through the view of its region:

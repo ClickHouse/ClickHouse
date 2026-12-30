@@ -21,7 +21,7 @@ $CLICKHOUSE_CLIENT -m -q "
 
     CREATE TABLE test_empty_blobs (key Int, arr Array(UInt32)) ENGINE=MergeTree() ORDER BY tuple()
         SETTINGS
-            min_bytes_for_wide_part=1, min_rows_for_wide_part=1, max_file_name_length=127, min_bytes_for_full_part_storage=1,
+            min_bytes_for_wide_part=1, min_rows_for_wide_part=1, max_file_name_length=127, min_bytes_for_full_part_storage=1, substream_naming_version='basic',
             disk = disk(
                 type = object_storage,
                 metadata_type = local,

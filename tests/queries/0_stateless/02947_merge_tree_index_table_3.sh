@@ -23,7 +23,8 @@ SETTINGS
     min_bytes_for_wide_part = 0,
     min_rows_for_wide_part = 6,
     ratio_of_defaults_for_sparse_serialization = 0.9,
-    compact_parts_max_granules_to_buffer = 1;
+    compact_parts_max_granules_to_buffer = 1,
+    substream_naming_version = 'basic';
 
 INSERT INTO t_merge_tree_index (a) VALUES (1);
 

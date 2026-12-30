@@ -1,0 +1,62 @@
+basic wide
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	2	5	[30,40]	abcde
+2	1	3	[60]	abc
+basic compact
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	2	5	[30,40]	abcde
+2	1	3	[60]	abc
+namespaced wide
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	2	5	[30,40]	abcde
+2	1	3	[60]	abc
+namespaced compact
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	2	5	[30,40]	abcde
+2	1	3	[60]	abc
+after merge
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+1	abcde	5	[10,20]	2	[30,40]	(7)	7	[1,2,3]	3
+2	abc	3	[50]	1	[60]	(8)	8	[4]	1
+stream names
+t_basic_compact	col	['col','col.size']
+t_basic_compact	col.s	['col%2Es','col.size0']
+t_basic_compact	col.u	['col%2Eu','col.size0']
+t_basic_compact	tup	['tup%2Esize']
+t_basic_compact	tup.x	['tup%2Ex','tup.size0']
+t_basic_wide	col	['col','col.size']
+t_basic_wide	col.s	['col%2Es','col.size0']
+t_basic_wide	col.u	['col%2Eu','col.size0']
+t_basic_wide	tup	['tup%2Esize']
+t_basic_wide	tup.x	['tup%2Ex','tup.size0']
+t_ns_compact	col	['col','col.size']
+t_ns_compact	col.s	['col%2Es.arr_elems','col.size-shared']
+t_ns_compact	col.u	['col%2Eu.arr_elems','col.size-shared']
+t_ns_compact	tup	['tup.size']
+t_ns_compact	tup.x	['tup%2Ex.arr_elems','tup.size-shared']
+t_ns_wide	col	['col','col.size']
+t_ns_wide	col.s	['col%2Es.arr_elems','col.size-shared']
+t_ns_wide	col.u	['col%2Eu.arr_elems','col.size-shared']
+t_ns_wide	tup	['tup.size']
+t_ns_wide	tup.x	['tup%2Ex.arr_elems','tup.size-shared']
+array named like the group
+1	['a','b','c']	3	[10]	1	[20]
+2	[]	0	[30,40]	2	[50,60]
+1	1	3	['a','b','c']
+2	2	0	[]
+1	['a','b','c']	3	[10]	1	[20]
+2	[]	0	[30,40]	2	[50,60]
+col	['col.arr_elems','col.arr_elems.size','col.size']
+col.s	['col%2Es.arr_elems','col.size-shared']
+col.u	['col%2Eu.arr_elems','col.size-shared']
+1	['a','b','c']	3	[10]	1
+2	[]	0	[30,40]	2

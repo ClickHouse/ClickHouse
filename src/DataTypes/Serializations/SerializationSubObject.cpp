@@ -119,7 +119,7 @@ void SerializationSubObject::enumerateStreams(
     const auto * type_object = data.type ? &assert_cast<const DataTypeObject &>(*data.type) : nullptr;
     const auto * deserialize_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateSubObject>(data.deserialize_state) : nullptr;
 
-    settings.path.push_back(Substream::ObjectData);
+    settings.path.push_back(Substream::ObjectPaths);
 
     /// typed_paths_serializations contains only typed paths with requested prefix from original Object column.
     for (const auto & [path, serialization] : typed_paths_serializations)
@@ -136,19 +136,7 @@ void SerializationSubObject::enumerateStreams(
         settings.path.pop_back();
     }
 
-    if (typed_shared_data_serialization)
-    {
-        settings.path.push_back(Substream::ObjectTypedSharedData);
-        auto typed_shared_data = SubstreamData(typed_shared_data_serialization)
-                                     .withType(data.type)
-                                     .withColumn(data.column)
-                                     .withSerializationInfo(data.serialization_info)
-                                     .withDeserializeState(deserialize_state ? deserialize_state->typed_shared_data_state : nullptr);
-        typed_shared_data_serialization->enumerateStreams(settings, callback, typed_shared_data);
-        settings.path.pop_back();
-    }
-
-    /// If deserialize state is provided, enumerate streams for dynamic paths and shared data.
+    /// Dynamic paths and shared data are known only from a deserialization state.
     if (deserialize_state)
     {
         DataTypePtr type = make_intrusive<DataTypeDynamic>();
@@ -165,20 +153,35 @@ void SerializationSubObject::enumerateStreams(
             dynamic_serialization->enumerateStreams(settings, callback, path_data);
             settings.path.pop_back();
         }
+    }
 
+    settings.path.pop_back();
+
+    if (deserialize_state)
+    {
         /// We will need to read shared data to find all paths with requested prefix.
         settings.path.push_back(Substream::ObjectSharedData);
         auto shared_data_substream_data = SubstreamData(deserialize_state->shared_data_serialization)
                                               .withType(DataTypeObject::getTypeOfSharedData())
                                               .withColumn(column_object ? column_object->getSharedDataPtr() : nullptr)
                                               .withSerializationInfo(data.serialization_info)
-                                              .withDeserializeState(deserialize_state ? deserialize_state->shared_data_state : nullptr);
+                                              .withDeserializeState(deserialize_state->shared_data_state);
         settings.path.back().data = shared_data_substream_data;
         deserialize_state->shared_data_serialization->enumerateStreams(settings, callback, shared_data_substream_data);
         settings.path.pop_back();
     }
 
-    settings.path.pop_back();
+    if (typed_shared_data_serialization)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedData);
+        auto typed_shared_data = SubstreamData(typed_shared_data_serialization)
+                                     .withType(data.type)
+                                     .withColumn(data.column)
+                                     .withSerializationInfo(data.serialization_info)
+                                     .withDeserializeState(deserialize_state ? deserialize_state->typed_shared_data_state : nullptr);
+        typed_shared_data_serialization->enumerateStreams(settings, callback, typed_shared_data);
+        settings.path.pop_back();
+    }
 }
 
 void SerializationSubObject::serializeBinaryBulkStatePrefix(const IColumn &, SerializeBinaryBulkSettings &, SerializeBinaryBulkStatePtr &) const
@@ -203,19 +206,12 @@ void SerializationSubObject::deserializeBinaryBulkStatePrefix(
 
     auto * structure_state_concrete = checkAndGetState<SerializationObject::DeserializeBinaryBulkStateObjectStructure>(structure_state);
     auto sub_object_state = std::make_shared<DeserializeBinaryBulkStateSubObject>();
-    settings.path.push_back(Substream::ObjectData);
+    settings.path.push_back(Substream::ObjectPaths);
     for (const auto & [path, serialization] : typed_paths_serializations)
     {
         settings.path.push_back(Substream::ObjectTypedPath);
         settings.path.back().object_path_name = path;
         serialization->deserializeBinaryBulkStatePrefix(settings, sub_object_state->typed_path_states[path], cache);
-        settings.path.pop_back();
-    }
-
-    if (typed_shared_data_serialization)
-    {
-        settings.path.push_back(Substream::ObjectTypedSharedData);
-        typed_shared_data_serialization->deserializeBinaryBulkStatePrefix(settings, sub_object_state->typed_shared_data_state, cache);
         settings.path.pop_back();
     }
 
@@ -233,6 +229,8 @@ void SerializationSubObject::deserializeBinaryBulkStatePrefix(
         }
     }
 
+    settings.path.pop_back();
+
     settings.path.push_back(Substream::ObjectSharedData);
     sub_object_state->shared_data_serialization = SerializationSubObjectSharedData::create(
         structure_state_concrete->shared_data_serialization_version,
@@ -243,7 +241,13 @@ void SerializationSubObject::deserializeBinaryBulkStatePrefix(
     sub_object_state->shared_data_serialization->deserializeBinaryBulkStatePrefix(settings, sub_object_state->shared_data_state, cache);
     settings.path.pop_back();
 
-    settings.path.pop_back();
+    if (typed_shared_data_serialization)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedData);
+        typed_shared_data_serialization->deserializeBinaryBulkStatePrefix(settings, sub_object_state->typed_shared_data_state, cache);
+        settings.path.pop_back();
+    }
+
     state = std::move(sub_object_state);
 }
 
@@ -274,19 +278,12 @@ void SerializationSubObject::deserializeBinaryBulkWithMultipleStreams(
     auto & typed_paths = column_object.getTypedPaths();
     auto & dynamic_paths = column_object.getDynamicPaths();
 
-    settings.path.push_back(Substream::ObjectData);
+    settings.path.push_back(Substream::ObjectPaths);
     for (const auto & [path, serialization] : typed_paths_serializations)
     {
         settings.path.push_back(Substream::ObjectTypedPath);
         settings.path.back().object_path_name = path;
         serialization->deserializeBinaryBulkWithMultipleStreams(*typed_paths[path.substr(paths_prefix.size())], limit, settings, sub_object_state->typed_path_states[path], cache);
-        settings.path.pop_back();
-    }
-
-    if (typed_shared_data_serialization)
-    {
-        settings.path.push_back(Substream::ObjectTypedSharedData);
-        typed_shared_data_serialization->deserializeBinaryBulkWithMultipleStreams(column_object, limit, settings, sub_object_state->typed_shared_data_state, cache);
         settings.path.pop_back();
     }
 
@@ -298,11 +295,18 @@ void SerializationSubObject::deserializeBinaryBulkWithMultipleStreams(
         settings.path.pop_back();
     }
 
+    settings.path.pop_back();
+
     settings.path.push_back(Substream::ObjectSharedData);
     sub_object_state->shared_data_serialization->deserializeBinaryBulkWithMultipleStreams(column_object.getSharedDataColumn(), limit, settings, sub_object_state->shared_data_state, cache);
     settings.path.pop_back();
 
-    settings.path.pop_back();
+    if (typed_shared_data_serialization)
+    {
+        settings.path.push_back(Substream::ObjectTypedSharedData);
+        typed_shared_data_serialization->deserializeBinaryBulkWithMultipleStreams(column_object, limit, settings, sub_object_state->typed_shared_data_state, cache);
+        settings.path.pop_back();
+    }
 
     /// Verify that all typed paths, dynamic paths and shared data has consistent sizes
     size_t expected_size = column_object.getSharedDataPtr()->size();

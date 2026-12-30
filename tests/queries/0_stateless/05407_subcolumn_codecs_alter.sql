@@ -12,7 +12,7 @@ CREATE TABLE t_subcolumn_codecs_alter
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4',
-    replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1;
+    replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1, substream_naming_version = 'basic';
 
 SYSTEM STOP MERGES t_subcolumn_codecs_alter;
 INSERT INTO t_subcolumn_codecs_alter SELECT number, (toDateTime64('2026-01-01 00:00:00', 3) + number, number / 7, (number, number / 3)), map(number, number) FROM numbers(100);

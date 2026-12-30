@@ -3,8 +3,8 @@
 SET flatten_nested = 0;
 DROP TABLE IF EXISTS t_collision;
 
--- The element `x` of `n.a` and the column `n.a.x` are written into one file.
-CREATE TABLE t_collision (`n.a` Nested(x UInt64), `n.b` Array(UInt64), `n.a.x` UInt64) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+-- The element `x` of `n.a` and the column `n.a.x` are written into one file under `basic` naming.
+CREATE TABLE t_collision (`n.a` Nested(x UInt64), `n.b` Array(UInt64), `n.a.x` UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS substream_naming_version = 'basic'; -- { serverError BAD_ARGUMENTS }
 
 -- `n.a` shares the array sizes file `n.size0` with the group `n`, as `n Nested(a UInt64)` next to `n.b` does.
 CREATE TABLE t_collision (`n.a` Nested(x UInt64), `n.b` Array(UInt64)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }

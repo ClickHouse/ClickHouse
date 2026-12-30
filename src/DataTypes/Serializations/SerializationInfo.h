@@ -177,6 +177,9 @@ public:
 
     static SerializationInfoByName readJSONFromString(const NamesAndTypesList & columns, const std::string & str);
 
+    /// Reads only the settings, so it needs no list of the columns.
+    static Settings readSettingsJSON(ReadBuffer & in);
+
 private:
     /// This field stores all configuration options that are not tied to a
     /// specific column entry in `SerializationInfoByName`. For example:

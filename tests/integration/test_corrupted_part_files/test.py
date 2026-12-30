@@ -104,7 +104,7 @@ def test_empty_part_checksums(started_cluster):
         ENGINE = ReplicatedMergeTree('/clickhouse/tables/test_corrupted_part_files/empty_part_checksums', '1') ORDER BY a PARTITION BY b % 10
         SETTINGS old_parts_lifetime = 1, cleanup_delay_period = 0, cleanup_delay_period_random_add = 0, compress_marks = 1, compress_primary_key = 1, serialization_info_version = 'basic',
         cleanup_thread_preferred_points_per_iteration = 0, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, remove_empty_parts = 0, replace_long_file_name_to_hash = 0,
-        add_minmax_index_for_numeric_columns = 0
+        add_minmax_index_for_numeric_columns = 0, substream_naming_version = 'basic'
         """
     )
 
@@ -1080,7 +1080,7 @@ def renamed_column_part(table):
     only look for `arr2`, and Array has no serialization.json entry, so nothing further in the load
     notices that the rebuild dropped the column.
     """
-    create_wide_part_table(table, "a UInt64, arr Array(UInt64)", "a")
+    create_wide_part_table(table, "a UInt64, arr Array(UInt64)", "a", ", substream_naming_version = 'basic'")
     node1.query(f"SYSTEM STOP MERGES {table}")
     node1.query(f"INSERT INTO {table} SELECT number, [number, number + 1] FROM numbers(1000)", settings=ONE_PART_PER_INSERT)
     node1.query(f"ALTER TABLE {table} RENAME COLUMN arr TO arr2", settings={"alter_sync": 0})
