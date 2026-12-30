@@ -1,0 +1,9 @@
+<test>
+    <!-- The final key makes the result deterministic. The count-first merge also needs the
+         distinct counts of groups tied on the leading count. -->
+    <query>SELECT HID, avg(nullIf(SendTiming, 0)) AS a, count() FROM hits_100m_single GROUP BY HID ORDER BY a DESC, HID LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, max(nullIf(SendTiming, 0)) AS m, count() FROM hits_100m_single GROUP BY HID ORDER BY m DESC, HID LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, sum(SendTiming) AS s FROM hits_100m_single GROUP BY HID ORDER BY s DESC, HID LIMIT 10 FORMAT Null</query>
+    <query>SELECT HID, countIf(Refresh) AS c FROM hits_100m_single GROUP BY HID HAVING c &gt; 20 ORDER BY c DESC, HID LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, count() AS c, uniqExact(SearchPhrase) AS u FROM hits_100m_single GROUP BY UserID ORDER BY c DESC, u DESC, UserID LIMIT 10 FORMAT Null</query>
+</test>
