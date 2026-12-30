@@ -67,5 +67,6 @@ echo "$((full > 0))"
 # The merge writes 48 MB of values into the parent's archive and the same 48 MB again into the rebuilt
 # projection's archive.
 echo "$((packed - full >= 96000000))"
-# With a spill budget each of the two archives keeps at most that much.
-echo "$((packed_with_spill - full == 2000000))"
+# With a spill budget each of the two archives keeps at most that much, plus the non-spillable last chunks
+# (at most 64 KiB each) of the files it is writing (see 05464).
+echo "$((packed_with_spill - full == 2 * (1000000 + 5 * 65536)))"

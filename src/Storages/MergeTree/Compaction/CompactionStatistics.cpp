@@ -42,6 +42,7 @@
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/typeid_cast.h>
+#include <IO/PackedFilesWriter.h>
 #include <IO/S3Defines.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -3598,17 +3599,30 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     };
     output_memory = saturatingAdd(output_memory, primary_index_eager_buffers(metadata_snapshot, settings));
 
+    /// The spill budget `max_bytes_to_buffer_for_packed_part` is not a hard bound of a `PackedFilesWriter`
+    /// archive: the last chunk of every file still being written cannot be moved out of memory
+    /// (`PackedFilesWriter::spillIfNeeded`), and each such chunk grows up to `PackedFilesWriter::MAX_CHUNK_SIZE`.
+    /// Spilling also starts only past the budget, after one more chunk is allocated. So an archive with a budget
+    /// holds at most the budget plus one maximal chunk per file open at once (a data and a marks file per stream,
+    /// the same for each skip index stream, and the primary index), plus one more chunk.
+    const auto packed_archive_cap = [](UInt64 max_bytes_to_buffer, size_t writer_streams, size_t skip_index_writer_streams) -> UInt64
+    {
+        const UInt64 open_files = saturatingAdd(
+            saturatingAdd(saturatingStreamsTimesBuffer(writer_streams, 2), saturatingStreamsTimesBuffer(skip_index_writer_streams, 2)), 2);
+        return saturatingAdd(max_bytes_to_buffer, saturatingStreamsTimesBuffer(saturatingAdd(open_files, 1), PackedFilesWriter::MAX_CHUNK_SIZE));
+    };
+
     /// A packed output part does not stream its files out: `DataPartStorageOnDiskPacked::writeFile` routes them
     /// into `PackedFilesWriter`, which keeps the encoded contents of every file until the part is finalized,
     /// moving the largest ones to temporary files only past `max_bytes_to_buffer_for_packed_part` (0 means no
     /// limit). That archive grows with the part, so the per-stream bounds above do not cover it: price the
-    /// encoded data and marks the merge writes, capped by the spill budget.
+    /// encoded data and marks the merge writes, capped by what the spill budget really bounds (packed_archive_cap).
     if (future_part.part_format.storage_type == MergeTreeDataPartStorageType::Packed)
     {
         UInt64 packed_archive_bytes = saturatingAdd(
             multipart_written_bytes, saturatingStreamsTimesBuffer(output_encoded_marks_bytes_per_stream, output_streams));
         if (const UInt64 max_bytes_to_buffer = settings[MergeTreeSetting::max_bytes_to_buffer_for_packed_part]; max_bytes_to_buffer != 0)
-            packed_archive_bytes = std::min(packed_archive_bytes, max_bytes_to_buffer);
+            packed_archive_bytes = std::min(packed_archive_bytes, packed_archive_cap(max_bytes_to_buffer, output_streams, skip_index_streams));
         output_memory = saturatingAdd(output_memory, packed_archive_bytes);
     }
 
@@ -4182,7 +4196,9 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                     projection_packed_archive_bytes = saturatingAdd(projection_encoded_bytes, projection_archive_marks_bytes);
                     if (const UInt64 max_bytes_to_buffer = projection_settings[MergeTreeSetting::max_bytes_to_buffer_for_packed_part];
                         max_bytes_to_buffer != 0)
-                        projection_packed_archive_bytes = std::min(projection_packed_archive_bytes, max_bytes_to_buffer);
+                        projection_packed_archive_bytes = std::min(
+                            projection_packed_archive_bytes,
+                            packed_archive_cap(max_bytes_to_buffer, projection_writer_streams, projection_skip_index_streams));
                 }
                 projection_memory = std::max(
                     projection_memory,

@@ -60,5 +60,7 @@ packed_with_spill=$(reserved_for_merge_with_retries "min_bytes_for_full_part_sto
 echo "$((full > 0))"
 # The merge writes 48 MB of values (24 MB of them in the CODEC(NONE) column), all kept in the archive.
 echo "$((packed - full >= 24000000))"
-# With a spill budget the archive keeps at most that much.
-echo "$((packed_with_spill - full == 1000000))"
+# With a spill budget the archive keeps at most that much, plus the last chunk (at most 64 KiB) of every file
+# still being written, which cannot be spilled: the data and marks files of the compact part, the primary
+# index and its marks, and one more chunk allocated before the spill starts.
+echo "$((packed_with_spill - full == 1000000 + 5 * 65536))"
