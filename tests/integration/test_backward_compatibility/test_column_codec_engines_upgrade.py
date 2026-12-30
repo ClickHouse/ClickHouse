@@ -7,7 +7,7 @@ cluster = ClickHouseCluster(__file__)
 # Older versions accept column codecs in these engines and ignore them, so an encrypted column is stored unencrypted.
 node = cluster.add_instance(
     "node",
-    main_configs=["configs/encryption_codecs.xml"],
+    main_configs=["configs/encryption_codecs.xml", "configs/error_log_stripelog.xml"],
     image="clickhouse/clickhouse-server",
     tag=CLICKHOUSE_CI_MIN_TESTED_VERSION,
     with_installed_binary=True,
@@ -56,8 +56,21 @@ def test_existing_tables_load_and_refresh(started_cluster):
         "AS SELECT number AS k, toString(number) AS s FROM numbers(3)"
     )
     assert_eq_with_retry(node, "SELECT count() FROM rmv", "3")
+    assert "CODEC" in node.query("SHOW CREATE TABLE system.error_log")
 
     node.restart_with_latest_version()
+
+    # The older version created `system.error_log` with fewer columns and with codecs, so it was renamed and re-created.
+    assert "CODEC" in node.query("SHOW CREATE TABLE system.error_log_0")
+    assert "CODEC" not in node.query("SHOW CREATE TABLE system.error_log")
+    node.query_and_get_error("SELECT throwIf(1)")
+    node.query("SYSTEM FLUSH LOGS error_log")
+    assert (
+        node.query(
+            "SELECT count() > 0 FROM system.error_log WHERE error = 'FUNCTION_THROW_IF_VALUE_IS_NON_ZERO'"
+        )
+        == "1\n"
+    )
 
     for name in ENGINES:
         assert node.query(f"SELECT count(), sum(k) FROM t_{name}") == "3\t3\n"

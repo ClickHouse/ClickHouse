@@ -31,7 +31,7 @@ struct Settings;
 ///
 /// `dialect = 'clickhouse'` is additionally forced explicitly: dropping the session `dialect` is not
 /// enough, because the server takes the parser from the effective `dialect` of the authenticated user,
-/// which a settings profile may itself default to Kusto or PRQL.
+/// which a settings profile may itself default to Kusto or PromQL.
 ///
 /// `compatibility` is forwarded and the values it derived are kept but marked unchanged: they still select
 /// the client-side network codec, while the server re-derives them from `compatibility` itself — serializing

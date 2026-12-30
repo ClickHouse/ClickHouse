@@ -7,6 +7,7 @@
 #include <Common/IntervalKind.h>
 
 #include <chrono>
+#include <optional>
 
 namespace DB
 {
@@ -14,9 +15,10 @@ namespace DB
 ///////////////////////////////////////////////////////////////////////////////////
 struct TimeSettings
 {
-    String event_time_column;
-    ASTPtr watermark_expression;
-    std::chrono::milliseconds idle_timeout{0};
+    bool proctime = false;
+    String event_time_column{};
+    ASTPtr watermark_expression{};
+    std::optional<std::chrono::milliseconds> idle_timeout{};
 
 public:
     [[nodiscard]] std::shared_ptr<TimeSettings> clone() const;
@@ -54,5 +56,9 @@ public:
     bool operator==(const StreamSettings & rhs) const;
 };
 using StreamSettingsPtr = std::shared_ptr<StreamSettings>;
+
+///////////////////////////////////////////////////////////////////////////////////
+bool isEventTimeStream(const StreamSettings & stream_settings);
+bool isProcessingTimeStream(const StreamSettings & stream_settings);
 
 }
