@@ -2313,29 +2313,39 @@ void skipWhitespaceAndSQLComments(ReadBuffer & buf)
     {
         skipWhitespaceIfAny(buf);
         /// This is called for every row, so rows without comments must not pay for the string comparisons below.
-        if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/'))
+        if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/' && *buf.position() != '#'))
             break;
-        if (skipStringIfExists(buf, "--"))
+        if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
         {
             skipToNextLineOrEOF(buf);
         }
         else if (skipStringIfExists(buf, "/*"))
         {
-            bool closed = false;
-            while (!closed && !buf.eof())
+            /// Block comments can be nested, the same as in `Lexer`.
+            size_t nesting_level = 1;
+            while (nesting_level && !buf.eof())
             {
-                char * star = find_first_symbols<'*'>(buf.position(), buf.buffer().end());
-                buf.position() = star;
-                if (star == buf.buffer().end())
+                buf.position() = find_first_symbols<'*', '/'>(buf.position(), buf.buffer().end());
+                if (!buf.hasPendingData())
                     continue;
+
+                const char first = *buf.position();
                 ++buf.position();
-                if (!buf.eof() && *buf.position() == '/')
+                if (buf.eof())
+                    break;
+
+                if (first == '*' && *buf.position() == '/')
                 {
                     ++buf.position();
-                    closed = true;
+                    --nesting_level;
+                }
+                else if (first == '/' && *buf.position() == '*')
+                {
+                    ++buf.position();
+                    ++nesting_level;
                 }
             }
-            if (!closed)
+            if (nesting_level)
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
         }
         else
