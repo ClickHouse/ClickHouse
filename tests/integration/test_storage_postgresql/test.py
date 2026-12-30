@@ -2321,8 +2321,8 @@ def test_postgres_delete_predicate_rejected(started_cluster):
         ("id > toDecimal32(0, 9)", ["delete", "alter"], decimal_reject),
         ("id IN (toDecimal64(3, 4), toDecimal64(5, 4))", ["delete"], decimal_reject),
         ("id > toDecimal512(0, 153)", ["delete", "alter"], decimal_reject),
-        # The same values behind `Nullable` / `LowCardinality`: constant folding must keep them
-        # numbers, not the strings '0' / '1.5', which the literal check would let through.
+        # The same behind `Nullable` / `LowCardinality`: folding must keep
+        # them numbers, not '0' / '1.5', which the literal check lets through.
         ("id > toNullable(toDecimal32(0, 9))", ["delete", "alter"], decimal_reject),
         ("big = toNullable(toFloat64(100000000000000128))", ["delete"], not_pushed),
         ("id > toLowCardinality(toNullable(toFloat64(1.5)))", ["delete"], not_pushed),
@@ -2377,7 +2377,7 @@ def test_postgres_delete_predicate_pushed_down(started_cluster):
     cursor.execute("SELECT count(*) FROM test_delete_pushdown")
     assert cursor.fetchall() == [(3,)]
 
-    # A non-NULL `Nullable` integer constant folds to an integer literal and still pushes down.
+    # A non-NULL `Nullable` integer folds to an integer and still pushes down.
     node1.query("DELETE FROM test.pg_delete_pushdown WHERE id = toNullable(4)")
     cursor.execute("SELECT id FROM test_delete_pushdown ORDER BY id")
     assert cursor.fetchall() == [(2,), (3,)]
@@ -2397,10 +2397,10 @@ def test_postgres_delete_predicate_pushed_down(started_cluster):
 
 
 def test_postgres_delete_constant_conditions(started_cluster):
-    # An integer constant where a condition is expected (the whole predicate, or an argument of
-    # AND / OR / NOT) is true when nonzero, as in ClickHouse's own `ALTER TABLE ... DELETE`, whatever
-    # its sign or width up to 64 bits. PostgreSQL takes no bare integer as a condition, so each one
-    # must reach it as `1 = 1` / `1 = 0`, while integers compared with a column stay as they are.
+    # An integer where a condition is expected (whole predicate, AND/OR/NOT
+    # argument) is true when nonzero, as in ClickHouse's ALTER ... DELETE, for
+    # any sign and up to 64 bits. PostgreSQL needs it as `1 = 1` / `1 = 0`;
+    # integers compared with a column stay as they are.
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_const")
     cursor.execute("CREATE TABLE test_delete_const (id integer NOT NULL)")
@@ -2437,8 +2437,8 @@ def test_postgres_delete_constant_conditions(started_cluster):
             cursor.execute("SELECT id FROM test_delete_const ORDER BY id")
             assert [row[0] for row in cursor.fetchall()] == expected, query
 
-    # ClickHouse refuses a 128- or 256-bit integer as a condition (its mutation validation usually
-    # does, before the pushdown, which refuses it too); nothing is deleted.
+    # A 128/256-bit integer is not a condition in ClickHouse: its mutation
+    # validation (or else the pushdown) refuses it, and nothing is deleted.
     cursor.execute("TRUNCATE test_delete_const")
     cursor.execute("INSERT INTO test_delete_const VALUES (1), (2), (3)")
     for predicate in ["toUInt128(2)", "id = 1 AND toInt256(-3)", "NOT toInt128(0)"]:
@@ -2673,9 +2673,9 @@ def test_postgres_delete_cancellation_during_lock(started_cluster):
         f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_lock', 'postgres', '{pg_pass}')"
     )
 
-    # Hold an ACCESS EXCLUSIVE lock on the remote table from a second connection so the delete's own
-    # ROW EXCLUSIVE lock blocks. `max_execution_time` must still interrupt that wait (the cancel watcher
-    # is armed before the lock is taken) rather than hang until the blocker releases.
+    # A second session holds ACCESS EXCLUSIVE, so the delete's ROW EXCLUSIVE
+    # lock blocks. `max_execution_time` must still interrupt that wait (the
+    # cancel watcher is armed before the lock), not hang until it is released.
     blocker = get_postgres_conn(
         started_cluster.postgres_ip, started_cluster.postgres_port, database=False, auto_commit=False
     )

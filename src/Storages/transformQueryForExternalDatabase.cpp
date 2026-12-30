@@ -66,9 +66,9 @@ public:
         /// Leave a constant of a date and time type with an explicit time zone as an expression,
         /// so that the condition is not pushed down (see `ExternalDatabaseLiteralConverter`).
         bool keep_constants_with_time_zone = false;
-        /// Fold a non-NULL `Nullable` / `LowCardinality` numeric constant to a number literal
-        /// rather than a string, so its value keeps its type for the literal checks of a
-        /// mutation predicate (a string `'0'` would hide a decimal or floating-point value).
+        /// Fold a non-NULL `Nullable` / `LowCardinality` number to a number,
+        /// not a string, so a mutation's literal checks see its type: `'0'`
+        /// would hide a decimal or floating-point value.
         bool unwrap_nullable_numbers = false;
     };
 
@@ -191,11 +191,10 @@ bool isConstantCondition(const ASTFunction & function)
     return is_one_or_zero(arguments[0], false) && is_one_or_zero(arguments[1], true);
 }
 
-/// Rewrites every integer literal that stands where a condition is expected in a mutation predicate (the
-/// whole predicate, or an argument of `and` / `or` / `not`) as `1 = 1` or `1 = 0`, because the remote takes
-/// no bare integer as a condition. ClickHouse takes any nonzero integer as true there (`WHERE 2`,
-/// `WHERE toInt64(1)`, `x AND -1`). Operands of comparisons are not conditions and are left as they are.
-/// ClickHouse refuses a 128- or 256-bit integer as a condition, so that is an error here as well.
+/// In a mutation predicate, an integer where a condition is expected (the
+/// whole predicate, an `and`/`or`/`not` argument) -> `1 = 1` if nonzero, as
+/// ClickHouse reads it, else `1 = 0`: the remote takes no bare integer there.
+/// Comparison operands are kept; 128/256-bit ones are refused, like ClickHouse.
 void normalizeMutationConstantConditions(ASTPtr & node, const IAST & predicate)
 {
     checkStackSize();
@@ -2030,11 +2029,10 @@ String transformMutationPredicateForExternalDatabase(
             "The mutation predicate '{}' contains expressions that cannot be pushed down to the external database",
             predicate.formatForErrorMessage());
 
-    /// Fold constants (`toDate('2026-01-01')`; `now()` is already a literal) so
-    /// more predicates get an external SQL form. No literal converter here, so
-    /// time-zone constants are folded too: the grammar is already scalar-only
-    /// and validated. A `Nullable` number stays a number, so a decimal or
-    /// float hidden in `toNullable(...)` still meets the literal check below.
+    /// Fold constants (`toDate('2026-01-01')`) so more predicates translate;
+    /// time-zone ones too, as the grammar is scalar-only and validated. A
+    /// `Nullable` number stays a number, so a decimal or float hidden in
+    /// `toNullable(...)` still meets the literal check below.
     replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false,
         /*unwrap_nullable_numbers=*/ true);
 
