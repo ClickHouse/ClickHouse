@@ -45,6 +45,15 @@ bool fillsNestedArrayAlike(
     return stores_nested_array(projection_part) == stores_nested_array(parent_part);
 }
 
+/// The arrays the reader builds the flattened Nested structure `nested_name` from. A scalar, `ALIAS` or `EPHEMERAL`
+/// column can share its prefix without being one of them.
+NamesAndTypesList getNestedArrays(const ColumnsDescription & columns, const String & nested_name)
+{
+    auto nested_arrays = columns.getNested(nested_name);
+    nested_arrays.remove_if([&](const auto & column) { return !isArray(column.type) || !columns.hasPhysical(column.name); });
+    return nested_arrays;
+}
+
 bool canFillDefault(
     const IMergeTreeDataPart & projection_part,
     const IMergeTreeDataPart & parent_part,
@@ -101,8 +110,8 @@ bool canFillDefault(
         /// dictionary or `Join` table named by a bare identifier (`dictGet(dict, ...)`), which the reader skips.
         if (!parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier))
         {
-            const auto nested_arrays = parent_table_columns.getNested(identifier);
-            if (nested_arrays != projection_columns.getNested(identifier))
+            const auto nested_arrays = getNestedArrays(parent_table_columns, identifier);
+            if (nested_arrays != getNestedArrays(projection_columns, identifier))
                 return false;
 
             for (const auto & nested_array : nested_arrays)

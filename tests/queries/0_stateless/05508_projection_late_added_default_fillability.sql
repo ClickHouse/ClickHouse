@@ -1270,3 +1270,45 @@ DROP TABLE t_proj_whole_nested_dep;
 DROP TABLE t_proj_whole_nested_dep_subset;
 DROP TABLE t_proj_whole_nested_dep_stored;
 DROP TABLE t_proj_whole_nested_dep_late;
+
+-- columns that share the prefix of `n` without being its arrays: `n` is built from `n.x` alone, which the projection
+-- part stores, so it stays usable
+DROP TABLE IF EXISTS t_proj_nested_prefix_siblings;
+
+CREATE TABLE t_proj_nested_prefix_siblings
+(
+    a UInt64,
+    n Nested(x UInt64),
+    `n.total` UInt64 MATERIALIZED length(n.x),
+    `n.alias` Array(UInt64) ALIAS arrayMap(v -> v + 1, n.x),
+    `n.ephemeral` Array(UInt64) EPHEMERAL,
+    c String ALIAS toString(a),
+    PROJECTION p (SELECT a, n.x, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_nested_prefix_siblings (a, `n.x`) VALUES (1, [7, 8]);
+
+ALTER TABLE t_proj_nested_prefix_siblings ADD COLUMN d String DEFAULT toString(n);
+ALTER TABLE t_proj_nested_prefix_siblings MODIFY COLUMN c String ALIAS d;
+
+SELECT 'nested-prefix-siblings parent', a, c FROM t_proj_nested_prefix_siblings ORDER BY a
+SETTINGS optimize_use_projections = 0;
+
+SELECT 'nested-prefix-siblings forced', a, c FROM t_proj_nested_prefix_siblings ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+OPTIMIZE TABLE t_proj_nested_prefix_siblings FINAL;
+
+SELECT 'nested-prefix-siblings forced after merge', a, c FROM t_proj_nested_prefix_siblings ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+SYSTEM FLUSH LOGS part_log;
+
+SELECT 'nested-prefix-siblings merged not rebuilt',
+       sum(ProfileEvents['MergedProjections']) > 0, sum(ProfileEvents['RebuiltProjections'])
+FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_proj_nested_prefix_siblings'
+  AND event_type = 'MergeParts';
+
+DROP TABLE t_proj_nested_prefix_siblings;

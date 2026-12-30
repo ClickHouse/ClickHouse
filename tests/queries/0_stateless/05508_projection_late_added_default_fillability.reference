@@ -141,3 +141,7 @@ whole-nested-dep forced after merge	2	1
 whole-nested-dep subset read	1	[(7,3),(8,4)]
 whole-nested-dep stored forced	1	[(7,3),(8,4)]
 whole-nested-dep late array, same on both paths	1
+nested-prefix-siblings parent	1	[(7),(8)]
+nested-prefix-siblings forced	1	[(7),(8)]
+nested-prefix-siblings forced after merge	1	[(7),(8)]
+nested-prefix-siblings merged not rebuilt	1	0
