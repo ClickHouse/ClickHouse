@@ -817,8 +817,8 @@ void sortByPackedKey(
                 --begin;
             if (need_equal_ranges && end - begin > 1)
                 equal_ranges.emplace_back(position, position + (end - begin));
-            for (size_t i = begin; i < end; ++i)
-                permutation[position++] = i;
+            for (size_t i = begin; i < end; ++i, ++position)
+                permutation[position] = i;
             end = begin;
         }
         return;
