@@ -60,6 +60,13 @@ SYSTEM START MERGES t;
 ALTER TABLE t DELETE WHERE 0;
 SELECT * FROM t;
 DROP TABLE t;
+CREATE TABLE t (x UInt8, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t VALUES (1, [1], [2]), (2, [], []);
+SYSTEM STOP MERGES t;
+ALTER TABLE t DELETE WHERE empty(t.n) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t CLEAR COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+DROP TABLE t;
 CREATE TABLE t (x UInt8, n Nested(a UInt8, b UInt8), `n.s` UInt8, c UInt8) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t VALUES (1, [1], [2], 3, 4);
 SYSTEM STOP MERGES t;

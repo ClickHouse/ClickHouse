@@ -17680,9 +17680,15 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
             return *storage_name;
 
         for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
-            if (name.starts_with(qualifier))
-                if (auto storage_name = storage_name_of(name.substr(qualifier.size())))
-                    return *storage_name;
+        {
+            if (!name.starts_with(qualifier))
+                continue;
+            const auto unqualified = name.substr(qualifier.size());
+            if (auto storage_name = storage_name_of(unqualified))
+                return *storage_name;
+            if (columns.hasNested(unqualified))
+                return unqualified;
+        }
 
         /// A dynamic subcolumn, such as `json.a.b`, is not in the description.
         auto dot = name.find('.');
