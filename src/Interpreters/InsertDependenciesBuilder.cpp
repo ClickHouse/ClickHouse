@@ -140,7 +140,6 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
 }
@@ -203,27 +202,6 @@ StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
     if (!insert || insert->table_function || insert->table_id.database_name.empty() || insert->table_id.table_name.empty())
         return table_id;
     return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
-}
-
-/// The table that an `Alias` finally writes to decides: its nested INSERT checks the sizes again.
-bool sharesNestedOffsets(const StoragePtr & storage, size_t depth = 0)
-{
-    if (depth > max_insert_forwarding_depth)
-        return true;
-
-    if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
-    {
-        auto target = alias->tryGetTargetTable();
-        return !target || sharesNestedOffsets(target, depth + 1);
-    }
-    if (auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load))
-    {
-        auto target = materialized_view->tryGetTargetTable();
-        return !target || sharesNestedOffsets(target, depth + 1);
-    }
-
-    auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-    return !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 }
 }
 
@@ -736,7 +714,7 @@ private:
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                sharesNestedOffsets(inner_storage),
+                inner_storage->sharesNestedOffsets(),
                 /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
@@ -1315,7 +1293,7 @@ private:
 
 bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
 {
-    return sharesNestedOffsets(storages.at(inner_tables.at(root_view)));
+    return storages.at(inner_tables.at(root_view))->sharesNestedOffsets();
 }
 
 StorageWriteSessionPtr InsertDependenciesBuilder::getWriteSession(const StorageIDMaybeEmpty & view_id) const
@@ -2124,7 +2102,7 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        sharesNestedOffsets(storages.at(inner_table_id)),
+        storages.at(inner_table_id)->sharesNestedOffsets(),
         /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
@@ -2197,7 +2175,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     /// We have to make this assertion before writing to table, because storage engine may assume that they have equal sizes.
     /// NOTE It'd better to do this check in serialization of nested structures (in place when this assumption is required),
     /// but currently we don't have methods for serialization of nested structures "as a whole".
-    if (sharesNestedOffsets(inner_storage))
+    if (inner_storage->sharesNestedOffsets())
         result.addSink(std::make_shared<NestedElementsValidationTransform>(header));
 
     if (!inner_storage->supportsSparseSerialization())
