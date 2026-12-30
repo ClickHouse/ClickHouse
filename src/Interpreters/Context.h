@@ -709,8 +709,8 @@ protected:
     /// Set while analyzing expressions that are executed later in the background, without a user:
     /// mutations and the expressions stored in a table definition.
     bool is_analyzing_background_expressions = false;
-    /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
-    bool skip_forced_projection_check = false;
+    /// Set for the plans of `EXPLAIN WHATIF`.
+    bool is_explain_whatif = false;
     /// `EXPLAIN WHATIF` plans the query without the hypothetical indexes, so a read does not fail if one of its table is forced
     bool skip_forced_hypothetical_index_check = false;
     /// The hypothetical objects that `EXPLAIN WHATIF` validates in this query, outermost first. Used in the query context only
@@ -2310,8 +2310,8 @@ public:
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 
-    bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
-    void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    bool isExplainWhatIf() const { return is_explain_whatif; }
+    void setExplainWhatIf() { is_explain_whatif = true; }
     bool skipsForcedHypotheticalIndexCheck() const { return skip_forced_hypothetical_index_check; }
     void setSkipForcedHypotheticalIndexCheck() { skip_forced_hypothetical_index_check = true; }
     /// A scalar subquery of a hypothetical object can run `EXPLAIN WHATIF`, whose table function runs with the query context.
