@@ -51,8 +51,9 @@ Chunk makeBucketChunk(Int32 bucket, VectorWithMemoryTracking<Int32> ooo = {})
 AggregatingTransformParamsPtr makeMergeParams(const SharedHeader & header)
 {
     Aggregator::Params params(
-        /*keys_=*/ Names{"key"},
-        /*aggregates_=*/ AggregateDescriptions{},
+        /*keys_=*/ ColumnNumbers{0},
+        /*aggregates_=*/ BoundAggregates{},
+        /*states_header_=*/ *header,
         /*overflow_row_=*/ false,
         /*only_merge_=*/ true,
         AggregationSettings{.max_block_size = 65536, .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f, .max_threads = 1},

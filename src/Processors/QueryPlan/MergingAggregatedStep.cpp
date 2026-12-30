@@ -154,7 +154,6 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     /// The parameters of this execution: the values below are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
-    const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
     const bool final = description.final;
 
     /// Update values from settings if plan was deserialized.
@@ -177,7 +176,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     if (memoryBoundMergingWillBeUsed())
     {
-        if (input_headers.front()->has("__grouping_set") || !grouping_sets_params.empty())
+        if (input_headers.front()->has("__grouping_set") || !description.grouping_sets.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                  "Memory bound merging of aggregated results is not supported for grouping sets.");
 
@@ -221,13 +220,13 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         pipeline.resize(1);
 
         /// Now merge the aggregated blocks
-        auto transform = std::make_shared<MergingAggregatedTransform>(pipeline.getSharedHeader(), params, final, grouping_sets_params,
-        should_produce_results_in_order_of_bucket_number ? 1 : max_threads);
+        auto transform = std::make_shared<MergingAggregatedTransform>(pipeline.getSharedHeader(), params, final, description.grouping_sets,
+            should_produce_results_in_order_of_bucket_number ? 1 : max_threads);
         pipeline.addTransform(std::move(transform));
     }
     else
     {
-        if (input_headers.front()->has("__grouping_set") || !grouping_sets_params.empty())
+        if (input_headers.front()->has("__grouping_set") || !description.grouping_sets.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                  "Memory efficient merging of aggregated results is not supported for grouping sets.");
 
@@ -276,7 +275,7 @@ SharedHeader MergingAggregatedStep::makeOutputHeader() const
     /// As in the constructor of `MergingAggregatedTransform`.
     const auto & in_header = *input_headers.front();
     return std::make_shared<const Block>(MergingAggregatedTransform::appendGroupingIfNeeded(
-        in_header, makeAggregatorParams().getHeader(in_header, description.final)));
+        in_header, description.getAggregatedHeader()));
 }
 
 QueryPlanStepPtr MergingAggregatedStep::clone() const

@@ -134,16 +134,19 @@ template <typename IsMethod>
 static bool keysCanChooseMethod(const Block & header, const Names & keys, IsMethod && is_method)
 {
     bool has_nullable_key = false;
+    DataTypes key_types;
+    key_types.reserve(keys.size());
     for (const auto & key : keys)
     {
         const auto * column = header.findByName(key);
         if (!column)
             return true;
+        key_types.push_back(column->type);
         has_nullable_key |= isNullableOrLowCardinalityNullable(column->type);
     }
 
     Sizes key_sizes;
-    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes), has_nullable_key);
+    return is_method(AggregatedDataVariants::chooseMethod(key_types, key_sizes), has_nullable_key);
 }
 
 template <typename IsMethod>
@@ -458,7 +461,8 @@ static void updateThreadsValues(
 ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
     const Block & in_header,
     const Block & out_header,
-    const GroupingSetsParamsList & grouping_sets_params,
+    size_t keys_size,
+    const GroupingSetsKeys & grouping_sets,
     UInt64 group,
     bool group_by_use_nulls)
 {
@@ -474,18 +478,20 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.push_back(grouping_node);
 
-    const auto & missing_columns = grouping_sets_params[group].missing_keys;
-    const auto & used_keys = grouping_sets_params[group].used_keys;
+    const auto & used_keys = grouping_sets[group];
 
     auto to_nullable_function = FunctionFactory::instance().get("toNullable", nullptr);
     for (size_t i = 0; i < out_header.columns(); ++i)
     {
         const auto & col = out_header.getByPosition(i);
-        const auto missing_it = std::find_if(
-            missing_columns.begin(), missing_columns.end(), [&](const auto & missing_col) { return missing_col == col.name; });
-        const auto used_it = std::find_if(
-            used_keys.begin(), used_keys.end(), [&](const auto & used_col) { return used_col == col.name; });
-        if (missing_it != missing_columns.end())
+        if (i >= keys_size)
+        {
+            outputs.push_back(dag.getOutputs()[used_keys.size() + i - keys_size]);
+            continue;
+        }
+
+        const auto used_it = std::ranges::find(used_keys, i);
+        if (used_it == used_keys.end())
         {
             auto column_with_default = col.column->cloneEmpty();
             col.type->insertDefaultInto(*column_with_default);
@@ -498,8 +504,8 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
         }
         else
         {
-            const auto * column_node = dag.getOutputs()[in_header.getPositionByName(col.name)];
-            if (used_it != used_keys.end() && group_by_use_nulls && removeLowCardinality(column_node->result_type)->canBeInsideNullable())
+            const auto * column_node = dag.getOutputs()[used_it - used_keys.begin()];
+            if (group_by_use_nulls && removeLowCardinality(column_node->result_type)->canBeInsideNullable())
                 outputs.push_back(&dag.addFunction(to_nullable_function, { column_node }, col.name));
             else
                 outputs.push_back(column_node);
@@ -557,14 +563,18 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(
         return "two-level aggregation is disabled for a partial aggregation";
 
     /// TODO (nihalzp): Support LowCardinality keys.
-    for (const auto & key : params.keys)
+    DataTypes key_types;
+    key_types.reserve(params.keys_size);
+    for (const size_t key : params.keys)
     {
-        if (pipeline.getHeader().getByName(key).type->lowCardinality())
+        const auto & type = pipeline.getHeader().getByPosition(key).type;
+        if (type->lowCardinality())
             return "a key is LowCardinality";
+        key_types.push_back(type);
     }
 
     Sizes key_sizes;
-    const auto method = AggregatedDataVariants::chooseMethod(pipeline.getHeader(), params.keys, key_sizes);
+    const auto method = AggregatedDataVariants::chooseMethod(key_types, key_sizes);
     if (!AggregatedDataVariants::isConvertibleToTwoLevel(method))
         return "the aggregation method has no two-level form";
 
@@ -727,7 +737,6 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
-    const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
     const bool final = description.final;
     const bool skip_merging = hints.skip_merging;
     const size_t max_block_size = aggregation_settings.max_block_size;
@@ -873,9 +882,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         return;
     }
 
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
     {
-        const size_t grouping_sets_size = grouping_sets_params.size();
+        const size_t grouping_sets_size = description.grouping_sets.size();
 
         const size_t streams = pipeline.getNumStreams();
 
@@ -908,7 +917,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             Processors processors;
             for (size_t i = 0; i < grouping_sets_size; ++i)
             {
-                Aggregator::Params params_for_set = transform_params->params.cloneWithKeys(grouping_sets_params[i].used_keys, false);
+                Aggregator::Params params_for_set = transform_params->params.forGroupingSet(description.grouping_sets[i]);
                 auto transform_params_for_set = std::make_shared<AggregatingTransformParams>(src_header, std::move(params_for_set), final);
 
                 if (streams > 1)
@@ -973,7 +982,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             {
                 const auto & header = ports[set_counter]->getSharedHeader();
 
-                auto dag = makeCreatingMissingKeysForGroupingSetDAG(*header, output_header, grouping_sets_params, set_counter, description.group_by_use_nulls);
+                auto dag = makeCreatingMissingKeysForGroupingSetDAG(
+                    *header, output_header, params.keys_size, description.grouping_sets, set_counter, description.group_by_use_nulls);
                 auto expression = std::make_shared<ExpressionActions>(std::move(dag), settings.getActionsSettings());
                 auto transform = std::make_shared<ExpressionTransform>(header, expression);
 
@@ -1439,6 +1449,7 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     checkHeaderLayout(pipelines.back()->getHeader(), *input_headers.back(), "the second pipeline before AggregatingProjectionStep");
 
     auto params = DB::makeAggregatorParams(description, aggregation_settings, hints);
+    const auto projection_params = DB::makeAggregatorParams(projection_description, aggregation_settings, hints);
     const bool final = description.final;
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
@@ -1478,9 +1489,15 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     /// TODO apply optimize_aggregation_in_order here somehow
     auto build_aggregate_pipeline = [&](QueryPipelineBuilder & pipeline, bool projection)
     {
+        /// The parameters differ only in the columns of the input.
         auto params_copy = params;
         if (projection)
-            params_copy.only_merge = true;
+        {
+            params_copy.keys = projection_params.keys;
+            params_copy.aggregates = projection_params.aggregates;
+            params_copy.states_header = projection_params.states_header;
+            params_copy.only_merge = projection_params.only_merge;
+        }
 
         AggregatingTransformParamsPtr transform_params = std::make_shared<AggregatingTransformParams>(
             pipeline.getHeader(), std::move(params_copy), aggregator_list_ptr, final);

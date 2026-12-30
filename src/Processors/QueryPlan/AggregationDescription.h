@@ -60,8 +60,8 @@ struct AggregationDescription
     SharedHeader input_header;
 
     ColumnNumbers keys;
-    /// The keys of each grouping set, as indexes in `keys`. The set does not have the other keys.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> grouping_sets;
+    /// The indexes are in `keys`. A set does not have the other keys.
+    GroupingSetsKeys grouping_sets;
     PositionalAggregateDescriptions aggregates;
 
     bool final = false;
@@ -81,7 +81,9 @@ struct AggregationDescription
     [[nodiscard]] GroupingSetsParamsList getGroupingSetsParams() const;
 
     /// The keys and the aggregates, without `__grouping_set`.
-    [[nodiscard]] Block getAggregatedHeader() const;
+    [[nodiscard]] Block getAggregatedHeader() const { return getAggregatedHeader(final); }
+    /// The keys and the states of the aggregates.
+    [[nodiscard]] Block getStatesHeader() const { return getAggregatedHeader(/*finalized=*/ false); }
 
     /// Finds the columns with the same names in the new header.
     void rebind(SharedHeader new_input_header);
@@ -105,6 +107,7 @@ struct AggregationDescription
     void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
 
 private:
+    [[nodiscard]] Block getAggregatedHeader(bool finalized) const;
     void bind(const Names & key_names, const AggregateDescriptions & named_aggregates);
 };
 
@@ -153,8 +156,5 @@ struct AggregationHints
 
 Aggregator::Params makeAggregatorParams(
     const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints);
-
-/// For the steps `Rollup` and `Cube`. They merge the states of an aggregation, so `only_merge` is set in `description`.
-Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings);
 
 }

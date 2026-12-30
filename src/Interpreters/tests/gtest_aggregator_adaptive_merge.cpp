@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/Aggregator.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -129,19 +130,19 @@ AggregateDescription makeAggregate(const String & name, const Names & argument_n
 }
 
 /// The parameters of an adaptive aggregation whose tables freeze at their first key.
-Aggregator::Params makeAdaptiveParams(const Names & keys, const AggregateDescriptions & aggregates)
+Aggregator::Params makeAdaptiveParams(const Block & header, const Names & keys, const AggregateDescriptions & aggregates)
 {
-    return Aggregator::Params(
-        keys, aggregates, /*overflow_row_=*/false, /*only_merge_=*/false,
-        AggregationSettings{
-            .max_block_size = 65536,
-            .optimize_group_by_constant_keys = true,
-            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5,
-            .enable_producing_buckets_out_of_order_in_aggregation = false,
-            .enable_adaptive_aggregator = true,
-            .adaptive_aggregator_freeze_threshold = 1,
-            .max_threads = 3},
-        AggregationMethods{});
+    const AggregationDescription description(
+        std::make_shared<const Block>(header), keys, aggregates, /*grouping_sets_=*/{}, AggregationDescription::Flags{}, AggregationMethods{});
+    const AggregationSettings settings{
+        .max_block_size = 65536,
+        .optimize_group_by_constant_keys = true,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5,
+        .enable_producing_buckets_out_of_order_in_aggregation = false,
+        .enable_adaptive_aggregator = true,
+        .adaptive_aggregator_freeze_threshold = 1,
+        .max_threads = 3};
+    return makeAggregatorParams(description, settings, /*hints=*/{});
 }
 
 }
@@ -166,12 +167,12 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
         }
 
         {
-            auto params = makeAdaptiveParams({"k"}, aggregates);
+            const auto type = DB::make_intrusive<DataTypeUInt64>();
+            const Block header({{type->createColumn(), type, "k"}});
+            auto params = makeAdaptiveParams(header, {"k"}, aggregates);
             if (count_first)
                 params.bucket_top_k = BucketTopK::forAggregate(1, 0, aggregates.front(), SortColumnDescription("count", -1, -1));
 
-            const auto type = DB::make_intrusive<DataTypeUInt64>();
-            const Block header({{type->createColumn(), type, "k"}});
             Aggregator aggregator(header, params);
             auto session = aggregator.createAdaptiveSession(3);
             ManyAggregatedDataVariants sources;
@@ -244,7 +245,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     const auto array = DB::make_intrusive<DataTypeArray>(number);
     const AggregateDescriptions aggregates{makeAggregate("count", {}, {}), makeAggregate("sum", {"n"}, {number})};
     const Block header({{string->createColumn(), string, "s"}, {array->createColumn(), array, "k"}, {number->createColumn(), number, "n"}});
-    Aggregator aggregator(header, makeAdaptiveParams({"s", "k"}, aggregates));
+    Aggregator aggregator(header, makeAdaptiveParams(header, {"s", "k"}, aggregates));
 
     constexpr size_t rows = 1000;
     const auto block = [&](char key, UInt64 element)

@@ -463,10 +463,9 @@ HashMethodContextPtr AggregatedDataVariants::createCache(Type type, const HashMe
     }
 }
 
-AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
-    const Block & header, const Names & keys, Sizes & out_key_sizes)
+AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(const DataTypes & key_types, Sizes & out_key_sizes)
 {
-    const size_t keys_size = keys.size();
+    const size_t keys_size = key_types.size();
 
     /// If no keys. All aggregating to single row.
     if (keys_size == 0)
@@ -478,10 +477,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
     bool has_nullable_key = false;
     bool has_low_cardinality = false;
 
-    for (const auto & key : keys)
+    for (DataTypePtr type : key_types)
     {
-        DataTypePtr type = header.getByName(key).type;
-
         if (type->lowCardinality())
         {
             has_low_cardinality = true;

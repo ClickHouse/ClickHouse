@@ -250,58 +250,25 @@ void updateStatistics(
     stats.update(entry, params);
 }
 
-DB::ColumnNumbers calculateKeysPositions(const DB::Block & header, const DB::Aggregator::Params & params)
-{
-    /// In the merge path, keys are already at positions 0..keys_size-1.
-    if (params.only_merge)
-    {
-        DB::ColumnNumbers keys_positions(params.keys_size);
-        for (size_t i = 0; i < params.keys_size; ++i)
-            keys_positions[i] = i;
-        return keys_positions;
-    }
-
-    DB::ColumnNumbers keys_positions(params.keys_size);
-    for (size_t i = 0; i < params.keys_size; ++i)
-        keys_positions[i] = header.getPositionByName(params.keys[i]);
-    return keys_positions;
-}
-
-DB::DataTypes calculateKeyTypes(const DB::Block & header, const DB::Aggregator::Params & params)
+DB::DataTypes calculateKeyTypes(const DB::Aggregator::Params & params)
 {
     DB::DataTypes types;
     types.reserve(params.keys_size);
-    for (const auto & key : params.keys)
-        types.push_back(header.getByName(key).type);
+    for (size_t i = 0; i < params.keys_size; ++i)
+        types.push_back(params.states_header.getByPosition(i).type);
     return types;
 }
 
-DB::DataTypes calculateAggregateStateTypes(const DB::Block & header, const DB::Aggregator::Params & params)
+DB::DataTypes calculateAggregateStateTypes(const DB::Aggregator::Params & params)
 {
-    /// In the merge path, aggregate state columns are in the header by `column_name`.
-    if (params.only_merge)
-    {
-        DB::DataTypes types;
-        types.reserve(params.aggregates_size);
-        for (const auto & aggregate : params.aggregates)
-            types.push_back(header.getByName(aggregate.column_name).type);
-        return types;
-    }
-
     DB::DataTypes types;
     types.reserve(params.aggregates_size);
-    for (const auto & aggregate : params.aggregates)
-    {
-        DB::DataTypes argument_types;
-        argument_types.reserve(aggregate.argument_names.size());
-        for (const auto & name : aggregate.argument_names)
-            argument_types.push_back(header.getByName(name).type);
-        types.push_back(make_intrusive<DB::DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters));
-    }
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        types.push_back(params.states_header.getByPosition(params.keys_size + i).type);
     return types;
 }
 
-DB::ColumnNumbersList calculateAggregatesPositions(const DB::Block & header, const DB::Aggregator::Params & params)
+DB::ColumnNumbersList calculateAggregatesPositions(const DB::Aggregator::Params & params)
 {
     /// Only used in the execute path.
     if (params.only_merge)
@@ -310,12 +277,7 @@ DB::ColumnNumbersList calculateAggregatesPositions(const DB::Block & header, con
     DB::ColumnNumbersList positions;
     positions.reserve(params.aggregates_size);
     for (const auto & aggregate : params.aggregates)
-    {
-        auto & pos = positions.emplace_back();
-        pos.reserve(aggregate.argument_names.size());
-        for (const auto & name : aggregate.argument_names)
-            pos.push_back(header.getPositionByName(name));
-    }
+        positions.push_back(aggregate.arguments);
     return positions;
 }
 
@@ -503,21 +465,27 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
 }
 
 Aggregator::Params::Params(
-    const Names & keys_,
-    const AggregateDescriptions & aggregates_,
+    ColumnNumbers keys_,
+    BoundAggregates aggregates_,
+    Block states_header_,
     bool overflow_row_,
     bool only_merge_,
     const AggregationSettings & settings_,
     const AggregationMethods & methods_)
-    : keys(keys_)
+    : keys(std::move(keys_))
     , keys_size(keys.size())
-    , aggregates(aggregates_)
+    , aggregates(std::move(aggregates_))
     , aggregates_size(aggregates.size())
+    , states_header(std::move(states_header_))
     , overflow_row(overflow_row_)
     , only_merge(only_merge_)
     , settings(settings_)
     , methods(methods_)
 {
+    if (states_header.columns() != keys_size + aggregates_size)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "An aggregation with {} keys and {} aggregates cannot return the columns {}",
+            keys_size, aggregates_size, states_header.dumpNames());
 }
 
 size_t Aggregator::Params::getMaxBytesBeforeExternalGroupBy(size_t max_bytes_before_external_group_by, double max_bytes_ratio_before_external_group_by)
@@ -526,57 +494,35 @@ size_t Aggregator::Params::getMaxBytesBeforeExternalGroupBy(size_t max_bytes_bef
         max_bytes_before_external_group_by, max_bytes_ratio_before_external_group_by, "max_bytes_ratio_before_external_group_by");
 }
 
-Block Aggregator::Params::getHeader(
-    const Block & header, bool only_merge, const Names & keys, const AggregateDescriptions & aggregates, bool final)
+Aggregator::Params Aggregator::Params::forGroupingSet(const VectorWithMemoryTracking<size_t> & used_keys) const
 {
-    Block res;
-
-    if (only_merge)
+    Params result = *this;
+    result.keys.clear();
+    result.states_header.clear();
+    for (const size_t key : used_keys)
     {
-        NameSet needed_columns(keys.begin(), keys.end());
-        for (const auto & aggregate : aggregates)
-            needed_columns.emplace(aggregate.column_name);
+        result.keys.push_back(keys[key]);
+        result.states_header.insert(states_header.getByPosition(key));
+    }
+    for (size_t i = 0; i < aggregates_size; ++i)
+        result.states_header.insert(states_header.getByPosition(keys_size + i));
+    result.keys_size = result.keys.size();
+    return result;
+}
 
-        for (const auto & column : header)
+Block Aggregator::Params::getHeader(bool final) const
+{
+    Block res = states_header.cloneEmpty();
+    if (final)
+    {
+        for (size_t i = 0; i < aggregates_size; ++i)
         {
-            if (needed_columns.contains(column.name))
-                res.insert(column.cloneEmpty());
-        }
-
-        if (final)
-        {
-            for (const auto & aggregate : aggregates)
-            {
-                auto & elem = res.getByName(aggregate.column_name);
-
-                elem.type = aggregate.function->getResultType();
-                elem.column = elem.type->createColumn();
-            }
+            auto & column = res.getByPosition(keys_size + i);
+            column.type = aggregates[i].function->getResultType();
+            column.column = column.type->createColumn();
         }
     }
-    else
-    {
-        for (const auto & key : keys)
-            res.insert(header.getByName(key).cloneEmpty());
-
-        for (const auto & aggregate : aggregates)
-        {
-            size_t arguments_size = aggregate.argument_names.size();
-            DataTypes argument_types(arguments_size);
-            for (size_t j = 0; j < arguments_size; ++j)
-                argument_types[j] = header.getByName(aggregate.argument_names[j]).type;
-
-            DataTypePtr type;
-            if (final)
-                type = aggregate.function->getResultType();
-            else
-                type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
-
-            res.insert({ type, aggregate.column_name });
-        }
-    }
-
-    return materializeBlock(res);
+    return res;
 }
 
 /// Extract raw key column pointers from partially aggregated columns, materializing `ColumnConst` keys and replacing negative zeros.
@@ -739,11 +685,11 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
 }
 
 Aggregator::Aggregator(const Block & header_, const Params & params_)
-    : keys_positions(calculateKeysPositions(header_, params_))
-    , aggregates_positions(calculateAggregatesPositions(header_, params_))
-    , key_types(calculateKeyTypes(header_, params_))
+    : keys_positions(params_.keys)
+    , aggregates_positions(calculateAggregatesPositions(params_))
+    , key_types(calculateKeyTypes(params_))
     , has_nullable_keys(std::ranges::any_of(key_types, isNullableOrLowCardinalityNullable))
-    , aggregate_state_types(calculateAggregateStateTypes(header_, params_))
+    , aggregate_state_types(calculateAggregateStateTypes(params_))
     , params(params_)
     , tmp_data(params.settings.tmp_data_scope ? params.settings.tmp_data_scope->childScope({
         .current_metric = CurrentMetrics::TemporaryFilesForAggregation,
@@ -823,7 +769,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         ranks_by_count_state = typeid_cast<const AggregateFunctionCount *>(function.get()) != nullptr;
     }
 
-    method_chosen = AggregatedDataVariants::chooseMethod(header_, params.keys, key_sizes);
+    method_chosen = AggregatedDataVariants::chooseMethod(key_types, key_sizes);
 
     /// See `enable_packed_string_keys_in_aggregation` for why the legacy method may be preferred.
     if (!params.methods.enable_packed_string_keys && method_chosen == AggregatedDataVariants::Type::key_packed_string)
@@ -3001,7 +2947,7 @@ void Aggregator::prepareAggregateInstructions(
     NestedColumnsHolder & nested_columns_holder) const
 {
     for (size_t i = 0; i < params.aggregates_size; ++i)
-        aggregate_columns[i].resize(params.aggregates[i].argument_names.size());
+        aggregate_columns[i].resize(params.aggregates[i].arguments.size());
 
     aggregate_functions_instructions.resize(params.aggregates_size + 1);
     aggregate_functions_instructions[params.aggregates_size].that = nullptr;
@@ -3534,12 +3480,7 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     auto & out_stream = [this, max_temp_file_size]() -> TemporaryBlockStreamHolder &
     {
         std::lock_guard lk(tmp_files_mutex);
-        Block header;
-        for (size_t i = 0; i < params.keys_size; ++i)
-            header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
-        return tmp_files.emplace_back(std::make_shared<const Block>(std::move(header)), tmp_data, max_temp_file_size);
+        return tmp_files.emplace_back(std::make_shared<const Block>(params.states_header), tmp_data, max_temp_file_size);
     }();
 
     LOG_DEBUG(log, "Writing part of aggregation data into temporary file {}", out_stream.getHolder()->describeFilePath());
@@ -4645,11 +4586,7 @@ void Aggregator::writeToTemporaryFileImpl(
         max_temporary_block_size_bytes = std::max(block_size_bytes, max_temporary_block_size_bytes);
     };
 
-    Block header;
-    for (size_t i = 0; i < params.keys_size; ++i)
-        header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
-    for (size_t i = 0; i < params.aggregates_size; ++i)
-        header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
+    const Block & header = params.states_header;
 
     auto to_block = [&](AggregatedChunk && agg_chunk)
     {

@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Aggregator.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_register.h>
@@ -46,19 +47,19 @@ AggregateDescription makeAggregate(const String & name, const Names & argument_n
     return description;
 }
 
-Aggregator::Params makeParams(const Names & keys, const AggregateDescriptions & aggregates)
+Aggregator::Params makeParams(const Block & header, const Names & keys, const AggregateDescriptions & aggregates)
 {
-    return Aggregator::Params(
-        keys, aggregates, /*overflow_row_=*/false, /*only_merge_=*/false,
-        AggregationSettings{
-            .max_block_size = 65536,
-            .enable_prefetch = true,
-            .optimize_group_by_constant_keys = true,
-            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5,
-            .enable_producing_buckets_out_of_order_in_aggregation = false,
-            .enable_parallel_single_level_merge = true,
-            .max_threads = 2},
-        AggregationMethods{});
+    const AggregationDescription description(
+        std::make_shared<const Block>(header), keys, aggregates, /*grouping_sets_=*/{}, AggregationDescription::Flags{}, AggregationMethods{});
+    const AggregationSettings settings{
+        .max_block_size = 65536,
+        .enable_prefetch = true,
+        .optimize_group_by_constant_keys = true,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5,
+        .enable_producing_buckets_out_of_order_in_aggregation = false,
+        .enable_parallel_single_level_merge = true,
+        .max_threads = 2};
+    return makeAggregatorParams(description, settings, /*hints=*/{});
 }
 
 /// Renders one finalized chunk as "key[,key]" -> "value[,value]" rows.
@@ -216,7 +217,7 @@ Columns makeUInt64Block(const std::vector<UInt64> & keys, UInt64 value_base = 0)
 /// merging with a single partition degenerates to the whole result.
 TEST_F(AggregatorParallelPartitionMerge, Key64Sum)
 {
-    Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(uint64_type), makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     std::vector<UInt64> keys_a(200);
     std::vector<UInt64> keys_b(200);
@@ -238,7 +239,7 @@ TEST_F(AggregatorParallelPartitionMerge, Key64Sum)
 /// The inline count path (`is_simple_count`): split keys add their counts without any state objects.
 TEST_F(AggregatorParallelPartitionMerge, SimpleCount)
 {
-    Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {makeAggregate("count", {}, {})}));
+    Scenario scenario(makeHeader(uint64_type), makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("count", {}, {})}));
 
     std::vector<UInt64> keys_a(150);
     std::vector<UInt64> keys_b(150);
@@ -258,7 +259,7 @@ TEST_F(AggregatorParallelPartitionMerge, SimpleCount)
 /// (`StringHashTable::hash`), which must equal the two-level bucketing.
 TEST_F(AggregatorParallelPartitionMerge, StringKey)
 {
-    Scenario scenario(makeHeader(string_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(string_type), makeParams(makeHeader(string_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {
@@ -290,7 +291,7 @@ TEST_F(AggregatorParallelPartitionMerge, TwoKeySerialized)
         {{uint64_type->createColumn(), uint64_type, "a"},
          {string_type->createColumn(), string_type, "b"},
          {uint64_type->createColumn(), uint64_type, "v"}});
-    Scenario scenario(header, makeParams({"a", "b"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(header, makeParams(header, {"a", "b"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {
@@ -320,7 +321,7 @@ TEST_F(AggregatorParallelPartitionMerge, Keys128)
         {{uint64_type->createColumn(), uint64_type, "a"},
          {uint64_type->createColumn(), uint64_type, "b"},
          {uint64_type->createColumn(), uint64_type, "v"}});
-    Scenario scenario(header, makeParams({"a", "b"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(header, makeParams(header, {"a", "b"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {
@@ -348,7 +349,7 @@ TEST_F(AggregatorParallelPartitionMerge, Keys128)
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 {
     const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
-    Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(nullable_type), makeParams(makeHeader(nullable_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
     {
@@ -378,7 +379,7 @@ TEST_F(AggregatorParallelPartitionMerge, NullableKeyNullSlot)
 TEST_F(AggregatorParallelPartitionMerge, LowCardinalityStringKey)
 {
     const DataTypePtr lc_type = DB::make_intrusive<DataTypeLowCardinality>(string_type);
-    Scenario scenario(makeHeader(lc_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(lc_type), makeParams(makeHeader(lc_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     auto make_block = [&](size_t offset)
     {
@@ -403,7 +404,7 @@ TEST_F(AggregatorParallelPartitionMerge, LowCardinalityStringKey)
 /// through the batched merge of the state sets.
 TEST_F(AggregatorParallelPartitionMerge, UniqExactHeavyStates)
 {
-    Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {makeAggregate("uniqExact", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(uint64_type), makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("uniqExact", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {
@@ -428,7 +429,7 @@ TEST_F(AggregatorParallelPartitionMerge, NonFinalMergeProducesAdoptedStates)
 {
     Scenario scenario(
         makeHeader(uint64_type),
-        makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type}), makeAggregate("uniqExact", {"v"}, {uint64_type})}));
+        makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type}), makeAggregate("uniqExact", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {
@@ -450,7 +451,7 @@ TEST_F(AggregatorParallelPartitionMerge, NonFinalMergeProducesAdoptedStates)
 /// so the merge of a partition is a plain key union.
 TEST_F(AggregatorParallelPartitionMerge, Key64Void)
 {
-    Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {}));
+    Scenario scenario(makeHeader(uint64_type), makeParams(makeHeader(uint64_type), {"k"}, {}));
 
     std::vector<UInt64> keys_a(200);
     std::vector<UInt64> keys_b(200);
@@ -474,7 +475,7 @@ TEST_F(AggregatorParallelPartitionMerge, Key64Void)
 TEST_F(AggregatorParallelPartitionMerge, NullableKeyVoidNullSlot)
 {
     const DataTypePtr nullable_type = DB::make_intrusive<DataTypeNullable>(uint64_type);
-    Scenario scenario(makeHeader(nullable_type), makeParams({"k"}, {}));
+    Scenario scenario(makeHeader(nullable_type), makeParams(makeHeader(nullable_type), {"k"}, {}));
 
     auto make_block = [&](size_t offset)
     {
@@ -507,7 +508,7 @@ TEST_F(AggregatorParallelPartitionMerge, SerializedVoid)
         {{uint64_type->createColumn(), uint64_type, "a"},
          {string_type->createColumn(), string_type, "b"},
          {uint64_type->createColumn(), uint64_type, "v"}});
-    Scenario scenario(header, makeParams({"a", "b"}, {}));
+    Scenario scenario(header, makeParams(header, {"a", "b"}, {}));
 
     auto make_block = [](size_t offset)
     {
@@ -538,7 +539,7 @@ TEST_F(AggregatorParallelPartitionMerge, SerializedVoid)
 /// the partition merge of the remaining tables.
 TEST_F(AggregatorParallelPartitionMerge, EmptySourceAmongTables)
 {
-    Scenario scenario(makeHeader(uint64_type), makeParams({"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
+    Scenario scenario(makeHeader(uint64_type), makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type})}));
 
     std::vector<UInt64> keys(100);
     for (size_t i = 0; i < 100; ++i)

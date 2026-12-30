@@ -248,7 +248,7 @@ GroupingSetsParamsList AggregationDescription::getGroupingSetsParams() const
     return result;
 }
 
-Block AggregationDescription::getAggregatedHeader() const
+Block AggregationDescription::getAggregatedHeader(bool finalized) const
 {
     Block res;
     for (const size_t key : keys)
@@ -257,7 +257,7 @@ Block AggregationDescription::getAggregatedHeader() const
     for (const auto & aggregate : aggregates)
     {
         DataTypePtr type;
-        if (final)
+        if (finalized)
             type = aggregate.function->getResultType();
         else if (only_merge)
             type = input_header->getByPosition(aggregate.arguments[0]).type;
@@ -367,9 +367,15 @@ AggregationHints AggregationHints::forAnotherInput() const
 Aggregator::Params makeAggregatorParams(
     const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints)
 {
+    BoundAggregates aggregates;
+    aggregates.reserve(description.aggregates.size());
+    for (const auto & aggregate : description.aggregates)
+        aggregates.push_back({.function = aggregate.function, .arguments = aggregate.arguments});
+
     Aggregator::Params params(
-        description.getKeyNames(),
-        description.getAggregateDescriptions(),
+        description.keys,
+        std::move(aggregates),
+        description.getStatesHeader(),
         description.overflow_row,
         description.only_merge,
         settings,
@@ -384,15 +390,6 @@ Aggregator::Params makeAggregatorParams(
     params.having_prefilter_op = hints.having_prefilter_op;
     params.having_prefilter_threshold = hints.having_prefilter_threshold;
     params.having_prefilter_count_index = hints.having_prefilter_count_index;
-    return params;
-}
-
-Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings)
-{
-    auto params = makeAggregatorParams(description, settings, {});
-    /// With `group_by_use_nulls`, `GroupByModifierTransform` makes an `Aggregator` over a finalized header. With
-    /// `only_merge`, that `Aggregator` would take the finalized types as the types of the states.
-    params.only_merge = false;
     return params;
 }
 

@@ -69,6 +69,9 @@ struct GroupingSetsParams
 
 using GroupingSetsParamsList = std::vector<GroupingSetsParams>;
 
+/// The keys of each grouping set, as indexes in the list of all keys.
+using GroupingSetsKeys = VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>>;
+
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
 
@@ -133,14 +136,17 @@ public:
 
     struct Params
     {
-        /// What to count.
-        Names keys;
+        /// The positions of the keys in the input.
+        ColumnNumbers keys;
         size_t keys_size = 0;
-        AggregateDescriptions aggregates;
+        BoundAggregates aggregates;
         size_t aggregates_size = 0;
+        /// The columns that the aggregation returns before the finalization: the keys and then the states.
+        Block states_header;
 
         /// Do we need to put into AggregatedDataVariants::without_key aggregates for keys that are not in max_rows_to_group_by.
         bool overflow_row = false;
+        /// The input has the states of the aggregates, not their arguments: the keys are its first columns, then the states.
         bool only_merge = false;
 
         /// How to aggregate. The step that executes the aggregation can change the settings for its pipeline.
@@ -307,36 +313,22 @@ public:
         static size_t getMaxBytesBeforeExternalGroupBy(size_t max_bytes_before_external_group_by, double max_bytes_ratio_before_external_group_by);
 
         Params(
-            const Names & keys_,
-            const AggregateDescriptions & aggregates_,
+            ColumnNumbers keys_,
+            BoundAggregates aggregates_,
+            Block states_header_,
             bool overflow_row_,
             bool only_merge_,
             const AggregationSettings & settings_,
             const AggregationMethods & methods_);
 
-        [[nodiscard]] Params cloneWithKeys(const Names & keys_, bool only_merge_ = false) const
-        {
-            Params new_params = *this;
-            new_params.keys = keys_;
-            new_params.keys_size = keys_.size();
-            new_params.only_merge = only_merge_;
-            return new_params;
-        }
+        /// The parameters of the aggregation of one grouping set, which has only some of the keys.
+        [[nodiscard]] Params forGroupingSet(const VectorWithMemoryTracking<size_t> & used_keys) const;
 
-        [[nodiscard]] Params cloneWithKeysAndAggregates(const Names & keys_, const AggregateDescriptions & aggregates_, bool only_merge_ = false) const
-        {
-            Params new_params = cloneWithKeys(keys_, only_merge_);
-            new_params.aggregates = aggregates_;
-            new_params.aggregates_size = aggregates_.size();
-            return new_params;
-        }
-
-        static Block
-        getHeader(const Block & header, bool only_merge, const Names & keys, const AggregateDescriptions & aggregates, bool final);
-
-        [[nodiscard]] Block getHeader(const Block & header_, bool final) const { return getHeader(header_, only_merge, keys, aggregates, final); }
+        /// The columns that the aggregation returns. With `final`, the results of the aggregates instead of their states.
+        [[nodiscard]] Block getHeader(bool final) const;
     };
 
+    /// `header_` is the input: the positions in `params_` are its columns.
     explicit Aggregator(const Block & header_, const Params & params_);
     ~Aggregator();
 
@@ -697,9 +689,9 @@ private:
 
     /// Positions of aggregation key columns in the header.
     const ColumnNumbers keys_positions;
-    /// Positions of aggregate function argument columns in the header.
+    /// Positions of aggregate function argument columns in the header. Empty if the aggregation only merges.
     const ColumnNumbersList aggregates_positions;
-    /// Types of key columns from the input header.
+    /// Types of key columns.
     const DataTypes key_types;
     /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
     /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the

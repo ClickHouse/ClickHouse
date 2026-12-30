@@ -196,10 +196,13 @@ public:
     /// Argument input_stream would be the second input (from projection).
     [[nodiscard]] std::unique_ptr<AggregatingProjectionStep> convertToAggregatingProjection(const SharedHeader & input_header) const;
 
+    /// `in_header` has the keys of the grouping set `group` and then the aggregates, `out_header` has all `keys_size` keys
+    /// and then the aggregates.
     static ActionsDAG makeCreatingMissingKeysForGroupingSetDAG(
         const Block & in_header,
         const Block & out_header,
-        const GroupingSetsParamsList & grouping_sets_params,
+        size_t keys_size,
+        const GroupingSetsKeys & grouping_sets,
         UInt64 group,
         bool group_by_use_nulls);
 
