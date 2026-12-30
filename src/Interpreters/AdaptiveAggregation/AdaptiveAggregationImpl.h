@@ -27,6 +27,7 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptivePartitionTails.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveSharedCombiner.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKAvg.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKNullKey.h>
@@ -55,9 +56,6 @@ constexpr size_t adaptive_learning_slicing_row_multiple = 16;
 constexpr size_t adaptive_bypass_sample_rows = 65'536;
 /// Probing the frozen table pays off only while at least one row in this many hits it.
 constexpr size_t adaptive_bypass_hit_rate_inverse = 4;
-
-/// Relearning and thawing sample the same keys so that one pass over the hashes feeds both estimates.
-constexpr UInt64 adaptive_key_sample_mask = 0xFF;
 
 /// Lookahead of the append-position prefetch into the producer's partitions (see `appendDelayedRecords`).
 constexpr size_t adaptive_append_prefetch_distance = 8;
@@ -215,6 +213,7 @@ struct AdaptiveAggregationSession
         const BucketTopK & top_k,
         bool starts_thawed_)
         : producers(producers_)
+        , combiner(producers_, max_bytes_before_external_group_by)
         , layout(layout_)
         , starts_thawed(starts_thawed_)
         , top_k_pruning(top_k.prunes() ? std::make_unique<AdaptiveTopKPruning>(top_k.bound()) : nullptr)
@@ -240,6 +239,9 @@ struct AdaptiveAggregationSession
 
     /// The number of producers: the pipeline's aggregation streams.
     const size_t producers;
+
+    /// Combines records that escaped the producers' local combining.
+    AdaptiveSharedCombiner combiner;
 
     /// Every producer uses the layout chosen for the pipeline's aggregation streams.
     const AdaptivePartitionLayout layout;
@@ -544,7 +546,7 @@ struct AdaptiveAggregationProducer
         {
             if (!distinct_sampled_inputs)
                 return 0;
-            return static_cast<UInt128>(bytes_per_distinct_input) * distinct_sampled_inputs->size() * (adaptive_key_sample_mask + 1);
+            return static_cast<UInt128>(bytes_per_distinct_input) * distinct_sampled_inputs->size() * AdaptiveMissBatch::key_sample_rate;
         }
 
         /// Adds the hash of a sampled group key together with its aggregate argument tuple.
@@ -564,7 +566,7 @@ struct AdaptiveAggregationProducer
         [[nodiscard]] static size_t estimatedKeys(const KeySample & sample)
         {
             /// A small set of keys can miss the sample entirely. Count an empty sample as one key.
-            return std::max<size_t>(sample.size(), 1) * (adaptive_key_sample_mask + 1);
+            return std::max<size_t>(sample.size(), 1) * AdaptiveMissBatch::key_sample_rate;
         }
 
         KeySample distinct_sampled_hashes;
@@ -659,6 +661,10 @@ struct AdaptiveAggregationProducer
 
     /// The current block's misses.
     AdaptiveMissBatch misses;
+
+    /// The counts this producer will publish in the session's combiner after writing the batch.
+    AdaptiveSharedCombiner::PendingCounts pending_counts;
+
     /// The ranks of the current block's rows in each ordering column of the aggregation's row selection,
     /// filled as far as the kernel asks for them (see `AdaptiveRowSelectionRanks`).
     std::array<AdaptiveRowSelectionRanks, adaptive_max_ordering_groups> ordering_ranks;

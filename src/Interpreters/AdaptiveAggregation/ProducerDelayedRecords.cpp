@@ -94,6 +94,21 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// The writer reads the row of every slot of every record.
     adaptive.misses.fillSlotRows();
     const auto & misses = adaptive.misses;
+    if (misses.empty())
+        return {};
+
+    /// Open tails follow their records (see `AdaptivePartitionTails::recordsWritten`). Closed tails
+    /// watch the batch before the shared combiner filters it, so they see when local combining would pay.
+    /// Only open tails and shared counts need the positions. The loops compile with and without them
+    /// because every extra instruction reduces the number of cache misses the appends can overlap.
+    auto * tails = adaptive.tryGetTails<RecordKey>();
+    char ** record_positions = tails ? tails->startBatch(misses) : nullptr;
+    if constexpr (!adaptive_key_stages_bytes<RecordKey>)
+    {
+        if (tails && !tails->isOpen())
+            record_positions = adaptive.session->combiner.combine(adaptive, sizeof(RecordKey), adaptive_row_selection.get(), is_simple_count);
+    }
+
     const size_t total = misses.size();
     if (!total)
         return {};
@@ -120,14 +135,6 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         else
             return 0;
     };
-
-    /// The tails of an aggregation whose records combine learn where the records of their descriptors went
-    /// (see `AdaptivePartitionTails::recordsWritten`), while they are open: closed tails take no positions
-    /// (see `AdaptivePartitionTails::startBatch`). The loops below are compiled with and without the
-    /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
-    /// many records' cache misses overlap.
-    auto * tails = adaptive.tryGetTails<RecordKey>();
-    char ** const record_positions = tails ? tails->startBatch(misses) : nullptr;
 
     /// The appends go to random partitions, so the loops below prefetch the append position of
     /// the record `adaptive_append_prefetch_distance` ahead.
@@ -419,7 +426,12 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             if (record_positions)
             {
                 append(std::true_type{});
-                tails->recordsWritten(format);
+                if (tails->isOpen())
+                    tails->recordsWritten(format);
+                else if constexpr (requires { format.multiplicityOffset(); })
+                    adaptive.session->combiner.publish(adaptive.pending_counts, format.multiplicityOffset());
+                else
+                    UNREACHABLE();
             }
             else
                 append(std::false_type{});

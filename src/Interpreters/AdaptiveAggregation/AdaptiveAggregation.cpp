@@ -184,11 +184,8 @@ void Aggregator::accountStagedBatch(
 
     if (may_thaw || frozen.bypass_window)
     {
-        const auto sample = [&](size_t i)
+        misses.forEachSampledRecord([&](size_t i, UInt64 hash)
         {
-            const auto hash = hashes[i];
-            if ((hash & adaptive_key_sample_mask) != 0)
-                return;
             frozen.addSampledHash(hash, may_thaw);
             if (may_thaw && adaptive_state_bytes_per_distinct_input)
             {
@@ -198,22 +195,7 @@ void Aggregator::accountStagedBatch(
                     columns[position]->updateHashWithValue(misses.getSourceRows()[i], input_hash);
                 frozen.addSampledInputHash(input_hash.get64());
             }
-        };
-        /// About one record in 256 is sampled, so the hashes are tested eight at a time, and only a block
-        /// with a sampled hash pays for the per-record calls.
-        constexpr size_t sample_test_block = 8;
-        size_t i = 0;
-        for (; i + sample_test_block <= total; i += sample_test_block)
-        {
-            bool sampled = false;
-            for (size_t j = i; j < i + sample_test_block; ++j)
-                sampled |= (hashes[j] & adaptive_key_sample_mask) == 0;
-            if (sampled)
-                for (size_t j = i; j < i + sample_test_block; ++j)
-                    sample(j);
-        }
-        for (; i < total; ++i)
-            sample(i);
+        });
     }
 
     misses.clear();
@@ -727,6 +709,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
+    adaptive.pending_counts = {};
     adaptive.top_k_scratch = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
@@ -763,6 +746,9 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
         std::lock_guard lock(shared.producer_buffers_mutex);
         shared.spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
     }
+
+    /// Applies counts from other producers before the merge reads the records.
+    shared.combiner.reset();
 
     /// Only the bucket merge can read staged records and spilled groups. With just in-memory tables,
     /// pruning can still justify it when it saves the merge of heavy states and the top keeps few groups.
@@ -892,6 +878,8 @@ void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adapti
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const
 {
+    /// A record about to go to disk can still be the target of counts from other producers.
+    shared.combiner.reset();
     AdaptiveSpillStreams::Writer writer(shared.spill_streams, partitions.allocatedChunkBytes(), params.min_free_disk_space);
     partitions.finishAppending();
 
