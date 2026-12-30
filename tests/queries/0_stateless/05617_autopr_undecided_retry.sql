@@ -82,7 +82,7 @@ FORMAT Null SETTINGS log_comment = 'undecided_no_rows_4', automatic_parallel_rep
 -- profile with automatic parallel replicas ignores that cap.
 -- With `query_plan_merge_filters = 0`, plan-based parallel replicas does not match the plans even on the second run: the
 -- expression left by PREWHERE under a filter is not merged into it, see https://github.com/ClickHouse/ClickHouse/pull/129107
-SET use_statistics = 1, enable_join_runtime_filters = 0, query_plan_propagate_predicate_across_join = 0,
+SET use_statistics = 1, enable_join_runtime_filters = 0,
     optimize_move_to_prewhere = 1, query_plan_merge_filters = 1, automatic_parallel_replicas_ignore_thresholds = 0;
 SELECT count(), sum(d.v), sum(a.v), sum(b.v)
 FROM t_undecided_wd AS d
