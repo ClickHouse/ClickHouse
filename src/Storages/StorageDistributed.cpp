@@ -40,6 +40,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/Macros.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/escapeForFileName.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
@@ -262,6 +263,10 @@ public:
 protected:
     Chunk generate() override
     {
+        /// With the cancel callback the nested executor runs on another thread while this one waits
+        /// for it, so park the CPU lease of this thread: the nested pipeline may need the only CPU slot
+        /// of the workload.
+        CPULeaseParkGuard cpu_park;
         for (; next_pipeline < pipelines.size() && !isCancelled(); ++next_pipeline)
         {
             CompletedPipelineExecutor executor(pipelines[next_pipeline]);

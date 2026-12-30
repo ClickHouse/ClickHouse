@@ -707,7 +707,9 @@ void DistributedSink::writeSync(const Block & block)
                     if (job.is_local_job)
                     {
                         pool->scheduleOrThrowOnError(runWritingJob(job, block_to_send, num_shards));
-                        pool->wait();
+                        /// Park the CPU lease like every other wait for the pool: the local job runs
+                        /// a nested pipeline that may need the only CPU slot of the workload.
+                        waitForPool();
                     }
                 }
         }
@@ -808,7 +810,7 @@ void DistributedSink::onFinish()
                         /// jobs remain parallel, while a local job that follows another local job
                         /// sees its predecessor's quorum status node already removed.
                         if (job.is_local_job && localJobsRequireSequentialQuorum())
-                            pool->wait();
+                            waitForPool();
                     }
                 }
             }
