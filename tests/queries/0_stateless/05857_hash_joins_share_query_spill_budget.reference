@@ -5,6 +5,7 @@
 200000	120003600000
 200000	120003600000
 1195000	60000000
+1200000	120003600000
 one_hash	0
 six_hash	1
 six_hash_robin_hood	1
@@ -12,3 +13,4 @@ one_grace	0
 six_grace	1
 six_one_block_grace	1
 six_null_keys_grace	1
+six_plans_hash	1

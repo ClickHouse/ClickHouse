@@ -62,6 +62,13 @@ for i in 1 2 3 4 5 6; do
 done
 run "$SIX_NULL_KEY_JOINS" grace_hash six_null_keys_grace
 
+# Each table of `Merge` has a query plan of its own, here with one join. All of them share the budget of the query.
+for i in 1 2 3 4 5 6; do
+    $CLICKHOUSE_CLIENT -q "CREATE VIEW v${i} AS SELECT t${i}.v AS v FROM t0 JOIN t${i} ON t0.k = t${i}.k"
+done
+$CLICKHOUSE_CLIENT -q "CREATE TABLE m (v UInt64) ENGINE = Merge(currentDatabase(), '^v[1-6]\$')"
+run "SELECT count(), sum(v) FROM m" hash six_plans_hash "max_threads = 8"
+
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
 $CLICKHOUSE_CLIENT -q "
@@ -81,5 +88,5 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY event_time_microseconds
 "
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE t0, t1, t2, t3, t4, t5, t6"
+$CLICKHOUSE_CLIENT -q "DROP TABLE m, v1, v2, v3, v4, v5, v6, t0, t1, t2, t3, t4, t5, t6"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${USER}"
