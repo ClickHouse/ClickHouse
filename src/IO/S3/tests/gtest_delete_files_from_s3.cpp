@@ -1116,7 +1116,6 @@ TEST(DeleteFilesFromS3, BlobStorageLogRecordsPerKeyPartialErrorsWithoutDuplicate
         settings.queue_settings.database = "system";
         settings.queue_settings.table = "blob_storage_log";
         settings.queue_settings.max_size_rows = 1024;
-        settings.queue_settings.reserved_size_rows = 64;
         settings.queue_settings.flush_interval_milliseconds = 60000;
         settings.engine = "ENGINE = Memory";
 
@@ -1142,7 +1141,7 @@ TEST(DeleteFilesFromS3, BlobStorageLogRecordsPerKeyPartialErrorsWithoutDuplicate
             block.insert({col.type->createColumn(), col.type, col.name});
 
         auto mutable_columns = block.mutateColumns();
-        popped.logs->appendToBlock(mutable_columns);
+        popped.logs->moveToBlock(mutable_columns);
         block.setColumns(std::move(mutable_columns));
 
         const auto & remote_path_col = assert_cast<const ColumnString &>(*block.getByName("remote_path").column);
