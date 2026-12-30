@@ -27,13 +27,13 @@ clickhouse client --query "
     SETTINGS schema_inference_make_columns_nullable = 0"
 
 for column in $(clickhouse client --query "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'hits_flat' AND name != 'id'"); do
-    clickhouse client --query "INSERT INTO hits_${column} SELECT id, ${column} FROM hits_flat"
+    clickhouse client --query "INSERT INTO hits_${column} SELECT id, ${column} FROM hits_flat" || break
 done
 ```
 
-`hits_flat` has the same data in one table. Keep it to compare with, or drop it.
+`hits_flat` has the same data in one table. To compare with it, read from `hits_flat` instead of `hits` in `queries/`, and use `SELECT * EXCEPT (id)` in `query_24.sql`. Otherwise drop it.
 
-The tables have the default column statistics. ClickBench turns them off with `auto_statistics_types = ''`, which gives other join orders and join algorithms.
+The tables have the default column statistics.
 
 # List of known problems
 
