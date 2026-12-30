@@ -603,7 +603,7 @@ TruthValue PredicateLeaf::evaluate(
         return has_null ? TruthValue::YES_NO_NULL : TruthValue::YES_NO;
 
     TruthValue result = evaluatePredicateMinMax(stats);
-    if (bloom_filter && result != TruthValue::NO_NULL && result != TruthValue::NO
+    if (bloom_filter && !skip_bloom_filter && result != TruthValue::NO_NULL && result != TruthValue::NO
         && (op == Operator::EQUALS || op == Operator::NULL_SAFE_EQUALS || op == Operator::IN))
         return evaluatePredicateBloomFilter(*bloom_filter, has_null);
     return result;
@@ -926,9 +926,9 @@ SearchArgumentBuilder & SearchArgumentBuilder::lessThanEquals(UInt64 column_id, 
     return addLeaf(PredicateLeaf(PredicateLeaf::Operator::LESS_THAN_EQUALS, type, column_id, {std::move(value)}));
 }
 
-SearchArgumentBuilder & SearchArgumentBuilder::equals(UInt64 column_id, PredicateDataType type, Literal value)
+SearchArgumentBuilder & SearchArgumentBuilder::equals(UInt64 column_id, PredicateDataType type, Literal value, bool skip_bloom_filter)
 {
-    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::EQUALS, type, column_id, {std::move(value)}));
+    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::EQUALS, type, column_id, {std::move(value)}, skip_bloom_filter));
 }
 
 SearchArgumentBuilder & SearchArgumentBuilder::nullSafeEquals(UInt64 column_id, PredicateDataType type, Literal value)
@@ -936,11 +936,12 @@ SearchArgumentBuilder & SearchArgumentBuilder::nullSafeEquals(UInt64 column_id, 
     return addLeaf(PredicateLeaf(PredicateLeaf::Operator::NULL_SAFE_EQUALS, type, column_id, {std::move(value)}));
 }
 
-SearchArgumentBuilder & SearchArgumentBuilder::in(UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values)
+SearchArgumentBuilder & SearchArgumentBuilder::in(
+    UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values, bool skip_bloom_filter)
 {
     if (values.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create an IN expression with no arguments in ORC search argument builder");
-    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::IN, type, column_id, values));
+    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::IN, type, column_id, values, skip_bloom_filter));
 }
 
 SearchArgumentBuilder & SearchArgumentBuilder::isNull(UInt64 column_id, PredicateDataType type)

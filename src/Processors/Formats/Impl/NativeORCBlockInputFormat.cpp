@@ -618,9 +618,6 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
                 String str;
                 if (field.tryGet(str))
                 {
-                    /// The ORC C++ writer can omit padded CHAR values from the bloom filter.
-                    if (orc_type.getKind() == ORC::CHAR && str.ends_with(' '))
-                        return std::nullopt;
                     /// The reader zero-pads short CHAR values for FixedString. Only a full-width
                     /// literal ending in a nonzero byte compares the same before and after padding.
                     if (type_hint && WhichDataType(type_hint).isFixedString()
@@ -930,6 +927,12 @@ static void buildORCSearchArgumentImpl(
             }
 
             const auto char_hint = orc_type->getKind() == ORC::CHAR ? removeLowCardinalityAndNullable(column_type) : nullptr;
+            /// The ORC C++ writer can omit padded CHAR values from bloom filters.
+            /// Their stored bytes are still comparable to the min/max statistics.
+            const auto may_be_padded = [is_char = orc_type->getKind() == ORC::CHAR](const ORC::Literal & literal)
+            {
+                return is_char && literal.getString().ends_with(' ');
+            };
             if (contains_is_null)
             {
                 builder.isNull(orc_type->getColumnId(), *predicate_type);
@@ -949,7 +952,7 @@ static void buildORCSearchArgumentImpl(
                     /// Transform range with the same left bound and right bound to equal, which could utilize bloom filters in ORC
                     auto literal = convertFieldToORCLiteral(*orc_type, range.left, char_hint);
                     if (literal.has_value())
-                        builder.equals(orc_type->getColumnId(), *predicate_type, *literal);
+                        builder.equals(orc_type->getColumnId(), *predicate_type, *literal, may_be_padded(*literal));
                     else
                         builder.literal(ORC::TruthValue::YES_NO_NULL);
                 }
@@ -1006,6 +1009,7 @@ static void buildORCSearchArgumentImpl(
                 const auto & set_column = ordered_set[0];
 
                 bool fail = false;
+                bool skip_bloom_filter = false;
                 VectorWithMemoryTracking<ORC::Literal> literals;
                 literals.reserve(set_column->size());
                 for (size_t i = 0; i < set_column->size(); ++i)
@@ -1017,6 +1021,7 @@ static void buildORCSearchArgumentImpl(
                         break;
                     }
 
+                    skip_bloom_filter = skip_bloom_filter || may_be_padded(*literal);
                     literals.emplace_back(*literal);
                 }
 
@@ -1034,7 +1039,7 @@ static void buildORCSearchArgumentImpl(
                     builder.startNot();
                     builder.isNull(orc_type->getColumnId(), *predicate_type);
                     builder.end();
-                    builder.in(orc_type->getColumnId(), *predicate_type, literals);
+                    builder.in(orc_type->getColumnId(), *predicate_type, literals, skip_bloom_filter);
                     builder.end();
                 }
             }
