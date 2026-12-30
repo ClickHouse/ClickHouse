@@ -10,6 +10,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/transactions.lib
 # shellcheck source=./parts.lib
 . "$CURDIR"/parts.lib
+
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
+
 set -e
 
 # https://github.com/ept/hermitage
