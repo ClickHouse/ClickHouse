@@ -720,7 +720,7 @@ public:
     /// Whether the variants' single-level method can be merged in hash partitions
     /// (`mergeSingleLevelPartitionsAndConvertToChunk`): every method with a two-level counterpart, whose
     /// bucket function defines the partitions.
-    bool canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants) const;
+    static bool canMergeSingleLevelInPartitions(const AggregatedDataVariants & variants);
 
     /// Hands out the partitions of a merge by partitions (see `mergeSingleLevelPartitionsAndConvertToChunk`): called with
     /// the rows of the chunk merged so far, it returns the next partition to merge into the chunk, or nothing to end it.
@@ -746,7 +746,7 @@ public:
     /// of one group merge together on the pool. The tables walked source by source defer their large pairs of states
     /// to the pool (see `mergeDeferredLargeStates`).
     AggregatedChunk mergeSingleLevelPartitionsAndConvertToChunk(
-        ManyAggregatedDataVariants & non_empty_data,
+        const ManyAggregatedDataVariants & non_empty_data,
         bool final,
         size_t num_partitions,
         size_t first_partition,
@@ -767,7 +767,7 @@ public:
     /// worker and that the session's producers have finished. Once the workers run out of work, any group
     /// above the lower bound takes the pool. The limit of a unit for its large states on disk is a worker's share
     /// of all of them, within a lower bound.
-    ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const;
+    static ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers);
 
     using BucketToChunks = std::map<Int32, AggregatedChunks>;
     /// Merge partially aggregated chunks separated to buckets into one data structure.
@@ -780,7 +780,7 @@ public:
         AggregatedChunks & chunks,
         bool final,
         std::atomic<bool> & is_cancelled,
-        const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater);
+        const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater) const;
 
     /** Split block with partially-aggregated data to many blocks, as if two-level method of aggregation was used.
       * This is needed to simplify merging of that data with other results, that are already two-level.
@@ -1801,15 +1801,6 @@ private:
         DeferredMerges * deferred = nullptr)
         const;
 
-    /// Merge data from hash table `src` into `dst`, but only for keys that already exist in dst. In other cases, merge the data into `overflows`.
-    template <typename Method, typename Table>
-    void mergeDataNoMoreKeysImpl(
-        Table & table_dst,
-        AggregatedDataWithoutKey & overflows,
-        Table & table_src,
-        Arena * arena,
-        DeferredMerges * deferred = nullptr) const;
-
     /// Same, but ignores the rest of the keys.
     template <typename Method, typename Table>
     requires MapAggregationMethod<Method>
@@ -1837,7 +1828,7 @@ private:
         ManyAggregatedDataVariants & non_empty_data, std::atomic<bool> & is_cancelled) const;
 
     /// Disable min-max optimization for fixed-size hash tables to avoid race conditions.
-    void disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants) const;
+    static void disableMinMaxOptimizationForFixedHashMaps(ManyAggregatedDataVariants & data_variants);
 
     template <typename Method>
     void mergeSingleLevelDataImplFixedMap(
@@ -1857,7 +1848,7 @@ private:
 
     /// Set data_variants[1..last] aggregator as nullptr to ensure aggregator destruction only invoked in data_variants[0]'s destructor.
     /// Used by the merges into the first variants: the parallel merge of fixed hash maps and the adaptive merge.
-    void resetAggregatorExceptFirst(ManyAggregatedDataVariants & data_variants) const;
+    static void resetAggregatorExceptFirst(const ManyAggregatedDataVariants & data_variants);
 
     bool havingPrefilterKeeps(UInt64 count) const
     {
@@ -2152,7 +2143,7 @@ private:
     /// A set method has no aggregate states: merging a block back only re-registers its keys.
     template <typename State, typename Table>
     requires SetAggregationState<State>
-    void mergeStreamsImplCase(
+    static void mergeStreamsImplCase(
         Arena * aggregates_pool,
         State & state,
         Table & data,
@@ -2163,7 +2154,7 @@ private:
         const AggregateColumnsConstData & aggregate_columns_data,
         std::atomic<bool> & is_cancelled,
         Arena * arena_for_keys,
-        DeferredMerges * deferred = nullptr) const;
+        DeferredMerges * deferred = nullptr);
 
     /// `arena_for_keys` used to store serialized aggregation keys (in methods like `serialized`) to save some space.
     /// If not provided, aggregates_pool is used instead. Refer to mergeBlocks() for an usage example.
@@ -2269,11 +2260,11 @@ private:
             && !params.shared_kept_keys_control;
     }
 
-    void ensureLimitsFixedMapMerge(AggregatedDataVariantsPtr data) const;
+    void ensureLimitsFixedMapMerge(const AggregatedDataVariantsPtr &data) const;
 
     /// Check if data variants use fixed-size hash tables (key8/key16) suitable for parallel merge
     /// at single level.
-    bool isTypeFixedSize(const ManyAggregatedDataVariants & data_variants) const;
+    static bool isTypeFixedSize(const ManyAggregatedDataVariants & data_variants);
 
     /// The columns must be alive while the instructions are used.
     void prepareAggregateInstructions(
@@ -2300,13 +2291,13 @@ private:
 
     void addArenasToAggregateColumns(
         const AggregatedDataVariants & data_variants,
-        MutableColumns & aggregate_columns) const;
+        const MutableColumns & aggregate_columns) const;
 
     /// Appends the key row without creating an aggregate state. For callers that aggregate into
     /// the hash table and never read `data_variants.without_key`.
     void fillKeyColumnsWithSingleKey(
-        Columns & key_columns, size_t key_row,
-        MutableColumns & final_key_columns) const;
+        const Columns & key_columns, size_t key_row,
+        const MutableColumns & final_key_columns) const;
 
     /// Additionally creates a state in `data_variants.without_key`, owned by `data_variants` until
     /// `addSingleKeyToAggregateColumns` transfers it to the result columns.

@@ -3,18 +3,16 @@
 #include <mutex>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <optional>
-#include <Compression/CompressedReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
 #include <Interpreters/Aggregator.h>
 #include <Processors/Chunk.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/SpillableAdapter.h>
 #include <Processors/RowsBeforeStepCounter.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
+
+#include <Processors/QueryPlan/AggregatingStep.h>
 
 
 namespace DB
@@ -202,7 +200,13 @@ private:
     /// The transform's own component, preceded by the adaptive session's when the transform is an adaptive producer.
     std::array<ISpillable *, 2> spillables{&spillable, nullptr};
 
-    size_t getGeneratingStepGroup() const;
+    static constexpr size_t getGeneratingStepGroup()
+    {
+        /// After consumption finishes, this transform generates the child processors that perform
+        /// the merge / final part of aggregation. Those children belong to the generating stage,
+        /// not to the AggregatingTransform's own (partial) aggregation stage.
+        return std::to_underlying(AggregatingStep::AggregatingStage::FinalAggregation);
+    }
 
     /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
     /// the table in it between blocks.

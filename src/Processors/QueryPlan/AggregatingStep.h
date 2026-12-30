@@ -267,13 +267,13 @@ private:
     void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
-    void buildRadixUniqExact(
+    static void buildRadixUniqExact(
         QueryPipelineBuilder & pipeline,
         const AggregatingTransformParamsPtr & transform_params,
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
         const StatsCollectingParams & stats_collecting_params,
-        bool spill_on_request) const;
+        bool spill_on_request);
 
     Aggregator::Params params;
     GroupingSetsParamsList grouping_sets_params;

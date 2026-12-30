@@ -167,13 +167,10 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
 
 /// Inserts the rows `args.rows` into `map`, and stores each row right after the emplace of its key. The `is_inserted` it returns
 /// comes from these rows only.
-///
-/// Kept out of line: with the libc++ 23 headers the inliner folds the loop into its caller, which then overlaps fewer of its
-/// independent cache misses with join software prefetch on (TPC-H Q9 1.3x slower at 4 to 16 threads on aarch64).
 template <typename Maps, bool row_list, typename Map, typename KeyGetter>
-NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const InsertKeysArgs & args)
+BuildResult insertKeys(Map & map, KeyGetter & key_getter, const InsertKeysArgs & args)
 {
-    using Mapped = typename Maps::MappedType;
+    using Mapped = Maps::MappedType;
 
     /// Locals, so that the stores and calls of the loop do not make it reload them from `args`.
     [[maybe_unused]] const UInt32 block_no = args.block_no;
