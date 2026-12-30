@@ -204,6 +204,12 @@ String FieldVisitorToString::operator() (const Object & x) const
     return formatQuoted(convertObjectToString(x));
 }
 
+String FieldVisitorToString::operator() (const ObjectWithSource & x) const
+{
+    /// Like an Object, a String containing valid JSON: the text.
+    return formatQuoted(x.getSource());
+}
+
 String convertObjectToString(const Object & object)
 {
     WriteBufferFromOwnString wb;

@@ -27,6 +27,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -40,6 +41,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <limits>
 
 
@@ -495,7 +497,8 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// `tryConvertBetweenDateAndDateTimeColumnNative`. Inside `Array`/`Tuple`/`Map`, the elements are converted
 /// without a source hint, except for a materialization caller, which gets the source element type as the hint:
 /// `convertFieldToType` then rejects such an element itself under the default `ignore` mode, and gives the `CAST`
-/// result under `throw` and `saturate`.
+/// result under `throw` and `saturate`. The elements of `Array`/`Tuple`/`Map` and the typed paths of `JSON` are
+/// checked here as well.
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())
@@ -505,6 +508,58 @@ bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
         return dateTimeValueFitsStorage(field, *nullable->getNestedType());
     if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
         return dateTimeValueFitsStorage(field, *low_cardinality->getDictionaryType());
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        if (field.getType() != Field::Types::Array)
+            return true;
+        return std::ranges::all_of(field.safeGet<Array>(), [&](const Field & element)
+            { return dateTimeValueFitsStorage(element, *array_type->getNestedType()); });
+    }
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        if (field.getType() != Field::Types::Tuple)
+            return true;
+        const auto & tuple = field.safeGet<Tuple>();
+        const auto & element_types = tuple_type->getElements();
+        for (size_t i = 0; i != std::min(tuple.size(), element_types.size()); ++i)
+        {
+            if (!dateTimeValueFitsStorage(tuple[i], *element_types[i]))
+                return false;
+        }
+        return true;
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        if (field.getType() != Field::Types::Map)
+            return true;
+        for (const auto & entry : field.safeGet<Map>())
+        {
+            const auto & key_value = entry.safeGet<Tuple>();
+            if (!dateTimeValueFitsStorage(key_value[0], *map_type->getKeyType())
+                || !dateTimeValueFitsStorage(key_value[1], *map_type->getValueType()))
+                return false;
+        }
+        return true;
+    }
+    if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
+    {
+        const Object * object_ptr = nullptr;
+        if (field.getType() == Field::Types::Object)
+            object_ptr = &field.safeGet<Object>();
+        else if (field.getType() == Field::Types::ObjectWithSource)
+            object_ptr = &field.safeGet<ObjectWithSource>().getObject();
+        else
+            return true;
+        const auto & object = *object_ptr;
+        for (const auto & [path, path_type] : object_type->getTypedPaths())
+        {
+            auto it = object.find(path);
+            if (it != object.end() && !dateTimeValueFitsStorage(it->second, *path_type))
+                return false;
+        }
+        return true;
+    }
 
     if (!WhichDataType(type).isDateTime())
         return true;

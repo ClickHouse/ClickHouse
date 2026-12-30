@@ -28,6 +28,7 @@ public:
     [[noreturn]] void operator() (Tuple &) const;
     [[noreturn]] void operator() (Map &) const;
     [[noreturn]] void operator() (Object &) const;
+    [[noreturn]] void operator() (ObjectWithSource &) const;
     [[noreturn]] void operator() (UUID &) const;
     [[noreturn]] void operator() (IPv4 &) const;
     [[noreturn]] void operator() (IPv6 &) const;

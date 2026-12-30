@@ -82,6 +82,8 @@ public:
         return result;
     }
 
+    size_t operator() (const ObjectWithSource & x) const { return getIndexedContainerBinarySize(x); }
+
     size_t operator() (const bool &) const { return sizeof(UInt8); }
 };
 
@@ -174,6 +176,21 @@ void FieldVisitorWriteBinary::operator() (const Object & x, WriteBuffer & buf) c
         writeBinary(type, buf);
         writeBinary(key, buf);
         Field::dispatch([&buf] (const auto & val) { FieldVisitorWriteBinary()(val, buf); }, value);
+    }
+}
+
+/// The same layout as a `Tuple`, see `readFieldBinary`.
+void FieldVisitorWriteBinary::operator() (const ObjectWithSource & x, WriteBuffer & buf) const
+{
+    checkStackSize();
+    const size_t size = x.size();
+    writeBinary(size, buf);
+
+    for (size_t i = 0; i < size; ++i)
+    {
+        const UInt8 type = x[i].getType();
+        writeBinary(type, buf);
+        Field::dispatch([&buf] (const auto & value) { FieldVisitorWriteBinary()(value, buf); }, x[i]);
     }
 }
 

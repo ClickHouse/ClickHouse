@@ -135,4 +135,10 @@ String FieldVisitorToJSONElement::operator() (const Object & x) const
 
 }
 
+String FieldVisitorToJSONElement::operator() (const ObjectWithSource & x) const
+{
+    /// The text is valid JSON.
+    return x.getSource();
+}
+
 }

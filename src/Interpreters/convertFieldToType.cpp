@@ -26,6 +26,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
@@ -44,6 +45,7 @@
 #include <Common/DateLUT.h>
 #include <base/arithmeticOverflow.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -54,6 +56,7 @@ namespace ErrorCodes
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int DECIMAL_OVERFLOW;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int TYPE_MISMATCH;
     extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
@@ -638,6 +641,111 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     if (to_signed)
         return which.isInt256() ? nullptr : make_intrusive<DataTypeInt256>();
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
+}
+
+/// The source type hint of a composite value, without `Nullable` and `LowCardinality`, so the types of its parts can be the
+/// hints of the parts: a `Field` holds a value without its type (an `Enum` as its number, a `Date` as days).
+template <typename DataType>
+const DataType * getCompositeTypeHint(const IDataType * from_type_hint)
+{
+    while (from_type_hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint))
+            from_type_hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(from_type_hint))
+            from_type_hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return typeid_cast<const DataType *>(from_type_hint);
+}
+
+bool fieldContainsObject(const Field & field)
+{
+    checkStackSize();
+    switch (field.getType())
+    {
+        case Field::Types::Object:
+        case Field::Types::ObjectWithSource:
+            return true;
+        case Field::Types::Array:
+            return std::ranges::any_of(field.safeGet<Array>(), fieldContainsObject);
+        case Field::Types::Tuple:
+            return std::ranges::any_of(field.safeGet<Tuple>(), fieldContainsObject);
+        case Field::Types::Map:
+            return std::ranges::any_of(field.safeGet<Map>(), fieldContainsObject);
+        default:
+            return false;
+    }
+}
+
+/// Converts an object like the parser of the type: skipped paths are dropped, the values of typed paths
+/// are converted to their types, and the absent typed paths get their defaults (see `ColumnObject::insert`).
+/// `src_type` is the type of the object if known: a `Field` holds a value without its type (an `Enum` as its number).
+Field convertObjectToType(
+    const Object & src,
+    const DataTypeObject & type,
+    const DataTypeObject * src_type,
+    const FormatSettings & format_settings,
+    bool strict,
+    bool convert_inexact_floats)
+{
+    const auto & typed_paths = type.getTypedPaths();
+    const auto & paths_to_skip = *type.getPathsToSkip();
+    const bool skip_invalid = format_settings.json.type_json_skip_invalid_typed_paths;
+    Object res;
+    for (const auto & [path, value] : src)
+    {
+        if (type.hasSource() && DataTypeObject::isSourceSubcolumnPath(path))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Path '{}' is not allowed in JSON types with 'with_source=1' because the name '{}' and paths nested in it are reserved for the subcolumn with JSON source",
+                path,
+                DataTypeObject::SOURCE_SUBCOLUMN_NAME);
+
+        /// Typed paths are never skipped.
+        auto typed_it = typed_paths.find(path);
+        if (typed_it == typed_paths.end())
+        {
+            if (!paths_to_skip.shouldSkip(path, format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ true))
+                res[path] = value;
+            continue;
+        }
+
+        /// As in parsing, a value that is not valid for a typed path gets the default of the type
+        /// with `type_json_skip_invalid_typed_paths`, and a NULL also with `input_format_null_as_default`
+        /// or with `type_json_skip_null_typed_paths`, which treats a NULL of a source path as absent.
+        const auto & path_type = *typed_it->second;
+        if (value.isNull() && !canContainNull(path_type))
+        {
+            if (format_settings.null_as_default || skip_invalid || format_settings.json.type_json_skip_null_typed_paths)
+                continue;
+            return {};
+        }
+
+        const IDataType * src_path_type = nullptr;
+        if (src_type)
+        {
+            if (auto src_it = src_type->getTypedPaths().find(path); src_it != src_type->getTypedPaths().end())
+                src_path_type = src_it->second.get();
+        }
+
+        Field converted = skip_invalid
+            ? tryConvertFieldToType(value, path_type, src_path_type, format_settings, strict, convert_inexact_floats)
+            : convertFieldToType(value, path_type, src_path_type, format_settings, strict, convert_inexact_floats);
+        if (converted.isNull() && !value.isNull())
+        {
+            if (skip_invalid)
+                continue;
+            return {};
+        }
+        res[path] = std::move(converted);
+    }
+
+    for (const auto & [path, path_type] : typed_paths)
+        res.try_emplace(path, path_type->getDefault());
+
+    return res;
 }
 
 /// An integer that a materialization caller (`convert_inexact_floats`: the `INSERT ... VALUES` expression fallback in
@@ -1989,29 +2097,33 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return src;
 
         /// Create temporary column and check if we can insert this field to the variant.
-        /// If we can insert, no need to convert anything.
-        auto col = type_variant->createColumn();
-        if (col->tryInsert(src))
+        /// If we can insert, no need to convert anything. A JSON column accepts an object as it is,
+        /// without the conversion to its type (skipped paths, types of typed paths), so objects are converted below.
+        if (!fieldContainsObject(src))
         {
-            /// A date or time `Field` is a plain number, so it can land in another date or time alternative
-            /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
-            const auto discriminator = assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0);
-            const auto & alternative = type_variant->getVariant(discriminator);
-            const WhichDataType which_alternative(removeLowCardinality(alternative));
-            if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
-                || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
-                return src;
-
-            Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
-            /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
-            if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
+            auto col = type_variant->createColumn();
+            if (col->tryInsert(src))
             {
-                const Int64 seconds = converted.safeGet<Int64>();
-                if (strict && !seconds_representable_as_datetime(seconds))
-                    return {};
-                return seconds_to_datetime(seconds);
+                /// A date or time `Field` is a plain number, so it can land in another date or time alternative
+                /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
+                const auto discriminator = assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0);
+                const auto & alternative = type_variant->getVariant(discriminator);
+                const WhichDataType which_alternative(removeLowCardinality(alternative));
+                if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                    || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                    return src;
+
+                Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
+                /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
+                if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
+                {
+                    const Int64 seconds = converted.safeGet<Int64>();
+                    if (strict && !seconds_representable_as_datetime(seconds))
+                        return {};
+                    return seconds_to_datetime(seconds);
+                }
+                return converted;
             }
-            return converted;
         }
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
@@ -2057,10 +2169,43 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// We can insert any field to Dynamic column.
         return src;
     }
-    else if (isObject(type))
+    else if (const auto * type_object = typeid_cast<const DataTypeObject *>(&type))
     {
+        /// The object of a value with the source is converted, and the text is kept if the type has the source. An object
+        /// alone gets the text when it's inserted into a column.
+        const Object * src_object = nullptr;
+        const String * src_source = nullptr;
         if (src.getType() == Field::Types::Object)
-            return src; /// Already in needed type.
+        {
+            src_object = &src.safeGet<Object>();
+        }
+        else if (src.getType() == Field::Types::ObjectWithSource)
+        {
+            const auto & value = src.safeGet<ObjectWithSource>();
+            src_object = &value.getObject();
+            src_source = &value.getSource();
+        }
+
+        if (src_object)
+        {
+            const auto & paths_to_skip = *type_object->getPathsToSkip();
+            Field object;
+            if (type_object->getTypedPaths().empty() && paths_to_skip.getPaths().empty() && paths_to_skip.getRegexps().empty()
+                && !type_object->hasSource())
+                object = *src_object;
+            else
+                object = convertObjectToType(
+                    *src_object,
+                    *type_object,
+                    getCompositeTypeHint<DataTypeObject>(from_type_hint),
+                    format_settings,
+                    strict,
+                    convert_inexact_floats);
+
+            if (object.isNull() || !src_source || !type_object->hasSource())
+                return object;
+            return ObjectWithSource(std::move(object.safeGet<Object>()), *src_source);
+        }
 
         /// TODO: add conversion from Map/Tuple to Object.
     }

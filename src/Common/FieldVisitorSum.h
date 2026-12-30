@@ -29,6 +29,7 @@ public:
     bool operator() (Tuple &) const;
     bool operator() (Map &) const;
     bool operator() (Object &) const;
+    bool operator() (ObjectWithSource &) const;
     bool operator() (UUID &) const;
     bool operator() (IPv4 &) const;
     bool operator() (IPv6 &) const;

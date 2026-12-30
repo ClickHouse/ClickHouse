@@ -45,6 +45,7 @@ enum class FieldBinaryTypeIndex: uint8_t
     Decimal512 = 0x16,
     UInt512 = 0x17,
     Int512 = 0x18,
+    ObjectWithSource = 0x19,
 
     NegativeInfinity = 0xFE,
     PositiveInfinity = 0xFF,
@@ -71,6 +72,7 @@ public:
     void operator() (const Tuple & x, WriteBuffer & buf) const;
     void operator() (const Map & x, WriteBuffer & buf) const;
     void operator() (const Object & x, WriteBuffer & buf) const;
+    void operator() (const ObjectWithSource & x, WriteBuffer & buf) const;
     void operator() (const DecimalField<Decimal32> & x, WriteBuffer & buf) const;
     void operator() (const DecimalField<Decimal64> & x, WriteBuffer & buf) const;
     void operator() (const DecimalField<Decimal128> & x, WriteBuffer & buf) const;
@@ -265,6 +267,15 @@ void FieldVisitorEncodeBinary::operator() (const Object & x, WriteBuffer & buf) 
     }
 }
 
+void FieldVisitorEncodeBinary::operator() (const ObjectWithSource & x, WriteBuffer & buf) const
+{
+    checkStackSize();
+
+    writeBinary(UInt8(FieldBinaryTypeIndex::ObjectWithSource), buf);
+    (*this)(x.getObject(), buf);
+    writeStringBinary(x.getSource(), buf);
+}
+
 void FieldVisitorEncodeBinary::operator()(const bool & x, WriteBuffer & buf) const
 {
     writeBinary(UInt8(FieldBinaryTypeIndex::Bool), buf);
@@ -436,6 +447,15 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
                 value[name] = decodeFieldImpl(buf, complexity, max_complexity);
             }
             return value;
+        }
+        case FieldBinaryTypeIndex::ObjectWithSource:
+        {
+            Field object = decodeFieldImpl(buf, complexity, max_complexity);
+            if (object.getType() != Field::Types::Object)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Expected an Object in a value of a JSON type with the source, got {}", object.getTypeName());
+            String source;
+            readStringBinaryGrowing(source, buf);
+            return ObjectWithSource(std::move(object.safeGet<Object>()), std::move(source));
         }
         case FieldBinaryTypeIndex::AggregateFunctionState:
         {
