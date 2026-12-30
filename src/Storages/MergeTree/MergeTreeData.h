@@ -1002,15 +1002,16 @@ public:
     size_t getTotalUncompressedBytesInPatches() const;
 
     /// All-or-nothing aggregate of per-part `SerializationInfo::Data` for `column_name`:
-    /// returns nullopt unless every visible part has exact stats (see `SparsityFilter.h`).
+    /// returns nullopt unless every part of `storage_snapshot` has exact stats (see `SparsityFilter.h`).
     std::optional<ColumnDefaultnessStats>
-    getColumnDefaultnessStats(const String & column_name, ContextPtr query_context) const override;
+    getColumnDefaultnessStats(const String & column_name, const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
 
 protected:
-    /// Active parts to consult when aggregating whole-table column statistics. The base
-    /// returns `getVisibleDataPartsVector`; `StorageReplicatedMergeTree` overrides this
-    /// to honor `select_sequential_consistency` the same way `totalRows` does.
-    virtual DataPartsVector getActivePartsForColumnDefaultnessStats(ContextPtr query_context) const;
+    /// Filters the parts of the query's storage snapshot to consult when aggregating whole-table column statistics.
+    /// The base keeps the parts up to the block numbers allocated by a lightweight update, if the query is a part
+    /// of one (`Context::getPartitionIdToMaxBlock`); `StorageReplicatedMergeTree` overrides this
+    /// to also honor `select_sequential_consistency` the same way `totalRows` does.
+    virtual DataPartsVector filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const;
 public:
 
     size_t getAllPartsCount() const;
@@ -1377,6 +1378,10 @@ public:
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
+    /// Throws if a `TTL ... GROUP BY ... SET` assigns some but not all arrays of a `Nested` structure, whose arrays share their
+    /// sizes. With `old_metadata`, a structure that the same rule already violates is skipped.
+    static void checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
@@ -2328,7 +2333,8 @@ protected:
         bool allow_empty_sorting_key,
         bool allow_nullable_key_,
         ContextPtr local_context,
-        const MergeTreeSettings * alter_effective_settings = nullptr) const;
+        const MergeTreeSettings * alter_effective_settings = nullptr,
+        bool is_projection = false) const;
 
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }

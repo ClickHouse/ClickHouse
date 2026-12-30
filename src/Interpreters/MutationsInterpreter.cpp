@@ -3452,7 +3452,7 @@ QueryPipelineBuilder MutationsInterpreter::execute()
         {
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<CheckSortedTransform>(header, *sort_desc);
+                return std::make_shared<CheckSortedTransform>(header, bindSortDescription(*sort_desc, *header));
             });
         }
     }
