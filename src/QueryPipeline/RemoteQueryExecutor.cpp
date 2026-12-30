@@ -439,8 +439,10 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 /** If we receive a block with slightly different column types, or with excessive columns,
   *  we will adapt it to expected structure.
   */
-static Block adaptBlockStructure(Block block, const Block & header, bool accept_lower_cased_names)
+static Block adaptBlockStructure(Block block, const Block & header, const ContextPtr & context)
 {
+    const bool accept_lower_cased_names = context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
     const size_t num_rows = block.rows();
@@ -508,7 +510,7 @@ static Block adaptBlockStructure(Block block, const Block & header, bool accept_
                     col.column = blob->convertFrom();
                 col.column = col.column->cut(0, 1);
 
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
 
                 if (!isColumnConst(*column))
                     column = ColumnConst::create(column, num_rows);
@@ -533,11 +535,11 @@ static Block adaptBlockStructure(Block block, const Block & header, bool accept_
                 /// reuse it without a copy when it is not shared with anyone else.
                 ColumnPtr blob = is_last_use ? std::move(col.column) : col.column;
                 auto mutable_blob = IColumn::mutate(std::move(blob));
-                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type);
+                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type, context);
                 column = std::move(mutable_blob);
             }
             else
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
         }
 
         res.insert({column, elem.type, elem.name});
@@ -558,7 +560,7 @@ Block RemoteQueryExecutor::adaptBlock(Block block) const
     if (!header)
         return block;
 
-    return adaptBlockStructure(std::move(block), *header, context->getSettingsRef()[Setting::enable_case_insensitive_syntax]);
+    return adaptBlockStructure(std::move(block), *header, context);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const
