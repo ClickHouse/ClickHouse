@@ -1,4 +1,5 @@
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Core/Settings.h>
@@ -275,7 +276,8 @@ ASTPtr getCustomKeyFilterForParallelReplica(
     ASTPtr custom_key_ast,
     ParallelReplicasCustomKeyFilter filter,
     const ColumnsDescription & columns,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool reject_null_key_at_runtime)
 {
     chassert(replicas_count > 1);
     chassert(filter.filter_type == ParallelReplicasMode::CUSTOM_KEY_SAMPLING || filter.filter_type == ParallelReplicasMode::CUSTOM_KEY_RANGE);
@@ -306,7 +308,16 @@ ASTPtr getCustomKeyFilterForParallelReplica(
         /// then we compare result to the current replica number (offset)
         auto equals_function = makeASTOperator("equals", std::move(modulo_function), make_intrusive<ASTLiteral>(replica_num));
 
-        return equals_function;
+        if (!reject_null_key_at_runtime)
+            return equals_function;
+
+        /// `ifNull` returns the filter as is when it cannot be `NULL`, and `throwIf` is folded to a constant then.
+        /// The modulo is not used by the index analysis, so wrapping it costs nothing.
+        auto null_key_error = make_intrusive<ASTLiteral>(fmt::format(
+            "Invalid custom key `{}`: it is NULL on this shard, so the row would not be read by any replica",
+            custom_key_ast->formatForErrorMessage()));
+        auto throw_function = makeASTFunction("throwIf", makeASTFunction("isNull", equals_function->clone()), std::move(null_key_error));
+        return makeASTFunction("ifNull", std::move(equals_function), std::move(throw_function));
     }
 
     chassert(filter.filter_type == ParallelReplicasMode::CUSTOM_KEY_RANGE);
@@ -384,6 +395,11 @@ ASTPtr getCustomKeyFilterForParallelReplica(
 
     RelativeSize size_of_universum = range_upper - range_lower;
 
+    /// Converting `NULL` to the non-nullable key type throws, and the conversion is monotonic, so the primary key
+    /// can still be used to select the range.
+    if (reject_null_key_at_runtime)
+        custom_key_ast = makeASTFunction("_CAST", custom_key_ast, make_intrusive<ASTLiteral>(custom_key_column_type->getName()));
+
     if (size_of_universum <= RelativeSize(replicas_count))
         throw Exception(
             ErrorCodes::INVALID_SETTING_VALUE, "Invalid custom key filter range: Range must be larger than than the number of replicas");
@@ -436,11 +452,12 @@ ASTPtr getCustomKeyFilterForParallelReplica(
 
 void checkCustomKeyFilterType(const DataTypePtr & filter_type, const String & custom_key)
 {
-    if (filter_type && isNullableOrLowCardinalityNullable(filter_type))
+    /// `Dynamic` and `Variant` can contain `NULL` as well, even though they are not wrapped in `Nullable`.
+    if (filter_type && canContainNull(*filter_type))
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
-            "Invalid custom key `{}`: its type is nullable, so the rows with `NULL` key would not be read by any replica",
-            custom_key);
+            "Invalid custom key `{}`: its type {} can contain NULL, so the rows with `NULL` key would not be read by any replica",
+            custom_key, filter_type->getName());
 }
 
 ASTPtr parseCustomKeyForTable(const String & custom_key, const Context & context)

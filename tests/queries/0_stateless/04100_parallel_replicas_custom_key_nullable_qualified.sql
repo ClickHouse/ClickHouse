@@ -37,5 +37,36 @@ SELECT count() FROM tck SETTINGS parallel_replicas_custom_key = 'tck.x'; -- { se
 SELECT count() FROM tck SETTINGS parallel_replicas_custom_key = 'a'; -- { serverError ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER }
 SELECT sum(c) FROM (SELECT count() AS c FROM tck) SETTINGS parallel_replicas_custom_key = 'v';
 
+-- `Dynamic` can contain `NULL` without being `Nullable`.
+DROP TABLE IF EXISTS tck_dynamic;
+DROP TABLE IF EXISTS tck_dynamic_dist;
+CREATE TABLE tck_dynamic (x Dynamic, v UInt32) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tck_dynamic VALUES (1, 10), (NULL, 20);
+CREATE TABLE tck_dynamic_dist AS tck_dynamic ENGINE = Distributed(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), tck_dynamic);
+SELECT count() FROM tck_dynamic_dist SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0; -- { serverError ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER }
+
+-- The table of the initiator may declare the key as not nullable while it is nullable on the shard.
+-- The initiator cannot see it, so the filter sent to the shard throws on a `NULL` key.
+DROP TABLE IF EXISTS tck_shard;
+DROP TABLE IF EXISTS tck_remote;
+CREATE TABLE tck_shard (x UInt32, v UInt32) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE tck_remote AS tck_shard ENGINE = Remote('127.0.0.{1|2}', currentDatabase(), tck_shard);
+ALTER TABLE tck_shard MODIFY COLUMN x Nullable(UInt32);
+INSERT INTO tck_shard VALUES (1, 10), (2, 20), (4, 40);
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0;
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
+    parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10;
+-- The `NULL` key is in the same part as the other keys: in range mode, the index may skip a part where every key
+-- is `NULL` before the filter is evaluated.
+TRUNCATE TABLE tck_shard;
+INSERT INTO tck_shard VALUES (1, 10), (2, 20), (NULL, 30), (4, 40);
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT sum(c) FROM (SELECT count() AS c FROM tck_remote) SETTINGS parallel_replicas_custom_key = 'x', parallel_replicas_for_non_replicated_merge_tree = 0,
+    parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key_range_upper = 10; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+
+DROP TABLE tck_remote;
+DROP TABLE tck_shard;
+DROP TABLE tck_dynamic_dist;
+DROP TABLE tck_dynamic;
 DROP TABLE tck_dist;
 DROP TABLE tck;
