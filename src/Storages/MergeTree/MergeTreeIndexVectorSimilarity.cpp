@@ -653,9 +653,10 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
         throw Exception(ErrorCodes::INCORRECT_QUERY, "The dimension of the reference vector in the query ({}) does not match the dimension in the index ({})",
             parameters->reference_vector.size(), index->dimensions());
 
+    /// The scalar kind of the loaded index, which can differ from the index definition.
     checkVectorIsSane(
         parameters->reference_vector.data(), parameters->reference_vector.size(),
-        granule->scalar_kind, ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
+        index->scalar_kind(), ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
 
     /// An index holds at most UInt32 max entries.
     if (parameters->limit > std::numeric_limits<UInt32>::max())
