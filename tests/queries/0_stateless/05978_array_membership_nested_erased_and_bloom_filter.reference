@@ -11,3 +11,8 @@ bloom_filter with an erased needle
 1
 1
 0
+ngrambf_v1, sparse_grams and tokenbf_v1 with an erased constant array
+1
+1
+1
+1

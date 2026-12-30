@@ -8,6 +8,9 @@ SET optimize_rewrite_array_exists_to_has = 0;
 DROP TABLE IF EXISTS t_elements;
 DROP TABLE IF EXISTS t_needle;
 DROP TABLE IF EXISTS t_bloom_filter;
+DROP TABLE IF EXISTS t_ngrambf;
+DROP TABLE IF EXISTS t_sparse_grams;
+DROP TABLE IF EXISTS t_tokenbf;
 
 SELECT 'erased elements holding a Tuple with an erased field';
 CREATE TABLE t_elements (id UInt8, a Array(Dynamic)) ENGINE = Memory;
@@ -32,6 +35,22 @@ SELECT count() FROM t_bloom_filter WHERE indexOf(a, toFixedString('V0', 3)::Dyna
 -- A plain needle still uses the index.
 SELECT count() FROM t_bloom_filter WHERE has(a, 'V1') SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'idx';
 
+-- The text indexes must take the search terms of an erased constant without the `FixedString` padding.
+SELECT 'ngrambf_v1, sparse_grams and tokenbf_v1 with an erased constant array';
+CREATE TABLE t_ngrambf (s String, INDEX idx s TYPE ngrambf_v1(2, 256, 2, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_sparse_grams (s String, INDEX idx s TYPE sparse_grams(3, 100, 256, 2, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_tokenbf (s String, INDEX idx s TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ngrambf VALUES ('abcd');
+INSERT INTO t_sparse_grams VALUES ('abcd');
+INSERT INTO t_tokenbf VALUES ('abcd');
+SELECT count() FROM t_ngrambf WHERE has([toFixedString('abcd', 6)::Dynamic], s) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_ngrambf WHERE has([toFixedString('abcd', 6)::Dynamic], s) SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_sparse_grams WHERE has([toFixedString('abcd', 6)::Dynamic], s) SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM t_tokenbf WHERE has([toFixedString('abcd', 6)::Dynamic], s) SETTINGS force_data_skipping_indices = 'idx';
+
 DROP TABLE t_elements;
 DROP TABLE t_needle;
 DROP TABLE t_bloom_filter;
+DROP TABLE t_ngrambf;
+DROP TABLE t_sparse_grams;
+DROP TABLE t_tokenbf;
