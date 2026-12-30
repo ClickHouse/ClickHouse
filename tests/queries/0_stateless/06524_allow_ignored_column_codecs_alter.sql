@@ -1,5 +1,5 @@
 -- Tags: no-fasttest, no-replicated-database
--- Tag no-fasttest: Iceberg needs Avro for its metadata
+-- Tag no-fasttest: Iceberg needs Avro for its metadata, and the Hive library is missing
 -- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
 
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, iceberg_delete_data_on_drop = 0;
@@ -44,3 +44,13 @@ ALTER TABLE t MODIFY COLUMN d Nullable(Decimal(22, 2));
 SELECT type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't' AND name = 'd';
 DROP TABLE t_alias;
 DROP TABLE t;
+-- The type change sees the codec that an earlier command of the same ALTER set or removed. An Iceberg table takes one command per ALTER.
+SET allow_ignored_column_codecs = 1;
+CREATE TABLE t_hive (id UInt32) ENGINE = Hive('thrift://localhost:9083', 'db', 't') PARTITION BY id;
+ALTER TABLE t_hive ADD COLUMN d Decimal(9, 2) CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1))), MODIFY COLUMN d Decimal(20, 2); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_hive ADD COLUMN n Nested(a Decimal(9, 2)) CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1))), MODIFY COLUMN `n.a` Array(Decimal(20, 2)); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_hive ADD COLUMN d Decimal(9, 2), ADD COLUMN e Decimal(9, 2) CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1))), ADD COLUMN f Decimal(9, 2) CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1)));
+ALTER TABLE t_hive MODIFY COLUMN d CODEC(FirstApplicable(PCO, Multiple(GCD, ZSTD(1), AES_128_GCM_SIV), ZSTD(1))), MODIFY COLUMN d Decimal(20, 2); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t_hive MODIFY COLUMN e CODEC(ZSTD(1)), MODIFY COLUMN e Decimal(20, 2), MODIFY COLUMN f REMOVE CODEC, MODIFY COLUMN f Decimal(20, 2);
+SELECT name, type, compression_codec FROM system.columns WHERE database = currentDatabase() AND table = 't_hive' ORDER BY name;
+DROP TABLE t_hive;

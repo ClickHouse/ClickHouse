@@ -26,6 +26,7 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -2626,6 +2627,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet renamed_columns;
     NameSet new_default_columns;
     NameSet columns_with_new_ttl;
+    /// The codecs that earlier commands of this ALTER set, or null for a removed codec. `all_columns` does not get them.
+    UnorderedMapWithMemoryTracking<String, ASTPtr> changed_codecs;
     /// A secondary replay re-executes what its initiator already validated.
     const CodecValidationSettings codec_validation_settings = isSecondaryDDLReplay(context)
         ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
@@ -2740,9 +2743,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     "Use another name or enable the setting `allow_reserved_column_names`",
                     backQuote(column_name));
 
+            ASTPtr codec;
             if (command.codec)
             {
-                const auto codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
+                codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
                     codec_validation_settings);
@@ -2767,6 +2771,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 if (col.default_desc.expression)
                     new_default_columns.insert(col.name);
                 validateDataType(col.type, type_name_depth_settings);
+                changed_codecs[col.name] = codec;
                 all_columns.add(std::move(col));
             }
         }
@@ -2816,9 +2821,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec, type, codec_validation_settings);
                 check_codec_is_applied(column_name, type, codec);
                 checkQuantizedCodecIsSupported(command, table, context);
+                changed_codecs[column_name] = codec;
             }
-            else if (const auto & column = all_columns.get(column_name); command.data_type && column.codec)
-                check_codec_is_applied(column_name, command.data_type, column.codec, column.type);
+            else if (command.to_remove == AlterCommand::RemoveProperty::CODEC)
+            {
+                changed_codecs[column_name] = nullptr;
+            }
+            else if (command.data_type)
+            {
+                const auto & column = all_columns.get(column_name);
+                const auto it = changed_codecs.find(column_name);
+                if (const ASTPtr & kept_codec = it == changed_codecs.end() ? column.codec : it->second)
+                    check_codec_is_applied(column_name, command.data_type, kept_codec, column.type);
+            }
             auto column_default = all_columns.getDefault(column_name);
             if (column_default)
             {
