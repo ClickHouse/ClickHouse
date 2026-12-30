@@ -1122,32 +1122,26 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
                     break;
             }
 
-            Names tables_to_stop;
-            for (const auto & [table, table_state] : state.tables)
-            {
-                if (table_state.status != TableState::Status::Replicating && table_state.status != TableState::Status::Snapshot)
-                    continue;
-                /// The table was read from MySQL after the statement: it has what the statement has done.
-                if (isCoveredBySnapshot(table_state))
-                    continue;
-                tables_to_stop.push_back(table);
-            }
-
-            const String reason = fmt::format(
+            stopAllTables(fmt::format(
                 "a statement which changes rows is in the binary log as a statement, not as the changed rows (its session did not "
                 "have `binlog_format = ROW`), and {}: it is not known which tables it has changed, and how. The triggers of the tables "
                 "which it names and the stored functions which it calls change tables too. The statement: {}",
                 event.accessed_databases
                     ? "the server tells that it has used the tables of this database"
                     : "the server does not tell which databases it has used",
-                query);
-
-            /// The tables do not have what MySQL has anymore, and they must not look as if they did.
-            for (const auto & table : tables_to_stop)
-                markTableBroken(table, reason);
-
-            if (!tables_to_stop.empty())
-                updateInfo();
+                query));
+            break;
+        }
+        case Statement::Kind::UnknownChange:
+        {
+            /// A statement which changes a table or a database, and it is not understood which one. If it is a table of
+            /// this database, it could have changed the values without row events (`ALTER TABLE ... MODIFY` shortens
+            /// the strings): none of the tables can be trusted to have what MySQL has.
+            ++ignored_statements;
+            stopAllTables(fmt::format(
+                "a statement which changes tables or databases cannot be interpreted ({}): it is not known which tables it has "
+                "changed, and how. The statement: {}",
+                statement.parse_error, query));
             break;
         }
         default:
@@ -1534,6 +1528,27 @@ void MySQLReplicationHandler::applyDropTable(const String & table)
     dropNestedTable(table);
     forgetTable(table);
     LOG_INFO(log, "The table {} is dropped", table);
+}
+
+void MySQLReplicationHandler::stopAllTables(const String & reason)
+{
+    Names tables_to_stop;
+    for (const auto & [table, table_state] : state.tables)
+    {
+        if (table_state.status != TableState::Status::Replicating && table_state.status != TableState::Status::Snapshot)
+            continue;
+        /// The table was read from MySQL after the statement: it has what the statement has done.
+        if (isCoveredBySnapshot(table_state))
+            continue;
+        tables_to_stop.push_back(table);
+    }
+
+    /// The tables do not have what MySQL has anymore, and they must not look as if they did.
+    for (const auto & table : tables_to_stop)
+        markTableBroken(table, reason);
+
+    if (!tables_to_stop.empty())
+        updateInfo();
 }
 
 void MySQLReplicationHandler::dropAllTables(std::string_view how)

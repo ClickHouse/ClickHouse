@@ -325,6 +325,34 @@ TEST(MySQLDDLParser, ModeOfSession)
     /// A backslash is a usual character with the `NO_BACKSLASH_ESCAPES` mode.
     EXPECT_EQ(parseStatement(R"(CREATE TABLE t (e ENUM('a\\', 'b')))").columns.at(0).type.values.at(0), R"(a\)");
     EXPECT_EQ(parseStatement(R"(CREATE TABLE t (e ENUM('a\\', 'b')))", sql_mode_no_backslash_escapes).columns.at(0).type.values.at(0), R"(a\\)");
+
+    /// MariaDB's `MSSQL` mode: the identifiers can be in square brackets.
+    {
+        const StatementSource mariadb{.is_mariadb = true, .version = 100434};
+        const auto statement = parseStatement("ALTER TABLE [db].[t] MODIFY [v] VARCHAR(3)", sql_mode_mssql | sql_mode_ansi_quotes, mariadb);
+        EXPECT_EQ(statement.kind, Kind::AlterTable);
+        EXPECT_EQ(statement.parse_error, "");
+        EXPECT_EQ(statement.table.database, "db");
+        EXPECT_EQ(statement.table.table, "t");
+        ASSERT_EQ(statement.actions.size(), 1);
+        EXPECT_EQ(statement.actions[0].column.name, "v");
+        EXPECT_EQ(parseStatement("DROP TABLE [a]]b]", sql_mode_mssql, mariadb).tables.at(0).table, "a]b");
+    }
+
+    /// A statement which changes a table or a database, but whose table or database is not understood, is not
+    /// ignored: it could have changed any table.
+    for (const char * query : {
+             "ALTER TABLE [db].[t] MODIFY [v] VARCHAR(3)",
+             "DROP TABLE [t]",
+             "RENAME TABLE [a] TO [b]",
+             "TRUNCATE TABLE [t]",
+             "CREATE TABLE [t] (a INT)",
+             "DROP DATABASE [db]"})
+    {
+        const auto statement = parseStatement(query);
+        EXPECT_EQ(statement.kind, Kind::UnknownChange) << query;
+        EXPECT_FALSE(statement.parse_error.empty()) << query;
+    }
 }
 
 TEST(MySQLDDLParser, ValuesOfEnumAndSet)

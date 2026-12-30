@@ -148,11 +148,15 @@ struct Statement
         /// it has changed are not known from it: the triggers and the stored functions change tables which
         /// the statement does not name.
         ChangeData,
+
+        /// A statement which changes a table or a database, but it is not understood which one: `parse_error` has the reason.
+        UnknownChange,
     };
 
     Kind kind = Kind::Ignored;
 
-    /// Not empty if the statement is one which changes a table (`table` is set), but it is not understood: the reason.
+    /// Not empty if the statement is one which changes a table (`table` is set, or the kind is `UnknownChange`),
+    /// but it is not understood: the reason.
     String parse_error;
 
     /// The name of the savepoint.
@@ -213,6 +217,8 @@ struct Statement
 /// (the numbers are the ones which the binary log has: `STRICT_TRANS_TABLES` alone is 0x200000 there).
 constexpr UInt64 sql_mode_real_as_float = 0x1;
 constexpr UInt64 sql_mode_ansi_quotes = 0x4;
+/// MariaDB: the identifiers can be in square brackets, `[name]`.
+constexpr UInt64 sql_mode_mssql = 0x400;
 constexpr UInt64 sql_mode_no_backslash_escapes = 0x100000;
 /// `STRICT_TRANS_TABLES` and `STRICT_ALL_TABLES`.
 constexpr UInt64 sql_mode_strict = 0x200000 | 0x400000;

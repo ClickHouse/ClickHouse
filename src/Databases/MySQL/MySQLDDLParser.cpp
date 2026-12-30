@@ -104,6 +104,7 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
 {
     const bool ansi_quotes = sql_mode & sql_mode_ansi_quotes;
     const bool backslash_escapes = !(sql_mode & sql_mode_no_backslash_escapes);
+    const bool square_brackets = source.is_mariadb && (sql_mode & sql_mode_mssql);
     /// The version of a comment whose content is executed has five digits, or six in MariaDB and in MySQL since 8.1
     /// (8.0 takes five digits and leaves the sixth one to the content).
     const bool version_of_six_digits = source.is_mariadb || source.version == 0 || source.version >= 80100;
@@ -199,6 +200,13 @@ VectorWithMemoryTracking<Token> tokenize(std::string_view query, UInt64 sql_mode
         {
             ++pos;
             tokens.push_back({Token::Type::QuotedIdentifier, readQuoted(pos, end, '`', false)});
+            continue;
+        }
+
+        if (c == '[' && square_brackets)
+        {
+            ++pos;
+            tokens.push_back({Token::Type::QuotedIdentifier, readQuoted(pos, end, ']', false)});
             continue;
         }
 
@@ -1918,10 +1926,11 @@ ColumnDataType parseColumnDataType(std::string_view text)
     return column.type;
 }
 
-Statement parseStatement(std::string_view query, UInt64 sql_mode, const StatementSource & source)
+namespace
 {
-    TokenStream tokens(tokenize(query, sql_mode, source), sql_mode);
-    tokens.explicit_defaults_for_timestamp = source.explicit_defaults_for_timestamp;
+
+Statement parseTokens(TokenStream & tokens)
+{
     Statement res;
 
     if (tokens.eof())
@@ -2130,6 +2139,36 @@ Statement parseStatement(std::string_view query, UInt64 sql_mode, const Statemen
     }
 
     return res;
+}
+
+}
+
+Statement parseStatement(std::string_view query, UInt64 sql_mode, const StatementSource & source)
+{
+    TokenStream tokens(tokenize(query, sql_mode, source), sql_mode);
+    tokens.explicit_defaults_for_timestamp = source.explicit_defaults_for_timestamp;
+
+    /// The statements which change tables or databases. A statement of another kind (`CREATE USER`, `DROP TRIGGER`
+    /// and so on) does not get to the parts of the parser which can fail.
+    const bool may_change_tables = tokens.isWord("CREATE") || tokens.isWord("ALTER") || tokens.isWord("DROP")
+        || tokens.isWord("RENAME") || tokens.isWord("TRUNCATE");
+
+    try
+    {
+        return parseTokens(tokens);
+    }
+    catch (const Exception & e)
+    {
+        if (!may_change_tables)
+            throw;
+
+        /// It is not known which table or database the statement is about. A statement which MySQL has executed is valid,
+        /// so it could have changed any table: it must not be skipped as if it changed nothing.
+        Statement res;
+        res.kind = Statement::Kind::UnknownChange;
+        res.parse_error = e.message();
+        return res;
+    }
 }
 
 AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracking<AlterAction> & actions)
