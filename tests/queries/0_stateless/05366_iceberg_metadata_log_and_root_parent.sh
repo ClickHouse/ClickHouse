@@ -86,6 +86,8 @@ echo 'Part C: OPTIMIZE full rewrite'
 C_DIR="${CLICKHOUSE_TEST_UNIQUE_NAME}_c"
 C_PATH="${USER_FILES_PATH}/${C_DIR}/"
 ${CH} -q "CREATE TABLE tc (id Int64) ENGINE = IcebergLocal('${C_PATH}', 'Parquet') SETTINGS iceberg_format_version = 2"
+# The full rewrite drops this snapshot, so the first INSERT becomes the root.
+${CH} -q "TRUNCATE TABLE tc"
 ${CH} -q "INSERT INTO tc VALUES (1)"
 ${CH} -q "INSERT INTO tc VALUES (2)"
 # The full rewrite runs only when there are position deletes.
@@ -93,14 +95,14 @@ ${CH} -q "ALTER TABLE tc DELETE WHERE id = 1"
 ${CH_OPTIMIZE} -q "OPTIMIZE TABLE tc"
 # Cloud can return from `OPTIMIZE TABLE` before the new metadata becomes visible.
 for ((attempt = 0; attempt < 30; ++attempt)); do
-    test -f "${C_PATH}metadata/v5.metadata.json" && break
+    test -f "${C_PATH}metadata/v6.metadata.json" && break
     sleep 1
 done
 ${CH} -q "
     SELECT
         arrayMap(e -> splitByChar('/', JSONExtractString(e, 'metadata-file'))[-1], JSONExtractArrayRaw(json, 'metadata-log')) AS log,
         arrayMap(s -> JSONHas(s, 'parent-snapshot-id'), JSONExtractArrayRaw(json, 'snapshots')) AS has_parent
-    FROM file('${C_DIR}/metadata/v5.metadata.json', 'JSONAsString')"
+    FROM file('${C_DIR}/metadata/v6.metadata.json', 'JSONAsString')"
 ${CH} -q "SELECT * FROM tc ORDER BY id"
 
 echo 'Part D: IcebergLocal with a path relative to user_files'
