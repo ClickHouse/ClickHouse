@@ -356,6 +356,8 @@ ResourceCost MemoryReservation::getTotalReclaimable()
 
 void MemoryReservation::registerSpillable(const ISpillable * spillable)
 {
+    /// Otherwise the scheduler could ask the query to spill (see `QueryStatus::getMemoryReservationForSpilling`).
+    chassert(spilling_enabled);
     std::lock_guard lock(mutex);
     auto & entry = spillable->spill_accounting;
     chassert(!entry.reservation || entry.reservation == this);
