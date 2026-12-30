@@ -17,6 +17,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -771,6 +772,8 @@ static void buildORCSearchArgumentImpl(
     /// True under an odd number of NOTs.
     bool negated)
 {
+    checkStackSize();
+
     if (rpn_stack.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty rpn stack in buildORCSearchArgumentImpl");
 
@@ -1056,20 +1059,30 @@ static void buildORCSearchArgumentImpl(
             break;
         }
         case KeyCondition::RPNElement::FUNCTION_AND:
-        {
-            builder.startAnd();
-            rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            builder.end();
-            break;
-        }
         case KeyCondition::RPNElement::FUNCTION_OR:
         {
-            builder.startOr();
+            const auto function = curr.function;
+            if (function == KeyCondition::RPNElement::FUNCTION_AND)
+                builder.startAnd();
+            else
+                builder.startOr();
             rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+
+            /// In the RPN, `and(x1, ..., xn)` is n - 1 nested binary operators, so its depth grows with n.
+            size_t operands = 2;
+            while (operands > 0)
+            {
+                if (!rpn_stack.empty() && rpn_stack.back().function == function)
+                {
+                    rpn_stack.pop_back();
+                    ++operands;
+                }
+                else
+                {
+                    buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+                    --operands;
+                }
+            }
             builder.end();
             break;
         }
@@ -1785,7 +1798,9 @@ static std::pair<bool, bool> getORCFieldAbsence(
         {
             for (size_t j = i; j + 1 < levels.size(); ++j)
             {
-                const Field * struct_default = column_mapper.getIcebergInitialDefault(levels[j].first);
+                /// The struct is the one that has the next field, not a column that has its dot-joined name.
+                const Field * struct_default = column_mapper.getIcebergInitialDefault(
+                    levels[j].first, column_mapper.getIcebergParentKind(levels[j + 1].first));
                 if (!struct_default || struct_default->getType() != Field::Types::Tuple)
                     return {true, false};
             }
@@ -1794,6 +1809,15 @@ static std::pair<bool, bool> getORCFieldAbsence(
         level_type = *orc_field;
     }
     return {false, false};
+}
+
+/// The reader finds a column of the header that the file does not have at the top level as an element of the top-level struct,
+/// or list of structs, of the file that has the first part of its name. A column of the data lake schema with such a name
+/// (a column `s.c` beside a struct `s`, or a list `s` of structs) is not an element of `s`, whether `s` has a field `c` or
+/// not: a column name is resolved before a subcolumn.
+static bool isColumnOfDataLakeSchema(const String & name, const ColumnMapper * column_mapper)
+{
+    return column_mapper && column_mapper->isIcebergColumnName(name);
 }
 
 static DataTypePtr makeTypeHintFromSubcolumns(
@@ -1882,7 +1906,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
             absent_columns.insert(column.name);
             if (!default_applies)
                 continue;
-            if (auto value = column_mapper->getIcebergInitialDefault(field, column.name, column.type))
+            /// A column of the header, or the field that has it as a subcolumn.
+            if (auto value = column_mapper->getIcebergInitialDefault(field, column.name, column.type, ColumnMapper::IcebergPathKind::Column))
                 absent_column_defaults.emplace(column.name, std::move(*value));
         }
     }
@@ -1939,6 +1964,9 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     column.name);
                 continue;
             }
+            /// The file does not have this column: it is not an element of another column that has the first part of its name.
+            if (isColumnOfDataLakeSchema(column.name, column_mapper))
+                continue;
             const String nested_table_name = Nested::extractTableName(column.name);
             if (auto field = find_top_level_field(nested_table_name); field && nested_table_name != column.name)
             {
@@ -1950,7 +1978,8 @@ void NativeORCBlockInputFormat::prepareFileReader()
                     {
                         VectorWithMemoryTracking<std::pair<String, DataTypePtr>> subcolumns;
                         for (const auto & name_and_type : header.getNamesAndTypesList())
-                            if (name_and_type.name.starts_with(nested_table_name + "."))
+                            if (name_and_type.name.starts_with(nested_table_name + ".")
+                                && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                                 subcolumns.emplace_back(name_and_type.name.substr(nested_table_name.size() + 1), name_and_type.type);
                         auto nested_table_type = makeTypeHintFromSubcolumns(
                             nested_table_name,
@@ -3277,7 +3306,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
     {
         DataTypePtr nested_type_hint;
         if (type_hint)
-            nested_type_hint = removeNullable(type_hint);
+            nested_type_hint = removeSimpleAggregateFunction(removeNullable(type_hint));
 
         auto nested_column = readColumnFromORCColumn(orc_column, orc_type, column_name, true, nested_type_hint, mapper_path);
 
@@ -3373,7 +3402,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3475,6 +3505,11 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         auto variant_column = ColumnVariant::create(std::move(local_discriminators), std::move(offsets), std::move(variant_columns));
         return {std::move(variant_column), variant_type, column_name};
     }
+
+    /// In `int` and `binary` columns, `IPv4`, `IPv6` and big integers are raw values that the final cast cannot decode.
+    /// The other string kinds hold text, which the final cast parses.
+    if (type_hint && (orc_type->getKind() == ORC::INT || orc_type->getKind() == ORC::BINARY))
+        type_hint = removeLowCardinalityAndNullable(type_hint);
 
     switch (orc_type->getKind())
     {
@@ -3642,7 +3677,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -3822,9 +3858,12 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                     || std::find(file_field_ids->begin(), file_field_ids->end(), *element_field_id) != file_field_ids->end())
                     continue;
                 /// The hint can have only the requested elements of a struct: the default is projected to it.
+                /// The element is a field of the struct: a column of the data lake schema with the dot-joined name of the
+                /// element is not read as one (see `isColumnOfDataLakeSchema`).
                 const auto & element_type = tuple_type_hint->getElement(pos);
                 ColumnPtr element;
-                if (auto value = column_mapper->getIcebergInitialDefault(element_path, element_path, element_type))
+                if (auto value = column_mapper->getIcebergInitialDefault(
+                        element_path, element_path, element_type, ColumnMapper::IcebergPathKind::StructField))
                     element = element_type->createColumnConst(orc_column->numElements, *value)->convertToFullColumnIfConst();
                 else
                 {
@@ -3991,7 +4030,9 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
             /// Check if it's a column from nested table.
             String nested_table_name = Nested::extractTableName(header_column.name);
             auto orc_nested_column_it
-                = nested_table_name == header_column.name ? name_to_column_ptr.end() : find_orc_column(nested_table_name);
+                = nested_table_name == header_column.name || isColumnOfDataLakeSchema(header_column.name, column_mapper)
+                ? name_to_column_ptr.end()
+                : find_orc_column(nested_table_name);
             if (orc_nested_column_it != name_to_column_ptr.end())
             {
                 /// Keyed by the file's spelling, so requests that differ only by case share one.
@@ -4001,7 +4042,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                     NamesAndTypesList nested_columns;
                     for (const auto & name_and_type : header.getNamesAndTypesList())
                     {
-                        if (name_and_type.name.starts_with(nested_table_name + "."))
+                        if (name_and_type.name.starts_with(nested_table_name + ".")
+                            && !isColumnOfDataLakeSchema(name_and_type.name, column_mapper))
                             nested_columns.push_back(name_and_type);
                     }
                     auto nested_table_type = Nested::collect(nested_columns).front().type;
@@ -4081,7 +4123,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         const RequestedTypeCastSettings cast_settings{
             .null_as_default = null_as_default,
             .case_insensitive = case_insensitive_matching,
-            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+            .format_settings = &format_settings};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

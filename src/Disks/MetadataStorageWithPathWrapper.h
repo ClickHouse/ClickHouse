@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <string>
 
@@ -196,6 +192,8 @@ public:
 
     [[nodiscard]] bool supportsInlineData() const override { return delegate->supportsInlineData(); }
 
+    [[nodiscard]] bool writesMetadataSnapshot() const override { return delegate->writesMetadataSnapshot(); }
+
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
 
     [[nodiscard]] bool areBlobPathsRandom() const override
@@ -349,5 +347,3 @@ public:
 };
 
 }
-
-#endif
