@@ -507,27 +507,52 @@ ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
     if (!variables_bytes)
         return;
 
+    /// A report allocates memory, so it can fail. The variables have to become writable anyway: the handler
+    /// of the signals is reset when the server shuts down, and then nothing allows the writes to them.
+    auto try_report = [&](bool with_changes)
+    {
+        if (!impl)
+            return;
+        try
+        {
+            impl->report();
+            if (with_changes)
+                impl->reportChanges();
+        }
+        catch (...)
+        {
+            tryLogCurrentException("ReadOnlyAfterInit");
+        }
+    };
+
     try
     {
         /// Stop the thread first: it would make the variables read-only again.
         if (impl)
-        {
             impl->stopThread();
-            impl->report();
-            impl->reportChanges();
-        }
-        /// In the `Check` mode the variables were never read-only.
-        if (impl && impl->mode == ReadOnlyAfterInitMode::Check)
-            return;
-        protect(PROT_READ | PROT_WRITE);
-        /// The record of a write that the handler has not finished before.
-        if (impl)
-            impl->report();
     }
     catch (...)
     {
         tryLogCurrentException("ReadOnlyAfterInit");
     }
+
+    try_report(/*with_changes=*/ true);
+
+    /// In the `Check` mode the variables were never read-only.
+    if (impl && impl->mode == ReadOnlyAfterInitMode::Check)
+        return;
+
+    try
+    {
+        protect(PROT_READ | PROT_WRITE);
+    }
+    catch (...)
+    {
+        tryLogCurrentException("ReadOnlyAfterInit");
+    }
+
+    /// The record of a write that the handler has not finished before.
+    try_report(/*with_changes=*/ false);
 }
 
 #else

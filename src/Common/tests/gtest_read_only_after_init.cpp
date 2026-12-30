@@ -1,6 +1,10 @@
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
 #include <Common/ReadOnlyAfterInit.h>
 #include <Common/SignalHandlers.h>
+#include <Common/ThreadStatus.h>
 
 #include <base/defines.h>
 #include <base/sleep.h>
@@ -180,6 +184,37 @@ char * mapPage()
     std::_Exit(0);
 }
 
+[[noreturn]] void checkFailedReportAtShutdown()
+{
+    DB::MainThreadStatus::getInstance();
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+    char * first = mapPage();
+    char * second = mapPage();
+
+    {
+        ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Report, {{first, pageSize()}, {second, pageSize()}});
+
+        /// The record of this write waits for the report, and the destructor of the monitor is the one to do it.
+        write(first, 1);
+        require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1, "the write was a fault that the handler allowed");
+
+        /// From now on every allocation of this thread fails, so the report in the destructor fails.
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+        DB::CurrentThread::get().untracked_memory_limit = 0;
+        DB::CurrentThread::flushUntrackedMemory();
+        DB::CurrentThread::get().memory_tracker.resetCounters();
+        DB::CurrentThread::get().memory_tracker.setHardLimit(1);
+    }
+    DB::CurrentThread::get().memory_tracker.setHardLimit(0);
+
+    /// The second page was not written, so only the destructor could make it writable.
+    write(second, 2);
+    require(second[0] == 2, "the write after the monitor is destroyed is done");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1, "the destroyed monitor left the pages writable");
+
+    std::_Exit(0);
+}
+
 [[noreturn]] void checkEnforceMode()
 {
     HandledSignals::instance().setupCommonDeadlySignalHandlers();
@@ -231,6 +266,15 @@ TEST(ReadOnlyAfterInitDeathTest, FailedStart)
         GTEST_SKIP() << "This build does not make memory read-only after startup";
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
     EXPECT_EXIT(checkFailedStart(), ::testing::ExitedWithCode(0), ".*");
+}
+
+/// The variables become writable when the monitor is destroyed, also if its last report fails.
+TEST(ReadOnlyAfterInitDeathTest, FailedReportAtShutdown)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkFailedReportAtShutdown(), ::testing::ExitedWithCode(0), ".*");
 }
 
 /// A write terminates the process.
