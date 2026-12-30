@@ -51,6 +51,27 @@ ASTPtr makeLambda(const VectorWithMemoryTracking<String> & parameters, ASTPtr bo
     return makeFunctionWithArguments("lambda", {makeFunctionWithArguments("tuple", std::move(parameter_asts)), std::move(body)});
 }
 
+/// Evaluates `body` with `variable` bound to `value`, so that `value` is in the AST once however many times `body` uses it,
+/// and nested calls grow linearly. `value` may be an untyped `NULL`: the lambda parameter then has type `Nullable(Nothing)`.
+ASTPtr bindOnce(const String & variable, ASTPtr value, ASTPtr body)
+{
+    return makeFunctionWithArguments(
+        "arrayElement",
+        {makeFunctionWithArguments("arrayMap", {makeLambda({variable}, std::move(body)), makeFunctionWithArguments("array", {std::move(value)})}),
+         make_intrusive<ASTLiteral>(UInt64(1))});
+}
+
+/// Returns the array `result` computed from the array named `array_variable`, or `NULL` if that array is an untyped `NULL`.
+/// An array cannot be `Nullable`, so `if` cannot be used; `length` of an untyped `NULL` is `NULL`, and so is the element at it.
+ASTPtr propagateNullArray(const String & array_variable, ASTPtr result)
+{
+    ASTPtr index = makeFunctionWithArguments("plus",
+        {makeFunctionWithArguments("multiply",
+            {makeFunctionWithArguments("length", {make_intrusive<ASTIdentifier>(array_variable)}), make_intrusive<ASTLiteral>(UInt64(0))}),
+         make_intrusive<ASTLiteral>(UInt64(1))});
+    return makeFunctionWithArguments("arrayElement", {makeFunctionWithArguments("array", {std::move(result)}), std::move(index)});
+}
+
 [[noreturn]] void throwWrongArguments(const ASTFunction & function, std::string_view expected)
 {
     throw Exception(
@@ -488,38 +509,33 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// concatenated with `groupArrayArray`; their elements are wrapped in one-element tuples
             /// because `groupArray` skips `NULL` values, which Trino keeps.
             requireArguments(function, arguments, 1, 1, "(array)");
-            /// An untyped `NULL` or empty array literal has no element type for the lambdas below to
-            /// analyze; flattening it yields itself (`NULL` or an empty array).
-            if (const auto * literal = arguments[0]->as<ASTLiteral>();
-                literal && (literal->value.isNull()
-                    || (literal->value.getType() == Field::Types::Array && literal->value.safeGet<Array>().empty())))
-            {
-                node = arguments[0];
-                return;
-            }
-            if (const auto * array_function = arguments[0]->as<ASTFunction>();
-                array_function && array_function->name == "array"
-                && (!array_function->arguments || array_function->arguments->children.empty()))
-            {
-                node = arguments[0];
-                return;
-            }
+            const String value = "__trino_flatten_value";
             const String inner = "__trino_flatten_inner";
             const String element = "__trino_flatten_element";
             const String wrapped = "__trino_flatten_wrapped";
+            /// The lambdas below need an array of arrays. An untyped `NULL` (`Nullable(Nothing)`) becomes an empty array,
+            /// and resizing to the same length with an empty array as the default value turns an untyped empty array
+            /// (`Array(Nothing)`) into `Array(Array(Nothing))` without changing an array of arrays.
+            ASTPtr non_null_value
+                = makeFunctionWithArguments("ifNull", {make_intrusive<ASTIdentifier>(value), makeFunctionWithArguments("array", {})});
+            ASTPtr arrays = makeFunctionWithArguments("arrayResize",
+                {non_null_value,
+                 makeFunctionWithArguments("length", {non_null_value->clone()}),
+                 makeFunctionWithArguments("array", {})});
             ASTPtr wrap = makeFunctionWithArguments("arrayMap",
                 {makeLambda({inner},
                     makeFunctionWithArguments("arrayMap",
                         {makeLambda({element}, makeFunctionWithArguments("tuple", {make_intrusive<ASTIdentifier>(element)})),
                          make_intrusive<ASTIdentifier>(inner)})),
-                 arguments[0]});
+                 arrays});
             ASTPtr concatenated = makeFunctionWithArguments("arrayReduce",
                 {make_intrusive<ASTLiteral>(String("groupArrayArray")), wrap});
-            node = makeFunctionWithArguments("arrayMap",
+            ASTPtr result = makeFunctionWithArguments("arrayMap",
                 {makeLambda({wrapped},
                     makeFunctionWithArguments("tupleElement",
                         {make_intrusive<ASTIdentifier>(wrapped), make_intrusive<ASTLiteral>(UInt64(1))})),
                  concatenated});
+            node = bindOnce(value, arguments[0], propagateNullArray(value, result));
         }},
         {"array_except", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
@@ -528,15 +544,21 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// occurrence of each element (`arrayEnumerateUniq` = 1) rather than with `arrayDistinct`,
             /// which would also drop a `NULL` element that Trino keeps.
             requireArguments(function, arguments, 2, 2, "(array, array)");
+            const String difference = "__trino_except_difference";
             const String element = "__trino_except_element";
             const String occurrence = "__trino_except_occurrence";
-            ASTPtr difference = makeFunctionWithArguments("arrayExcept", {arguments[0], arguments[1]});
-            node = makeFunctionWithArguments("arrayFilter",
+            /// `arrayExcept` gives an untyped `NULL` if either array is `NULL`; `arrayFilter` needs an array.
+            ASTPtr non_null_difference = makeFunctionWithArguments("ifNull",
+                {make_intrusive<ASTIdentifier>(difference), makeFunctionWithArguments("array", {})});
+            ASTPtr result = makeFunctionWithArguments("arrayFilter",
                 {makeLambda({element, occurrence},
                     makeFunctionWithArguments("equals",
                         {make_intrusive<ASTIdentifier>(occurrence), make_intrusive<ASTLiteral>(UInt64(1))})),
-                 difference,
-                 makeFunctionWithArguments("arrayEnumerateUniq", {difference->clone()})});
+                 non_null_difference,
+                 makeFunctionWithArguments("arrayEnumerateUniq", {non_null_difference->clone()})});
+            node = bindOnce(difference,
+                makeFunctionWithArguments("arrayExcept", {arguments[0], arguments[1]}),
+                propagateNullArray(difference, result));
         }},
         {"array_first", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {

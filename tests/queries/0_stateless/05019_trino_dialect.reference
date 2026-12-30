@@ -98,6 +98,12 @@ ab	new! york!
 [1,NULL,2]	[]
 [1,NULL]	[1]	['a',NULL]
 []	\N
+[]
+\N
+\N	\N	[NULL,1]
+\N
+[1]
+[1]
 0	0	Int8
 414243
 1
