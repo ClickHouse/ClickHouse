@@ -23,6 +23,8 @@
 500	0
 3	c
 10	45
+1	2	a
+2	3	d
 150	0	0
 1	0
 1	1	0	b
@@ -38,6 +40,7 @@
 05317_no_key	0	1
 05317_replace	0	1
 05317_runs	0	1
+05317_skip_index	0	1
 05317_unique	1	0
 05317_versioned	0	1
 05317_versioned_invalid	0	1

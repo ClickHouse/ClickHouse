@@ -86,6 +86,12 @@ SET log_comment = '05317_key_only';
 INSERT INTO t_key_only SELECT number % 10 FROM numbers(100);
 SELECT count(), sum(k) FROM t_key_only;
 
+-- The columns of a skip index come before the key in the written block, but not among the columns the merge reads.
+CREATE TABLE t_skip_index (k UInt64, ver UInt32, s String, INDEX i s TYPE minmax) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+SET log_comment = '05317_skip_index';
+INSERT INTO t_skip_index VALUES (2, 1, 'c'), (1, 2, 'a'), (2, 3, 'd'), (1, 1, 'b');
+SELECT * FROM t_skip_index ORDER BY _part_offset;
+
 -- A vertical merge of parts written without the insert merge keeps the last row of each key, with its own payload.
 CREATE TABLE t_vertical (k UInt64, s String, n UInt64) ENGINE = ReplacingMergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 1,
@@ -141,6 +147,7 @@ DROP TABLE t_deleted_unique;
 DROP TABLE t_runs;
 DROP TABLE t_no_key;
 DROP TABLE t_key_only;
+DROP TABLE t_skip_index;
 DROP TABLE t_vertical;
 DROP TABLE t_versioned_invalid;
 DROP TABLE t_bad_sign;
