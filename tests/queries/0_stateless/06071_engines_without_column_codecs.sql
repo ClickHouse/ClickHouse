@@ -20,6 +20,7 @@ CREATE TABLE t_file_function (k UInt64, s String CODEC(LZ4)) AS file(currentData
 CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function (k UInt64, s String CODEC(LZ4)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_file_function_structure AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String');
 INSERT INTO FUNCTION file(currentDatabase() || '_06071_insert.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)') VALUES ('secret'); -- { serverError ILLEGAL_COLUMN }
 INSERT INTO FUNCTION url('file://' || currentDatabase() || '_06071_insert_url.tsv', 'TSV', 's String CODEC(ZSTD)') VALUES ('secret'); -- { serverError ILLEGAL_COLUMN }
