@@ -4664,7 +4664,9 @@ static int claimFileForWrite(const String & path)
     SCOPE_EXIT(
     {
         if (!claimed)
-            ::close(fd);
+        {
+            [[maybe_unused]] int err = ::close(fd);
+        }
     });
 
     if (0 != ::flock(fd, LOCK_EX | LOCK_NB))
@@ -4674,7 +4676,7 @@ static int claimFileForWrite(const String & path)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
     }
 
-    struct stat stat_buf;
+    struct stat stat_buf{};
     if (0 != ::fstat(fd, &stat_buf))
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat file {}", path);
 
@@ -4745,7 +4747,9 @@ SinkToStoragePtr StorageFile::write(
     SCOPE_EXIT(
     {
         if (claimed_fd >= 0)
-            ::close(claimed_fd);
+        {
+            [[maybe_unused]] int err = ::close(claimed_fd);
+        }
     });
     if (!paths.empty())
     {
