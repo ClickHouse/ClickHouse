@@ -531,7 +531,7 @@ TEST(GroupLimitSortedAlgorithm, RowsOfAKeyInConsecutiveChunksOfOneInput)
         chunks.push_back(makeChunk(*header, {1u, 3u}, 300));
         chunks.push_back(makeChunk(*header, {1u, 3u}, 400));
         auto sort = std::make_shared<MergeSorterSource>(
-            header, std::move(chunks), keyDescription(), 1, 0, MergeSorter::Mode::LimitGroupRows,
+            header, std::move(chunks), bindSortDescription(keyDescription(), *header), 1, 0, MergeSorter::Mode::LimitGroupRows,
             /*preferred_block_bytes=*/ 0, group_limit);
         auto merge = std::make_shared<GroupLimitSortedTransform>(
             "GroupLimitSortedTransform", SharedHeaders{header}, header, keyDescription(),
