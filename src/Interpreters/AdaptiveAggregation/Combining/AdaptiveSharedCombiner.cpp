@@ -11,6 +11,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveGroupRanks.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveSharedTable.h>
 #include <Interpreters/AggregationCommon.h>
 
@@ -37,6 +38,7 @@ constexpr size_t max_cells = 1 << 20;
 Layout tableLayout(size_t width, const AdaptiveRowSelection * selection, bool simple_count)
 {
     const bool counts = simple_count || (selection && selection->countsRows());
+    const bool compares = selection && selection->compares();
     const size_t groups = selection ? selection->ordering_groups.size() : 0;
     const size_t words = 1 + groups + 2 * counts;
     const size_t capacity = !selection && !counts
@@ -47,8 +49,8 @@ Layout tableLayout(size_t width, const AdaptiveRowSelection * selection, bool si
         .width = width,
         .groups = groups,
         .counts = counts,
-        .compares = selection && selection->compares(),
-        .use_key_range = !selection && width <= sizeof(UInt64),
+        .compares = compares,
+        .use_key_range = width <= sizeof(UInt64) && !compares && (!counts || simple_count),
     };
 }
 
@@ -113,6 +115,7 @@ struct Reduction
 /// digests for a fraction of the keys. An active generation filters records by exact matches.
 struct AdaptiveSharedCombiner::Generation
 {
+    using Ordering = AdaptiveMissOrdering;
     using Storage = AdaptiveSharedTable::Storage;
     static constexpr UInt32 skip = AdaptiveSharedTable::skip;
 
@@ -131,10 +134,8 @@ struct AdaptiveSharedCombiner::Generation
     {
     }
 
-    /// Any improved slot requires the whole record. A row in a different slot can be the winner
-    /// for another aggregate, for example the minimum and maximum of the same column.
-    template <bool sample>
-    ALWAYS_INLINE bool improves(AdaptiveAggregationProducer & producer, const AdaptiveRowSelection & selection, UInt32 slot, size_t record)
+    /// Computes ranks only for sampled records. Each group can keep a different row of the same key.
+    bool improvesSample(const AdaptiveAggregationProducer & producer, const AdaptiveRowSelection & selection, UInt32 slot, size_t record)
     {
         bool better = false;
         for (size_t g = 0; g < selection.ordering_groups.size(); ++g)
@@ -142,7 +143,7 @@ struct AdaptiveSharedCombiner::Generation
             const auto & group = selection.ordering_groups[g];
             const auto & column = producer.ordering_ranks[group.column];
             const auto row = producer.misses.slotRow(g, record);
-            const auto rank = sample ? column.rankAt(row) : column.data()[row];
+            const auto rank = column.rankAt(row);
             better |= table.improveRank(slot, g, group.complemented ? ~rank : rank);
         }
         return better;
@@ -182,18 +183,19 @@ struct AdaptiveSharedCombiner::Generation
             result.distinct += !lookup.found;
             if (lookup.slot != skip)
             {
-                const bool better = shape.groups && improves<true>(producer, *selection, lookup.slot, i);
+                const bool better = shape.groups && improvesSample(producer, *selection, lookup.slot, i);
                 result.saved += lookup.found && !better;
             }
         });
         return result;
     }
 
-    template <Storage layout, typename Key, bool counts, bool orders, bool direct = false>
+    template <Storage layout, typename Key, bool counts, Ordering ordering, bool direct = false>
     Reduction filter(
         AdaptiveAggregationProducer & producer, const Layout & shape, const AdaptiveRowSelection * selection, DirectInput input = {})
     {
         constexpr bool indirect = layout == Storage::Indirect;
+        constexpr bool orders = ordering != Ordering::none;
         const size_t width = [&]
         {
             if constexpr (std::is_void_v<Key>)
@@ -206,9 +208,13 @@ struct AdaptiveSharedCombiner::Generation
         const auto total = direct ? input.rows : misses.size();
         if constexpr (counts)
             batch.slots.resize(total);
+
+        AdaptiveGroupRanks<ordering> ranks(producer.ordering_ranks, selection);
         if constexpr (orders)
-            for (size_t i = 0; i < selection->ordering_columns.size(); ++i)
-                producer.ordering_ranks[i].rankAll();
+        {
+            ranks.rankAll();
+            ranks.take();
+        }
 
         std::span<char> block;
         std::optional<ComparedArguments> arguments;
@@ -256,7 +262,7 @@ struct AdaptiveSharedCombiner::Generation
             ++records;
             AdaptiveSharedTable::Lookup lookup{};
             if constexpr (layout == Storage::Bitmap)
-                lookup = {skip, table.testAndSet(unalignedLoad<Key>(key))};
+                lookup = table.testAndSet(unalignedLoad<Key>(key));
             else if constexpr (layout == Storage::Wide)
                 lookup = table.findOrInsert(hash, key);
             else if constexpr (indirect)
@@ -269,8 +275,16 @@ struct AdaptiveSharedCombiner::Generation
 
             bool hit = lookup.found;
             if constexpr (orders)
-                if (lookup.slot != skip && improves<false>(producer, *selection, lookup.slot, i))
-                    hit = false;
+            {
+                /// An improvement in any group retains the whole record. Update every rank, including
+                /// those of a new key, so later probes see both extremes of a `min` and `max` pair.
+                if (lookup.slot != skip)
+                {
+                    for (size_t g = 0; g < ranks.groups(); ++g)
+                        if (table.improveRank(lookup.slot, g, ranks.of(g, misses.slotRow(g, i))))
+                            hit = false;
+                }
+            }
             if constexpr (counts)
             {
                 hit = hit && table.addCount<layout>(lookup, rows);
@@ -306,13 +320,26 @@ struct AdaptiveSharedCombiner::Generation
         AdaptiveAggregationProducer & producer, const Layout & shape, const AdaptiveRowSelection * selection, DirectInput input)
     {
         const auto storage = table.storage;
-        auto run = [&]<Storage layout, typename Key = void>()
+        const auto run = [&]<Storage layout, typename Key = void>()
         {
-            if (shape.counts)
-                return shape.groups ? filter<layout, Key, true, true>(producer, shape, selection)
-                                    : filter<layout, Key, true, false>(producer, shape, selection);
-            return shape.groups ? filter<layout, Key, false, true>(producer, shape, selection)
-                                : filter<layout, Key, false, false>(producer, shape, selection);
+            const auto dispatch_ordering = [&]<bool counts>()
+            {
+                switch (shape.groups)
+                {
+                    case 0:
+                        return filter<layout, Key, counts, Ordering::none>(producer, shape, selection);
+                    case 1:
+                        return filter<layout, Key, counts, Ordering::one>(producer, shape, selection);
+                    default:
+                        return filter<layout, Key, counts, Ordering::several>(producer, shape, selection);
+                }
+            };
+            if constexpr (layout != Storage::Bitmap)
+            {
+                if (shape.counts)
+                    return dispatch_ordering.template operator()<true>();
+            }
+            return dispatch_ordering.template operator()<false>();
         };
         if (storage == Storage::Indirect)
             return run.template operator()<Storage::Indirect>();
@@ -323,16 +350,16 @@ struct AdaptiveSharedCombiner::Generation
             if (input.keys)
             {
                 if (storage == Storage::Bitmap)
-                    return filter<Storage::Bitmap, Key, false, false, true>(producer, shape, nullptr, input);
+                    return filter<Storage::Bitmap, Key, false, Ordering::none, true>(producer, shape, nullptr, input);
                 if (storage == Storage::PackedCount)
-                    return filter<Storage::PackedCount, Key, true, false, true>(producer, shape, nullptr, input);
-                return shape.counts ? filter<Storage::Word, Key, true, false, true>(producer, shape, nullptr, input)
-                                    : filter<Storage::Word, Key, false, false, true>(producer, shape, nullptr, input);
+                    return filter<Storage::PackedCount, Key, true, Ordering::none, true>(producer, shape, nullptr, input);
+                return shape.counts ? filter<Storage::Word, Key, true, Ordering::none, true>(producer, shape, nullptr, input)
+                                    : filter<Storage::Word, Key, false, Ordering::none, true>(producer, shape, nullptr, input);
             }
             if (storage == Storage::Bitmap)
-                return filter<Storage::Bitmap, Key, false, false>(producer, shape, selection);
+                return run.template operator()<Storage::Bitmap, Key>();
             if (storage == Storage::PackedCount)
-                return filter<Storage::PackedCount, Key, true, false>(producer, shape, selection);
+                return filter<Storage::PackedCount, Key, true, Ordering::none>(producer, shape, selection);
             return run.template operator()<Storage::Word, Key>();
         };
         if (shape.width == sizeof(UInt64))

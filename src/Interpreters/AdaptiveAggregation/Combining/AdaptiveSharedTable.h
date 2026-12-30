@@ -81,6 +81,8 @@ public:
         , width(layout.width)
         , groups(layout.groups)
     {
+        if (groups)
+            ranks.resize(capacity * groups);
         if (storage == Storage::Bitmap)
         {
             base = range.base(capacity);
@@ -94,8 +96,6 @@ public:
         }
         else
             cells.resize(capacity);
-        if (groups)
-            ranks.resize(capacity * groups);
         if (layout.counts)
         {
             if (storage == Storage::PackedCount)
@@ -218,14 +218,16 @@ public:
     }
 
     /// The first producer to set a bit writes the key. Once set, a hit needs only a load.
-    ALWAYS_INLINE bool testAndSet(UInt64 key)
+    /// The bit index also identifies the key's ranks when the record has ordering groups.
+    ALWAYS_INLINE Lookup testAndSet(UInt64 key)
     {
         const UInt64 offset = common::subIgnoreOverflow(key, base);
         if (offset >= capacity)
-            return false;
+            return {};
         const UInt64 bit = UInt64{1} << (offset % 64);
         std::atomic_ref<UInt64> word(cells[offset / 64]);
-        return (word.load(std::memory_order_relaxed) & bit) || (word.fetch_or(bit, std::memory_order_relaxed) & bit);
+        const bool found = (word.load(std::memory_order_relaxed) & bit) || (word.fetch_or(bit, std::memory_order_relaxed) & bit);
+        return {static_cast<UInt32>(offset), found};
     }
 
     /// A producer owns the bytes of a wide key until it publishes them. Other producers can
@@ -336,7 +338,7 @@ private:
         }
         if (layout.use_key_range && range.fits(layout.counts ? packed_key_capacity : layout.capacity))
         {
-            chassert(!layout.groups && !layout.compares);
+            chassert(!layout.compares && (!layout.groups || !layout.counts));
             return layout.counts ? Storage::PackedCount : Storage::Bitmap;
         }
         return Storage::Word;
