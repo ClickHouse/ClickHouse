@@ -20,8 +20,9 @@ Tyk Gateway has a built-in OpenTelemetry exporter for traces and, from Tyk 5.13,
 
 - **License:** Open source. OpenTelemetry export is part of the Tyk Gateway code under the Mozilla Public License 2.0, so it works in Tyk OSS and in Tyk Self-Managed.
 - **Version:** Tyk Gateway 5.2 or later for traces. Metrics, and the `opentelemetry.traces` layout in the first example below, need 5.13.0 or later.
-- **Tested with:** Tyk Gateway 5.13.0, December 2026.
-- Access to the gateway's `tyk.conf` file or its `TYK_GW_*` environment variables.
+- **Limits:** traces and metrics only. Tyk Gateway doesn't export its logs over OTLP.
+- **Tested with:** Tyk Gateway 5.17.0 and 5.13.9, December 2026.
+- Access to the gateway's `tyk.conf` file, its `TYK_GW_*` environment variables, or your Helm chart values.
 
 ## Connection details {#connection-details}
 
@@ -42,7 +43,7 @@ Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST
 
 ## Configure the exporter {#configure-exporter}
 
-The exporter uses gRPC by default, so set `exporter` to `http`. Tyk takes only the host and port from `endpoint` and sends to the `/v1/traces` and `/v1/metrics` paths on it. The `https` scheme doesn't turn on TLS: set `tls.enable` to `true`, or Tyk sends plain HTTP.
+The exporter uses gRPC by default, so set `exporter` to `http`. Tyk takes only the host and port from `endpoint` and sends to the `/v1/traces` and `/v1/metrics` paths on it. The `https` scheme doesn't turn on TLS: set `tls.enable` to `true`, or Tyk sends plain HTTP. `connection_timeout` limits how many seconds an export can take. The default is 1 second, which is short for an endpoint outside your network, so the examples set 10.
 
 <Tabs>
 <Tab title="Configuration file">
@@ -59,6 +60,7 @@ Merge the following into your `tyk.conf`:
       "headers": {
         "Authorization": "Bearer YOUR_API_KEY"
       },
+      "connection_timeout": 10,
       "tls": {
         "enable": true
       }
@@ -81,15 +83,44 @@ export TYK_GW_OPENTELEMETRY_TRACES_EXPORTER=http
 export TYK_GW_OPENTELEMETRY_TRACES_ENDPOINT=https://YOUR_OTEL_ENDPOINT:4318
 export TYK_GW_OPENTELEMETRY_TRACES_HEADERS="Authorization:Bearer YOUR_API_KEY"
 export TYK_GW_OPENTELEMETRY_TRACES_TLS_ENABLE=true
+export TYK_GW_OPENTELEMETRY_TRACES_CONNECTIONTIMEOUT=10
 export TYK_GW_OPENTELEMETRY_METRICS_ENABLED=true
 ```
 
 The headers variable takes `name:value` pairs separated by commas.
 
 </Tab>
+<Tab title="Helm chart">
+
+Add the following to the values of your [Tyk Helm chart](https://tyk.io/docs/product-stack/tyk-charts/overview), such as `tyk-oss` or `tyk-stack`:
+
+```yaml
+tyk-gateway:
+  gateway:
+    opentelemetry:
+      enabled: true
+      exporter: http
+      endpoint: https://YOUR_OTEL_ENDPOINT:4318
+      headers:
+        Authorization: Bearer YOUR_API_KEY
+      connectionTimeout: 10
+      resourceName: tyk-gateway
+      tls:
+        enabled: true
+        insecureSkipVerify: false
+    extraEnvs:
+      - name: TYK_GW_OPENTELEMETRY_METRICS_ENABLED
+        value: "true"
+```
+
+The chart doesn't check the endpoint's certificate by default, so `insecureSkipVerify: false` turns the check on. It has no value for metrics, so the example sets their environment variable.
+
+</Tab>
 </Tabs>
 
 Metrics reuse the exporter, endpoint, headers, and TLS settings from `traces` unless you set them under `metrics`. Restart the gateway to apply the change.
+
+On Tyk Cloud, enter the endpoint and header in the Tyk Cloud console, under **Telemetry**, with the **Custom** provider. Tyk sells this as an add-on. See [Configure telemetry in Tyk Cloud](https://tyk.io/docs/tyk-cloud/telemetry).
 
 ### Tyk 5.2 to 5.12 {#older-versions}
 
@@ -104,6 +135,7 @@ Before 5.13, the gateway exports traces only and reads its settings from the roo
     "headers": {
       "Authorization": "Bearer YOUR_API_KEY"
     },
+    "connection_timeout": 10,
     "tls": {
       "enable": true
     }
@@ -112,6 +144,8 @@ Before 5.13, the gateway exports traces only and reads its settings from the roo
 ```
 
 The matching environment variables leave out `TRACES_`, for example `TYK_GW_OPENTELEMETRY_ENDPOINT`. Tyk 5.13 and later still read this layout, but it's deprecated.
+
+Some releases from 5.8.3 to 5.11 [ignore this block](https://tyk.io/docs/developer-support/release-notes/gateway) when `tyk.conf` isn't in a default location. If nothing arrives on one of them, use the environment variables.
 
 ## What Tyk sends {#what-tyk-sends}
 
@@ -122,7 +156,7 @@ The matching environment variables leave out `TRACES_`, for example `TYK_GW_OPEN
 
 ## Verify {#verify}
 
-Send a few requests through the gateway, then open **Search** and select your traces source. Tyk sets `service.name` to `tyk-gateway`, which you can change with `resource_name`, and adds span attributes such as `tyk.api.name`, `tyk.api.id`, and `tyk.api.path`. Metrics include `http.server.request.duration` and `tyk.api.requests.total`.
+Send a few requests through the gateway, then open **Search** and select your traces source. Tyk sets `service.name` to `tyk-gateway`, or `tyk` on some older releases. You can change it with `resource_name`. It adds span attributes such as `tyk.api.name`, `tyk.api.id`, and `tyk.api.path`. Metrics include `http.server.request.duration` and `tyk.api.requests.total`.
 
 ## Troubleshooting {#troubleshooting}
 
