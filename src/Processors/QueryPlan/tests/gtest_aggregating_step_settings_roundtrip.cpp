@@ -80,43 +80,44 @@ SharedHeader makeStringKeysHeader()
         Block({ColumnWithTypeAndName(type->createColumn(), type, "s1"), ColumnWithTypeAndName(type->createColumn(), type, "s2")}));
 }
 
-Aggregator::Params makeParams(const Names & keys = {"k"})
+AggregationDescription makeDescription(
+    const Names & keys = {"k"}, SharedHeader header = makeHeader(), bool only_merge = true, bool overflow_row = false)
 {
-    /// Merge-only constructor.
-    return Aggregator::Params(
+    return AggregationDescription(
+        std::move(header),
         keys,
         AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
+        /*grouping_sets=*/{},
+        {.final = true, .only_merge = only_merge, .overflow_row = overflow_row},
+        {});
 }
 
-std::unique_ptr<AggregatingStep> makeAggregatingStepFromParams(Aggregator::Params params, SharedHeader header = makeHeader())
+AggregationSettings makeSettings()
+{
+    return {
+        .max_block_size = 65536,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = 1,
+    };
+}
+
+std::unique_ptr<AggregatingStep> makeAggregatingStep(
+    AggregationDescription description = makeDescription(),
+    AggregationSettings settings = makeSettings(),
+    const SortDescription & sort_description = {})
 {
     return std::make_unique<AggregatingStep>(
-        header,
-        std::move(params),
-        GroupingSetsParamsList{},
-        /*final=*/true,
-        /*max_block_size=*/65536,
+        std::move(description),
+        std::move(settings),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
-        /*sort_description_for_merging=*/SortDescription{},
-        /*group_by_sort_description=*/SortDescription{},
+        /*sort_description_for_merging=*/sort_description,
+        /*group_by_sort_description=*/sort_description,
         /*should_produce_results_in_order_of_bucket_number=*/false,
         /*memory_bound_merging_of_aggregation_results_enabled=*/false,
         /*explicit_sorting_required_for_aggregation_in_order=*/false);
-}
-
-std::unique_ptr<AggregatingStep> makeAggregatingStep()
-{
-    return makeAggregatingStepFromParams(makeParams());
 }
 
 /// Serialize a step through the production path and return its byte stream.
@@ -132,52 +133,24 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version, bool for_cache
 std::unique_ptr<MergingAggregatedStep> makeMergingAggregatedStep(const Names & keys = {"k"}, SharedHeader header = makeHeader())
 {
     return std::make_unique<MergingAggregatedStep>(
-        header,
-        makeParams(keys),
-        GroupingSetsParamsList{},
-        /*final=*/true,
+        makeDescription(keys, std::move(header)),
+        makeSettings(),
         /*memory_efficient_aggregation=*/false,
         /*memory_efficient_merge_threads=*/1,
         /*should_produce_results_in_order_of_bucket_number=*/false,
-        /*max_block_size=*/65536,
         /*memory_bound_merging_max_block_bytes=*/0,
         /*memory_bound_merging_of_aggregation_results_enabled=*/false);
 }
 
-/// `serialize` packs `params.overflow_row` as flag bit 2 and a non-empty
+/// `serialize` packs `overflow_row` as flag bit 2 and a non-empty
 /// `sort_description_for_merging` as bit 32, so this spans the four flag combinations.
 std::unique_ptr<AggregatingStep> makeAggregatingStepWithOverflowRow(bool overflow_row, bool in_order)
 {
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        overflow_row,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-
     SortDescription sort_description;
     if (in_order)
         sort_description.push_back(SortColumnDescription(std::string("k")));
 
-    return std::make_unique<AggregatingStep>(
-        makeHeader(),
-        std::move(params),
-        GroupingSetsParamsList{},
-        /*final=*/true,
-        /*max_block_size=*/65536,
-        /*aggregation_in_order_max_block_bytes=*/0,
-        /*merge_threads=*/1,
-        /*temporary_data_merge_threads=*/1,
-        /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
-        sort_description,
-        sort_description,
-        /*should_produce_results_in_order_of_bucket_number=*/false,
-        /*memory_bound_merging_of_aggregation_results_enabled=*/false,
-        /*explicit_sorting_required_for_aggregation_in_order=*/false);
+    return makeAggregatingStep(makeDescription({"k"}, makeHeader(), /*only_merge=*/true, overflow_row), makeSettings(), sort_description);
 }
 
 /// Feeds a step's own bytes back through `AggregatingStep::deserialize` the way
@@ -254,9 +227,9 @@ QueryPlanSerializationSettings writeAndReadSettings(const IQueryPlanStep & step,
 bool deserializedUseAggregationMemoryTracker(
     bool value, UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION, bool receiver_session_value = true)
 {
-    auto params = makeParams();
-    params.use_aggregation_memory_tracker = value;
-    auto step = makeAggregatingStepFromParams(std::move(params));
+    auto aggregation_settings = makeSettings();
+    aggregation_settings.use_aggregation_memory_tracker = value;
+    auto step = makeAggregatingStep(makeDescription(), std::move(aggregation_settings));
 
     String bytes = serializeStep(*step, version);
     QueryPlanSerializationSettings settings = writeAndReadSettings(*step, version);
@@ -272,7 +245,7 @@ bool deserializedUseAggregationMemoryTracker(
         in, registry, receiver_context, input_headers, header, settings, QueryPlanSerializationVersion(version));
 
     auto restored = AggregatingStep::deserialize(ctx);
-    return typeid_cast<AggregatingStep &>(*restored).getParams().use_aggregation_memory_tracker;
+    return typeid_cast<AggregatingStep &>(*restored).getSettings().use_aggregation_memory_tracker;
 }
 
 }
@@ -306,9 +279,9 @@ TEST(AggregatingStepSettingsRoundTrip, DirectIndexMaxCellsTravels)
 
     for (UInt64 value : {UInt64{0}, UInt64{1000}, UInt64{65536}})
     {
-        auto params = makeParams();
-        params.aggregation_direct_index_max_cells = value;
-        auto step = makeAggregatingStepFromParams(std::move(params));
+        auto aggregation_settings = makeSettings();
+        aggregation_settings.aggregation_direct_index_max_cells = value;
+        auto step = makeAggregatingStep(makeDescription(), std::move(aggregation_settings));
 
         String bytes = serializeStep(*step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
         QueryPlanSerializationSettings settings = writeAndReadSettings(*step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
@@ -324,7 +297,7 @@ TEST(AggregatingStepSettingsRoundTrip, DirectIndexMaxCellsTravels)
             in, registry, receiver_context, input_headers, header, settings, QueryPlanSerializationVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
 
         auto restored = AggregatingStep::deserialize(ctx);
-        EXPECT_EQ(typeid_cast<AggregatingStep &>(*restored).getParams().aggregation_direct_index_max_cells, value)
+        EXPECT_EQ(typeid_cast<AggregatingStep &>(*restored).makeAggregatorParams().aggregation_direct_index_max_cells, value)
             << "value " << value;
     }
 }
@@ -336,10 +309,8 @@ TEST(AggregatingStepOnlyMergeVersionGates, CacheKeySerializationIsolatesOnlyMerg
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    auto merge_only_params = makeParams();
-    auto ordinary_params = merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
-    auto merge_only = makeAggregatingStepFromParams(std::move(merge_only_params));
-    auto ordinary = makeAggregatingStepFromParams(std::move(ordinary_params));
+    auto merge_only = makeAggregatingStep(makeDescription({"k"}, makeHeader(), /*only_merge=*/true));
+    auto ordinary = makeAggregatingStep(makeDescription({"k"}, makeHeader(), /*only_merge=*/false));
 
     EXPECT_NE(
         serializeStep(*ordinary, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, /*for_cache_key=*/true),
@@ -396,10 +367,10 @@ QueryPlanSerializationSettings settingsOfInitiatorWithZeroByte(const IQueryPlanS
 /// The two-level threshold of an `AggregatingStep` over `keys` after it is read from a plan of such an initiator.
 size_t deserializedTwoLevelThreshold(const Names & keys, const SharedHeader & header, bool initiator_zero_byte)
 {
-    auto params = makeParams(keys);
-    params.group_by_two_level_threshold = 100000;
-    params.group_by_two_level_threshold_bytes = 100000;
-    auto step = makeAggregatingStepFromParams(std::move(params), header);
+    auto aggregation_settings = makeSettings();
+    aggregation_settings.group_by_two_level_threshold = 100000;
+    aggregation_settings.group_by_two_level_threshold_bytes = 100000;
+    auto step = makeAggregatingStep(makeDescription(keys, header), std::move(aggregation_settings));
 
     const String bytes = serializeStep(*step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     QueryPlanSerializationSettings settings = settingsOfInitiatorWithZeroByte(*step, initiator_zero_byte);
@@ -410,9 +381,9 @@ size_t deserializedTwoLevelThreshold(const Names & keys, const SharedHeader & he
     IQueryPlanStep::Deserialization ctx(in, registry, getContext().context, input_headers, header, settings);
 
     auto restored = AggregatingStep::deserialize(ctx);
-    const auto & restored_params = typeid_cast<AggregatingStep &>(*restored).getParams();
-    EXPECT_EQ(restored_params.group_by_two_level_threshold, restored_params.group_by_two_level_threshold_bytes);
-    return restored_params.group_by_two_level_threshold;
+    const auto & restored_settings = typeid_cast<AggregatingStep &>(*restored).getSettings();
+    EXPECT_EQ(restored_settings.group_by_two_level_threshold, restored_settings.group_by_two_level_threshold_bytes);
+    return restored_settings.group_by_two_level_threshold;
 }
 
 /// The error code of reading a `MergingAggregatedStep` over `keys` from a plan of such an initiator, or 0.

@@ -200,7 +200,7 @@ public:
 
         bool use_aggregation_memory_tracker = true;
 
-        /// Set by the planner after construction; 0, the default for merges and internal aggregations, disables it.
+        /// Set after construction; 0, the default for merges and internal aggregations, disables it.
         UInt64 aggregation_direct_index_max_cells = 0;
 
         /// The final conversion selects the best groups of each bucket for `ORDER BY <aggregate> [, ...] LIMIT n`.
