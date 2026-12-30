@@ -32,7 +32,8 @@ CREATE TABLE t_join_alias_outer ENGINE = Alias('t_join_alias');
 CREATE TABLE t_join_alias ENGINE = Alias('t_join');
 SELECT 'chain', joinGet('t_join_alias_outer', 'v', toUInt64(2)), joinGetOrNull(t_join_alias_outer, 'v', toUInt64(2));
 
-CREATE TABLE t_default (k UInt64, v String DEFAULT joinGet('t_join_alias', 'v', k)) ENGINE = MergeTree ORDER BY k;
+-- The name is qualified, because the flush of an async insert does not use the current database of the session.
+CREATE TABLE t_default (k UInt64, v String DEFAULT joinGet(currentDatabase() || '.t_join_alias', 'v', k)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_default (k) VALUES (1), (2), (3);
 SELECT 'default expression', k, v FROM t_default ORDER BY k;
 DROP TABLE t_default;
