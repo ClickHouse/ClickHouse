@@ -505,12 +505,22 @@ namespace
         return {};
     }
 
+    std::optional<size_t> getTableNameArgumentIndex(const ASTFunction & function)
+    {
+        auto index = getTableNameArgumentIndex(function.name);
+        if (!index || !function.arguments || function.arguments->children.size() <= *index)
+            return {};
+        /// An identifier in these functions is a column, for example the array of centroids.
+        if ((function.name == "assignCentroid" || function.name == "predictXGBoost") && !function.arguments->children[*index]->as<ASTLiteral>())
+            return {};
+        return index;
+    }
+
     /// Whether `function` reads a dictionary of the server configuration. It is found first and keeps its name `db.dict`.
     bool readsConfigDictionary(const ASTFunction & function)
     {
-        auto index = getTableNameArgumentIndex(function.name);
-        if (!index || functionIsJoinGet(function.name) || functionIsInOrGlobalInOperator(function.name)
-            || !function.arguments || function.arguments->children.size() <= *index)
+        auto index = getTableNameArgumentIndex(function);
+        if (!index || functionIsJoinGet(function.name) || functionIsInOrGlobalInOperator(function.name))
             return false;
         const auto & argument = *function.arguments->children[*index];
         String name;
@@ -799,7 +809,7 @@ namespace
 
             DDLRenamingVisitor::visit(ast, data);
 
-            if (auto index = function ? getTableNameArgumentIndex(function->name) : std::nullopt)
+            if (auto index = function ? getTableNameArgumentIndex(*function) : std::nullopt)
                 replaceTableNameInArgument(*function, data, *index);
 
             auto * table_expression = ast->as<ASTTableExpression>();
@@ -903,7 +913,7 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
             for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
                 qualifiers.insert(name);
 
-        auto table_name_argument = getTableNameArgumentIndex(function->name);
+        auto table_name_argument = getTableNameArgumentIndex(*function);
         for (const auto & child : ast->children)
         {
             if (child != function->arguments || !table_name_argument)

@@ -24,8 +24,8 @@ param_v: NOT_IMPLEMENTED
 1
 -- a parameterized view call and a dictionary name that are one quoted name or string
 the names in ext.centroid_header_v
-7	8	9
-7	8	9
+7	8	9	1
+7	8	9	1
 -- the right side of IN is a column, or becomes one with the new name
 alias_v: AMBIGUOUS_IDENTIFIER
 cte_v: AMBIGUOUS_IDENTIFIER

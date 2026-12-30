@@ -115,12 +115,13 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "
     CREATE VIEW p_v AS SELECT x FROM \`a.p\`(n = 7);
     CREATE VIEW centroid_v AS SELECT assignCentroid([8., 8.], 'a.d') AS x;
     CREATE VIEW centroid_header_v AS SELECT assignCentroid([8., 8.], 'a.d');
+    CREATE VIEW centroid_array_v AS WITH CAST(tuple([[0., 0.], [10., 10.]]), 'Tuple(vec Array(Array(Float64)))') AS a SELECT assignCentroid([8., 8.], a.vec) AS x;
     RENAME DATABASE a TO b;
     DROP VIEW centroid_header_v;
     RENAME DATABASE a TO b;
-    SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v);
+    SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v), (SELECT x FROM centroid_array_v);
 " 2>&1 | grep -o -E "the names in ext.centroid_header_v|^[0-9].*|^Code.*UNKNOWN.*"
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -m -q "USE ext; SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v)"
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -m -q "USE ext; SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v), (SELECT x FROM centroid_array_v)"
 rm -rf "${LOCAL_DIR}"
 
 echo "-- the right side of IN is a column, or becomes one with the new name"
