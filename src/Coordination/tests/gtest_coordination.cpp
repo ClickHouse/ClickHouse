@@ -912,6 +912,9 @@ static void testLogAndStateMachine(
             changelog.compact(i - (*settings)[DB::CoordinationSetting::reserved_log_items]);
     }
 
+    /// `compact` removes files in the background, so the original store is stopped before another one opens its directory.
+    changelog.flushChangelogAndShutdown();
+
     SnapshotsQueue snapshots_queue1{1};
     keeper_context = get_keeper_context();
     auto restore_machine = std::make_shared<KeeperStateMachine>(nullptr, snapshots_queue1, keeper_context, nullptr);
@@ -936,8 +939,8 @@ static void testLogAndStateMachine(
 
     for (size_t i = restore_machine->last_commit_index() + 1; i < restore_changelog.next_slot(); ++i)
     {
-        restore_machine->pre_commit(i, changelog.entry_at(i)->get_buf());
-        restore_machine->commit(i, changelog.entry_at(i)->get_buf());
+        restore_machine->pre_commit(i, restore_changelog.entry_at(i)->get_buf());
+        restore_machine->commit(i, restore_changelog.entry_at(i)->get_buf());
     }
 
     auto & source_storage = state_machine->getStorageUnsafe();

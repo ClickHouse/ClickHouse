@@ -99,6 +99,7 @@ namespace DB
     ONCE(smt_lightweight_snapshot_table_path_session_expired) \
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(mt_column_defaultness_stats_pause_after_parts_snapshot) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_detached_clone) \
@@ -148,6 +149,7 @@ namespace DB
     ONCE(azure_inject_poco_network_error_once) \
     REGULAR(azure_inject_bad_request) \
     REGULAR(check_data_part_retryable_error) \
+    REGULAR(check_data_part_s3_access_denied) \
     ONCE(distributed_cache_fail_request_in_the_middle_of_request) \
     ONCE(object_storage_queue_fail_commit_once) \
     ONCE(object_storage_queue_fail_commit_after_success) \
@@ -184,6 +186,7 @@ namespace DB
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_after_removing_files) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
     PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
     PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
@@ -398,6 +401,7 @@ namespace DB
     REGULAR(pulling_async_pipeline_executor_delay_first_pull) \
     REGULAR(slowdown_skip_index_read_result_build) \
     REGULAR(slowdown_index_analysis_per_part) \
+    PAUSEABLE(pause_before_primary_key_exclusion_search) \
     REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \

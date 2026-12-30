@@ -9,6 +9,9 @@ from pathlib import Path
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.check_style.check_server_settings_reloadability import (
+    parse_settings_text as parse_server_settings_text,
+)
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     parse_declaration_changes,
@@ -277,6 +280,72 @@ def store_settings_declaration_changes(info, changed_files):
         info.store_kv_data("settings_history_fetch_error", message)
 
 
+SERVER_SETTINGS_FILE = "src/Core/ServerSettings.cpp"
+
+
+def store_server_settings_added_names(info):
+    """Record the non-obsolete server settings THIS change adds to `src/Core/ServerSettings.cpp`
+    (`head_non_obsolete - base_declared`, the `<base>...<head>` diff; empty when the file is
+    untouched), so the reloadability style check (check_style.py) requires only those to be
+    classified. Both revisions are fetched through the GitHub API because the Style container has no
+    .git history and checks out the PR merge commit. Stores the names, or the reason under
+    `server_settings_base_fetch_error` on failure (the style check fails open on it). Never raises -
+    that would break the changed_files storage other merge-queue jobs depend on."""
+    try:
+        pr_number = info.pr_number
+        if pr_number <= 0 and info.is_merge_queue_event:
+            pr_number = info.linked_pr_number
+        if pr_number <= 0:
+            raise RuntimeError("could not resolve the PR number for the server-settings diff")
+        # Pin both sides to the triggering event so a later push or retarget cannot change the diff:
+        # head is this run's `info.sha`, base is `info.base_branch` (GITHUB_BASE_REF). The merge
+        # queue carries no GITHUB_BASE_REF, so fall back to the linked PR's base there.
+        head = info.sha
+        if not _is_commit_sha(head):
+            raise RuntimeError(f"the triggering revision is not a commit id: {head!r}")
+        base_ref = info.base_branch
+        if not base_ref:
+            base_ref = GH.get_output_with_retries(
+                f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq .base.ref",
+                verbose=True,
+                strict=True,
+            ).strip()
+        if not base_ref:
+            raise RuntimeError(f"could not resolve the base ref of PR {pr_number}")
+        merge_base = GH.get_output_with_retries(
+            f"gh api 'repos/{info.repo_name}/compare/{base_ref}...{head}?per_page=1' "
+            "--jq .merge_base_commit.sha",
+            verbose=True,
+            strict=True,
+        ).strip()
+        if not _is_commit_sha(merge_base):
+            raise RuntimeError(
+                f"could not resolve the merge base of PR {pr_number} ({base_ref}...{head}): {merge_base!r}"
+            )
+        head_non_obsolete, head_obsolete = parse_server_settings_text(
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, head))
+        )
+        if not head_non_obsolete:
+            raise RuntimeError(
+                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at head {head}"
+            )
+        base_non_obsolete, base_obsolete = parse_server_settings_text(
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, merge_base))
+        )
+        base_declared = base_non_obsolete | base_obsolete
+        if not base_declared:
+            raise RuntimeError(
+                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at base {merge_base}"
+            )
+        added = sorted(head_non_obsolete - base_declared)
+        info.store_kv_data("server_settings_added_names", added)
+        print(f"Stored {len(added)} added server settings ({merge_base}...{head}): {added}")
+    except Exception as e:
+        message = settings_history_fetch_error_message(e)
+        print(f"WARNING: failed to compute added server settings: {message}")
+        info.store_kv_data("server_settings_base_fetch_error", message)
+
+
 if __name__ == "__main__":
     info = Info()
 
@@ -317,6 +386,12 @@ if __name__ == "__main__":
         path in changed_files for path in SETTINGS_DECLARATION_FILES
     ):
         store_settings_declaration_changes(info, changed_files)
+
+    # For the server-settings reloadability style check (check_style.py): record the settings this
+    # change adds. Run on every PR/merge-queue, not gated on the live changed-file list, which is
+    # keyed on the PR rather than this run's revision.
+    if info.pr_number or info.is_merge_queue_event:
+        store_server_settings_added_names(info)
 
     # hack to get build digest
     some_build_job = copy.deepcopy(JobConfigs.build_jobs[0])
