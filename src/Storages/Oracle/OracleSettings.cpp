@@ -1,4 +1,5 @@
 #include <Storages/Oracle/OracleSettings.h>
+#include <Storages/enumerateSettingsFromImpl.h>
 
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
@@ -91,4 +92,5 @@ bool OracleSettings::hasBuiltin(std::string_view name)
     return OracleSettingsImpl::hasBuiltin(name);
 }
 
+IMPLEMENT_SETTINGS_ENUMERATION(OracleSettings)
 }

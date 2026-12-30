@@ -954,6 +954,8 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
         .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<PostgreSQLSettings>,
+        .is_inherited_setting_fn = PostgreSQLSettings::isLoadedFromQueryContext,
         /// A query sent to the external database as text.
         .is_expression_argument_fn = [](const ASTs & arguments, size_t position)
         { return position == 2 && arguments[2]->as<ASTSubquery>(); },

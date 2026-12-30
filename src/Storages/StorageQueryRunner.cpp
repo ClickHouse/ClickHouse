@@ -978,6 +978,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_parallel_insert = true,
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<QueryRunnerSettings>,
         .get_create_access_fn = getQueryRunnerCreateAccess,
         .stores_no_table_data = true,
     },
