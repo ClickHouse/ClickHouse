@@ -610,10 +610,11 @@ private:
     }
 
     /// A string in a `Field` is allocated outside of `arena`.
-    void replaceField(Field & place, Field value)
+    void replaceField(Field & place, const Field & value)
     {
-        nullable_strings_bytes -= getStringHeapBytes(place);
-        place = std::move(value);
+        const size_t old_bytes = getStringHeapBytes(place);
+        place = value;
+        nullable_strings_bytes -= old_bytes;
         nullable_strings_bytes += getStringHeapBytes(place);
     }
 
