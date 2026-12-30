@@ -580,6 +580,7 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
     client_exception.reset();
     server_exception.reset();
 
+    String body;
     try
     {
         Poco::URI uri;
@@ -625,12 +626,12 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
         {
             have_error = true;
             error_code = parse<int>(response.get("X-ClickHouse-Exception-Code"));
-            /// Marked as remote, otherwise a `LOGICAL_ERROR` of the server would abort the client
-            server_exception = std::make_unique<Exception>(Exception::createDeprecated(
-                fmt::format("Received exception over HTTP: {} ({})", error_code, ErrorCodes::getName(error_code)), error_code, true));
-            fmt::print(stderr, "{}\n", server_exception->message());
         }
-        response_body->ignoreAll();
+        /// Keep only the end of the body. `readBig` leaves there what it received before the server broke the transfer
+        do
+        {
+            body.assign(1 << 20, '\0');
+        } while (response_body->readBig(body.data(), body.size()) == body.size());
     }
     catch (...)
     {
@@ -641,6 +642,21 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
         have_error = true;
         error_code = ErrorCodes::NETWORK_ERROR;
         connection->disconnect();
+    }
+
+    /// If a query failed after it sent a part of the result, the exception is only at the end of the body
+    static const RE2 late_exception_re(R"((?s)Code: (\d+)[.,] .*\(version [^(]*\(?[^(]*$)", RE2::Latin1);
+    if (RE2::PartialMatch(body, late_exception_re, &error_code))
+    {
+        have_error = true;
+        client_exception.reset();
+    }
+    if (have_error && !client_exception)
+    {
+        /// Marked as remote, otherwise a `LOGICAL_ERROR` of the server would abort the client
+        server_exception = std::make_unique<Exception>(Exception::createDeprecated(
+            fmt::format("Received exception over HTTP: {} ({})", error_code, ErrorCodes::getName(error_code)), error_code, true));
+        fmt::print(stderr, "{}\n", server_exception->message());
     }
 }
 
