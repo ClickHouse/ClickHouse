@@ -1422,6 +1422,24 @@ void ContextAccess::checkRemoteSourcesAllowed() const
         throw Exception(ErrorCodes::ACCESS_DENIED, remote_sources_are_restricted_message, getUserName(), reasons);
 }
 
+void ContextAccess::checkRemoteSourcesAllowed(const AccessRightsElements & elements) const
+{
+    for (const auto & element : elements)
+    {
+        /// Only a global element with a parameter names a source or a table engine.
+        if (!element.isGlobalWithParameter())
+            continue;
+        for (const auto & [parameter_type, flags] : element.access_flags.splitIntoParameterTypes())
+        {
+            if (isAccessToRemoteSource(parameter_type, element.parameter))
+            {
+                checkRemoteSourcesAllowed();
+                return;
+            }
+        }
+    }
+}
+
 bool ContextAccess::isGrantedByFilter(const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {
     if (to_check_by_filter.empty())

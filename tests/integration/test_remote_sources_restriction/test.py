@@ -281,6 +281,36 @@ def test_attach_detached_remote_database():
     node.query("DROP DATABASE remote_source_database", **ALICE)
 
 
+def test_attach_detached_dictionary_and_query_runner():
+    # A short `ATTACH` takes the source of a dictionary and the settings of an engine from the stored definition,
+    # which are checked as well: they are not controlled by the name of the engine.
+    node.query(REMOTE_QUERIES[3], **ALICE)
+    node.query(
+        "CREATE TABLE remote_source_query_runner (query String) ENGINE = QueryRunner SETTINGS cluster = 'some_cluster'",
+        **ALICE,
+    )
+    node.query("DETACH DICTIONARY remote_source_dictionary", **ALICE)
+    node.query("DETACH TABLE remote_source_query_runner", **ALICE)
+
+    attach_queries = [
+        "ATTACH DICTIONARY remote_source_dictionary",
+        "ATTACH TABLE remote_source_query_runner",
+    ]
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        for query in attach_queries:
+            error = node.query_and_get_error(query, **ALICE)
+            assert "ACCESS_DENIED" in error, query
+            assert USERS_WITHOUT_PASSWORD in error, query
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    for query in attach_queries:
+        node.query(query, **ALICE)
+    node.query("DROP TABLE remote_source_query_runner", **ALICE)
+    cleanup(node)
+
+
 def test_alter_remote_database_settings():
     # `MODIFY SETTING` can change the remote source of a database, e.g. the credentials of a `DataLakeCatalog`.
     # A `Glue` catalog does not connect on `CREATE DATABASE`; the restriction is checked before the engine applies the settings.

@@ -3195,6 +3195,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.if_not_exists = if_not_exists;
         getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
 
+        /// `getRequiredAccess` and the checks of a fresh definition in `execute` saw no source, because it is taken from the
+        /// stored definition only now. So the remote sources of the stored definition, that are not controlled by the engine name
+        /// (checked in `getTablePropertiesAndNormalizeCreateQuery`), are checked here: the source of a dictionary, and the sources
+        /// required by the settings of an engine (e.g. `QueryRunner` with `cluster`), see `ContextAccess::checkRemoteSourcesAllowed`.
+        /// The other hosts of `ON CLUSTER` and of a `Replicated` database were checked by the initiator.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal())
+        {
+            if (create.is_dictionary && create.dictionary && create.dictionary->source
+                && isRemoteDictionarySource(create.dictionary->source->name))
+                getContext()->getAccess()->checkRemoteSourcesAllowed();
+            getContext()->getAccess()->checkRemoteSourcesAllowed(StorageFactory::instance().getCreateAccess(create));
+            getContext()->getAccess()->checkRemoteSourcesAllowed(StorageFactory::instance().getExportAccess(create));
+        }
+
         /// Compatibility setting which should be enabled by default on attach
         /// Otherwise server will be unable to start for some old-format of IPv6/IPv4 types
         getContext()->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);

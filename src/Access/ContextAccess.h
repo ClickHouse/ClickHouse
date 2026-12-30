@@ -181,6 +181,11 @@ public:
     /// It is for the features that are not controlled by a source grant, such as the source of a dictionary.
     void checkRemoteSourcesAllowed() const;
 
+    /// The same, but only if one of the elements is an access to a remote source: `READ` or `WRITE` on a remote source,
+    /// or `TABLE ENGINE` on an engine that uses one. The grants themselves are not checked.
+    /// It is for a definition that was checked when it was created and is used again, such as the one of a short `ATTACH`.
+    void checkRemoteSourcesAllowed(const AccessRightsElements & elements) const;
+
     /// Whether the source makes the server connect to a network address taken from the query or from the configuration of a cluster.
     /// The other sources are local: files, SQLite databases, and the disks from the server configuration.
     /// A new source counts as a remote one unless it is listed here.
@@ -416,6 +421,7 @@ public:
 
     /// Throws if the current user may not use remote sources.
     ALWAYS_INLINE void checkRemoteSourcesAllowed() const { access->checkRemoteSourcesAllowed(); }
+    ALWAYS_INLINE void checkRemoteSourcesAllowed(const AccessRightsElements & elements) const { access->checkRemoteSourcesAllowed(elements); }
 
 private:
     ContextAccessPtr access;
