@@ -984,14 +984,6 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         connection_holder->setBroken();
         throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR, "PostgreSQL error: {}", e.what());
     }
-    catch (const std::logic_error & e)
-    {
-        /// libpqxx errors like `pqxx::usage_error` and `pqxx::conversion_error`
-        /// derive from `std::logic_error`, which unhandled is treated as a
-        /// server logic error, so wrap them.
-        connection_holder->setBroken();
-        throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR, "PostgreSQL client error: {}", e.what());
-    }
 }
 
 postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollection & named_collection)
