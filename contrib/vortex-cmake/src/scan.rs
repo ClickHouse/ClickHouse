@@ -799,11 +799,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
             let usage = Arc::new(ScanUsage::default());
-            let mut builder = reader
-                .file
-                .scan()
-                .map_err(|e| e.to_string())?
-                .with_usage(usage.clone());
+            let mut builder = reader.file.scan().map_err(|e| e.to_string())?;
 
             let mut schema = reader.schema.clone();
             let mut max_splits_in_flight = DEFAULT_MAX_SPLITS_IN_FLIGHT;
@@ -870,6 +866,8 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                             .bind(reader.file.dtype())
                             .map_err(|e| e.to_string())?,
                     );
+                    // Counting keeps every dictionary in memory, and only a filter skips splits.
+                    builder = builder.with_usage(usage.clone());
                 }
 
                 if options.row_range_begin != 0 || options.row_range_end != 0 {
