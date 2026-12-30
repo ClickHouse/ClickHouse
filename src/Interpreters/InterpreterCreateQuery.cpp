@@ -155,6 +155,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool allow_default_expressions_that_always_fail;
@@ -2002,6 +2003,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             auto view_context = Context::createCopy(select_context);
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             select_context = view_context;
         }
 
@@ -2216,6 +2219,8 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     auto context = Context::createCopy(getContext());
     context->setQueryKindInitial();
     context->setAllowCompoundTableIdentifierQualification(false);
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        context->setSetting("enable_case_insensitive_syntax", false);
 
     /// For refreshable materialized views, use the MV's database as context.
     /// This ensures unqualified references resolve in the MV's database, not session's database.
@@ -4738,7 +4743,11 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             local_context->setSetting("enable_parallel_replicas", Field{0});
             removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
             if (create.is_materialized_view)
+            {
                 local_context->setAllowCompoundTableIdentifierQualification(false);
+                if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    local_context->setSetting("enable_case_insensitive_syntax", false);
+            }
             insert_context = local_context;
         }
         else if (create.is_materialized_view)
@@ -4746,6 +4755,8 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             /// The `POPULATE` query is the stored definition of the view.
             insert_context = Context::createCopy(getContext());
             insert_context->setAllowCompoundTableIdentifierQualification(false);
+            if (insert_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                insert_context->setSetting("enable_case_insensitive_syntax", false);
         }
 
         InterpreterInsertQuery interpreter(
@@ -5079,6 +5090,8 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
+    if (populate_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        populate_context->setSetting("enable_case_insensitive_syntax", false);
 
     StorageSnapshotPtr snapshot;
     {
