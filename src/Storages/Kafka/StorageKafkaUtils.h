@@ -30,6 +30,7 @@ namespace Kafka
 struct RecordHeader;
 }
 
+class ColumnIndex;
 class VirtualColumnsDescription;
 class RemoteHostFilter;
 struct KafkaSettings;
@@ -93,12 +94,13 @@ bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
 
-/// Empty columns for `createVirtuals`. The headers can be large and a message can have many rows,
-/// so `_headers.name` and `_headers.value` store them once per message.
-MutableColumns createVirtualColumns(const Block & virtual_header);
+/// Adds the headers of a message with `rows` rows (at least one). The headers can be large and a message can have many rows, so
+/// `_headers.name` and `_headers.value` get one row per message, and `headers_indexes` has the number of the message for each row.
+void insertHeaders(
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns, ColumnIndex & headers_indexes);
 
-/// Adds the headers of one message to these columns, for all of its rows. `rows` must not be zero.
-void insertHeaders(const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns);
+/// The block of the virtual columns after `insertHeaders` for all messages.
+Block makeVirtualBlock(const Block & virtual_header, MutableColumns && virtual_columns, ColumnIndex && headers_indexes);
 
 /// Given the full write header and the Kafka virtual column mapping setting, splits columns into
 /// those that should appear in the produced message payload and their positions in the original

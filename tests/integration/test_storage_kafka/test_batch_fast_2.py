@@ -1043,8 +1043,8 @@ def test_kafka_flush_by_time(kafka_cluster, create_query_generator):
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
 )
 def test_kafka_large_header_of_many_rows(kafka_cluster, create_query_generator):
-    # With a copy of the header for each row, the block takes 20 GB, and the limit of the container is 12 GB.
-    rows = 200000
+    # With a copy for each row, `_headers.name` alone takes 15 GB, and `_headers.value` too. The limit of the container is 12 GB.
+    rows = 150000
     header_size = 100000
     kafka_table = f"kafka_{k.random_string(6)}"
     topic_name = "large_header" + k.get_topic_postfix(create_query_generator)
@@ -1056,7 +1056,7 @@ def test_kafka_large_header_of_many_rows(kafka_cluster, create_query_generator):
         producer.send(
             topic_name,
             struct.pack(f"<{rows}I", *range(rows)),
-            headers=[("large", b"x" * header_size)],
+            headers=[("n" * header_size, b"1"), ("large", b"x" * header_size)],
         )
         producer.flush()
         producer.close()
@@ -1071,14 +1071,20 @@ def test_kafka_large_header_of_many_rows(kafka_cluster, create_query_generator):
         )
         instance.query(f"""
             {create_query};
-            CREATE TABLE test.{kafka_table}_destination (key UInt32, value UInt64) ENGINE = MergeTree ORDER BY key;
+            CREATE TABLE test.{kafka_table}_destination (key UInt32, name UInt64, value UInt64, value_from_map UInt64)
+                ENGINE = MergeTree ORDER BY key;
             CREATE MATERIALIZED VIEW test.{kafka_table}_view TO test.{kafka_table}_destination AS
-                SELECT key, length(_headers.value[1]) AS value FROM test.{kafka_table};
+                SELECT
+                    key,
+                    length(_headers.name[1]) AS name,
+                    length(_headers.value[indexOf(_headers.name, 'large')]) AS value,
+                    length(mapFromArrays(_headers.name, _headers.value)['large']) AS value_from_map
+                FROM test.{kafka_table};
         """)
 
-        expected = f"0\t100\n{header_size}\t{rows}\n"
+        expected = f"0\t0\t0\t100\n{header_size}\t{header_size}\t{header_size}\t{rows}\n"
         result = instance.query_with_retry(
-            f"SELECT value, count() FROM test.{kafka_table}_destination GROUP BY value ORDER BY value",
+            f"SELECT name, value, value_from_map, count() FROM test.{kafka_table}_destination GROUP BY ALL ORDER BY ALL",
             check_callback=lambda current: current == expected,
             retry_count=60,
             sleep_time=1,

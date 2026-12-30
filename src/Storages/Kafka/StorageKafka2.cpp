@@ -1,5 +1,6 @@
 #include <Storages/Kafka/StorageKafka2.h>
 
+#include <Columns/ColumnIndex.h>
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
@@ -1051,7 +1052,8 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // now it's one-time usage InputStream
     // one block of the needed size (or with desired flush timeout) is formed in one internal iteration
     // otherwise external iteration will reuse that and logic will became even more fuzzy
-    MutableColumns virtual_columns = StorageKafkaUtils::createVirtualColumns(virtual_header);
+    MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
+    ColumnIndex headers_indexes;
 
     EmptyReadBuffer empty_buf;
     auto parser_shared_resources = FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef());
@@ -1172,7 +1174,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
             ProfileEvents::increment(ProfileEvents::KafkaRowsRead, new_rows);
 
             if (new_rows)
-                StorageKafkaUtils::insertHeaders(msg_info.currentHeaderList(), new_rows, virtual_columns);
+                StorageKafkaUtils::insertHeaders(msg_info.currentHeaderList(), new_rows, virtual_columns, headers_indexes);
 
             const auto key = msg_info.currentKey();
             for (size_t i = 0; i < new_rows; ++i)
@@ -1285,7 +1287,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return BlocksAndGuard{{}, std::move(*maybe_guard)};
 
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
-    auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
+    auto virtual_block = StorageKafkaUtils::makeVirtualBlock(virtual_header, std::move(virtual_columns), std::move(headers_indexes));
 
     /// A physical column overrides the virtual column with the same name, as in the header of the read.
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())

@@ -1254,15 +1254,8 @@ VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_m
 static constexpr size_t HEADERS_NAME_POSITION = 6;
 static constexpr size_t HEADERS_VALUE_POSITION = 7;
 
-MutableColumns createVirtualColumns(const Block & virtual_header)
-{
-    auto virtual_columns = virtual_header.cloneEmptyColumns();
-    for (const size_t position : {HEADERS_NAME_POSITION, HEADERS_VALUE_POSITION})
-        virtual_columns[position] = ColumnReplicated::create(std::move(virtual_columns[position]));
-    return virtual_columns;
-}
-
-void insertHeaders(const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns)
+void insertHeaders(
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns, ColumnIndex & headers_indexes)
 {
     Array names;
     Array values;
@@ -1274,13 +1267,26 @@ void insertHeaders(const VectorWithMemoryTracking<Kafka::RecordHeader> & headers
         values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
     }
 
-    const auto type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
-    for (const auto & [position, array] : {std::pair(HEADERS_NAME_POSITION, &names), std::pair(HEADERS_VALUE_POSITION, &values)})
-    {
-        auto value = type->createColumn();
-        value->insert(*array);
-        virtual_columns[position]->insertManyFrom(*value, 0, rows);
-    }
+    headers_indexes.insertManyIndexes(virtual_columns[HEADERS_NAME_POSITION]->size(), rows);
+    virtual_columns[HEADERS_NAME_POSITION]->insert(names);
+    virtual_columns[HEADERS_VALUE_POSITION]->insert(values);
+}
+
+Block makeVirtualBlock(const Block & virtual_header, MutableColumns && virtual_columns, ColumnIndex && headers_indexes)
+{
+    auto block = virtual_header.cloneWithColumns(std::move(virtual_columns));
+    auto & names = block.getByPosition(HEADERS_NAME_POSITION).column;
+    auto & values = block.getByPosition(HEADERS_VALUE_POSITION).column;
+
+    const bool has_one_row_per_message = headers_indexes.size() == names->size();
+    if (has_one_row_per_message)
+        return block;
+
+    /// A function of both columns keeps them replicated only if they have the same index column object.
+    const ColumnPtr indexes = headers_indexes.detachIndexes();
+    names = ColumnReplicated::create(names, indexes);
+    values = ColumnReplicated::create(values, indexes);
+    return block;
 }
 
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write)

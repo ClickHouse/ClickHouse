@@ -1,5 +1,6 @@
 #include <Storages/Kafka/KafkaSource.h>
 
+#include <Columns/ColumnIndex.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -100,7 +101,8 @@ Chunk KafkaSource::generateImpl()
     // now it's one-time usage InputStream
     // one block of the needed size (or with desired flush timeout) is formed in one internal iteration
     // otherwise external iteration will reuse that and logic will became even more fuzzy
-    MutableColumns virtual_columns = StorageKafkaUtils::createVirtualColumns(virtual_header);
+    MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
+    ColumnIndex headers_indexes;
 
     EmptyReadBuffer empty_buf;
     auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
@@ -239,7 +241,7 @@ Chunk KafkaSource::generateImpl()
             const auto timestamp_ms = consumer->currentTimestampMs();
 
             if (new_rows)
-                StorageKafkaUtils::insertHeaders(consumer->currentHeaderList(), new_rows, virtual_columns);
+                StorageKafkaUtils::insertHeaders(consumer->currentHeaderList(), new_rows, virtual_columns, headers_indexes);
 
             for (size_t i = 0; i < new_rows; ++i)
             {
@@ -365,7 +367,7 @@ Chunk KafkaSource::generateImpl()
     // If needed any extra columns can be added using DEFAULT they can be added at MV level if needed.
 
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
-    auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
+    auto virtual_block = StorageKafkaUtils::makeVirtualBlock(virtual_header, std::move(virtual_columns), std::move(headers_indexes));
 
     /// A physical column overrides the virtual column with the same name, as in the header of the read.
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())

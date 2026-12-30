@@ -243,6 +243,11 @@ private:
     [[nodiscard]] ColumnPtr executeReplicated(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
 
+    /// The case when all rows of the same array have the same index, e.g. `values[indexOf(names, 'x')]`: the result is computed once per
+    /// array and stays replicated. Returns nullptr in the other cases.
+    [[nodiscard]] ColumnPtr tryExecuteReplicatedWithOneIndexPerArray(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
+
     template <typename IndexType>
     static bool gatherReplicated(
         const IColumn & index_column,
@@ -3761,6 +3766,11 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
             ColumnReplicated::create(std::move(nested_res), compact.compact_indexes));
     }
 
+    /// A result of small elements would be expanded again.
+    if (isLazyReplicationUseful(col_array->getDataPtr()))
+        if (auto res = tryExecuteReplicatedWithOneIndexPerArray(args, result_type, input_rows_count))
+            return res;
+
     const auto & offsets = col_array->getOffsets();
     const IColumn * data = &col_array->getData();
 
@@ -3801,6 +3811,55 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
         return ColumnNullable::create(immutable_result, std::move(builder).getNullMapColumnPtr());
 
     return immutable_result;
+}
+
+template <ArrayElementExceptionMode mode>
+ColumnPtr FunctionArrayElement<mode>::tryExecuteReplicatedWithOneIndexPerArray(
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+{
+    const auto & replicated_array = assert_cast<const ColumnReplicated &>(*arguments[0].column);
+    const auto & replication_indexes = replicated_array.getIndexes();
+    const auto & nested_array = replicated_array.getNestedColumn();
+    const auto & index_column = *arguments[1].column;
+
+    if (!replicated_array.hasManyRepeatedRows(0, input_rows_count))
+        return nullptr;
+
+    /// The rows of an array are usually adjacent, so this finds different indexes early, before anything is allocated.
+    size_t previous_array = replication_indexes.getIndexAt(0);
+    for (size_t i = 1; i < input_rows_count; ++i)
+    {
+        const size_t array = replication_indexes.getIndexAt(i);
+        if (array == previous_array && index_column.compareAt(i, i - 1, index_column, /* nan_direction_hint= */ 1) != 0)
+            return nullptr;
+        previous_array = array;
+    }
+
+    auto positions = ColumnUInt32::create();
+    const auto & positions_data = positions->getData();
+    const auto used_arrays = replication_indexes.getUsedRows(0, input_rows_count, nested_array->size(), &positions->getData());
+
+    auto first_rows = ColumnUInt64::create();
+    auto & first_rows_data = first_rows->getData();
+    first_rows_data.reserve(used_arrays.rows->size());
+    for (size_t i = 0; i < input_rows_count; ++i)
+    {
+        /// The arrays are numbered in the order of their first rows. The adjacent rows of an array are compared above.
+        const size_t array = positions_data[i];
+        if (array == first_rows_data.size())
+            first_rows_data.push_back(i);
+        else if (array != positions_data[i - 1]
+            && index_column.compareAt(i, first_rows_data[array], index_column, /* nan_direction_hint= */ 1) != 0)
+            return nullptr;
+    }
+
+    const size_t arrays_count = first_rows_data.size();
+    ColumnsWithTypeAndName nested_args
+        = {{used_arrays.is_identity ? nested_array : nested_array->index(*used_arrays.rows, 0), arguments[0].type, arguments[0].name},
+           {index_column.index(*first_rows, 0), arguments[1].type, arguments[1].name}};
+    ColumnPtr nested_res = executeImpl(nested_args, result_type, arrays_count);
+
+    return convertToFullColumnIfReplicationNotUseful(ColumnReplicated::create(nested_res, std::move(positions)));
 }
 
 template <ArrayElementExceptionMode mode>
