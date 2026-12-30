@@ -20,7 +20,7 @@ namespace DB
 ///
 /// This processor also supports WITH TIES, which extends the output backward to include
 /// all rows that tie on the ORDER BY columns with the first row of the limit window.
-/// For WITH TIES, there must be a single input stream, and a non-empty SortDescription must be provided to determine the tie key.
+/// For WITH TIES, there must be a single input stream, and a non-empty PositionalSortDescription must be provided to determine the tie key.
 ///
 /// For WITH TIES, we use the following definitions:
 ///
@@ -46,7 +46,7 @@ private:
     UInt64 offset;
 
     bool with_ties;
-    const SortDescription description;
+    const PositionalSortDescription description;
     bool is_shard_limit = false;
     VectorWithMemoryTracking<size_t> sort_column_positions;
 
@@ -114,7 +114,7 @@ public:
         UInt64 offset_,
         size_t num_streams = 1,
         bool with_ties_ = false,
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {});
 
     String getName() const override { return "NegativeLimit"; }
 

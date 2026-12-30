@@ -1,7 +1,8 @@
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -158,9 +159,24 @@ DistinctStep::DistinctStep(
             getTraits(pre_distinct_))
     , settings(std::move(settings_))
     , limit_hint(limit_hint_)
-    , columns(columns_)
+    , columns(bindColumnNames(columns_, *input_header_))
     , pre_distinct(pre_distinct_)
 {
+}
+
+Names DistinctStep::getColumnNames() const
+{
+    return getNamesByPositions(columns, *input_headers.front());
+}
+
+void DistinctStep::applyOrder(const SortDescription & sort_desc)
+{
+    distinct_sort_desc = bindSortDescription(sort_desc, *input_headers.front());
+}
+
+SortDescription DistinctStep::getSortDescription() const
+{
+    return getNamedSortDescription(distinct_sort_desc, *input_headers.front());
 }
 
 void DistinctStep::updateLimitHint(UInt64 hint)
@@ -205,6 +221,8 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                 pipeline.getSharedHeader(), settings.set_size_limits, pipeline.getNumStreams(), /*input_is_distinct_=*/ true));
         return;
     }
+
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before DistinctStep");
 
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_distinct,
@@ -344,7 +362,7 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
     else
     {
         bool first = true;
-        for (const auto & column : columns)
+        for (const auto & column : getColumnNames())
         {
             if (!first)
                 format_settings.out << ", ";
@@ -368,7 +386,7 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
 void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : columns)
+    for (const auto & column : getColumnNames())
         columns_array->add(column);
 
     map.add("Columns", std::move(columns_array));
@@ -382,6 +400,9 @@ void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
 
 void DistinctStep::updateOutputHeader()
 {
+    /// The output header is still the previous input header here.
+    columns = rebindColumnPositions(columns, *output_header, *input_headers.front());
+    distinct_sort_desc = rebindSortDescription(distinct_sort_desc, *output_header, *input_headers.front());
     output_header = input_headers.front();
 }
 
@@ -393,7 +414,7 @@ void DistinctStep::serializeSettings(QueryPlanSerializationSettings & plan_setti
 void DistinctStep::serialize(Serialization & ctx) const
 {
     writeVarUInt(columns.size(), ctx.out);
-    for (const auto & column : columns)
+    for (const auto & column : getColumnNames())
         ctx.writeColumnName(column);
 
     if (!ctx.for_cache_key)
@@ -417,9 +438,9 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
 
     size_t columns_size = 0;
     readVarUInt(columns_size, ctx.in);
-    Names column_names(columns_size);
+    Names column_names;
     for (size_t i = 0; i < columns_size; ++i)
-        readStringBinary(column_names[i], ctx.in);
+        readStringBinary(column_names.emplace_back(), ctx.in);
 
     bool preserve_input_order = false;
     readBinary(preserve_input_order, ctx.in);
