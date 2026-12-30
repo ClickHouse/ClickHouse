@@ -275,6 +275,28 @@ def test_schema_changes(started_cluster, mysql):
     sync(db)
     assert node.query(f"SELECT * FROM {db}.backfill ORDER BY id") == expected
 
+    # MySQL computes these values itself, without events of the rows: a default with an exponent, the values of an `ENUM`
+    # converted to the character set of the column, a new order of the values of an `ENUM` which a case-insensitive collation
+    # finds differently. The tables are read again and have what MySQL has.
+    mysql.query(
+        "SET SESSION sql_mode = ''",
+        f"CREATE TABLE {db}.evaluated (id INT PRIMARY KEY, e ENUM('a', 'A') CHARACTER SET binary)",
+        f"INSERT INTO {db}.evaluated VALUES (1, 1), (2, 2)",
+        f"ALTER TABLE {db}.evaluated ADD d DECIMAL(10, 2) DEFAULT 1.0e1",
+        f"ALTER TABLE {db}.evaluated MODIFY e ENUM('A', 'a') CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
+        f"CREATE TABLE {db}.enum_charset (id INT PRIMARY KEY, e ENUM('é') CHARACTER SET ascii)",
+        f"INSERT INTO {db}.enum_charset VALUES (1, 1)",
+        "SET SESSION sql_mode = DEFAULT",
+    )
+    sync(db)
+    for table, mysql_columns, columns in [
+        ("evaluated", "id, HEX(e), CAST(d AS UNSIGNED)", "id, hex(e), toUInt64(d)"),
+        ("enum_charset", "id, HEX(e)", "id, hex(e)"),
+    ]:
+        rows = mysql.query(f"SELECT {mysql_columns} FROM {db}.{table} ORDER BY id")
+        expected = "".join("\t".join(str(value) for value in row) + "\n" for row in rows)
+        assert node.query(f"SELECT {columns} FROM {db}.{table} ORDER BY id") == expected
+
     assert (
         node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")
         == "replicating\n"

@@ -7,6 +7,7 @@
 #include <Core/ServerUUID.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -86,6 +87,34 @@ bool isSafeCharsetChange(const String & from, const String & to)
     return from == to || to == "utf8mb4";
 }
 
+/// Whether a collation could take two values of an `ENUM` or a `SET` for the same one. When the list is changed, MySQL
+/// finds the text of every row in the new list by the collation of the column, which is not known here, and takes
+/// the first value which is equal to it: `a` becomes `A` in `ENUM('A', 'a') COLLATE utf8mb4_general_ci`. Many
+/// collations ignore the case of the letters and the spaces at the end; some ignore the accents and take other
+/// letters for equal, so the values which are not ASCII are not compared and are taken as possibly equal.
+bool valuesCanBeEqualInCollation(const ColumnDefinition & column)
+{
+    if (column.charset == "binary" || column.type.values.size() < 2)
+        return false;
+
+    UnorderedSetWithMemoryTracking<String> folded_values;
+    for (const auto & value : column.type.values)
+    {
+        String folded;
+        for (const char c : value)
+        {
+            if (!isASCII(c))
+                return true;
+            folded += toLowerIfAlphaASCII(c);
+        }
+        while (!folded.empty() && folded.back() == ' ')
+            folded.pop_back();
+        if (!folded_values.insert(std::move(folded)).second)
+            return true;
+    }
+    return false;
+}
+
 /// A change among `CHAR`, `VARCHAR`, `TEXT`, `ENUM` and `SET`. MySQL cuts the values which do not fit into the new type
 /// and replaces the values which are not in a new list, when its mode is not strict, without events in the binary log.
 bool isSafeCharacterChange(const ColumnDefinition & from, const ColumnDefinition & to)
@@ -102,6 +131,13 @@ bool isSafeCharacterChange(const ColumnDefinition & from, const ColumnDefinition
         /// of the list, so they must stay in their order.
         if (new_type.kind == old_type.kind)
         {
+            if (new_type == old_type && from.charset == to.charset)
+                return true;
+
+            /// The text of a row is found in the new list by the collation of the column, which can give another value.
+            if (valuesCanBeEqualInCollation(to))
+                return false;
+
             auto position = new_type.values.begin();
             for (const auto & value : old_type.values)
             {
