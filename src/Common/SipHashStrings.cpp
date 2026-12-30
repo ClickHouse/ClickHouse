@@ -5,6 +5,7 @@
 #include <base/unaligned.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 #if CH_SIMD_ARM || defined(__AVX2__)
@@ -174,6 +175,73 @@ void combine(T * hashes, Rhs && rhs, size_t num_rows)
     }
 }
 
+/// The hash of `hash` and `rhs`, the same as `combine` calculates for a row.
+template <typename T>
+T combineOne(T hash, T rhs)
+{
+    char pair[2 * sizeof(T)];
+    storeLittleEndian(pair, hash);
+    storeLittleEndian(pair + sizeof(T), rhs);
+    if constexpr (std::is_same_v<T, UInt128>)
+        return sipHash128(pair, sizeof(pair));
+    else
+        return sipHash64(pair, sizeof(pair));
+}
+
+/// Per chunk of rows, each element position is combined at once into the rows that have an element there.
+template <typename T>
+void combineArrays(T * all_hashes, const T * element_hashes, const UInt64 * offsets, size_t num_all_rows)
+{
+    /// Below this many rows `combine` hashes one row at a time, so the rows left are finished here one by one.
+    constexpr size_t min_rows = 8;
+    std::array<UInt64, stack_rows> starts{};
+    std::array<UInt64, stack_rows> sizes{};
+    std::array<UInt32, stack_rows> rows{};
+    std::array<T, stack_rows> chains{};
+    for (size_t begin = 0; begin < num_all_rows; begin += stack_rows)
+    {
+        const size_t num_rows = std::min(num_all_rows - begin, stack_rows);
+        T * hashes = all_hashes + begin;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            starts[i] = offsets[ssize_t(begin + i) - 1];
+            sizes[i] = offsets[begin + i] - starts[i];
+        }
+
+        /// `rows` holds the rows with an element at `position`, in order, and `chains` their hashes so far.
+        size_t num_active = 0;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            rows[num_active] = static_cast<UInt32>(i);
+            chains[num_active] = hashes[i];
+            num_active += sizes[i] != 0;
+        }
+        size_t position = 0;
+        for (; num_active >= min_rows; ++position)
+        {
+            combine(chains.data(), [&](size_t j) { return element_hashes[starts[rows[j]] + position]; }, num_active);
+            size_t num_left = 0;
+            for (size_t j = 0; j < num_active; ++j)
+            {
+                const UInt32 row = rows[j];
+                hashes[row] = chains[j];
+                rows[num_left] = row;
+                chains[num_left] = chains[j];
+                num_left += sizes[row] > position + 1;
+            }
+            num_active = num_left;
+        }
+        for (size_t j = 0; j < num_active; ++j)
+        {
+            const UInt32 row = rows[j];
+            T hash = chains[j];
+            for (size_t e = starts[row] + position; e < starts[row] + sizes[row]; ++e)
+                hash = combineOne(hash, element_hashes[e]);
+            hashes[row] = hash;
+        }
+    }
+}
+
 }
 
 void sipHash64PaddedStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 * hashes)
@@ -216,4 +284,14 @@ void sipHash64Combine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows)
 void sipHash64CombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows)
 {
     combine(hashes, [rhs](size_t) { return rhs; }, num_rows);
+}
+
+void sipHash128CombineArrays(UInt128 * hashes, const UInt128 * element_hashes, const UInt64 * offsets, size_t num_rows)
+{
+    combineArrays(hashes, element_hashes, offsets, num_rows);
+}
+
+void sipHash64CombineArrays(UInt64 * hashes, const UInt64 * element_hashes, const UInt64 * offsets, size_t num_rows)
+{
+    combineArrays(hashes, element_hashes, offsets, num_rows);
 }

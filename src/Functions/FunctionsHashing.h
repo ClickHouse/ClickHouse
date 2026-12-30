@@ -215,6 +215,10 @@ struct SipHash64Impl
     }
     static void applyCombine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows) { sipHash64Combine(hashes, rhs, num_rows); }
     static void applyCombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows) { sipHash64CombineWith(hashes, rhs, num_rows); }
+    static void applyCombineArrays(UInt64 * hashes, const UInt64 * element_hashes, const UInt64 * offsets, size_t num_rows)
+    {
+        sipHash64CombineArrays(hashes, element_hashes, offsets, num_rows);
+    }
 
     static constexpr bool use_int_hash_for_pods = false;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
@@ -333,6 +337,10 @@ struct SipHash128Impl
     }
     static void applyCombine(UInt128 * hashes, const UInt128 * rhs, size_t num_rows) { sipHash128Combine(hashes, rhs, num_rows); }
     static void applyCombineWith(UInt128 * hashes, UInt128 rhs, size_t num_rows) { sipHash128CombineWith(hashes, rhs, num_rows); }
+    static void applyCombineArrays(UInt128 * hashes, const UInt128 * element_hashes, const UInt64 * offsets, size_t num_rows)
+    {
+        sipHash128CombineArrays(hashes, element_hashes, offsets, num_rows);
+    }
 
     static constexpr bool use_int_hash_for_pods = false;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
@@ -1529,9 +1537,10 @@ private:
     /// They also hash the values of the other types and combine hashes several rows at a time. On little-endian the bytes
     /// they hash for a value of a number column are its bytes in the column.
     static constexpr bool hashes_many_rows = hashes_many_strings && std::endian::native == std::endian::little
-        && requires(ToType * hashes, const ToType * rhs, size_t n) {
+        && requires(ToType * hashes, const ToType * rhs, const UInt64 * offsets, size_t n) {
                Impl::applyCombine(hashes, rhs, n);
                Impl::applyCombineWith(hashes, ToType{}, n);
+               Impl::applyCombineArrays(hashes, rhs, offsets, n);
            };
 
     static bool hashManyRows()
@@ -1680,8 +1689,7 @@ private:
         }
     }
 
-    /// The loop of `executeArray` many rows at a time: per chunk, each element position is combined at once into the rows
-    /// that have an element there. Returns whether it did that.
+    /// The loop of `executeArray` many rows at a time. Returns whether it did that.
     template <bool first>
     static NO_INLINE bool combineManyArrays(
         ColumnArray::OffsetsView offsets,
@@ -1693,65 +1701,25 @@ private:
             if (!hashManyRows())
                 return false;
             constexpr size_t max_chunk_rows = 256;
-            /// Below this many rows `applyCombine` hashes one row at a time, so the rows left are finished here one by one.
-            constexpr size_t min_rows = 8;
-            std::array<UInt64, max_chunk_rows> starts{};
-            std::array<UInt64, max_chunk_rows> sizes{};
-            std::array<UInt32, max_chunk_rows> rows{};
-            std::array<ToType, max_chunk_rows> chains{};
-            std::array<ToType, max_chunk_rows> elements{};
+            std::array<ToType, max_chunk_rows> size_hashes{};
             for (size_t begin = 0; begin < offsets.size(); begin += max_chunk_rows)
             {
                 const size_t num_rows = std::min(offsets.size() - begin, max_chunk_rows);
                 ToType * hashes = vec_to.data() + begin;
                 for (size_t i = 0; i < num_rows; ++i)
                 {
-                    starts[i] = offsets[ssize_t(begin + i) - 1];
-                    sizes[i] = offsets[begin + i] - starts[i];
+                    const UInt64 array_size = offsets[begin + i] - offsets[ssize_t(begin + i) - 1];
                     /// The 32-bit hash of the size for `sipHash128` is kept for compatibility, see the loop of `executeArray`.
                     if constexpr (std::is_same_v<ToType, UInt64>)
-                        elements[i] = IntHash64Impl::apply(sizes[i]);
+                        size_hashes[i] = IntHash64Impl::apply(array_size);
                     else
-                        elements[i] = IntHash32Impl::apply(sizes[i]);
+                        size_hashes[i] = IntHash32Impl::apply(array_size);
                 }
                 if constexpr (first)
-                    std::copy_n(elements.data(), num_rows, hashes);
+                    std::copy_n(size_hashes.data(), num_rows, hashes);
                 else
-                    Impl::applyCombine(hashes, elements.data(), num_rows);
-
-                /// `rows` holds the rows with an element at `position`, in order, and `chains` their hashes so far.
-                size_t num_active = 0;
-                for (size_t i = 0; i < num_rows; ++i)
-                {
-                    rows[num_active] = static_cast<UInt32>(i);
-                    chains[num_active] = hashes[i];
-                    num_active += sizes[i] != 0;
-                }
-                size_t position = 0;
-                for (; num_active >= min_rows; ++position)
-                {
-                    for (size_t j = 0; j < num_active; ++j)
-                        elements[j] = element_hashes[starts[rows[j]] + position];
-                    Impl::applyCombine(chains.data(), elements.data(), num_active);
-                    size_t num_left = 0;
-                    for (size_t j = 0; j < num_active; ++j)
-                    {
-                        const UInt32 row = rows[j];
-                        hashes[row] = chains[j];
-                        rows[num_left] = row;
-                        chains[num_left] = chains[j];
-                        num_left += sizes[row] > position + 1;
-                    }
-                    num_active = num_left;
-                }
-                for (size_t j = 0; j < num_active; ++j)
-                {
-                    const UInt32 row = rows[j];
-                    ToType hash = chains[j];
-                    for (size_t e = starts[row] + position; e < starts[row] + sizes[row]; ++e)
-                        hash = Impl::combineHashes(hash, element_hashes[e]);
-                    hashes[row] = hash;
-                }
+                    Impl::applyCombine(hashes, size_hashes.data(), num_rows);
+                Impl::applyCombineArrays(hashes, element_hashes.data(), offsets.data() + begin, num_rows);
             }
             return true;
         }

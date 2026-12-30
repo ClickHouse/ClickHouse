@@ -1,0 +1,9 @@
+default	583	0	0
+Tuple(UInt64, LowCardinality(UUID))	583	0	0
+UUID	583	0	0
+UInt128	583	0	0
+FixedString(16)	583	0	0
+UInt64	583	0
+custom expression	583	0
+name_in_tags	['A','__name__','z']
+repeated_tag	['__name__','a','b']

@@ -112,7 +112,10 @@ private:
     /// True when the resolved id-generator references the `all_tags` identifier.
     bool id_generator_uses_all_tags = false;
 
-    /// Precomputed ExpressionActions for calculating the "id" column from a tags block.
+    /// Whether the "id" column is calculated by `TimeSeriesDefaultIDCalculator` and not by the actions below.
+    bool calculate_default_id = false;
+
+    /// Precomputed ExpressionActions for calculating the "id" column from a tags block, null if `calculate_default_id`.
     std::shared_ptr<ExpressionActions> calculate_id_actions;
     std::shared_ptr<ExpressionActions> convert_id_actions;
 
