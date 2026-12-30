@@ -74,7 +74,8 @@ uint64_t readVarUInt(const char *& position, const char * end)
         if (position == end)
             throw std::runtime_error("Truncated compact symbols varint");
 
-        uint8_t byte = static_cast<uint8_t>(*position++);
+        uint8_t byte = static_cast<uint8_t>(*position);
+        ++position;
         if (shift == 63 && (byte & 0xfe))
             throw std::runtime_error("Overflowing compact symbols varint");
 

@@ -365,6 +365,14 @@ bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
     return getContext()->getUserDefinedSQLObjectsStorage().has(function_name) && !isBuiltInFunctionName(function_name);
 }
 
+bool UserDefinedSQLFunctionFactory::canHaveName(const String & function_name, const ContextPtr & query_context) const
+{
+    /// WebAssembly and driver-based functions are in the storage too, and `CREATE OR REPLACE FUNCTION` can replace them.
+    return !isBuiltInFunctionName(function_name)
+        && (getContext()->getUserDefinedSQLObjectsStorage().has(function_name)
+            || !UserDefinedExecutableFunctionFactory::instance().has(function_name, query_context)); /// NOLINT(readability-static-accessed-through-instance)
+}
+
 VectorWithMemoryTracking<String> UserDefinedSQLFunctionFactory::getAllRegisteredNames() const
 {
     return getContext()->getUserDefinedSQLObjectsStorage().getAllObjectNames();
