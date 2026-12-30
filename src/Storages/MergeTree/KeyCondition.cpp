@@ -4109,9 +4109,13 @@ bool deterministicTransformMapsFloatZerosAlike(
     return (*transformed_zeros_column)[0] == (*transformed_zeros_column)[1];
 }
 
-/// Whether an element of a set, converted to the input type of `dag`, holds a float zero of any sign at any depth.
+/// Whether an element of a set, converted to the input type of `dag`, holds a float that satisfies `predicate` at any depth.
 /// An element that cannot be converted answers `true`, so that the caller stays conservative.
-bool setElementsHaveFloatZero(const ColumnPtr & set_column, const DataTypePtr & set_element_type, const DeterministicKeyTransformDag & dag)
+bool setElementsHaveFloat(
+    const ColumnPtr & set_column,
+    const DataTypePtr & set_element_type,
+    const DeterministicKeyTransformDag & dag,
+    bool (*predicate)(const Field &))
 {
     if (!anyInTypeTree(*dag.input_type, [](const IDataType & type) { return isFloat(type); }))
         return false;
@@ -4123,7 +4127,7 @@ bool setElementsHaveFloatZero(const ColumnPtr & set_column, const DataTypePtr & 
         return true;
 
     for (size_t i = 0; i < input_column->size(); ++i)
-        if (anyFieldSatisfies((*input_column)[i], isFloatZeroField))
+        if (anyFieldSatisfies((*input_column)[i], predicate))
             return true;
     return false;
 }
@@ -4546,7 +4550,7 @@ static bool keyToSetConversionMayCollapse(const DataTypePtr & key_type, const Da
     if (key_which.isStringOrFixedString())
         return !set_which.isString();
 
-    /// Integers and floats are cast exactly or not at all, also a native one without a custom serialization into an `Enum`.
+    /// Integers and floats, except a NaN, are cast exactly or not at all, also a native one without a custom serialization into an `Enum`.
     if ((key_which.isInteger() || key_which.isFloat())
         && (set_which.isInteger() || set_which.isFloat()
             || (set_which.isEnum() && (key_which.isNativeInteger() || key_which.isFloat()) && !key_unwrapped->getCustomSerialization())))
@@ -4729,8 +4733,13 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             /// A `Set` matches a float zero with the zero of the other sign. When the transform tells the two apart
             /// (`toString(-0.0)` is `'-0'`), the transformed element describes only one of them, and the index would
             /// prune the rows holding the other one, as for a constant in `transformConstantByDeterministicKeyFunctions`.
-            if (setElementsHaveFloatZero(set_column, set_element_type, set_transforming_dag)
+            if (setElementsHaveFloat(set_column, set_element_type, set_transforming_dag, isFloatZeroField)
                 && !deterministicTransformMapsFloatZerosAlike(set_transforming_dag, set_transforming_dag.input_type, set_transforming_dag.input_name))
+                return false;
+
+            /// A cast into another type merges NaNs with different bits, which a transform such as `cityHash64` tells apart.
+            if (!removeLowCardinalityAndNullable(set_element_type)->equals(*removeLowCardinalityAndNullable(set_transforming_dag.input_type))
+                && setElementsHaveFloat(set_column, set_element_type, set_transforming_dag, isNaNField))
                 return false;
 
             bool dag_cast_is_exact = true;

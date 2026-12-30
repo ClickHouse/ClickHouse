@@ -94,6 +94,13 @@ INSERT INTO t_fz VALUES (-0.), (0.), (1.);
 SELECT count() FROM t_fz WHERE x IN (SELECT '0');
 SELECT count() FROM t_fz WHERE x NOT IN (SELECT '0');
 
+-- NaNs with different bits become one `Float32` NaN, or the same text, while `cityHash64` tells them apart.
+CREATE TABLE t_nan (x Float64) ENGINE = MergeTree PARTITION BY cityHash64(x) ORDER BY tuple();
+INSERT INTO t_nan SELECT reinterpretAsFloat64(arrayJoin([0x7ff8000000000000, 0x7ff8000000000001, 0xfff8000000000000, reinterpretAsUInt64(1.)]));
+SELECT count() FROM t_nan WHERE x IN (SELECT toFloat32(nan));
+SELECT count() FROM t_nan WHERE x IN (SELECT 'nan');
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT x FROM t_nan WHERE x IN (SELECT toFloat32(1))) WHERE explain ILIKE '%Parts: 1/4%';
+
 -- A set whose cast merges nothing, or whose changed keys `IN` does not match, keeps pruning.
 CREATE TABLE t_dt (d DateTime('UTC')) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
 INSERT INTO t_dt VALUES ('2023-02-01 00:00:00'), ('2023-02-03 13:00:00');
