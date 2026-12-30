@@ -42,6 +42,7 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO t_after_commit VALUES (2)"
 trap '
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_after_commit_pause" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_force_unknown_state_after_commit" 2>/dev/null || true
+    tx_rollback_all
 ' EXIT
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_after_commit"
