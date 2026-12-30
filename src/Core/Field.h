@@ -598,7 +598,8 @@ public:
     }
 
     [[nodiscard]] String dump() const;
-    static Field restoreFromDump(std::string_view dump_);
+    /// With `plain_string_fallback`, a string without a dump prefix is returned as is, but a malformed dump still throws.
+    static Field restoreFromDump(std::string_view dump_, bool plain_string_fallback = false);
 
     /// If this Field is a NumberLiteral, resolve it to a concrete numeric type
     /// (Float64 for decimal-looking strings, UInt128/Int128/etc for big integers).
@@ -1067,10 +1068,6 @@ inline bool isFloatZeroField(const Field & f)
 /// The predicates above answer for a single value, while `Array`, `Tuple`, `Map` and `Object` hold Fields,
 /// so they say nothing about what a container carries.
 bool anyFieldSatisfies(const Field & field, bool (*predicate)(const Field &));
-
-/// Like `operator==`, except that aggregate function states compare by the function and the state instead of throwing
-/// when the functions differ: states of different functions can share a type that `IDataType::equals` considers equal.
-bool sameConstantValue(const Field & lhs, const Field & rhs);
 
 }
 
