@@ -32,6 +32,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_analyzer;
+    extern const SettingsString database;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
 }
 
@@ -337,6 +338,10 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
     }
+
+    /// As `executeQuery` does: the `database` setting of the definer's profile is equivalent to `USE`.
+    if (const String database = new_context->getSettingsRef()[Setting::database]; !database.empty() && database != new_context->getCurrentDatabase())
+        new_context->setCurrentDatabase(database);
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
     restrictSQLSecurityOverriddenSettings(*new_context);

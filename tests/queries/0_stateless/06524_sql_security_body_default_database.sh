@@ -14,7 +14,9 @@ rdb="${CLICKHOUSE_DATABASE_1}"
 u="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 definer="definer_${u}"
 definer_db="definer_db_${u}"
+definer_setting="definer_setting_${u}"
 definer_mv="definer_mv_${u}"
+definer_pr="definer_pr_${u}"
 reader="reader_${u}"
 is_allowed="is_allowed_${u}"
 
@@ -24,13 +26,13 @@ cleanup()
     ${CLICKHOUSE_CLIENT} --query "
         DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
         DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
-        DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_none, ${db}.v_invoker,
-            ${db}.v_join, ${db}.v_function, ${db}.v_plain, ${db}.v_pr SYNC;
+        DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_definer_setting,
+            ${db}.v_none, ${db}.v_invoker, ${db}.v_join, ${db}.v_function, ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in SYNC;
         DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
         DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain, ${db}.pr SYNC;
         DROP FUNCTION IF EXISTS ${is_allowed};
         DROP DATABASE IF EXISTS ${rdb} SYNC;
-        DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_mv}, ${reader};
+        DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_setting}, ${definer_mv}, ${definer_pr}, ${reader};
     "
 }
 
@@ -49,7 +51,9 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE DATABASE ${rdb};
     CREATE USER ${definer};
     CREATE USER ${definer_db} DEFAULT DATABASE ${db};
+    CREATE USER ${definer_setting} SETTINGS database = '${db}';
     CREATE USER ${definer_mv};
+    CREATE USER ${definer_pr} SETTINGS sql_security_view_isolation = 'transparent', parallel_replicas_allow_in_with_subquery = 0;
     CREATE USER ${reader};
     GRANT SHOW DATABASES ON ${rdb}.* TO ${reader};
 "
@@ -58,14 +62,16 @@ echo "--- the database of the body: the user chooses rdb in the query, then with
 ${CLICKHOUSE_CLIENT} --query "
     CREATE VIEW ${db}.v_definer DEFINER = ${definer} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
     CREATE VIEW ${db}.v_definer_db DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
+    CREATE VIEW ${db}.v_definer_setting DEFINER = ${definer_setting} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
     CREATE VIEW ${db}.v_none SQL SECURITY NONE AS SELECT currentDatabase() AS d, getSetting('database') AS s;
     CREATE VIEW ${db}.v_invoker SQL SECURITY INVOKER AS SELECT currentDatabase() AS d, getSetting('database') AS s;
     GRANT SELECT ON ${db}.v_definer TO ${reader};
     GRANT SELECT ON ${db}.v_definer_db TO ${reader};
+    GRANT SELECT ON ${db}.v_definer_setting TO ${reader};
     GRANT SELECT ON ${db}.v_none TO ${reader};
     GRANT SELECT ON ${db}.v_invoker TO ${reader};
 "
-for view in v_definer v_definer_db v_none v_invoker
+for view in v_definer v_definer_db v_definer_setting v_none v_invoker
 do
     ${CLICKHOUSE_CLIENT} --user "${reader}" --query "
         SELECT '${view}', $(name_of d), $(name_of s) FROM ${db}.${view} SETTINGS database = '${rdb}';
@@ -162,13 +168,24 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO ${db}.pr VALUES (1), (2), (3);
     GRANT SELECT ON ${db}.pr TO ${definer_db};
 "
+parallel_replicas="enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_allow_view_over_mergetree = 1,
+    parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0, parallel_replicas_min_number_of_rows_per_replica = 0"
 # The initiator sends the view to the replicas only if it finds the MergeTree table that the view reads.
 ${CLICKHOUSE_CLIENT} --query "
     USE ${rdb};
-    SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
-        parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_allow_view_over_mergetree = 1,
-        parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 1, automatic_parallel_replicas_mode = 0,
-        parallel_replicas_min_number_of_rows_per_replica = 0;
+    SET ${parallel_replicas}, parallel_replicas_local_plan = 1;
     SELECT count() > 0 FROM (EXPLAIN SELECT id FROM ${db}.v_pr)
         WHERE explain LIKE '%ReadFromRemoteParallelReplicas%' AND explain LIKE '%v_pr%';
     SELECT id FROM ${db}.v_pr ORDER BY id"
+
+echo "--- parallel replicas over the view: the reader has no grant on its table, every row is returned once"
+${CLICKHOUSE_CLIENT} --query "
+    GRANT SELECT ON ${db}.pr TO ${definer_pr};
+    CREATE VIEW ${db}.v_pr_in DEFINER = ${definer_pr} SQL SECURITY DEFINER
+        AS SELECT id FROM ${db}.pr WHERE id IN (SELECT id FROM ${db}.pr);
+    GRANT SELECT ON ${db}.v_pr_in TO ${reader};
+"
+${CLICKHOUSE_CLIENT} --user "${reader}" --query "
+    SET ${parallel_replicas}, parallel_replicas_local_plan = 0;
+    SELECT count(), sum(id) FROM ${db}.v_pr_in"

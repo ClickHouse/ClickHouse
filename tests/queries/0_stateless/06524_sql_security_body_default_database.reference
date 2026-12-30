@@ -3,6 +3,8 @@ v_definer	server default	empty
 v_definer	server default	empty
 v_definer_db	db	db
 v_definer_db	db	db
+v_definer_setting	db	db
+v_definer_setting	db	db
 v_none	server default	empty
 v_none	server default	empty
 v_invoker	rdb	rdb
@@ -25,3 +27,5 @@ dict_none	rdb
 1
 2
 3
+--- parallel replicas over the view: the reader has no grant on its table, every row is returned once
+3	6

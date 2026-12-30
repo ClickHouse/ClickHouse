@@ -801,13 +801,23 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     if (isSealed(*metadata_snapshot, context, view_context))
         return nullptr;
 
+    /// Only the database comes from the context of the view's query: the rights and the settings are the reader's.
+    /// Unchecked, because that database can be dropped: then only the names without a database do not resolve.
+    ContextPtr lookup_context = context;
+    if (const auto database = view_context->getCurrentDatabase(); !database.empty() && database != context->getCurrentDatabase())
+    {
+        auto context_with_database = Context::createCopy(context);
+        context_with_database->setCurrentDatabaseUnchecked(database);
+        lookup_context = std::move(context_with_database);
+    }
+
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), view_context);
-        QueryTreePassManager pass_manager(view_context);
+        inner_query_tree = buildQueryTree(inner_query_ast->clone(), lookup_context);
+        QueryTreePassManager pass_manager(lookup_context);
         /// A stored view body reads table names as written; the query of a table function such as `view` does not.
         addQueryTreePasses(
             pass_manager,
@@ -823,7 +833,9 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     }
     catch (const Exception &)
     {
-        /// The view may reference table functions or have other constructs that prevent resolution with the context of its query.
+        /// The view may reference table functions, use SQL SECURITY DEFINER,
+        /// or have other constructs that prevent resolution with the current user's context.
+        /// Example: 03667_view_with_s3_cluster_and_sql_security_definer.
         /// Just return nullptr to indicate the view is not suitable for this optimization.
         tryLogCurrentException(
             __func__, fmt::format("Failed to resolve inner query of view {}", getStorageID().getFullTableName()), LogsLevel::trace);
@@ -928,7 +940,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
         return nullptr;
     };
 
-    return find_storage(inner_query_tree.get(), view_context);
+    return find_storage(inner_query_tree.get(), lookup_context);
 }
 
 bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
