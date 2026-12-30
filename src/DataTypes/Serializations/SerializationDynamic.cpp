@@ -23,6 +23,7 @@
 #include <Formats/EscapingRuleUtils.h>
 
 #include <algorithm>
+#include <functional>
 #include <unordered_set>
 
 namespace DB
@@ -973,7 +974,7 @@ void SerializationDynamic::deserializeBinaryIntoString(String & value, ReadBuffe
     DataTypePtr type;
     SerializationPtr serialization;
     MutableColumnPtr column;
-    readParsedValueIntoString(value, istr, [&](ReadBuffer & buf)
+    auto decode_value = [&](ReadBuffer & buf)
     {
         /// A `Field` is enough for a simple type: both decoders read the same bytes, and the value is never serialized again.
         if (const auto * element = tryReadSimpleType(buf))
@@ -993,7 +994,9 @@ void SerializationDynamic::deserializeBinaryIntoString(String & value, ReadBuffe
         serialization = getDataTypesCache().getSerialization(type->getName(), type);
         column = type->createColumn();
         serialization->deserializeBinary(*column, buf, settings);
-    });
+    };
+    /// Without `std::ref`, `std::function` allocates memory for the captures on every call.
+    readParsedValueIntoString(value, istr, std::ref(decode_value));
 
     if (isNothing(type))
     {
