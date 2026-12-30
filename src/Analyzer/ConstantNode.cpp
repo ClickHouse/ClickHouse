@@ -9,7 +9,6 @@
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/assert_cast.h>
-#include <Common/FieldBinaryEncoding.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/Utils.h>
@@ -563,12 +562,9 @@ std::vector<String> getIgnoredTypeDetails(const IDataType & type)
             result.push_back(mixin->hasExplicitTimeZone() ? mixin->getTimeZone().getTimeZone() : String());
         else if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&t))
         {
-            for (const auto & parameter : aggregate_function_type->getParameters())
-            {
-                WriteBufferFromOwnString buf;
-                encodeField(parameter, buf);
-                result.push_back(buf.str());
-            }
+            /// As in the type name, so that a shard, which rebuilds the constant from that name, gets the same hash.
+            if (const auto parameters = aggregate_function_type->getParameters(); !parameters.empty())
+                result.push_back(DataTypeAggregateFunction::formatParameters(parameters));
             for (const auto & argument_type : aggregate_function_type->getArgumentsDataTypes())
                 std::ranges::copy(getIgnoredTypeDetails(*argument_type), std::back_inserter(result));
         }
