@@ -723,58 +723,39 @@ void PrometheusHTTPProtocolAPI::getMetadata(
     /// Reads the inner metric families table directly, so refuses a row policy or a table filter on the source.
     checkTimeSeriesSelectorSource(time_series_storage_id, getContext());
 
-    const char * metric_family_column_name = TimeSeriesColumnNames::getInnerMetricFamily(time_series_version);
-
-    /// The metric families target table may declare its columns as String, LowCardinality(String) or Nullable(String),
-    /// so normalize them to plain strings with NULL meaning an empty string.
-    auto normalize_column = [](const char * column_name)
-    {
-        return makeASTFunction(
-            "ifNull",
-            makeASTFunction("toString", make_intrusive<ASTIdentifier>(column_name)),
-            make_intrusive<ASTLiteral>(String{}));
-    };
-
-    /// groupUniqArray() deduplicates the metadata entries of each metric family: the metric families target table typically
-    /// contains duplicate rows until they're merged. With `limit_per_metric` set it also caps the number of entries
-    /// per family, choosing an arbitrary subset like Prometheus does. arraySort() and ORDER BY make the result deterministic.
-    auto group_uniq_array = makeASTFunction(
-        "groupUniqArray",
+    /// `timeSeriesFindMetricFamilies` returns each metadata entry of a metric family once, and groupArray() collects them.
+    /// With `limit_per_metric` set it also caps the number of entries per family, choosing an arbitrary subset like Prometheus does.
+    /// arraySort() and ORDER BY make the result deterministic.
+    auto group_array = makeASTFunction(
+        "groupArray",
         makeASTFunction(
             "tuple",
-            normalize_column(TimeSeriesColumnNames::Type),
-            normalize_column(TimeSeriesColumnNames::Help),
-            normalize_column(TimeSeriesColumnNames::Unit)));
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Type),
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Help),
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Unit)));
     if (limit_per_metric > 0)
-        group_uniq_array = addParametersToAggregateFunction(std::move(group_uniq_array), make_intrusive<ASTLiteral>(limit_per_metric));
+        group_array = addParametersToAggregateFunction(std::move(group_array), make_intrusive<ASTLiteral>(limit_per_metric));
 
-    /// The alias must differ from the names of the columns of the metric families target table, otherwise the GROUP BY key
-    /// below would refer to the alias instead of the column.
-    auto metric_family = normalize_column(metric_family_column_name);
-    metric_family->setAlias("__metric_family");
-    auto metadata_entries = makeASTFunction("arraySort", std::move(group_uniq_array));
+    auto metadata_entries = makeASTFunction("arraySort", std::move(group_array));
     metadata_entries->setAlias("metadata");
 
-    /// SELECT ifNull(toString(metric_family), '') AS __metric_family, arraySort(groupUniqArray(...)) AS metadata
-    /// FROM timeSeriesMetricFamilies(database, table) [WHERE metric_family = metric]
-    /// GROUP BY ... ORDER BY ... [LIMIT limit]
-    PrometheusQueryToSQL::SelectQueryBuilder builder;
-    builder.select_list.push_back(std::move(metric_family));
-    builder.select_list.push_back(std::move(metadata_entries));
-    builder.from_table_function = makeASTFunction(
-        "timeSeriesMetricFamilies",
-        make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()),
-        make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()));
-
-    /// Filter on the raw column so the primary key of the metric families target table can be used.
+    /// Without the `metric` parameter the endpoint returns all the metric families.
+    ASTs arguments;
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage_id.getDatabaseName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage_id.getTableName()));
     if (!metric_param.empty())
-        builder.where = makeASTFunction(
-            "equals",
-            make_intrusive<ASTIdentifier>(metric_family_column_name),
-            make_intrusive<ASTLiteral>(metric_param));
+        arguments.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("metric_family"), make_intrusive<ASTLiteral>(metric_param)));
 
-    builder.group_by.push_back(normalize_column(metric_family_column_name));
-    builder.order_by.push_back(normalize_column(metric_family_column_name));
+    /// SELECT metric_family, arraySort(groupArray((type, help, unit))) AS metadata
+    /// FROM timeSeriesFindMetricFamilies(database, table[, metric_family = metric])
+    /// GROUP BY metric_family ORDER BY metric_family [LIMIT limit]
+    PrometheusQueryToSQL::SelectQueryBuilder builder;
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
+    builder.select_list.push_back(std::move(metadata_entries));
+    builder.from_table_function = makeASTFunction("timeSeriesFindMetricFamilies", std::move(arguments));
+
+    builder.group_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
+    builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricFamily));
     builder.order_direction = 1;
 
     /// LIMIT 0 returns an empty result, matching how Prometheus handles `limit=0`.
@@ -791,7 +772,7 @@ void PrometheusHTTPProtocolAPI::getMetadata(
         [&] { writeString(R"({"status":"success","data":{)", response); },
         [&](const Block & block)
         {
-            const auto & metric_family_column = *block.getByName("__metric_family").column;
+            const auto & metric_family_column = *block.getByName(TimeSeriesColumnNames::MetricFamily).column;
             const auto & metadata_column = typeid_cast<const ColumnArray &>(*block.getByName("metadata").column);
             const auto & offsets = metadata_column.getOffsets();
             const auto & entry_column = typeid_cast<const ColumnTuple &>(metadata_column.getData());

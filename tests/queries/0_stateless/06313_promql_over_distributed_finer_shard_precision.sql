@@ -7,7 +7,7 @@
 
 SET allow_experimental_time_series_table = 1;
 
-DROP TABLE IF EXISTS ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u;
+DROP TABLE IF EXISTS ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u, ts_ref_u;
 CREATE TABLE ts_fine (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries;
 INSERT INTO ts_fine (metric_name, tags, samples) VALUES
     ('edge', {}, [(fromUnixTimestamp64Micro(100000999), 1), (fromUnixTimestamp64Micro(100001000), 2),
@@ -48,4 +48,11 @@ SELECT count() FROM prometheusQuery(ts_dist_u, 'u[1s]', 141);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', -140);
 SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 6400000000);
 
-DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u;
+-- A saturating conversion moves the sample of `n` from before the epoch to it, so the clipped lower bound must not drop it.
+SET date_time_overflow_behavior = 'saturate';
+CREATE TABLE ts_ref_u (samples Array(Tuple(DateTime, Float64))) ENGINE = TimeSeries;
+INSERT INTO ts_ref_u (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_dist_u;
+SELECT 'distributed', value FROM prometheusQuery(ts_dist_u, 'n', 140);
+SELECT 'reference', value FROM prometheusQuery(ts_ref_u, 'n', 140);
+
+DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_same, ts_dist_u, ts_ref_u;

@@ -315,16 +315,13 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
     const auto & settings = query_context->getSettingsRef();
     auto max_threads = getEffectiveMaxThreads(*query_context);
     plan.addStep(std::make_unique<AggregatingStep>(
-        plan.getCurrentHeader(),
-        getAggregatorParams(query_context, keys, aggregates),
-        GroupingSetsParamsList{},
-        /*final_=*/false,
-        settings[Setting::max_block_size],
+        AggregationDescription(
+            plan.getCurrentHeader(), keys, aggregates, /*grouping_sets_=*/{}, /*flags=*/{}, getAggregationMethods(settings)),
+        getAggregationSettings(query_context),
         settings[Setting::aggregation_in_order_max_block_bytes],
         /*merge_threads_=*/max_threads,
         /*temporary_data_merge_threads_=*/max_threads,
         /*storage_has_evenly_distributed_read_=*/false,
-        /*group_by_use_nulls_=*/false,
         SortDescription{},
         SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
@@ -339,8 +336,12 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 
 Block ProjectionPlanner::getHeaderOfAggregateProjection()
 {
-    auto aggregated_header = getAggregatorParams(planner_context->getQueryContext(), getUniquePlannerKeyNames(), aggregates)
-        .getHeader(getHeaderWithoutExecution(buildKeysAndArgumentsActions()), /*final=*/false);
+    auto aggregated_header = Aggregator::Params::getHeader(
+        getHeaderWithoutExecution(buildKeysAndArgumentsActions()),
+        /*only_merge=*/false,
+        getUniquePlannerKeyNames(),
+        aggregates,
+        /*final=*/false);
     return getHeaderWithoutExecution(buildStoredNamesActions(aggregated_header));
 }
 

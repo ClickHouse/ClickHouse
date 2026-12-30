@@ -143,6 +143,7 @@ void CustomSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
     buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
+    format_reader->resetState();
 }
 
 void CustomSeparatedRowInputFormat::resetReadBuffer()
@@ -534,6 +535,10 @@ void CustomSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
+}
+
+void CustomSeparatedFormatReader::resetState()
+{
     columns = 0;
     format_settings.csv.delimiter = default_csv_delimiter;
     format_settings.csv.custom_delimiter.clear();

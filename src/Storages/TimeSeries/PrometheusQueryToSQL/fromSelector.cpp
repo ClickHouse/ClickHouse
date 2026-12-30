@@ -89,14 +89,19 @@ namespace
         const DateTime64 max_representable = timeSeriesMaxRepresentableTime(timestamp_type);
         distributed_min_time.value = std::clamp(distributed_min_time.value, min_representable.value, max_representable.value);
         distributed_max_time.value = std::clamp(distributed_max_time.value, min_representable.value, max_representable.value);
+        /// A bound at the limit of that type is left out: a saturating conversion moves the samples beyond the limit onto it.
         if (distributed_min_time.value > min_representable.value)
+        {
             --distributed_min_time.value;
+            selector_function->arguments->children.push_back(makeASTFunction(
+                "equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(distributed_min_time, timestamp_type)));
+        }
         if (distributed_max_time.value < max_representable.value)
+        {
             ++distributed_max_time.value;
-        selector_function->arguments->children.push_back(makeASTFunction(
-            "equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(distributed_min_time, timestamp_type)));
-        selector_function->arguments->children.push_back(makeASTFunction(
-            "equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(distributed_max_time, timestamp_type)));
+            selector_function->arguments->children.push_back(makeASTFunction(
+                "equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(distributed_max_time, timestamp_type)));
+        }
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
         selector_function->arguments->children.push_back(makeASTFunction(
             "equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"id_timestamp_value_checked"})));
