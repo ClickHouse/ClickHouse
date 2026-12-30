@@ -22,6 +22,6 @@ PID=$!
 exec {fifo_fd}> "$FIFO"
 echo "Open descriptors: $(readlink /proc/$PID/fd/* | grep -c -F "$FILE")"
 exec {fifo_fd}>&-
-wait $PID
+wait $PID || echo "clickhouse-local failed"
 
 rm "$FIFO"
