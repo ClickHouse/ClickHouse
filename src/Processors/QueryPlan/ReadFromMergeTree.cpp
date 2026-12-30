@@ -4943,8 +4943,19 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
                 return filterPartsNamesByPrimaryKeyAndSkipIndexes(filter_context, parts_ranges_map, parts_to_analyze);
             };
 
+            /// the replicas do not know about FINAL, so they get the bounds of comparison chains with the filter
+            const ActionsDAG * filter_for_replicas = query_info_.filter_actions_dag.get();
+            std::optional<ActionsDAG> filter_with_bounds;
+            if (filter_for_replicas && !query_info_.isFinal() && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
+            {
+                filter_with_bounds = filter_for_replicas->clone();
+                auto & outputs = filter_with_bounds->getOutputs();
+                outputs = {QueryPlanOptimizations::addBoundsOfComparisonChains(*filter_with_bounds, outputs.front(), context_)};
+                filter_for_replicas = &*filter_with_bounds;
+            }
+
             DistributedIndexAnalysisPartsRanges distributed_index_analysis = distributedIndexAnalysisOnReplicas(data.getStorageID(),
-                query_info_.filter_actions_dag.get(),
+                filter_for_replicas,
                 result.sampling.filter_function,
                 indexes_column_names,
                 res_parts,

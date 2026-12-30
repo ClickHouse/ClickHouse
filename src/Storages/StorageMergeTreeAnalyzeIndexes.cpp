@@ -210,6 +210,10 @@ protected:
         const StorageSnapshotPtr storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
         const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
+        /// the filter can mix conditions before and after a merge of FINAL, so only the initiator derives bounds of chains
+        auto index_context = Context::createCopy(context);
+        index_context->setSetting("optimize_and_compare_chain", false);
+
         std::optional<ReadFromMergeTree::Indexes> indexes;
         ReadFromMergeTree::buildIndexes(
             indexes,
@@ -218,7 +222,7 @@ protected:
             parts_ranges,
             vector_search_parameters,
             /*top_k_filter_info=*/ std::nullopt,
-            context,
+            index_context,
             query_info,
             metadata_snapshot);
 
