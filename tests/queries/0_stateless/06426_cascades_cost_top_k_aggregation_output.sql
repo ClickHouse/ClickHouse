@@ -50,4 +50,10 @@ SELECT '-- all groups, because a bucket has less than 64 groups for each row of 
 EXPLAIN SELECT k, sum(v) AS s FROM t_top_k_output GROUP BY k ORDER BY s DESC LIMIT 1000
 SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, max_threads = 4;
 
+SELECT '-- the best groups only, selected by a sum of narrow integers, and not with less than 64 groups for each row: one node, distributed';
+EXPLAIN SELECT k, sum(toUInt32(v)) AS s FROM t_top_k_output GROUP BY k ORDER BY s DESC LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, max_threads = 4;
+EXPLAIN SELECT k, sum(toUInt32(v)) AS s FROM t_top_k_output GROUP BY k ORDER BY s DESC LIMIT 1000
+SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, max_threads = 4;
+
 DROP TABLE t_top_k_output;

@@ -1,6 +1,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
@@ -12,6 +13,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsBool join_use_nulls;
 }
 
@@ -77,8 +79,11 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
+        /// WITH TOTALS keys are reported as NULL in the totals row, so they must be
+        /// resolved as Nullable here too (kept in sync with the planner-side gate).
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
-            && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube());
+            && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube()
+                || (query_node->isGroupByWithTotals() && context->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
     }
 
     if (context)
@@ -113,6 +118,15 @@ IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope()
     }
 
     return scope_to_check;
+}
+
+bool IdentifierResolveScope::isResolvingAsofJoinExpression() const
+{
+    const auto * nearest_join_query_scope = joins_count > 0 ? getNearestQueryScope() : nullptr;
+    const auto * query_node = nearest_join_query_scope ? nearest_join_query_scope->scope_node->as<QueryNode>() : nullptr;
+    const auto * join_node = query_node ? query_node->getJoinTreeNode()->as<JoinNode>() : nullptr;
+    return join_node && join_node->getStrictness() == JoinStrictness::Asof
+        && expressions_in_resolve_process_stack.has(join_node->getJoinExpression().get());
 }
 
 AnalysisTableExpressionData & IdentifierResolveScope::getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node)
