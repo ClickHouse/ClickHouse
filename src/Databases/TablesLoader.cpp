@@ -168,7 +168,7 @@ LoadTaskPtrs TablesLoader::startupTablesAsync(const LoadJobSet & startup_after)
 
 void TablesLoader::buildDependencyGraph()
 {
-    std::unordered_map<UUID, StorageID> time_series_by_inner_uuid;
+    std::unordered_multimap<UUID, StorageID> time_series_by_inner_uuid;
 
     for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
     {
@@ -194,7 +194,7 @@ void TablesLoader::buildDependencyGraph()
         if (create_query.is_time_series_table && create_query.targets)
         {
             for (const auto & target : create_query.targets->targets)
-                if (target.inner_uuid != UUIDHelpers::Nil)
+                if (target.table_id.empty() && target.inner_uuid != UUIDHelpers::Nil)
                     time_series_by_inner_uuid.emplace(target.inner_uuid, StorageID{table_name});
         }
     }
@@ -205,8 +205,8 @@ void TablesLoader::buildDependencyGraph()
     {
         for (const auto & [table_name, table_metadata] : metadata.parsed_tables)
         {
-            auto it = time_series_by_inner_uuid.find(table_metadata.ast->as<const ASTCreateQuery &>().uuid);
-            if (it != time_series_by_inner_uuid.end())
+            auto [begin, end] = time_series_by_inner_uuid.equal_range(table_metadata.ast->as<const ASTCreateQuery &>().uuid);
+            for (auto it = begin; it != end; ++it)
                 mv_to_dependencies.addDependency(it->second, StorageID{table_name});
         }
     }
