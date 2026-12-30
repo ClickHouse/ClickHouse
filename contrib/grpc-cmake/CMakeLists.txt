@@ -11,13 +11,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(_gRPC_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/grpc")
 set(_gRPC_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/grpc")
 
-if(TARGET OpenSSL::SSL)
-  set(gRPC_USE_UNSECURE_LIBRARIES FALSE)
-
-  add_definitions(-DOPENSSL_NO_ENGINE)
-else()
-  set(gRPC_USE_UNSECURE_LIBRARIES TRUE)
-endif()
+add_definitions(-DOPENSSL_NO_ENGINE)
 
 # Resolve names with the native resolver, which uses `getaddrinfo`, rather than with `c-ares`, which sends DNS
 # queries by itself: the server applies `remote_url_allow_hosts` in `getaddrinfo` (src/Common/NameResolutionFilter.cpp).
@@ -45,11 +39,7 @@ if (OS_SUNOS)
 endif()
 
 set(gRPC_INCLUDE_DIRS "${ClickHouse_SOURCE_DIR}/contrib/grpc/include")
-if(gRPC_USE_UNSECURE_LIBRARIES)
-  set(gRPC_LIBRARIES grpc_unsecure grpc++_unsecure)
-else()
-  set(gRPC_LIBRARIES grpc grpc++)
-endif()
+set(gRPC_LIBRARIES grpc grpc++)
 add_library(_ch_contrib_grpc INTERFACE)
 target_link_libraries(_ch_contrib_grpc INTERFACE ${gRPC_LIBRARIES})
 target_include_directories(_ch_contrib_grpc SYSTEM INTERFACE ${gRPC_INCLUDE_DIRS})

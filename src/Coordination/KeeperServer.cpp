@@ -3,8 +3,6 @@
 #include <Common/ProfiledLocks.h>
 #include <Interpreters/Context.h>
 
-#include "config.h"
-
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperLogStore.h>
@@ -45,14 +43,12 @@
 
 #include <algorithm>
 
-#if USE_SSL
-#    include <Server/CertificateReloader.h>
-#    include <openssl/ssl.h>
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/Utility.h>
-#    include <Poco/StringTokenizer.h>
-#endif
+#include <Server/CertificateReloader.h>
+#include <openssl/ssl.h>
+#include <Poco/Net/Context.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/Utility.h>
+#include <Poco/StringTokenizer.h>
 
 #include <chrono>
 #include <mutex>
@@ -125,7 +121,6 @@ namespace CoordinationSetting
 namespace ErrorCodes
 {
     extern const int RAFT_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int LOGICAL_ERROR;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int OPENSSL_ERROR;
@@ -136,8 +131,6 @@ using namespace std::chrono_literals;
 
 namespace
 {
-
-#if USE_SSL
 
 auto getSslContextProvider(const Poco::Util::AbstractConfiguration & config, std::string_view key)
 {
@@ -277,7 +270,6 @@ void setSSLParams(nuraft::asio_service::options & asio_opts)
                 == Poco::Net::Context::VERIFY_NONE;
     }
 }
-#endif
 
 std::string checkAndGetSuperdigest(const String & user_and_digest)
 {
@@ -710,15 +702,11 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
 
     if (state_manager->isSecure())
     {
-#if USE_SSL
         setSSLParams(asio_opts);
         if (asio_opts.skip_verification_)
             LOG_WARNING(
                 log,
                 "Keeper Raft peer certificate verification is disabled because `openSSL.client.verificationMode` is set to `none`");
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for NuRaft is disabled because ClickHouse was built without SSL support.");
-#endif
     }
     if (is_recovering)
         enterRecoveryMode(params);
