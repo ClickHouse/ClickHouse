@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Defines.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
@@ -45,7 +46,7 @@ public:
     explicit LimitByStep(
             const SharedHeader & input_header_,
             Settings settings_,
-            size_t group_length_, size_t group_offset_, Names columns_, bool always_read_till_end_ = false);
+            size_t group_length_, size_t group_offset_, const Names & columns_, bool always_read_till_end_ = false);
 
     [[nodiscard]] String getName() const override { return "LimitBy"; }
 
@@ -66,7 +67,9 @@ public:
 
     [[nodiscard]] size_t getGroupLength() const { return group_length; }
     [[nodiscard]] size_t getGroupOffset() const { return group_offset; }
-    [[nodiscard]] const Names & getColumns() const { return columns; }
+    /// Positions of the `LIMIT BY` columns in the input header, and their names there.
+    [[nodiscard]] const ColumnNumbers & getColumnPositions() const { return columns; }
+    [[nodiscard]] Names getColumns() const;
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
     void applyOrder(const SortDescription & sort_description);
@@ -95,24 +98,22 @@ public:
     void updateLimitHint(UInt64 hint);
 
 private:
-    void updateOutputHeader() override
-    {
-        output_header = input_headers.front();
-    }
+    void updateOutputHeader() override;
 
     Settings settings;
 
     size_t group_length;
     size_t group_offset;
 
-    Names columns;
+    ColumnNumbers columns;
 
     bool always_read_till_end = false;
 
-    SortDescription sorted_columns_descr;
+    PositionalSortDescription sorted_columns_descr;
 
     bool skip_stream_merging = false;
-    /// The order that the output must keep; empty when the order has no meaning.
+    /// The order that the output must keep; empty when the order has no meaning. It has names, because its columns can be
+    /// absent from the header (see `preserveInputOrder`).
     SortDescription input_order;
     /// The step was read at step version 0, which predates `input_order`, so its empty order does not show
     /// that the order has no meaning. See `transformPipeline`.

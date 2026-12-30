@@ -681,7 +681,7 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
 Block MergeTreeDataWriter::mergeBlock(
     Block && block,
     const StorageMetadataPtr & metadata_snapshot,
-    SortDescription sort_description,
+    const SortDescription & sort_description_by_names,
     IColumn::Permutation *& permutation,
     const MergeTreeData::MergingParams & merging_params)
 {
@@ -703,6 +703,11 @@ Block MergeTreeDataWriter::mergeBlock(
     /// duplicate rows of a materialized view block. Merging algorithms do not expect an empty input.
     if (block_size == 0)
         return *header;
+
+    /// A plain `MergeTree` merges nothing here, and its sorting key can name subcolumns, which the block does not have.
+    PositionalSortDescription sort_description;
+    if (merging_params.mode != MergeTreeData::MergingParams::Ordinary)
+        sort_description = bindSortDescription(sort_description_by_names, *header);
 
     auto get_merging_algorithm = [&]() -> std::shared_ptr<IMergingAlgorithm>
     {
