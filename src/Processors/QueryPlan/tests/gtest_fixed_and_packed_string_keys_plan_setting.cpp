@@ -233,8 +233,8 @@ TEST(FixedAndPackedStringKeysPlanSetting, NotEmittedWhenTheMethodIsUnreachable)
     const Block only_string = makeHeader({{"s", stringType()}});
     EXPECT_FALSE(aggregatingStepCarriesSetting(only_string, {"s"}, true, pre_hash_version_version));
     EXPECT_FALSE(mergingAggregatedStepCarriesSetting(only_string, {"s"}, true, pre_hash_version_version));
-    EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(header, {"s"}, true, current_version));
-    EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(header, {"s"}, true, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<RollupStep>(only_string, {"s"}, true, current_version));
+    EXPECT_FALSE(rollupLikeStepCarriesSetting<CubeStep>(only_string, {"s"}, true, current_version));
 }
 
 TEST(FixedAndPackedStringKeysPlanSetting, RollupAndCubeCarryTheValueTowardsPeersThatKnowIt)

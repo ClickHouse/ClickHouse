@@ -372,4 +372,21 @@ Aggregator::Params makeAggregatorParams(
     return params;
 }
 
+AggregationDescription makeGroupByModifierDescription(
+    SharedHeader input_header, const Aggregator::Params & params, bool final, bool group_by_use_nulls)
+{
+    auto merging_params = params;
+    merging_params.only_merge = true;
+    return {std::move(input_header), merging_params, {}, final, group_by_use_nulls};
+}
+
+Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings)
+{
+    auto params = makeAggregatorParams(description, settings, {});
+    /// With `group_by_use_nulls`, `GroupByModifierTransform` makes an `Aggregator` over a finalized header. With
+    /// `only_merge`, that `Aggregator` would take the finalized types as the types of the states.
+    params.only_merge = false;
+    return params;
+}
+
 }

@@ -197,4 +197,10 @@ struct AggregationHints
 Aggregator::Params makeAggregatorParams(
     const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints);
 
+/// For the steps `Rollup` and `Cube`. They merge the states of an aggregation, so the input has the layout of
+/// `AggregationDescription::only_merge`.
+AggregationDescription makeGroupByModifierDescription(
+    SharedHeader input_header, const Aggregator::Params & params, bool final, bool group_by_use_nulls);
+Aggregator::Params makeGroupByModifierParams(const AggregationDescription & description, const AggregationSettings & settings);
+
 }

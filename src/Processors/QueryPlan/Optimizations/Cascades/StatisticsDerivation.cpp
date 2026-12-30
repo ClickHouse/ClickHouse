@@ -970,7 +970,7 @@ static ExpressionStatistics makeGroupSetsStatistics(
 ExpressionStatistics StatisticsDerivation::deriveRollupStatistics(const RollupStep & rollup_step, const ExpressionStatistics & input_statistics)
 {
     /// One set of groups for each prefix of the keys, the prefix without keys included.
-    const auto & keys = rollup_step.getParams().keys;
+    const auto keys = rollup_step.getDescription().getKeyNames();
     GroupSetsRowCounts row_counts;
     row_counts.addSetWithoutKeys(input_statistics);
     Float64 largest_ndv = 0;
@@ -986,7 +986,7 @@ ExpressionStatistics StatisticsDerivation::deriveCubeStatistics(const CubeStep &
 {
     /// One set of groups for each subset of the keys. `CUBE` can have tens of keys, so this does not list the
     /// subsets: the key with the i-th smallest NDV is the key with the largest NDV in 2^i subsets.
-    const auto & keys = cube_step.getParams().keys;
+    const auto keys = cube_step.getDescription().getKeyNames();
     VectorWithMemoryTracking<Float64> distinct_values;
     distinct_values.reserve(keys.size());
     for (const auto & key : keys)

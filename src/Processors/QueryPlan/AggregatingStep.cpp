@@ -218,32 +218,33 @@ Block appendGroupingSetColumn(Block header)
     return res;
 }
 
-static inline void convertToNullable(Block & header, const Names & keys)
+/// Changes `keys_size` columns from `first_key`.
+static inline void convertKeysToNullable(Block & header, size_t first_key, size_t keys_size)
 {
-    for (const auto & key : keys)
+    for (size_t i = 0; i < keys_size; ++i)
     {
-        auto & column = header.getByName(key);
+        auto & column = header.getByPosition(first_key + i);
 
         column.type = makeNullableOrLowCardinalityNullableSafe(column.type);
         column.column = makeNullableOrLowCardinalityNullableSafe(column.column);
     }
 }
 
-Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls)
+Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bool use_nulls)
 {
-    auto header = appendGroupingSetColumn(input_header);
+    auto header = appendGroupingSetColumn(aggregated_header);
     if (use_nulls)
-        convertToNullable(header, keys);
+        convertKeysToNullable(header, /*first_key=*/1, keys_size);
     return header;
 }
 
 
-Block AggregatingStep::appendGroupingColumn(const Block & block, const Names & keys, bool has_grouping, bool use_nulls)
+Block AggregatingStep::appendGroupingColumn(const Block & aggregated_header, size_t keys_size, bool has_grouping, bool use_nulls)
 {
     if (!has_grouping)
-        return block;
+        return aggregated_header;
 
-    return generateOutputHeader(block, keys, use_nulls);
+    return generateOutputHeader(aggregated_header, keys_size, use_nulls);
 }
 
 AggregatingStep::AggregatingStep(
@@ -970,7 +971,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             chassert(ports.size() == grouping_sets_size);
             auto output_header = transform_params->getHeader();
             if (description.group_by_use_nulls)
-                convertToNullable(output_header, params.keys);
+                convertKeysToNullable(output_header, /*first_key=*/0, params.keys_size);
 
             for (size_t set_counter = 0; set_counter < grouping_sets_size; ++set_counter)
             {
@@ -1361,7 +1362,7 @@ SharedHeader AggregatingStep::makeOutputHeader() const
 {
     return std::make_shared<const Block>(appendGroupingColumn(
         description.getAggregatedHeader(),
-        description.getKeyNames(),
+        description.keys.size(),
         !description.grouping_sets.empty(),
         description.group_by_use_nulls));
 }

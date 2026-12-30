@@ -16,7 +16,8 @@ struct AggregatingTransformParams;
 using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
 Block appendGroupingSetColumn(Block header);
-Block generateOutputHeader(const Block & input_header, const Names & keys, bool use_nulls);
+/// The first `keys_size` columns of `aggregated_header` are the keys.
+Block generateOutputHeader(const Block & aggregated_header, size_t keys_size, bool use_nulls);
 
 /// Whether an aggregation over `keys` - or, when `grouping_sets_params` is not empty, over any of its grouping sets -
 /// can dispatch to the methods of fixed-width keys and one `String` key (see
@@ -71,7 +72,7 @@ public:
         bool memory_bound_merging_of_aggregation_results_enabled_,
         bool explicit_sorting_required_for_aggregation_in_order_);
 
-    static Block appendGroupingColumn(const Block & block, const Names & keys, bool has_grouping, bool use_nulls);
+    static Block appendGroupingColumn(const Block & aggregated_header, size_t keys_size, bool has_grouping, bool use_nulls);
 
     [[nodiscard]] String getName() const override { return "Aggregating"; }
 
