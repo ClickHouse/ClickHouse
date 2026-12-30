@@ -4,7 +4,10 @@
 #include <Formats/ParseError.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
+#include <Storages/ColumnsDescription.h>
 #include <Storages/FileLog/FileLogConsumer.h>
 #include <Storages/FileLog/FileLogSource.h>
 #include <Common/Stopwatch.h>
@@ -262,6 +265,19 @@ Chunk FileLogSource::generateImpl()
     }
 
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
+
+    /// Before the virtual columns are added: a declared column overrides the virtual one, also inside the expressions.
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    const auto materialized_columns = columns.getMaterialized().filter(column_names);
+    if (auto defaults_dag = evaluateMissingDefaults(non_virtual_header, materialized_columns, columns, context))
+    {
+        defaults_dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+        auto subcolumns_dag = createSubcolumnsExtractionActions(non_virtual_header, defaults_dag->getRequiredColumnsNames(), context, &columns);
+        ExpressionActions defaults_actions(
+            ActionsDAG::merge(std::move(subcolumns_dag), std::move(*defaults_dag)), ExpressionActionsSettings(context));
+        defaults_actions.execute(result_block);
+    }
+
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
 
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
