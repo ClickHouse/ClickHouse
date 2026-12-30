@@ -2140,17 +2140,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     return common_warnings;
 }
 
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
-}
-
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
 {
     if (temp_data_on_disk)
@@ -9285,20 +9274,30 @@ void Context::setDashboardsConfig(const Poco::Util::AbstractConfiguration & conf
     }
 }
 
-CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+static const CompressionCodecSelector & getCompressionCodecSelector(const ContextSharedPart & shared)
 {
-    callOnce(shared->compression_codec_selector_initialized, [&]
+    callOnce(shared.compression_codec_selector_initialized, [&]
     {
         constexpr auto config_name = "compression";
-        auto config = shared->getConfig();
+        auto config = shared.getConfig();
 
         if (config->has(config_name))
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
         else
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>();
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>();
     });
 
-    return shared->compression_codec_selector->choose(part_size, part_size_ratio);
+    return *shared.compression_codec_selector;
+}
+
+CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+{
+    return getCompressionCodecSelector(*shared).choose(part_size, part_size_ratio);
+}
+
+std::vector<CompressionCodecPtr> Context::getAllCompressionCodecs() const
+{
+    return getCompressionCodecSelector(*shared).getAllCodecs();
 }
 
 
@@ -10394,7 +10393,7 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
     return StorageID::createEmpty();
 }
 
-void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, [[maybe_unused]] bool attach_existing)
+void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing)
 {
     chassert(!metadata_transaction);
     chassert(attach_existing || query_context.lock().get() == this);

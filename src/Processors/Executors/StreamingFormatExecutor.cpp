@@ -145,6 +145,8 @@ size_t StreamingFormatExecutor::execute(ReadBuffer & buffer, size_t num_bytes)
 
 size_t StreamingFormatExecutor::execute(size_t num_bytes)
 {
+    last_num_skipped_rows_with_errors = 0;
+
     for (size_t i = 0; i < result_columns.size(); ++i)
         result_columns[i]->updateCheckpoint(*checkpoints[i]);
     last_execute_bytes = 0;
@@ -169,6 +171,8 @@ size_t StreamingFormatExecutor::execute(size_t num_bytes)
                     break;
 
                 case IProcessor::Status::Finished:
+                    /// Read the counter before `resetParser` clears it (or the format is recreated for the next input).
+                    last_num_skipped_rows_with_errors = format->getNumSkippedRowsWithErrors();
                     resetParser();
                     return new_rows;
 
