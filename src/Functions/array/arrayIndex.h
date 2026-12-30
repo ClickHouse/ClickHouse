@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <type_traits>
 
@@ -37,6 +36,7 @@
 #include <Core/DecimalComparison.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
+#include <Common/iota.h>
 #include <base/memcmpSmall.h>
 #include <Common/assert_cast.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -2273,7 +2273,7 @@ private:
     static Rows allRows(size_t size)
     {
         Rows rows(size);
-        std::iota(rows.begin(), rows.end(), UInt64(0));
+        iota(rows.data(), rows.size(), UInt64(0));
         return rows;
     }
 
