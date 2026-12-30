@@ -2142,17 +2142,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     return common_warnings;
 }
 
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
-}
-
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
 {
     if (temp_data_on_disk)
@@ -4186,6 +4175,11 @@ void Context::clearViewSource()
     view_source.reset();
 }
 
+bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
+{
+    return view_source_ignores_additional_table_filters && &storage == view_source.get();
+}
+
 bool Context::displaySecretsInShowAndSelect() const
 {
     return shared->server_settings[ServerSetting::display_secrets_in_show_and_select];
@@ -4278,6 +4272,9 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         /// the check has to happen here, where the change is still whole.
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
+        /// Filters that a clause of the view's query sets, even to the value the caller has, are the view's own.
+        if (change.name == "additional_table_filters")
+            view_source_ignores_additional_table_filters = false;
         contextSanityClampSettingsWithLock(*this, *settings, lock);
         reportObsoleteSettingChange(change);
     }
@@ -10446,7 +10443,7 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
     return StorageID::createEmpty();
 }
 
-void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, [[maybe_unused]] bool attach_existing)
+void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing)
 {
     chassert(!metadata_transaction);
     chassert(attach_existing || query_context.lock().get() == this);

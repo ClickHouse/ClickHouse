@@ -106,7 +106,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinOperator.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 
@@ -754,7 +754,9 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     if (!classified)
         return false;
 
-    auto stats = storage->getColumnDefaultnessStats(classified->column_name, query_context);
+    /// The snapshot that the row scan of the table would read, so that the stats are consistent with it.
+    const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
+    auto stats = storage->getColumnDefaultnessStats(classified->column_name, storage_snapshot, query_context);
     if (!stats)
         return false;
 
@@ -1265,6 +1267,10 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
     /// so the filters keyed by that name must not be applied to it.
     if (storage->isSyntheticDataSource())
+        return;
+
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (query_context->ignoresAdditionalTableFilters(*storage))
         return;
 
     const auto & settings = query_context->getSettingsRef();
@@ -4144,8 +4150,22 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         prepared_join = {};
     /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
     /// so that filters are pushed down to it.
-    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
+    if (prepared_join.storage_key_value && !isJoinAlgorithmEnabled(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
+    /// The prebuilt hash table has only the stored columns, not the ALIAS and virtual ones.
+    if (prepared_join.storage_join)
+    {
+        const auto metadata = prepared_join.storage_join->getInMemoryMetadataPtr(query_context, false);
+        const bool reads_only_stored_columns = std::ranges::all_of(
+            *right_join_tree_query_plan.query_plan.getCurrentHeader(),
+            [&](const auto & column)
+            {
+                auto it = prepared_join.column_mapping.find(column.name);
+                return it != prepared_join.column_mapping.end() && metadata->getColumns().hasPhysical(it->second);
+            });
+        if (!reads_only_stored_columns)
+            prepared_join = {};
+    }
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
