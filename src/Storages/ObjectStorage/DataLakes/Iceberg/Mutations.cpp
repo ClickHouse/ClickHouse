@@ -1397,10 +1397,10 @@ void validateSnapshotForMutation(
             break;
         }
     }
-    if (!current_snapshot || !current_snapshot->has(f_manifest_list))
+    if (!current_snapshot)
         return;
 
-    auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
+    auto manifest_list_path = IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(current_snapshot));
     auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
     for (const auto & manifest_list_entry : manifest_list_entries)
     {
