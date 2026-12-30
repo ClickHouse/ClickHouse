@@ -113,6 +113,7 @@
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Streaming/PlannerStreamingQuery.h>
+#include <Planner/Streaming/PlannerStreamingUnion.h>
 #include <Planner/Streaming/PlannerStreamingValidation.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
@@ -174,7 +175,6 @@ namespace ErrorCodes
     extern const int TOO_DEEP_SUBQUERIES;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
-    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -516,7 +516,10 @@ void Planner::buildQueryPlanIfNeeded()
 
     if (query_tree->getNodeType() == QueryTreeNodeType::UNION)
     {
-        buildPlanForUnionNode();
+        if (isUnboundedStream(query_tree))
+            buildPlanForStreamingUnionNode();
+        else
+            buildPlanForUnionNode();
     }
     else
     {
@@ -945,11 +948,6 @@ void Planner::buildPlanForUnionNode()
         && isPlanEligibleForSubqueryCache(select_query_options, query_context)
         && explicit_use_query_cache.value_or(false);
 
-    /// An explicit opt-out covers the whole set operation: its arms must not be cached through the
-    /// outer `query_cache_for_subqueries` propagation either. Only the last arm carries the clause
-    /// itself, so without this the earlier arms would still populate and read the cache.
-    bool allow_propagation_to_arms = allow_query_cache_for_subqueries_propagation && explicit_use_query_cache.value_or(true);
-
     /// The settings are internally modified in some places during query execution, which would make
     /// the read and the write use different keys. Take a copy for both, as `buildPlanForQueryNode` does.
     ASTPtr ast;
@@ -971,53 +969,12 @@ void Planner::buildPlanForUnionNode()
             return;
     }
 
-    /// Each arm is checked only against its own context, so compare the arms with the union here.
-    checkParallelReplicasImplementationOfSubqueries(query_tree, query_context);
-
-    const auto & union_queries_nodes = union_node.getQueries().getNodes();
-    size_t queries_size = union_queries_nodes.size();
-
-    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> query_plans;
-    query_plans.reserve(queries_size);
+    auto query_plans = buildPlansOfUnionArms();
 
     SharedHeaders query_plans_headers;
-    query_plans_headers.reserve(queries_size);
-
-    bool all_branches_ignore_quota = true;
-    for (const auto & query_node : union_queries_nodes)
-    {
-        /// Every branch of a `UNION` has its own context with its own SETTINGS clause, so branches
-        /// must stay isolated from each other: the `Planner` mutates the options it is given (see
-        /// `markDistributedPlanContext`), and sharing one object would let a branch-local
-        /// `make_distributed_plan` of an earlier branch ban the query result cache reads of its
-        /// siblings. Sticky options still travel downwards, because the copy carries them in.
-        SelectQueryOptions branch_select_query_options = select_query_options;
-        Planner query_planner(query_node, branch_select_query_options, planner_context->getGlobalPlannerContext());
-        if (!allow_propagation_to_arms)
-            query_planner.disableQueryCacheForSubqueriesPropagation();
-
-        query_planner.buildQueryPlanIfNeeded();
-        for (const auto & row_policy : query_planner.getUsedRowPolicies())
-            used_row_policies.insert(row_policy);
-        const auto & mapping = query_planner.getQueryNodeToPlanStepMapping();
-        query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
-        auto query_node_plan = std::make_unique<QueryPlan>(std::move(query_planner).extractQueryPlan());
-        query_plans_headers.push_back(query_node_plan->getCurrentHeader());
-        query_plans.push_back(std::move(query_node_plan));
-
-        /// The quota and limit exemptions of the system tables are a property of the whole query -
-        /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
-        /// built. The quota exemption holds only if every branch is exempt.
-        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
-        select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
-    }
-    select_query_options.ignore_quota |= all_branches_ignore_quota;
-
-    const bool has_unbounded_arm = isUnboundedStream(query_tree);
-    if (has_unbounded_arm && union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "INTERSECT and EXCEPT are not supported over an unbounded STREAM");
-    if (has_unbounded_arm && settings[Setting::use_query_cache])
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "The setting use_query_cache is not supported over an unbounded STREAM");
+    query_plans_headers.reserve(query_plans.size());
+    for (const auto & plan : query_plans)
+        query_plans_headers.push_back(plan->getCurrentHeader());
 
     Block union_common_header = buildCommonHeaderForUnion(
         query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
@@ -1034,7 +991,7 @@ void Planner::buildPlanForUnionNode()
 
     if (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
     {
-        auto union_step = std::make_unique<UnionStep>(std::move(query_plans_headers), max_threads, /* allow_narrowing = */ !has_unbounded_arm);
+        auto union_step = std::make_unique<UnionStep>(std::move(query_plans_headers), max_threads, /* allow_narrowing = */ true);
         query_plan.unitePlans(std::move(union_step), std::move(query_plans));
     }
     else if (execute_as_join)
@@ -1068,7 +1025,7 @@ void Planner::buildPlanForUnionNode()
         /// UNION concatenates its branches' streams instead of merging them, so a preliminary DISTINCT
         /// runs in parallel and shrinks what the final single-stream DISTINCT must merge. INTERSECT/EXCEPT
         /// already narrow their output to one stream, so a preliminary step there is pure overhead.
-        const bool add_pre_distinct = !has_unbounded_arm && union_mode == SelectUnionMode::UNION_DISTINCT && preliminaryDistinctIsUseful(max_threads);
+        const bool add_pre_distinct = union_mode == SelectUnionMode::UNION_DISTINCT && preliminaryDistinctIsUseful(max_threads);
 
         if (add_pre_distinct)
         {
@@ -1126,6 +1083,66 @@ void Planner::buildPlanForUnionNode()
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, storage_limits, query_result_cache, query_result_cache_on_disk,
             /* skip_context_check = */ !can_use_query_result_cache, std::move(insert_token));
+}
+
+void Planner::buildPlanForStreamingUnionNode()
+{
+    validateStreamingUnionNode(query_tree, select_query_options);
+
+    auto query_plans = buildPlansOfUnionArms();
+    buildStreamingUnionPlan(query_plan, std::move(query_plans), query_tree, planner_context, select_query_options);
+}
+
+VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> Planner::buildPlansOfUnionArms()
+{
+    const auto & union_node = query_tree->as<UnionNode &>();
+
+    /// Each arm is checked only against its own context, so compare the arms with the union here.
+    checkParallelReplicasImplementationOfSubqueries(query_tree, planner_context->getQueryContext());
+
+    /// An explicit opt-out covers the whole set operation: its arms must not be cached through the
+    /// outer `query_cache_for_subqueries` propagation either. Only the last arm carries the clause
+    /// itself, so without this the earlier arms would still populate and read the cache.
+    std::optional<bool> explicit_use_query_cache;
+    if (select_query_options.is_subquery)
+        explicit_use_query_cache = explicitUseQueryCacheSetting(union_node);
+
+    const bool allow_propagation_to_arms = allow_query_cache_for_subqueries_propagation && explicit_use_query_cache.value_or(true);
+
+    const auto & union_queries_nodes = union_node.getQueries().getNodes();
+
+    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> query_plans;
+    query_plans.reserve(union_queries_nodes.size());
+
+    bool all_branches_ignore_quota = true;
+    for (const auto & query_node : union_queries_nodes)
+    {
+        /// Every branch of a `UNION` has its own context with its own SETTINGS clause, so branches
+        /// must stay isolated from each other: the `Planner` mutates the options it is given (see
+        /// `markDistributedPlanContext`), and sharing one object would let a branch-local
+        /// `make_distributed_plan` of an earlier branch ban the query result cache reads of its
+        /// siblings. Sticky options still travel downwards, because the copy carries them in.
+        SelectQueryOptions branch_select_query_options = select_query_options;
+        Planner query_planner(query_node, branch_select_query_options, planner_context->getGlobalPlannerContext());
+        if (!allow_propagation_to_arms)
+            query_planner.disableQueryCacheForSubqueriesPropagation();
+
+        query_planner.buildQueryPlanIfNeeded();
+        for (const auto & row_policy : query_planner.getUsedRowPolicies())
+            used_row_policies.insert(row_policy);
+        const auto & mapping = query_planner.getQueryNodeToPlanStepMapping();
+        query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
+        query_plans.push_back(std::make_unique<QueryPlan>(std::move(query_planner).extractQueryPlan()));
+
+        /// The quota and limit exemptions of the system tables are a property of the whole query -
+        /// `InterpreterSelectQueryAnalyzer` reads them back from the options after the plan is
+        /// built. The quota exemption holds only if every branch is exempt.
+        all_branches_ignore_quota = all_branches_ignore_quota && branch_select_query_options.ignore_quota;
+        select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
+    }
+    select_query_options.ignore_quota |= all_branches_ignore_quota;
+
+    return query_plans;
 }
 
 void Planner::buildPlanForQueryNode()

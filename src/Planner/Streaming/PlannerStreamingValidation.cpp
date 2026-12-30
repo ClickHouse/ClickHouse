@@ -6,6 +6,7 @@
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/StreamColumnsUtils.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
@@ -108,6 +109,17 @@ void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const Selec
     rejectIf(settings[Setting::use_query_cache], "The setting use_query_cache");
     rejectIf(select_query_options.to_stage != QueryProcessingStage::Complete, "A processing stage other than Complete");
     rejectIf(select_query_options.build_logical_plan, "A logical plan for another server");
+}
+
+void validateStreamingUnionNode(const QueryTreeNodePtr & query_tree, const SelectQueryOptions & select_query_options)
+{
+    const auto & union_node = query_tree->as<UnionNode &>();
+    const auto & settings = union_node.getContext()->getSettingsRef();
+    const auto union_mode = union_node.getUnionMode();
+
+    rejectIf(union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT, "INTERSECT or EXCEPT");
+    rejectIf(settings[Setting::use_query_cache], "The setting use_query_cache");
+    rejectIf(select_query_options.to_stage != QueryProcessingStage::Complete, "A processing stage other than Complete");
 }
 
 void validateStreamingReadStage(QueryProcessingStage::Enum from_stage)

@@ -84,6 +84,8 @@ private:
     void markDistributedPlanContext();
 
     void buildPlanForUnionNode();
+    void buildPlanForStreamingUnionNode();
+    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> buildPlansOfUnionArms();
 
     void buildPlanForQueryNode();
     void buildPlanForStreamingQueryNode();
