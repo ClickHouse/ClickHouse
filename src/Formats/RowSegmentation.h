@@ -12,9 +12,7 @@
 namespace DB
 {
 
-/// Skips up to `max_rows` rows of the text in [begin, end), for the formats where every '\n' ends a row and no other byte matters.
-/// Unlike with `DelimitedTextFieldIndex::skipRowsTSV`, both `begin` and the returned `end` can be in the middle of a row:
-/// the returned `end` is where the scan has stopped, so the caller does not scan anything twice.
+/// For the formats where only '\n' matters. Unlike in `skipRowsTSV`, `begin` and the returned `end` can be in the middle of a row.
 inline DelimitedTextFieldIndex::SkippedRows skipRowsEndingWithNewline(const char * begin, const char * end, size_t max_rows)
 {
     const char * pos = begin;
@@ -36,19 +34,12 @@ inline DelimitedTextFieldIndex::SkippedRows skipRowsEndingWithNewline(const char
 
 /// For the file segmentation engines of text formats (see `FormatFactory::FileSegmentationEngine`).
 ///
-/// The loop of such an engine finds the end of every row with a separate search, which is slow for short rows, and it runs
-/// in a single thread. So, before that search, the next rows are skipped many at a time if none of them can end the segment:
-/// neither by the number of rows, nor by the size. The loop does the rest: the rows that are not skipped,
-/// and the decision where the segment ends.
+/// Skips many rows at a time, none of which can end the segment. If few rows are skipped, the next 1, 2, 4, ... calls do nothing.
 ///
-/// After the rows that are skipped, the loop finds the end of the next row, the one that the skipping has stopped at.
-/// If too few rows are skipped to be worth it, or none, the loop also finds the ends of the rows after it: of one,
-/// then of twice as many every time. Create one `RowSkipper` for each call of the engine.
+/// Create one `RowSkipper` for each call of the engine.
 class RowSkipper
 {
 public:
-    /// Moves `pos` and increases `number_of_rows`. Returns the number of the skipped rows.
-    /// `skip_rows(begin, end, max_rows)` returns `DelimitedTextFieldIndex::SkippedRows`.
     /// The engine ends the segment after a row if it has `max_rows` rows (0 means no limit) or at least `min_bytes` bytes.
     template <typename SkipRows>
     size_t skip(
@@ -60,8 +51,7 @@ public:
             return 0;
         }
 
-        /// The line feed of a skipped row is in the scanned text, so with the text scanned up to `min_bytes - 1` bytes
-        /// of the segment the size of the segment after the row is less than `min_bytes`.
+        /// A skipped row ends in the scanned text, so it can not end the segment if at most `min_bytes - 1` bytes of it are scanned.
         const size_t segment_bytes = memory.size() + static_cast<size_t>(pos - in.position());
         const size_t bytes_to_scan = segment_bytes + 1 < min_bytes
             ? std::min(static_cast<size_t>(in.buffer().end() - pos), min_bytes - segment_bytes - 1)
