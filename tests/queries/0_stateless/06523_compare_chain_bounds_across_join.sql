@@ -20,6 +20,7 @@ SELECT 'no equality in ON', count() FROM t_chain_l AS l JOIN (SELECT * FROM t_ch
 SELECT 'bound of the left input', count() FROM (SELECT * FROM t_chain_l WHERE a >= 950) AS l JOIN t_chain_r AS r ON l.k = r.k AND r.x > l.a;
 SELECT 'left join, right input', count() FROM (SELECT * FROM t_chain_l WHERE a >= 950) AS l LEFT JOIN t_chain_r AS r ON l.k = r.k AND r.x > l.a;
 SELECT 'link in a filter of the other input', count() FROM (SELECT * FROM t_chain_l WHERE a < b) AS l JOIN (SELECT * FROM t_chain_r WHERE x < 50) AS r ON l.b = r.x;
+SELECT 'two inequalities of one column', count() FROM t_chain_l AS l JOIN (SELECT * FROM t_chain_r WHERE x < 50) AS r ON l.a <= r.x AND r.x < l.b;
 
 -- a left join keeps the left rows
 SELECT count() FROM t_chain_l AS l LEFT JOIN (SELECT * FROM t_chain_r WHERE x < 50) AS r ON l.k = r.k AND l.a < r.x; -- { serverError INDEX_NOT_USED }

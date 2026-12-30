@@ -4,3 +4,4 @@ no equality in ON	1225
 bound of the left input	100
 left join, right input	110
 link in a filter of the other input	49
+two inequalities of one column	50

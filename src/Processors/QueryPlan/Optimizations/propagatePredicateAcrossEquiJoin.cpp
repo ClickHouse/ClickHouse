@@ -12,7 +12,6 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
-#include <algorithm>
 #include <optional>
 #include <string>
 
@@ -121,9 +120,16 @@ VectorWithMemoryTracking<KeyPair> getJoinKeyPairs(const JoinOperator & join_oper
             continue;
         pairs.emplace_back(lhs, rhs, lhs_to_rhs, rhs_to_lhs);
     }
-    /// equalities last: they pass more and replace an inequality of the same key
-    std::ranges::stable_partition(pairs, [](const auto & pair) { return pair.left_to_right != AnyCondition; });
     return pairs;
+}
+
+/// one link for a source column: an equality passes more than an inequality, else the first one stays
+void addLink(SubstitutionMap & links, const std::string & source, Link link)
+{
+    if (link.kinds == AnyCondition)
+        links[source] = std::move(link);
+    else
+        links.try_emplace(source, std::move(link));
 }
 
 /// Keep in sync with what `optimizePrimaryKeyConditionAndLimit` walks up through, or the copy never prunes
@@ -484,9 +490,9 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
     for (const auto & [lhs, rhs, left_to_right, right_to_left] : key_pairs)
     {
         if (right_header.has(rhs.getColumn().name))
-            l_to_r[lhs.getColumnName()] = {rhs.getColumn(), left_to_right};
+            addLink(l_to_r, lhs.getColumnName(), {rhs.getColumn(), left_to_right});
         if (left_header.has(lhs.getColumn().name))
-            r_to_l[rhs.getColumnName()] = {lhs.getColumn(), right_to_left};
+            addLink(r_to_l, rhs.getColumnName(), {lhs.getColumn(), right_to_left});
     }
 
     /// LEFT keeps unmatched left rows, so only L->R is safe there; mirrored for RIGHT, both for INNER
