@@ -31,6 +31,8 @@
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/DNSResolver.h>
 #include <Common/makeSocketAddress.h>
@@ -85,6 +87,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_codecs_in_received_data;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace FailPoints
@@ -1155,6 +1158,7 @@ void Connection::sendQuery(
 
     compression_codec = chooseNetworkCompressionCodec(settings);
     allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
+    sent_session_timezone = settings ? (*settings)[Setting::session_timezone].value : String{};
 
     query_id = query_id_;
 
@@ -1413,8 +1417,10 @@ void Connection::sendData(const Block & block, const String & name, bool scalar)
         maybe_compressed_out->next();
     if (!scalar && !name.empty() && server_revision >= DBMS_MIN_REVISION_WITH_EXTERNAL_TABLE_TIME_ZONES)
     {
+        const auto & default_time_zone
+            = sent_session_timezone.empty() ? DateLUT::serverTimezoneInstance() : DateLUT::instance(sent_session_timezone);
         for (const auto & column : block)
-            writeVectorBinary(getImplicitTimeZonesToSend(*column.type), *out);
+            writeVectorBinary(getImplicitTimeZonesToSend(*column.type, default_time_zone.getTimeZone()), *out);
     }
     if (block.empty())
         out->finishChunk();

@@ -581,14 +581,13 @@ bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
     return isSameType(lhs, rhs) && haveSameImplicitTimeZones(lhs, rhs);
 }
 
-VectorWithMemoryTracking<std::string_view> getImplicitTimeZonesToSend(const IDataType & type)
+VectorWithMemoryTracking<std::string_view> getImplicitTimeZonesToSend(const IDataType & type, std::string_view default_time_zone)
 {
     VectorWithMemoryTracking<const IDataType *> types;
     collectImplicitTimeZoneTypes(type, types);
     if (types.empty())
         return {};
 
-    const std::string_view default_time_zone = DateLUT::instance().getTimeZone();
     VectorWithMemoryTracking<std::string_view> result;
     result.reserve(types.size());
     for (const auto * element : types)

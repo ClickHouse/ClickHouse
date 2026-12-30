@@ -36,5 +36,22 @@ FROM remote('127.0.0.{1,2}', currentDatabase(), t_left) AS l
 GLOBAL JOIN (SELECT k, f, a, s, m, h, tuple(f, toDateTime(toUInt32(f))) AS t FROM t_right) AS r ON l.k = r.k
 SETTINGS session_timezone = 'America/New_York';
 
+-- `session_timezone` only in a subquery: the shards get it, the query on the initiator does not have it.
+SELECT * FROM
+(
+    SELECT count(), countIf(toHour(r.f) = r.h), countIf(toHour(r.t.2) = r.h)
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_left) AS l
+    GLOBAL JOIN (SELECT k, f, h, tuple(f, toDateTime(toUInt32(f))) AS t FROM t_right) AS r ON l.k = r.k
+    SETTINGS session_timezone = 'Asia/Tokyo'
+);
+
+SELECT * FROM
+(
+    SELECT count(), countIf(toHour(r.f) = r.h), countIf(toHour(r.t.2) = r.h)
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_left) AS l
+    GLOBAL JOIN (SELECT k, f, h, tuple(f, toDateTime(toUInt32(f))) AS t FROM t_right) AS r ON l.k = r.k
+    SETTINGS session_timezone = 'America/New_York'
+);
+
 DROP TABLE t_left;
 DROP TABLE t_right;

@@ -100,11 +100,11 @@ bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs);
 bool hasImplicitTimeZoneOtherThan(const IDataType & type, std::string_view time_zone);
 
 /** The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, also in the argument types of
-  * `AggregateFunction` and `SimpleAggregateFunction`: the name of `type` does not tell them. An empty name is the default time zone
-  * (`DateLUT::instance`). Which types are visited, and in which order, is a part of the native protocol
-  * (`DBMS_MIN_REVISION_WITH_EXTERNAL_TABLE_TIME_ZONES`).
+  * `AggregateFunction` and `SimpleAggregateFunction`: the name of `type` does not tell them. An empty name is `default_time_zone`,
+  * the zone that the receiver gives to such a type by itself. Which types are visited, and in which order, is a part of the native
+  * protocol (`DBMS_MIN_REVISION_WITH_EXTERNAL_TABLE_TIME_ZONES`).
   */
-VectorWithMemoryTracking<std::string_view> getImplicitTimeZonesToSend(const IDataType & type);
+VectorWithMemoryTracking<std::string_view> getImplicitTimeZonesToSend(const IDataType & type, std::string_view default_time_zone);
 
 /// `type` with the time zones that `getImplicitTimeZonesToSend` returned for the same type on another server.
 DataTypePtr setReceivedImplicitTimeZones(const DataTypePtr & type, const VectorWithMemoryTracking<String> & time_zones);
