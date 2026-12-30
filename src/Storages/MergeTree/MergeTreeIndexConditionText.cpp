@@ -1749,6 +1749,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!canUseJSONAllValuesForPath(index_column_node))
             return false;
 
+        const bool is_like = function_name == "like" || function_name == "ilike";
+
         /// `JSONAllValues` holds the text of a typed path's value in the path's type.
         const auto path_type = removeNullable(removeLowCardinality(getJSONPathNode(index_column_node).getDAGNode()->result_type));
         if (!holdsValuesOfSeveralTypes(*path_type) && !isString(path_type))
@@ -1762,7 +1764,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 value_field = std::move(*text);
                 value_type = make_intrusive<DataTypeString>();
             }
-            else if (!isFixedString(path_type))
+            else if (!isFixedString(path_type) && !is_like)
             {
                 return false;
             }
@@ -1772,6 +1774,10 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             /// `equals` converts the constant to the path's type, so a constant of another text can equal the default.
             return false;
         }
+
+        /// `LIKE` matches the same text of the value as `JSONAllValues` stores, but also the default, which is not stored.
+        if (is_like && tryGetTextOfJSONTypeHintDefault(index_column_node))
+            return false;
 
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();

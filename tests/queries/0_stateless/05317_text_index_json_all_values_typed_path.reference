@@ -462,6 +462,16 @@ SELECT count() FROM t_date_time WHERE j.dt = '2020-01-01 00:00:00' SETTINGS forc
 1
 SELECT count() FROM t_date_time WHERE j.dt = '2020-01-01 00:00:00' SETTINGS use_skip_indexes = 0;
 1
+-- `LIKE` matches the text of the value, which the index stores, so it uses the index.
+SELECT count() FROM t_array_string WHERE j.a LIKE '%[\'abc%' SETTINGS force_data_skipping_indices = 'idx', use_text_index_like_evaluation_by_dictionary_scan = 1, text_index_like_min_pattern_length = 1;
+1
+SELECT count() FROM t_array_string WHERE j.a LIKE '%[\'abc%' SETTINGS use_skip_indexes = 0;
+1
+-- The default of a `.:T` element that cannot be NULL matches too, and the index does not store it.
+SELECT count() FROM t_type_hint_default WHERE j.x.:`Array(Int64)` LIKE '%[]%' SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 1, text_index_like_min_pattern_length = 1;
+3
+SELECT count() FROM t_type_hint_default WHERE j.x.:`Array(Int64)` LIKE '%[]%' SETTINGS use_skip_indexes = 0;
+3
 DROP TABLE t_bool;
 DROP TABLE t_nullable_bool;
 DROP TABLE t_subcolumn;
