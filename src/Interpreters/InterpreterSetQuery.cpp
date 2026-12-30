@@ -272,6 +272,28 @@ std::optional<EngineSettingsSupport> getEngineSettingsSupport(const ASTCreateQue
 }
 
 
+void InterpreterSetQuery::getQuerySettingsFromEngineSettings(
+    const ASTCreateQuery & create, ContextMutablePtr context_, SettingsChanges & changes, std::vector<String> & default_settings)
+{
+    /// The same conditions as in `applySettingsFromQuery`.
+    if (create.select || create.settings_ast || !create.storage || !create.storage->settings
+        || context_->getApplicationType() == Context::ApplicationType::CLIENT)
+        return;
+
+    auto engine_settings_support = getEngineSettingsSupport(create, context_);
+    if (!engine_settings_support)
+        return;
+
+    const Settings & context_settings = context_->getSettingsRef();
+    const ASTSetQuery & engine_settings = *create.storage->settings;
+    for (const auto & change : engine_settings.changes)
+        if (!engine_settings_support->isEngineSetting(change.name) && context_settings.has(change.name))
+            changes.push_back(change);
+    for (const auto & name : engine_settings.default_settings)
+        if (!engine_settings_support->isEngineSetting(name) && context_settings.has(name))
+            default_settings.push_back(name);
+}
+
 bool InterpreterSetQuery::queryAddsQueryParameters(const ASTPtr & ast)
 {
     if (!ast)

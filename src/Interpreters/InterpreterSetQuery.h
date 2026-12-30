@@ -8,6 +8,8 @@ namespace DB
 {
 
 class ASTSetQuery;
+class ASTCreateQuery;
+class SettingsChanges;
 
 /** Change one or several settings for the session or just for the current context.
   */
@@ -29,6 +31,12 @@ public:
 
     /// To apply SETTINGS clauses from query as early as possible
     static void applySettingsFromQuery(const ASTPtr & ast, ContextMutablePtr context_);
+
+    /// The changes and resets of query settings that `applySettingsFromQuery` hoists into the context from the
+    /// engine `SETTINGS` of `create` (a `CREATE` without a separate query-level clause): those that are not settings
+    /// of the engine. Does not modify `create`. Used to know the effective settings before they are applied.
+    static void getQuerySettingsFromEngineSettings(
+        const ASTCreateQuery & create, ContextMutablePtr context_, SettingsChanges & changes, std::vector<String> & default_settings);
 
     /// Whether `applySettingsFromQuery` adds query parameters to the context: the `param_x` of `INSERT ... SETTINGS`, also under `EXPLAIN`.
     static bool queryAddsQueryParameters(const ASTPtr & ast);

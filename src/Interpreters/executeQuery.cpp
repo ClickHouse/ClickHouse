@@ -2797,40 +2797,75 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 }
 
 
+namespace
+{
+
+/// The changes of a query-level `SETTINGS` clause (see `collectQuerySettingsClauses`).
+struct QuerySettingsClause
+{
+    SettingsChanges changes;
+    std::vector<String> default_settings;
+    NameToNameVector query_parameters;
+};
+
+void addQuerySettingsClause(const ASTPtr & settings_ast, std::vector<QuerySettingsClause> & clauses)
+{
+    if (const auto * clause = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr)
+        clauses.push_back({clause->changes, clause->default_settings, clause->query_parameters});
+}
+
+void addLastSelectSettingsClause(const ASTSelectWithUnionQuery & select_with_union, std::vector<QuerySettingsClause> & clauses)
+{
+    if (select_with_union.list_of_selects && !select_with_union.list_of_selects->children.empty())
+        if (const auto * last_select = select_with_union.list_of_selects->children.back()->as<ASTSelectQuery>())
+            addQuerySettingsClause(last_select->settings(), clauses);
+}
+
 /// The query-level `SETTINGS` clauses of `ast` that `InterpreterSetQuery::applySettingsFromQuery` applies to the
-/// context of the whole query, in the order they are applied. The settings of a `CREATE ... AS SELECT` body are
-/// left out: the body of a parameterized view keeps its placeholders, so its settings cannot be resolved here.
-static void collectQuerySettingsClauses(const ASTPtr & ast, std::vector<const ASTSetQuery *> & clauses)
+/// context of the whole query, in the order they are applied. The settings of the body of a parameterized view are
+/// left out: the body keeps its placeholders, so its settings cannot be resolved here.
+void collectQuerySettingsClauses(const ASTPtr & ast, const ContextMutablePtr & context, std::vector<QuerySettingsClause> & clauses)
 {
     if (!ast)
         return;
 
-    auto add_clause = [&](const ASTPtr & settings_ast)
-    {
-        if (const auto * clause = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr)
-            clauses.push_back(clause);
-    };
-
     if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
-        add_clause(query_with_output->settings_ast);
+    {
+        addQuerySettingsClause(query_with_output->settings_ast, clauses);
+
+        if (const auto * create_query = ast->as<ASTCreateQuery>())
+        {
+            if (create_query->select)
+            {
+                if (!create_query->isParameterizedView())
+                    addLastSelectSettingsClause(create_query->select->as<ASTSelectWithUnionQuery &>(), clauses);
+            }
+            else
+            {
+                /// Query settings mixed into the engine `SETTINGS` of the `CREATE`.
+                QuerySettingsClause hoisted;
+                InterpreterSetQuery::getQuerySettingsFromEngineSettings(*create_query, context, hoisted.changes, hoisted.default_settings);
+                if (!hoisted.changes.empty() || !hoisted.default_settings.empty())
+                    clauses.push_back(std::move(hoisted));
+            }
+        }
+    }
 
     if (const auto * select_query = ast->as<ASTSelectQuery>())
     {
-        add_clause(select_query->settings());
+        addQuerySettingsClause(select_query->settings(), clauses);
     }
     else if (const auto * select_with_union = ast->as<ASTSelectWithUnionQuery>())
     {
-        if (select_with_union->list_of_selects && !select_with_union->list_of_selects->children.empty())
-            if (const auto * last_select = select_with_union->list_of_selects->children.back()->as<ASTSelectQuery>())
-                add_clause(last_select->settings());
+        addLastSelectSettingsClause(*select_with_union, clauses);
     }
     else if (const auto * explain_query = ast->as<ASTExplainQuery>())
     {
-        collectQuerySettingsClauses(explain_query->getExplainedQuery(), clauses);
+        collectQuerySettingsClauses(explain_query->getExplainedQuery(), context, clauses);
     }
     else if (const auto * insert_query = ast->as<ASTInsertQuery>())
     {
-        add_clause(insert_query->settings_ast);
+        addQuerySettingsClause(insert_query->settings_ast, clauses);
     }
 }
 
@@ -2841,36 +2876,55 @@ static void collectQuerySettingsClauses(const ASTPtr & ast, std::vector<const AS
 /// `applySettingsFromQuery` itself cannot be used here, because it expects the parameters of the clause
 /// to be already substituted. So take the changes of the query-level clauses, resolve the parameters
 /// in them with the same scope as `ReplaceQueryParameterVisitor` (including the `param_*` bindings of
-/// the clauses), and apply them to a copy of the settings. Constraints and the engine settings of
-/// `CREATE` are not checked here: they are checked when the clause is applied after the substitution.
-static FormatSettings getFormatSettingsForQueryParameters(const ASTPtr & ast, const ContextPtr & context)
+/// the clauses), and apply them to a copy of the settings. Constraints are not checked here: they are
+/// checked when the clauses are applied after the substitution.
+FormatSettings getFormatSettingsForQueryParameters(const ASTPtr & ast, const ContextMutablePtr & context)
 {
-    std::vector<const ASTSetQuery *> clauses;
-    collectQuerySettingsClauses(ast, clauses);
+    std::vector<QuerySettingsClause> clauses;
+    collectQuerySettingsClauses(ast, context, clauses);
     if (clauses.empty())
         return getFormatSettings(context);
 
     NameToNameMap parameters = context->getQueryParameters();
-    for (const auto * clause : clauses)
-        for (const auto & [name, value] : clause->query_parameters)
+    for (const auto & clause : clauses)
+        for (const auto & [name, value] : clause.query_parameters)
             parameters.insert_or_assign(name, value);
 
     const FormatSettings context_format_settings = getFormatSettings(context);
     Settings settings = context->getSettingsCopy();
-    for (const auto * clause : clauses)
+    /// A settings profile is applied by the context; a copy of it is made only if the query names one.
+    ContextMutablePtr profile_context;
+    for (auto & clause : clauses)
     {
         SettingsChanges changes;
-        for (const auto & change : clause->changes)
-            if (Settings::hasBuiltin(change.name))
-                changes.push_back(change);
+        for (auto & change : clause.changes)
+            if (Settings::hasBuiltin(change.name) || change.name == "profile")
+                changes.push_back(std::move(change));
         replaceQueryParametersInSettingsChanges(changes, parameters, context_format_settings);
-        settings.applyChanges(changes);
 
-        for (const auto & name : clause->default_settings)
+        for (const auto & change : changes)
+        {
+            if (change.name == "profile")
+            {
+                if (!profile_context)
+                    profile_context = Context::createCopy(context);
+                profile_context->setSettings(settings);
+                profile_context->setCurrentProfile(change.value.safeGet<String>());
+                settings = profile_context->getSettingsCopy();
+            }
+            else
+            {
+                settings.set(change.name, change.value);
+            }
+        }
+
+        for (const auto & name : clause.default_settings)
             if (Settings::hasBuiltin(name))
                 settings.setDefaultValue(name);
     }
     return getFormatSettings(context, settings);
+}
+
 }
 
 static BlockIO executeQueryImpl(
