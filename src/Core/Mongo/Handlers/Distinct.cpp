@@ -153,7 +153,10 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
             /// `meta` promises the column, so every row has it.
             auto value_it = row.FindMember("_id");
             if (value_it != row.MemberEnd())
-                appendTypedValue(values, std::to_string(index++), value_it->value, columns[0].second);
+            {
+                appendTypedValue(values, std::to_string(index), value_it->value, columns[0].second);
+                ++index;
+            }
 
             /// The running size of the `values` array is exact, so an oversized result is rejected
             /// before the whole reply is built.

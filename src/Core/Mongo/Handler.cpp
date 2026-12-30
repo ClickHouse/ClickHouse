@@ -325,7 +325,10 @@ void appendUntypedValue(BSON::DocumentBuilder & document, const String & key, co
         BSON::DocumentBuilder child;
         size_t index = 0;
         for (const auto & element : value.GetArray())
-            appendUntypedValue(child, std::to_string(index++), element);
+        {
+            appendUntypedValue(child, std::to_string(index), element);
+            ++index;
+        }
         document.addArray(key, child.build());
     }
 }
@@ -507,7 +510,10 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
         BSON::DocumentBuilder child;
         size_t index = 0;
         for (const auto & element : value.GetArray())
-            appendTypedValue(child, std::to_string(index++), element, element_type);
+        {
+            appendTypedValue(child, std::to_string(index), element, element_type);
+            ++index;
+        }
         document.addArray(key, child.build());
         return;
     }

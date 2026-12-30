@@ -162,7 +162,11 @@ public:
 
     void flush() { out->next(); }
 
-    Int32 getNextResponseId() { return ++response_counter; }
+    Int32 getNextResponseId()
+    {
+        ++response_counter;
+        return response_counter;
+    }
 };
 
 class QueryExecutor

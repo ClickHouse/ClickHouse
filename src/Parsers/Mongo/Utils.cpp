@@ -163,7 +163,10 @@ std::optional<UInt32> decimalScaleOfNumberDecimal(std::string_view text)
         ++pos;
         bool negative_exponent = false;
         if (pos < text.size() && (text[pos] == '+' || text[pos] == '-'))
-            negative_exponent = text[pos++] == '-';
+        {
+            negative_exponent = text[pos] == '-';
+            ++pos;
+        }
         const size_t exponent_begin = pos;
         while (pos < text.size() && isNumericASCII(text[pos]))
         {
@@ -298,7 +301,8 @@ std::string normalizeQuotes(const std::string & input)
                 if (c == '\\' && i + 1 < input.size())
                 {
                     result.push_back(c);
-                    result.push_back(input[++i]);
+                    ++i;
+                    result.push_back(input[i]);
                 }
                 else
                 {
@@ -312,7 +316,8 @@ std::string normalizeQuotes(const std::string & input)
             {
                 if (c == '\\' && i + 1 < input.size())
                 {
-                    const char next = input[++i];
+                    ++i;
+                    const char next = input[i];
                     /// `\'` is an escaped apostrophe in a single quoted string; JSON needs it bare.
                     if (next == '\'')
                         result.push_back('\'');

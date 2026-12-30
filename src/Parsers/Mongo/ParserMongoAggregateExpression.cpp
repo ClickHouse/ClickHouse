@@ -1312,7 +1312,8 @@ ASTPtr makeDateToString(std::string_view format, const ASTPtr & value, const AST
             if (i + 1 == format.size())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'format' of '$dateToString' must not end with a single '%'");
 
-            const char specifier = format[++i];
+            ++i;
+            const char specifier = format[i];
             switch (specifier)
             {
                 /// The same in both languages.
@@ -1408,7 +1409,8 @@ std::string translateDateFromStringFormat(std::string_view format)
         if (i + 1 == format.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'format' of '$dateFromString' must not end with a single '%'");
 
-        const char specifier = format[++i];
+        ++i;
+        const char specifier = format[i];
         switch (specifier)
         {
             case 'b':
@@ -2636,7 +2638,8 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         for (const auto & branch : branches.GetArray())
         {
             arguments.push_back(makeTruthValue(parseMongoAggregateExpression(requireMember(branch, "case", name))));
-            arguments.push_back(std::move(results[result_index++]));
+            arguments.push_back(std::move(results[result_index]));
+            ++result_index;
         }
         if (default_it != argument.MemberEnd())
         {
