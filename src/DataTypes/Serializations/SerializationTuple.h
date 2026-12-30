@@ -25,6 +25,8 @@ public:
     static bool isElementSubcolumn(const SubstreamPath & path, const String & element_name);
     size_t allocatedBytes() const override;
     bool supportsPooling() const override;
+    /// Whether every element is an empty tuple or a tuple of them, so that a value is serialized as no bytes.
+    bool elementsAreEmptyTuples() const { return elems_are_empty_tuples; }
 
     /// Create each tuple element in the layout its serialization deserializes into (e.g. a sparse element).
     MutableColumnPtr createColumnForDeserialization(const IDataType & type) const override;
@@ -115,6 +117,7 @@ private:
     bool has_explicit_names;
     /// Cached result of `supportsPooling` of all elements, see `SerializationArray`.
     bool elems_support_pooling;
+    bool elems_are_empty_tuples;
 
     size_t getPositionByName(const String & name) const;
 
