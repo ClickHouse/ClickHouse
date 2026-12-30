@@ -172,7 +172,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// the bytes that the record stores. Every walk over the records, the rollback of a tail and the read-back
     /// of a spill step from a record to the next by the size that the format reads from the record.
     const auto check_record
-        = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, [[maybe_unused]] size_t bytes)
+        = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, size_t bytes)
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
             chassert(format.routingHash(record) == hash);
