@@ -548,6 +548,9 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
 }
 
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
+static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+
 namespace FailPoints
 {
     /// Simulates a replica whose local parts snapshot became empty (parts merged away or dropped)
@@ -8953,12 +8956,13 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
 
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
         writeStringBinary(query_info.parallel_replicas_read_suffix, ctx.out);
     else if (!query_info.parallel_replicas_read_suffix.empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "A parallel replicas read of a table read more than once in a plan fragment requires query plan serialization version >= {}",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM);
+        /// A parallel replicas plan is written with the newest version, and a replica that can't read it is excluded.
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A parallel replicas read with the suffix '{}' is written with step version {}",
+            query_info.parallel_replicas_read_suffix, ctx.step_version);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
@@ -9061,7 +9065,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
 
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
         readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
@@ -9192,7 +9196,7 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
+        {{1, 0}, {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
 }
 
 }
