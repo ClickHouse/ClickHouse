@@ -5,6 +5,7 @@
 #include <Common/SipHash.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 
+#include <atomic>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -117,8 +118,14 @@ public:
         Base::remove([path_to_data_part](const Key & key, const MappedPtr &) { return key.path_to_data_part == path_to_data_part; });
     }
 
-    /// Keeps `CacheBase::clear`, which clears the whole cache, visible next to the overload below.
-    using Base::clear;
+    /// Stop all prewarm workers on eviction, even if it brings the cache back below the threshold.
+    size_t getGeneration() const { return generation.load(std::memory_order_relaxed); }
+
+    void clear()
+    {
+        Base::clear();
+        generation.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Removes the entries of several data parts.
     void clear(const std::unordered_set<String> & paths_to_data_parts)
@@ -127,9 +134,12 @@ public:
     }
 
 private:
+    std::atomic<size_t> generation{0};
+
     /// Called for each individual entry being evicted from cache
     void onEntryRemoval(const size_t weight_loss, const MappedPtr & mapped_ptr) override
     {
+        generation.fetch_add(1, std::memory_order_relaxed);
         ProfileEvents::increment(ProfileEvents::VectorSimilarityIndexCacheWeightLost, weight_loss);
         UNUSED(mapped_ptr);
     }
