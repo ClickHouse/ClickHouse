@@ -12,6 +12,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CURDIR"/transactions.lib
 
+# `COMMIT` waits until a new transaction on this replica can see its changes.
+TX_URL_SETTINGS="&wait_changes_become_visible_after_commit_mode=wait_visible"
+
 # max_bytes_to_merge_at_max_space_in_pool = 0 disables background merges while leaving explicit OPTIMIZE working.
 for t in dst dst2; do
     $CLICKHOUSE_CLIENT -q "
