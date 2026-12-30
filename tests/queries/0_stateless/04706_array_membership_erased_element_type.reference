@@ -174,3 +174,12 @@ mixed needles row alone	300	150	150
 -- without the default implementation for Variant, equals tells its alternatives apart, and so does has
 0	0	0	0
 1	1	1	1
+-- the same for a Variant that only the Tuple inside a Dynamic shows
+0	0	0	0	0	0	0
+1	1	1	1	1	1	1
+0	1	1	1	1	1	1
+1	1	1	1	1	1	1
+0	0	0	0
+1	1	1	1
+0	0
+1	1

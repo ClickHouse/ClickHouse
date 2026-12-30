@@ -1589,6 +1589,11 @@ private:
     {
         checkStackSize();
 
+        /// `equals` then tells the alternatives of a Variant apart. The declared types were checked for one
+        /// already, but a Tuple held by a Dynamic may have a Variant field too.
+        if (!equals_unwraps_variant && (isVariant(elements.type) || isVariant(needles.type)))
+            return {};
+
         const size_t rows = elements.column->size();
 
         /// Hold the null map columns for as long as their data is read below.

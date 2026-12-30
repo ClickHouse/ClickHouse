@@ -800,6 +800,25 @@ FROM t_var_native SETTINGS use_variant_default_implementation_for_comparisons = 
 SELECT has(a, n) AS got, arrayExists(x -> x = n, a) AS oracle, has(t, tuple(n)) AS got_tuple, arrayExists(x -> x = tuple(n), t) AS oracle_tuple
 FROM t_var_native SETTINGS use_variant_default_implementation_for_comparisons = 1;
 
+SELECT '-- the same for a Variant that only the Tuple inside a Dynamic shows';
+DROP TABLE IF EXISTS t_dyn_tuple_var;
+CREATE TABLE t_dyn_tuple_var (id UInt8, e Dynamic, n Dynamic) ENGINE = Memory;
+INSERT INTO t_dyn_tuple_var
+SELECT number, tuple(1::UInt64::Variant(UInt8, UInt64)),
+    if(number = 0, tuple(1::UInt8::Variant(UInt8, UInt64)), tuple(1::UInt64::Variant(UInt8, UInt64)))
+FROM numbers(2);
+
+SELECT id, e = n AS want, has([e], n), indexOf([e], n), indexOfAssumeSorted([e], n), countEqual([e], n), NOT notHas([e], n)
+FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for_comparisons = 0;
+SELECT id, e = n AS want, has([e], n), indexOf([e], n), indexOfAssumeSorted([e], n), countEqual([e], n), NOT notHas([e], n)
+FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for_comparisons = 1;
+SELECT id, tuple(e)::Dynamic = tuple(n)::Dynamic AS want, has([tuple(e)::Dynamic], tuple(n)::Dynamic), countEqual([tuple(e)::Dynamic], tuple(n)::Dynamic)
+FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for_comparisons = 0;
+-- A row of the same block that holds no Variant is still compared by equality.
+SELECT id, has([if(id = 0, e, tuple(1::UInt64)::Dynamic)], if(id = 0, n, tuple(1::UInt8)::Dynamic)) AS got
+FROM t_dyn_tuple_var ORDER BY id SETTINGS use_variant_default_implementation_for_comparisons = 0;
+
+DROP TABLE t_dyn_tuple_var;
 DROP TABLE t_var_native;
 DROP TABLE IF EXISTS t_dyn_num;
 DROP TABLE IF EXISTS t_lc_dyn;
