@@ -212,7 +212,6 @@ void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
     else if (!std::ranges::contains(quantizationToScalarKind | std::views::values, scalar_kind()))
     {
         /// USearch loads more scalar kinds than it can convert the reference vector to: for the others the function pointer is null.
-        /// Not compared with the definition: they can differ after `DROP INDEX, ADD INDEX` until the mutation has run, which is fine.
         error = "The scalar kind is not supported";
     }
 
@@ -646,15 +645,14 @@ NearestNeighbours MergeTreeIndexConditionVectorSimilarity::calculateApproximateN
         throw Exception(ErrorCodes::INCORRECT_QUERY, "The dimension of the reference vector in the query ({}) does not match the dimension in the index ({})",
             parameters->reference_vector.size(), index->dimensions());
 
-    /// They differ if the file is damaged, and after `DROP INDEX, ADD INDEX` until the mutation has run. Not checked when the index is
-    /// loaded: a cached index can be older than the definition.
+    /// An undamaged index, cached or not, can differ from the definition too: after `DROP INDEX, ADD INDEX` until the mutation has run.
     if (index->metric_kind() != metric_kind)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "The metric of the stored vector similarity index ({}) does not match the index definition ({}). "
             "If no mutation is pending, please drop the index and create it again",
             unum::usearch::metric_kind_name(index->metric_kind()), unum::usearch::metric_kind_name(metric_kind));
 
-    /// The scalar kind of the loaded index, which can differ from the index definition.
+    /// The scalar kind of the stored index can differ in the same way.
     checkVectorIsSane(
         parameters->reference_vector.data(), parameters->reference_vector.size(),
         index->scalar_kind(), ErrorCodes::INCORRECT_QUERY, "reference vector in the SELECT query");
