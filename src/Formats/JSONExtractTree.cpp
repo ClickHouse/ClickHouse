@@ -1970,7 +1970,7 @@ public:
             /// A child rejected by the strict pass must fail the whole alternative,
             /// not be replaced with a default inside an `Array`, `Tuple`, `Map` or `JSON`.
             strict_settings.insert_default_on_invalid_elements_in_complex_types = false;
-            strict_settings.skip_invalid_typed_paths = false;
+            strict_settings.no_skip_invalid_typed_paths = true;
             for (size_t i : order)
             {
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
@@ -2562,7 +2562,7 @@ private:
             return false;
         }
 
-        if (shouldSkipPath(current_path, insert_settings))
+        if (shouldSkipPath(current_path, format_settings))
             return true;
 
         if (element.isObject() && (skip_typed_path_check || !typed_path_nodes.contains(current_path) || (format_settings.json.type_json_allow_duplicated_key_with_literal_and_nested_object && hasTypedPathWithPrefix(current_path + "."))))
@@ -2575,7 +2575,7 @@ private:
                 /// checks (typed and dynamic) and the sorted shared-data scan below, rolling the row back.
                 for (auto [key, value] : element.getObject())
                 {
-                    size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
+                    size_t parent_size = pushChildKey(current_path, key, format_settings, is_root);
                     bool ok = traverseAndInsert(column_object, value, current_path, insert_settings, format_settings, paths_and_values_for_shared_data, current_size, error, false, depth + 1);
                     current_path.resize(parent_size);
                     if (!ok)
@@ -2613,7 +2613,7 @@ private:
 
                     error = fmt::format("Duplicate path found during parsing JSON object: {}. You can enable setting "
                         "type_json_skip_duplicated_paths to skip duplicated paths during insert",
-                        buildChildPath(current_path, key, insert_settings, is_root));
+                        buildChildPath(current_path, key, format_settings, is_root));
                     return false;
                 }
 
@@ -2634,7 +2634,7 @@ private:
                         "type_json_skip_duplicated_paths to skip duplicated paths during insert or setting "
                         "type_json_allow_duplicated_key_with_literal_and_nested_object to allow duplicated "
                         "path with literal and nested object",
-                        buildChildPath(current_path, key, insert_settings, is_root));
+                        buildChildPath(current_path, key, format_settings, is_root));
                     return false;
                 }
             }
@@ -2663,7 +2663,7 @@ private:
                     types.emit(value_element_type);
                 }
 
-                size_t parent_size = pushChildKey(current_path, key, insert_settings, is_root);
+                size_t parent_size = pushChildKey(current_path, key, format_settings, is_root);
 
                 /// When a key has both literal and object values (key_element_types has 2 types),
                 /// and the key corresponds to a typed path with a non-nested type (e.g. Int32, String —
@@ -2701,7 +2701,7 @@ private:
             }
             else if (!typed_path_nodes.at(current_path)->insertResultToColumn(*typed_it->second, element, insert_settings, format_settings, error))
             {
-                if (!insert_settings.skip_invalid_typed_paths)
+                if (!format_settings.json.type_json_skip_invalid_typed_paths || insert_settings.no_skip_invalid_typed_paths)
                 {
                     error += fmt::format(" (while reading path {})", current_path);
                     return false;
@@ -2757,12 +2757,12 @@ private:
 
     /// Append a child key to the running path buffer in place, returning the parent length so the caller can
     /// restore the buffer after recursing. Reusing one buffer avoids allocating a fresh path string per key.
-    size_t pushChildKey(String & path, std::string_view key, const JSONExtractInsertSettings & insert_settings, bool is_root) const
+    size_t pushChildKey(String & path, std::string_view key, const FormatSettings & format_settings, bool is_root) const
     {
         size_t parent_size = path.size();
         if (!is_root)
             path += '.';
-        if (insert_settings.escape_dots_in_json_keys)
+        if (format_settings.json.json_type_escape_dots_in_keys)
             escapeDotInJSONKey(path, key);
         else
             path += key;
@@ -2770,19 +2770,19 @@ private:
     }
 
     /// Build the full path for a child key within the current object.
-    [[nodiscard]] String buildChildPath(const String & current_path, std::string_view key, const JSONExtractInsertSettings & insert_settings, bool is_root) const
+    [[nodiscard]] String buildChildPath(const String & current_path, std::string_view key, const FormatSettings & format_settings, bool is_root) const
     {
         String path = current_path;
         if (!is_root)
             path.append(".");
-        if (insert_settings.escape_dots_in_json_keys)
+        if (format_settings.json.json_type_escape_dots_in_keys)
             escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;
     }
 
-    [[nodiscard]] bool shouldSkipPath(const String & path, const JSONExtractInsertSettings & insert_settings) const
+    [[nodiscard]] bool shouldSkipPath(const String & path, const FormatSettings & format_settings) const
     {
         if (paths_to_skip.contains(path))
             return true;
@@ -2796,7 +2796,7 @@ private:
 
         for (const auto & regexp : path_regexps_to_skip)
         {
-            if (insert_settings.use_partial_match_to_skip_paths_by_regexp)
+            if (format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp)
             {
                 if (re2::RE2::PartialMatch(path, regexp))
                     return true;

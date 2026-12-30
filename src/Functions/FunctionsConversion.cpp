@@ -2718,12 +2718,7 @@ ColumnPtr convertTypedColumnToDynamic(
     auto src_serialization = src_type->getDefaultSerialization();
     auto dynamic_node = buildJSONExtractTree<JSONParserForConversion>(dynamic_type, "JSON type conversion");
     JSONParserForConversion parser;
-    /// A nested JSON value reads these object-parser flags, so take them from the format settings as
-    /// SerializationJSON::deserializeObject does; a default construction would change stored keys and paths.
     JSONExtractInsertSettings insert_settings;
-    insert_settings.escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
-    insert_settings.skip_invalid_typed_paths = format_settings.json.type_json_skip_invalid_typed_paths;
-    insert_settings.use_partial_match_to_skip_paths_by_regexp = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
 
     const FormatSettings values_format_settings = getJSONRoundTripFormatSettingsForValues(format_settings);
     const FormatSettings instants_format_settings = getJSONRoundTripFormatSettingsForInstants(format_settings);
@@ -2778,12 +2773,7 @@ ColumnPtr convertDynamicColumnToTyped(
     auto dynamic_serialization = dynamic_type->getDefaultSerialization();
     auto typed_node = buildJSONExtractTree<JSONParserForConversion>(dest_type, "JSON type conversion");
     JSONParserForConversion parser;
-    /// A nested JSON destination reads these object-parser flags, so take them from the format settings as
-    /// SerializationJSON::deserializeObject does; a default construction would change stored keys and paths.
     JSONExtractInsertSettings insert_settings;
-    insert_settings.escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
-    insert_settings.skip_invalid_typed_paths = format_settings.json.type_json_skip_invalid_typed_paths;
-    insert_settings.use_partial_match_to_skip_paths_by_regexp = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
 
     const FormatSettings round_trip_format_settings = getJSONRoundTripFormatSettingsForValues(format_settings);
     const FormatSettings instants_format_settings = getJSONRoundTripFormatSettingsForInstants(format_settings);
@@ -2853,12 +2843,7 @@ ColumnPtr convertTypedColumnToTyped(
     auto src_serialization = src_type->getDefaultSerialization();
     auto typed_node = buildJSONExtractTree<JSONParserForConversion>(dest_type, "JSON type conversion");
     JSONParserForConversion parser;
-    /// A nested JSON destination reads these object-parser flags, so take them from the format settings as
-    /// SerializationJSON::deserializeObject does; a default construction would change stored keys and paths.
     JSONExtractInsertSettings insert_settings;
-    insert_settings.escape_dots_in_json_keys = format_settings.json.json_type_escape_dots_in_keys;
-    insert_settings.skip_invalid_typed_paths = format_settings.json.type_json_skip_invalid_typed_paths;
-    insert_settings.use_partial_match_to_skip_paths_by_regexp = format_settings.json.type_json_use_partial_match_to_skip_paths_by_regexp;
 
     FormatSettings json_format_settings = isDateTimeToDateTimeConversion(src_type, dest_type)
         ? getJSONRoundTripFormatSettingsForInstants(format_settings)
