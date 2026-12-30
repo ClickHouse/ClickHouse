@@ -18,3 +18,13 @@ Tuple(UInt64, FixedString(16))	Tuple(UInt64, LowCardinality(FixedString(16)))	{'
 Tuple(UInt64, FixedString(16))	Tuple(UInt64, LowCardinality(FixedString(16)))	{'__name__':'uint64_lc_fixedstring16','row':'1'}
 Tuple(UInt64, Nullable(UInt64))	Tuple(UInt64, LowCardinality(Nullable(UInt64)))	{'__name__':'uint64_lc_nullable_uint64','row':'0'}
 Tuple(UInt64, Nullable(UInt64))	Tuple(UInt64, LowCardinality(Nullable(UInt64)))	{'__name__':'uint64_lc_nullable_uint64','row':'1'}
+Tuple(UInt64, Tuple(UInt64, UUID))	Tuple(UInt64, Tuple(UInt64, UUID))	{'__name__':'uint64_uint64_uuid','row':'0'}
+Tuple(UInt64, Tuple(UInt64, UUID))	Tuple(UInt64, Tuple(UInt64, UUID))	{'__name__':'uint64_uint64_uuid','row':'1'}
+(20,(21,'00000000-0000-0016-0000-000000000000'))	{'__name__':'uint64_uint64_uuid','differs_in':'0'}
+(21,(21,'00000000-0000-0016-0000-000000000000'))	{'__name__':'uint64_uint64_uuid','differs_in':'1'}
+(20,(22,'00000000-0000-0016-0000-000000000000'))	{'__name__':'uint64_uint64_uuid','differs_in':'2'}
+(20,(21,'00000000-0000-0017-0000-000000000000'))	{'__name__':'uint64_uint64_uuid','differs_in':'3'}
+Tuple(UInt64, Tuple(UInt64, UUID))	Tuple(UInt64, Tuple(UInt64, LowCardinality(UUID)))	{'__name__':'uint64_uint64_lc_uuid','row':'0'}
+Tuple(UInt64, Tuple(UInt64, UUID))	Tuple(UInt64, Tuple(UInt64, LowCardinality(UUID)))	{'__name__':'uint64_uint64_lc_uuid','row':'1'}
+Tuple(UInt64, Tuple(UInt64, String))	Tuple(UInt64, Tuple(UInt64, String))	{'__name__':'uint64_uint64_string','row':'0'}
+Tuple(UInt64, Tuple(UInt64, String))	Tuple(UInt64, Tuple(UInt64, String))	{'__name__':'uint64_uint64_string','row':'1'}
