@@ -114,7 +114,6 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int NO_DATA_TO_INSERT;
     extern const int QUERY_WAS_CANCELLED;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
     extern const int TIMEOUT_EXCEEDED;
@@ -156,7 +155,6 @@ namespace
     {
         if (config.getBool("grpc.enable_ssl", false))
         {
-#if USE_SSL
             grpc::SslServerCredentialsOptions options;
             grpc::SslServerCredentialsOptions::PemKeyCertPair key_cert_pair;
             key_cert_pair.private_key = readFile(config.getString("grpc.ssl_key_file"));
@@ -169,9 +167,6 @@ namespace
                     options.pem_root_certs = readFile(config.getString("grpc.ssl_ca_cert_file"));
             }
             return grpc::SslServerCredentials(options);
-#else
-            throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "Can't use SSL in grpc, because ClickHouse was built without SSL library");
-#endif
         }
         return grpc::InsecureServerCredentials();
     }
