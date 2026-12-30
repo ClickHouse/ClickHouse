@@ -327,6 +327,170 @@ catch (...)
     FAIL() << getCurrentExceptionMessage(true);
 }
 
+/// The caches must not mix the data of the files that were at one path.
+class ReadPipelineLocalFileTest : public ::testing::Test
+{
+protected:
+    static constexpr size_t BLOCK_SIZE = 4096;
+
+    const fs::path dir = fs::current_path() / fmt::format("read_pipeline_local_file_{}", ::getpid());
+    std::unique_ptr<DiskLocal> disk;
+    ReadSettings settings;
+
+    void SetUp() override
+    {
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        disk = std::make_unique<DiskLocal>("test_disk", dir.string() + "/");
+
+        settings.reader_executor.enabled = false;
+        settings.use_page_cache_for_local_disks = false;
+        settings.local_fs_settings.buffer_size = BLOCK_SIZE;
+        settings.local_fs_settings.mmap_threshold = 0;
+        settings.local_fs_settings.direct_io_threshold = 0;
+    }
+
+    void TearDown() override
+    {
+        disk.reset();
+        fs::remove_all(dir);
+    }
+
+    void writeFile(const String & content, const String & name = "a") const
+    {
+        WriteBufferFromFile out((dir / name).string());
+        writeString(content, out);
+        out.finalize();
+        /// Reads share the page cache of a file only when it was modified some seconds ago.
+        fs::last_write_time(dir / name, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    }
+
+    void replaceFile(const String & content) const
+    {
+        writeFile(content, "a.tmp");
+        disk->replaceFile("a.tmp", "a");
+    }
+
+    PageCachePtr enablePageCache()
+    {
+        settings.use_page_cache_for_local_disks = true;
+        settings.page_cache_settings.block_size = BLOCK_SIZE;
+        settings.page_cache_settings.cache = std::make_shared<PageCache>(
+            /*history_window_=*/ std::chrono::milliseconds(0),
+            /*cache_policy=*/ "SLRU",
+            /*size_ratio=*/ 0.5,
+            /*min_size_in_bytes_=*/ 1 << 20,
+            /*max_size_in_bytes_=*/ 1 << 20,
+            /*free_memory_ratio_=*/ 0.0,
+            /*num_shards=*/ 1);
+        return settings.page_cache_settings.cache;
+    }
+
+    [[nodiscard]] ReadPipeline prepareRead() const
+    {
+        ReadPipeline pipeline;
+        /// `mmap` and O_DIRECT are used only with a hint.
+        disk->prepareRead("a", settings, /*read_hint=*/ 1, pipeline);
+        return pipeline;
+    }
+
+    /// Returns the number of equal bytes in a row, for example "4096 a, 8192 b".
+    static String readAll(const ReadPipeline & pipeline)
+    {
+        String content;
+        readStringUntilEOF(content, *pipeline.build());
+
+        String result;
+        for (size_t begin = 0; begin < content.size();)
+        {
+            const size_t end = std::min(content.find_first_not_of(content[begin], begin), content.size());
+            result += fmt::format("{}{} {}", begin ? ", " : "", end - begin, content[begin]);
+            begin = end;
+        }
+        return result;
+    }
+};
+
+TEST_F(ReadPipelineLocalFileTest, MMapCacheIsNotUsedForReplacedFile)
+{
+    MMappedFileCache mmap_cache(1024);
+    settings.local_fs_settings.method = LocalFSReadMethod::mmap;
+    settings.local_fs_settings.mmap_threshold = 1;
+    settings.local_fs_settings.mmap_cache = &mmap_cache;
+
+    writeFile(String(5000, 'a'));
+    EXPECT_EQ(readAll(prepareRead()), "5000 a");
+    EXPECT_EQ(readAll(prepareRead()), "5000 a");
+    EXPECT_EQ(mmap_cache.count(), 1u);
+
+    replaceFile(String(5000, 'b'));
+    EXPECT_EQ(readAll(prepareRead()), "5000 b");
+
+    const auto pipeline = prepareRead();
+    replaceFile(String(5000, 'c'));
+    EXPECT_EQ(readAll(pipeline), "5000 c");
+}
+
+TEST_F(ReadPipelineLocalFileTest, PageCacheIsNotUsedForReplacedFile)
+{
+    struct Reader
+    {
+        String name;
+        LocalFSReadMethod method;
+        size_t direct_io_threshold;
+    };
+
+    const std::vector<Reader> readers
+    {
+        {"read", LocalFSReadMethod::read, 0},
+        {"pread", LocalFSReadMethod::pread, 0},
+        {"pread with O_DIRECT", LocalFSReadMethod::pread, 1},
+    };
+
+    /// O_DIRECT cannot read a block of another size into the page cache.
+    const size_t old_size = 3 * BLOCK_SIZE;
+
+    for (const auto & reader : readers)
+    {
+        for (const size_t new_size : {size_t(0), old_size, 2 * old_size, size_t(50)})
+        {
+            const bool replace = new_size != 0;
+            SCOPED_TRACE(fmt::format("{}, {}", reader.name, replace ? fmt::format("replaced by {} bytes", new_size) : "not replaced"));
+
+            settings.local_fs_settings.method = reader.method;
+            settings.local_fs_settings.direct_io_threshold = reader.direct_io_threshold;
+            const auto page_cache = enablePageCache();
+
+            writeFile(String(old_size, 'a'));
+            EXPECT_FALSE(prepareRead().build()->eof());
+            EXPECT_EQ(page_cache->count(), 1u);
+
+            const auto pipeline = prepareRead();
+            if (replace)
+                replaceFile(String(new_size, 'b'));
+
+            EXPECT_EQ(readAll(pipeline), replace ? fmt::format("{} b", new_size) : fmt::format("{} a", old_size));
+            EXPECT_EQ(page_cache->count(), replace ? 1u : 3u);
+        }
+    }
+}
+
+/// `OpenedFileCache` returns the descriptor of the old file while another reader has it.
+TEST_F(ReadPipelineLocalFileTest, PageCacheDoesNotKeepReplacedFile)
+{
+    settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    enablePageCache();
+
+    writeFile(String(10000, 'a'));
+    {
+        const auto old_buf = prepareRead().build();
+        replaceFile(String(10000, 'b'));
+        readAll(prepareRead());
+    }
+
+    EXPECT_EQ(readAll(prepareRead()), "10000 b");
+}
+
 TEST(ReadPipeline, LocalFileSourceDirectIOStopsAtFileSize)
 try
 {

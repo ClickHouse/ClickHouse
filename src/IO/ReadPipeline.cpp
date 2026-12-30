@@ -11,6 +11,7 @@
 #include <IO/ReadBufferFromEncryptedFile.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromFileDecorator.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReaderExecutor.h>
 #include <IO/DiskCacheProvider.h>
@@ -785,6 +786,15 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapMemoryCache(std::uniqu
     /// -- Stage 4: Memory cache --
     if (!usesMemoryCache())
         return impl;
+
+    /// The key has the version of the file that `prepareRead` saw, and another file could replace it before the open.
+    if (const auto * local_src = std::get_if<LocalFileSource>(&source->source))
+    {
+        const auto * file = dynamic_cast<const ReadBufferFromFileDescriptor *>(impl.get());
+        PlatformFileVersion version;
+        if (!file || 0 != platformFileVersionOfDescriptor(file->getFD(), version) || local_src->version != version)
+            return impl;
+    }
 
     PageCacheFile cache_file;
     if (memory_cache->custom_cache_path)
