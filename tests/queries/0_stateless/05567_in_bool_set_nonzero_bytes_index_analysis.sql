@@ -85,6 +85,9 @@ SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE b2 IN (SELECT true);
 SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE (b2, 1) IN (SELECT (true, 1));
 SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE arrayJoin(a) IN (SELECT true);
 SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE m['k'] IN (SELECT true);
+-- With `transform_null_in = 1` a `Bool` is compared by its byte, but a `Nullable(Bool)` is cast to `Bool` first.
+SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE b2 IN (SELECT true) SETTINGS transform_null_in = 1, force_data_skipping_indices = 'i_bloom';
+SELECT arraySort(groupArray(toUInt8(b2))) FROM skip WHERE toNullable(b2) IN (SELECT true) SETTINGS transform_null_in = 1;
 
 SELECT 'types stored as a number';
 CREATE TABLE pk_time (t DateTime('UTC'), d Date, i IPv4) ENGINE = MergeTree ORDER BY t SETTINGS index_granularity = 1;

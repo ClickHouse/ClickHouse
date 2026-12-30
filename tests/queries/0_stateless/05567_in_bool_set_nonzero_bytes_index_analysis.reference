@@ -37,6 +37,8 @@ skip indexes
 [1,2,3]
 [1,2,3]
 [1,2,3]
+[1]
+[1,2,3]
 types stored as a number
 [1]
 [1]

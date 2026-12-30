@@ -1028,7 +1028,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeIn(
         size_t position = *key_position;
         const DataTypePtr & index_type = header.getByPosition(position).type;
 
-        if (hash_misses_bool(index_type))
+        /// With `transform_null_in = 1` a set compares the bytes of a `Bool`, unless the key is cast. The set itself casts a `Nullable(Bool)`.
+        const bool compares_bytes = prepared_set && prepared_set->transformNullIn() && isUInt8(index_type)
+            && key_node.getDAGNode() == wrapped_key_node.getDAGNode();
+        if (!compares_bytes && hash_misses_bool(index_type))
             return false;
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
