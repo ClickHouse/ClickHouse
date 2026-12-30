@@ -1056,6 +1056,13 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
 
             return ReturnType(true);
         }
+        /// A negative `DateTime64` timestamp without whole seconds like `-.5` has no digits for the integer parser.
+        if constexpr (dt64_mode)
+        {
+            if (s[0] == '-' && !isNumericASCII(s[1]))
+                return readDateTimeTextFallback<ReturnType, dt64_mode>(datetime, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters, saturate_on_overflow);
+        }
+
         if constexpr (throw_exception)
             readIntTextImpl<time_t, ReturnType, ReadIntTextCheckOverflow::CHECK_OVERFLOW>(datetime, buf);
         else if (!readIntTextImpl<time_t, ReturnType, ReadIntTextCheckOverflow::CHECK_OVERFLOW>(datetime, buf))
@@ -1360,18 +1367,11 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
 
     if (!is_empty)
     {
+        /// A short timestamp with a fractional part like `1.5` is accepted by the whole-seconds parser in `dt64_mode`,
+        /// so any exception is a real error: e.g. a malformed date `2021-0:-12.123` must not become a timestamp.
         if constexpr (throw_exception)
         {
-            try
-            {
-                readDateTimeTextImpl<ReturnType, true>(whole, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters, saturate_on_overflow);
-            }
-            catch (const DB::Exception &)
-            {
-                /// A failed read cancels the buffer, and a canceled buffer cannot be read again.
-                if (buf.isCanceled() || buf.eof() || *buf.position() != '.')
-                    throw;
-            }
+            readDateTimeTextImpl<ReturnType, true>(whole, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters, saturate_on_overflow);
         }
         else
         {

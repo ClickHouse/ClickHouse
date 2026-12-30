@@ -27,6 +27,13 @@ SELECT * FROM format(CustomSeparated, 'timestamp DateTime64(3, \'UTC\'), name St
 SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
 SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 01:02:03 aaaaaaaaaaaa\n')
 SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+-- The same with a short next field, which the slow path reads.
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 abc\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime64(3, \'UTC\'), name String', '2021-10-12 abc\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 01:02:03 abc\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
 
 -- Non-digits in the year, month or day are rejected, with and without the data that the optimistic path needs.
 SELECT toDateTime('2021-0:-12 01:02:03', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
@@ -36,8 +43,15 @@ SELECT toDateTime('2021-10-0:', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
 SELECT toDateTime64('2021-0:-12 01:02:03', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
 SELECT toDateTime64('2021-10-0: 01:02:03', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
 SELECT toDateTime64('2021-10-0:', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+-- Also when a fractional part follows the malformed date.
+SELECT toDateTime64('2021-0:-12.123', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime64('2021-10-0:.123', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime64('2021-10-0:.1234567890123456789', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
 SELECT toDateTime('2021-10-12 0a:02:03', 'UTC'); -- { serverError CANNOT_PARSE_TEXT }
 
 -- Valid values and Unix timestamps are still parsed.
 SELECT toDateTime('2021-10-12', 'UTC'), toDateTime('2021-10-12 01:02:03', 'UTC'), toDateTime('1634000523', 'UTC');
 SELECT toDateTime64('2021-10-12', 3, 'UTC'), toDateTime64('2021-10-12 01:02:03.456', 3, 'UTC');
+-- Fractional Unix timestamps, short and long.
+SELECT toDateTime64('1.5', 3, 'UTC'), toDateTime64('-1.5', 3, 'UTC'), toDateTime64('.5', 3, 'UTC'), toDateTime64('-.5', 3, 'UTC');
+SELECT toDateTime64('1.5123456789012345678', 3, 'UTC'), toDateTime64('.5123456789012345678', 3, 'UTC'), toDateTime64('-.5123456789012345678', 3, 'UTC'), toDateTime64('2021-10-12.123', 3, 'UTC');

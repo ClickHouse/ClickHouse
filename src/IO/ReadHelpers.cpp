@@ -1762,7 +1762,14 @@ ReturnType readDateTimeTextFallback(
         UInt8 minute = 0;
         UInt8 second = 0;
 
-        if (!buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T'))
+        /// A separator followed by a non-digit is not the beginning of the time of day, but the end of a date-only
+        /// value followed by the next field, like in the optimistic path. The separator is left in the buffer then.
+        /// If the separator is the last character of the buffer, the next character cannot be seen without consuming
+        /// the separator, so the time is read in this case.
+        const bool has_time = !buf.eof() && (*buf.position() == ' ' || *buf.position() == 'T')
+            && (buf.position() + 1 == buf.buffer().end() || isNumericASCII(buf.position()[1]));
+
+        if (has_time)
         {
             ++buf.position();
             size = buf.read(s, time_broken_down_length);
