@@ -76,6 +76,7 @@ SET allow_deprecated_database_ordinary = 1;
 CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Ordinary;
 -- A full `ATTACH` logs that it is not recommended.
 SET send_logs_level = 'fatal';
+SET allow_nondeterministic_engine_arguments = 1;
 ATTACH TABLE {CLICKHOUSE_DATABASE_2:Identifier}.t_numbers (number UInt64) AS numbers(assumeNotNull(
     (SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_probe AS p, {CLICKHOUSE_DATABASE_1:Identifier}.t_build AS b WHERE p.k = b.k)));
 

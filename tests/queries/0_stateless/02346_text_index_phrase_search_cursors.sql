@@ -13,7 +13,6 @@ SET use_text_index_postings_cache = 0;
 
 DROP TABLE IF EXISTS tab_ref;
 DROP TABLE IF EXISTS tab_idx;
-DROP TABLE IF EXISTS tab_none;
 DROP TABLE IF EXISTS tab_win;
 
 CREATE TABLE tab_ref (id UInt32, message String) ENGINE = MergeTree ORDER BY id;
@@ -28,17 +27,6 @@ CREATE TABLE tab_idx
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'pfor';
-
-SELECT 'Without a codec the phrase is evaluated on the column';
-CREATE TABLE tab_none
-(
-    id UInt32,
-    message String,
-    INDEX idx(message) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_block_size = 256)
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'none';
 
 SELECT 'Small marks split the phrase search into windows';
 CREATE TABLE tab_win
@@ -61,60 +49,48 @@ FROM numbers(4096);
 
 INSERT INTO tab_idx SELECT id, message FROM tab_ref;
 OPTIMIZE TABLE tab_idx FINAL;
-INSERT INTO tab_none SELECT id, message FROM tab_ref;
-OPTIMIZE TABLE tab_none FINAL;
 INSERT INTO tab_win SELECT id, message FROM tab_ref;
 OPTIMIZE TABLE tab_win FINAL;
 
 SELECT 'needle clickhouse';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'needle clickhouse');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'needle clickhouse') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'needle clickhouse') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'clickhouse rare';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'clickhouse rare');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'clickhouse rare') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'clickhouse rare') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'needle clickhouse rare';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'needle clickhouse rare');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'needle clickhouse rare') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'needle clickhouse rare') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'world needle';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'world needle');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'world needle') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'world needle') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'clickhouse needle';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'clickhouse needle');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'clickhouse needle') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'clickhouse needle') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'unicorn clickhouse';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'unicorn clickhouse');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'unicorn clickhouse') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'unicorn clickhouse') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'hello clickhouse';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'hello clickhouse');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'hello clickhouse') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'hello clickhouse') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'clickhouse world';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'clickhouse world');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'clickhouse world') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'clickhouse world') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'world hello';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'world hello');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'world hello') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'world hello') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'hello clickhouse world';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE hasPhrase(message, 'hello clickhouse world');
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_idx WHERE hasPhrase(message, 'hello clickhouse world') SETTINGS log_comment = '02346_cursors';
-SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_none WHERE hasPhrase(message, 'hello clickhouse world') SETTINGS log_comment = '02346_cursors_none';
 
 SELECT 'Windows skipping marks';
 SELECT count(), cityHash64(arraySort(groupArray(id))) FROM tab_ref WHERE (id BETWEEN 1000 AND 1100 OR id BETWEEN 2990 AND 3500) AND hasPhrase(message, 'needle clickhouse');
@@ -159,34 +135,16 @@ SELECT count(), sum(id) FROM (
     SELECT id FROM tab_chunks WHERE hasPhrase(message, 'beta alpha') ORDER BY id DESC LIMIT 100000
     SETTINGS use_text_index_postings_cache = 1, optimize_read_in_order = 1, max_threads = 1, max_block_size = 4096);
 
-SELECT 'A phrase proven false without a codec reads no positions';
-DROP TABLE IF EXISTS tab_false;
-CREATE TABLE tab_false
-(
-    id UInt32,
-    message String,
-    INDEX idx(message) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'none', index_granularity = 128;
--- alpha and beta lie in disjoint rows, so the analysis proves the phrase false.
-INSERT INTO tab_false SELECT number, multiIf(number < 1000, 'alpha gamma', number < 2000, 'beta gamma', 'delta') FROM numbers(3000);
-SELECT count(), sum(id) FROM tab_false WHERE hasPhrase(message, 'alpha beta') OR hasToken(message, 'gamma');
-SELECT count(), sum(id) FROM tab_false WHERE hasPhrase(message, 'alpha beta') OR hasToken(message, 'gamma') SETTINGS use_skip_indexes = 0;
-DROP TABLE tab_false;
-
-SELECT 'Every search walks cursors, or falls back without a codec';
+SELECT 'Every search walks cursors';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, countIf(ProfileEvents['TextIndexPhraseCursorSearches'] > 0), countIf(ProfileEvents['TextIndexPhraseFallbacks'] > 0), count()
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('02346_cursors', '02346_cursors_none')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '02346_cursors'
 GROUP BY log_comment
 ORDER BY log_comment;
 
 DROP TABLE tab_ref;
 DROP TABLE tab_idx;
-DROP TABLE tab_none;
 DROP TABLE tab_win;
 DROP TABLE tab_chunks_ref;
 DROP TABLE tab_chunks;

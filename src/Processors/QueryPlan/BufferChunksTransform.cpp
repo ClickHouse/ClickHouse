@@ -16,7 +16,7 @@ namespace ErrorCodes
 }
 
 ReadInOrderReadAheadTracker::ReadInOrderReadAheadTracker(
-    size_t num_inputs, const Block & header, const SortDescription & description_, size_t limit_, bool merge_has_limit_)
+    size_t num_inputs, const PositionalSortDescription & description_, size_t limit_, bool merge_has_limit_)
     : description(description_)
     , limit(limit_)
     , merge_has_limit(merge_has_limit_)
@@ -24,7 +24,7 @@ ReadInOrderReadAheadTracker::ReadInOrderReadAheadTracker(
 {
     sort_column_positions.reserve(description.size());
     for (const auto & column_description : description)
-        sort_column_positions.push_back(header.getPositionByName(column_description.column_name));
+        sort_column_positions.push_back(column_description.column_number);
 }
 
 Columns ReadInOrderReadAheadTracker::cutRow(const Chunk & chunk, size_t row) const
