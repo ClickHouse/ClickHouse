@@ -500,7 +500,8 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
             {
                 has_write_errors = true;
             }
-            appendWriteError(write_errors, error_count++, document_index, e, error_message_bytes);
+            appendWriteError(write_errors, error_count, document_index, e, error_message_bytes);
+            ++error_count;
 
             if (ordered)
                 break;

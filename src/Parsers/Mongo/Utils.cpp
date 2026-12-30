@@ -139,7 +139,10 @@ std::optional<UInt32> decimalScaleOfNumberDecimal(std::string_view text)
         ++pos;
         bool negative_exponent = false;
         if (pos < text.size() && (text[pos] == '+' || text[pos] == '-'))
-            negative_exponent = text[pos++] == '-';
+        {
+            negative_exponent = text[pos] == '-';
+            ++pos;
+        }
         const size_t exponent_begin = pos;
         while (pos < text.size() && isNumericASCII(text[pos]))
         {
@@ -279,7 +282,8 @@ std::string normalizeShellLiterals(const std::string & input)
                 if (c == '\\' && i + 1 < input.size())
                 {
                     result.push_back(c);
-                    result.push_back(input[++i]);
+                    ++i;
+                    result.push_back(input[i]);
                 }
                 else
                 {
@@ -293,7 +297,8 @@ std::string normalizeShellLiterals(const std::string & input)
             {
                 if (c == '\\' && i + 1 < input.size())
                 {
-                    const char next = input[++i];
+                    ++i;
+                    const char next = input[i];
                     /// `\'` is an escaped apostrophe in a single quoted string; JSON needs it bare.
                     if (next == '\'')
                         result.push_back('\'');
@@ -347,7 +352,10 @@ size_t jsonNestingDepth(const std::string & input)
         if (c == '"')
             in_string = true;
         else if (c == '[' || c == '{')
-            max_depth = std::max(max_depth, ++depth);
+        {
+            ++depth;
+            max_depth = std::max(max_depth, depth);
+        }
         else if ((c == ']' || c == '}') && depth > 0)
             --depth;
     }
@@ -576,7 +584,10 @@ std::optional<Int64> MongoQueryKeyNameExtractor::extractInt(const char * begin, 
     /// Mongo whole-number options are signed 64-bit values. The caller decides whether a
     /// negative value has a meaning for the option it is parsing.
     if (begin + start_position != end && (begin[start_position] == '-' || begin[start_position] == '+'))
-        str_representation.push_back(begin[start_position++]);
+    {
+        str_representation.push_back(begin[start_position]);
+        ++start_position;
+    }
     while (begin + start_position != end && begin[start_position] != ')')
     {
         if (begin[start_position] < '0' || begin[start_position] > '9')

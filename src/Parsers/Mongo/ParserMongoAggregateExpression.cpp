@@ -108,7 +108,8 @@ VectorWithMemoryTracking<DateFormatSegment> translateMongoDateFormat(const rapid
             output += input[pos];
             continue;
         }
-        if (++pos == input.size())
+        ++pos;
+        if (pos == input.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'format' of '{}' ends with '%'", operator_name);
 
         switch (input[pos])

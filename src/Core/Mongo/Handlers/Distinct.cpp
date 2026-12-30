@@ -217,7 +217,8 @@ std::vector<Document> DistinctHandler::handle(const std::vector<OpMessageSection
                 return;
             }
 
-            appendTypedValue(values, std::to_string(index++), first, type);
+            appendTypedValue(values, std::to_string(index), first, type);
+            ++index;
 
             /// The `values` array is a part of the reply, so an oversized result is rejected
             /// before the whole reply is built.

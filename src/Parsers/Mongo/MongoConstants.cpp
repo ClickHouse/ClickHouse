@@ -126,7 +126,8 @@ std::string removeExtendedModeWhitespace(std::string_view pattern)
         const char c = pattern[pos];
         if (c == '\\' && pos + 1 < pattern.size())
         {
-            const char escaped = pattern[++pos];
+            ++pos;
+            const char escaped = pattern[pos];
             if (escaped == 'Q')
             {
                 /// `\Q...\E` quotes its text literally, whitespace included.
@@ -173,9 +174,15 @@ std::string removeExtendedModeWhitespace(std::string_view pattern)
             result.push_back(c);
             /// A `]` right after the opening bracket, or after its `^`, is a member of the class.
             if (pos + 1 < pattern.size() && pattern[pos + 1] == '^')
-                result.push_back(pattern[++pos]);
+            {
+                ++pos;
+                result.push_back(pattern[pos]);
+            }
             if (pos + 1 < pattern.size() && pattern[pos + 1] == ']')
-                result.push_back(pattern[++pos]);
+            {
+                ++pos;
+                result.push_back(pattern[pos]);
+            }
             continue;
         }
 
