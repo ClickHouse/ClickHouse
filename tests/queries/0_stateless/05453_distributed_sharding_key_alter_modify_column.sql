@@ -18,3 +18,5 @@ INSERT INTO dist_ins SETTINGS distributed_foreground_insert = 1 VALUES (4), (5);
 INSERT INTO dist_ins SETTINGS distributed_foreground_insert = 0 VALUES (6);
 SYSTEM FLUSH DISTRIBUTED dist_ins;
 SELECT c0 FROM loc_ins ORDER BY c0;
+
+DROP TABLE dist_in, loc_in, dist_ins, loc_ins;
