@@ -101,6 +101,9 @@ public:
 
     void forgetUndecided(UInt64 root_key);
 
+    /// Forgets the statistics, the boundaries and the undecided queries.
+    void clear();
+
 private:
     using BoundaryCache = DB::CacheBase<UInt64, Boundaries>;
 

@@ -2750,6 +2750,42 @@ def test_similarity_pairs_never_cross_rows(started_cluster):
     assert int(events["rows_processed"]) == 3
 
 
+def test_similarity_low_cardinality_sends_only_used_values(started_cluster):
+    """The dictionary of a `LowCardinality` column keeps its default value `''` and the values of filtered, deleted and
+    hidden rows. None of them is sent to the provider, and a repeated value is sent once."""
+    instance.query("DROP TABLE IF EXISTS test_input_lc SYNC")
+    instance.query("DROP ROW POLICY IF EXISTS test_input_lc_policy ON test_input_lc")
+    instance.query(
+        "CREATE TABLE test_input_lc (id UInt32, x LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
+    )
+    instance.query(
+        "INSERT INTO test_input_lc VALUES "
+        "(1, 'selected'), (2, 'selected'), (3, 'filtered'), (4, 'hidden'), (5, 'deleted')"
+    )
+
+    def sent_texts(where):
+        qid = unique_query_id("sim_low_cardinality")
+        instance.query(
+            "SELECT aiSimilarity(x, 'q', 'test-embed-model', map('credentials', 'ai_embed')) "
+            f"FROM test_input_lc WHERE {where}",
+            query_id=qid,
+        )
+        # A single request, so the last one has all the texts.
+        assert int(get_profile_events(qid)["api_calls"]) == 1
+        return json.loads(last_request()["body"])["input"]
+
+    assert sent_texts("id < 3") == ["selected", "q"]
+
+    instance.query("DELETE FROM test_input_lc WHERE id = 5")
+    assert sent_texts("1") == ["selected", "q", "filtered", "q", "hidden", "q"]
+
+    instance.query("CREATE ROW POLICY test_input_lc_policy ON test_input_lc USING id != 4 TO ALL")
+    assert sent_texts("1") == ["selected", "q", "filtered", "q"]
+
+    instance.query("DROP ROW POLICY test_input_lc_policy ON test_input_lc")
+    instance.query("DROP TABLE test_input_lc")
+
+
 def test_similarity_const_nullable_operand(started_cluster):
     """`ColumnConst(ColumnNullable)` operands (a NULL or a value cast to Nullable(String) as a literal)
     are read via the same `isNullAt`/`getDataAt` path: a const NULL yields NULL, and const non-null

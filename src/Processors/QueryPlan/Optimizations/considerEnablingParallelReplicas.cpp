@@ -1790,7 +1790,7 @@ static bool decideAtBoundaries(
                 const bool output_is_replicated = typeid_cast<const LimitStep *>(boundary_step)
                     || typeid_cast<const NegativeLimitStep *>(boundary_step)
                     || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
-                    || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
+                    || (boundary_aggregating_step && boundary_aggregating_step->getDescription().top_k.has_value());
                 fragment.output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
                 fragment.local_plan_cost_estimation = stats.input_bytes / max_threads;
                 fragment.replicas_plan_cost_estimation
