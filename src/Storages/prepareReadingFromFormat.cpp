@@ -200,10 +200,11 @@ ReadFromFormatInfo prepareReadingFromFormat(
             to_visit.pop_back();
             if (!column_default || !column_default->expression)
                 continue;
-            RequiredSourceColumnsVisitor::Data columns_context;
-            auto expression = column_default->expression->clone();
-            RequiredSourceColumnsVisitor(columns_context).visit(expression);
-            for (const auto & input : columns_context.requiredColumns())
+            Names inputs;
+            for (const auto & required : getColumnsRequiredByDefaultExpression(column_default->expression, context))
+                for (const auto & input : getNestedMembersIfNestedName(columns, required))
+                    inputs.push_back(input);
+            for (const auto & input : inputs)
             {
                 /// A subcolumn is read with its column.
                 auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);

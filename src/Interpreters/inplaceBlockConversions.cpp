@@ -43,6 +43,8 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
@@ -834,30 +836,62 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
     return name;
 }
 
+NameSet getColumnsRequiredByDefaultExpression(const ASTPtr & expression, const ContextPtr & context)
+{
+    auto expanded = expression->clone();
+    /// A default of a table function structure may call a user-defined SQL function, which reads columns too.
+    if (context && !UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(expanded);
+    return data.requiredColumns();
+}
+
+Names getNestedMembersIfNestedName(const ColumnsDescription & columns, const String & name)
+{
+    if (columns.has(name))
+        return {name};
+
+    /// A `Nested` structure read as a whole, like `length(n)`, reads its physical members `n.*`.
+    Names result;
+    for (const auto & member : columns.getNested(name))
+        result.push_back(member.name);
+    if (result.empty())
+        result.push_back(name);
+    return result;
+}
+
 NameSet getColumnsReadByDefault(
-    const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns)
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnDefaults & column_defaults,
+    const Block & available_columns,
+    const ContextPtr & context)
 {
     NameSet result;
     NameSet visited{column_name};
     VectorWithMemoryTracking<ASTPtr> expressions{column_defaults.at(column_name).expression};
     while (!expressions.empty())
     {
-        auto expression = expressions.back()->clone();
+        auto expression = expressions.back();
         expressions.pop_back();
 
-        RequiredSourceColumnsVisitor::Data data;
-        RequiredSourceColumnsVisitor(data).visit(expression);
-        for (const auto & required : data.requiredColumns())
+        for (const auto & required : getColumnsRequiredByDefaultExpression(expression, context))
         {
-            auto name = getColumnOfSubcolumn(columns, available_columns, required);
-            if (!visited.insert(name).second)
-                continue;
+            auto column = getColumnOfSubcolumn(columns, available_columns, required);
+            Names names = available_columns.has(column) ? Names{column} : getNestedMembersIfNestedName(columns, column);
+            for (const auto & name : names)
+            {
+                if (!visited.insert(name).second)
+                    continue;
 
-            result.insert(name);
-            if (available_columns.has(name))
-                continue;
-            if (auto it = column_defaults.find(name); it != column_defaults.end())
-                expressions.push_back(it->second.expression);
+                result.insert(name);
+                if (available_columns.has(name))
+                    continue;
+                if (auto it = column_defaults.find(name); it != column_defaults.end())
+                    expressions.push_back(it->second.expression);
+            }
         }
     }
     return result;

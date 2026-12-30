@@ -223,7 +223,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         {
             String col_name = std::move(to_visit.back());
             to_visit.pop_back();
-            for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+            for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, context))
                 if (lazy_needing_defaults.contains(read) && needed.insert(read).second)
                     to_visit.push_back(read);
         }
@@ -251,7 +251,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     for (const auto & [col_name, col_idx] : columns_needing_defaults)
     {
         NameSet deps;
-        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns))
+        for (const auto & read : getColumnsReadByDefault(col_name, columns, column_defaults, available_columns, context))
         {
             if (columns_needing_defaults_set.contains(read))
                 deps.insert(read);

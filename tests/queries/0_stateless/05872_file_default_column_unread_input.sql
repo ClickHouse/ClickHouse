@@ -29,3 +29,8 @@ INSERT INTO FUNCTION file(currentDatabase() || '/05872_no_d.parquet', Parquet, '
 SELECT t.x, d FROM file(currentDatabase() || '/05872_full.parquet', Parquet, 't Tuple(x UInt32, y UInt32), d UInt32 DEFAULT tupleElement(t, 2) + 1');
 SELECT t.x, d FROM file(currentDatabase() || '/05872_no_d.parquet', Parquet, 't Tuple(x UInt32, y UInt32), d UInt32 DEFAULT tupleElement(t, 2) + 1');
 SELECT d FROM file(currentDatabase() || '/05872_no_d.parquet', Parquet, 't Tuple(x UInt32, y UInt32), d UInt32 DEFAULT t.y + 1');
+
+-- Through a `Nested` structure read as a whole.
+INSERT INTO FUNCTION file(currentDatabase() || '/05872_e.jsonl', JSONEachRow, 'e UInt32') SETTINGS engine_file_truncate_on_insert = 1 VALUES (100);
+SELECT d, e FROM file(currentDatabase() || '/05872_e.jsonl', JSONEachRow, '`n.a` Array(UInt32) DEFAULT [5], d UInt32 DEFAULT length(n), e UInt32 DEFAULT length(n.a)');
+SELECT d FROM file(currentDatabase() || '/05872_e.jsonl', JSONEachRow, '`n.a` Array(UInt32) DEFAULT [5], d UInt32 DEFAULT length(n), e UInt32 DEFAULT length(n.a)');
