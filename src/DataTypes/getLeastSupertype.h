@@ -30,6 +30,13 @@ enum class LeastSupertypeOnError : uint8_t
 template <LeastSupertypeOnError on_error = LeastSupertypeOnError::Throw>
 DataTypePtr getLeastSupertype(const DataTypes & types);
 
+/// The least common supertype of `types` for a function which works with arrays and requires an array as their
+/// common type, e.g. `arrayConcat` or `hasAll`. If all of `types` are arrays, it is always an array:
+/// distinct Geo types with the same layout, e.g. `LineString` and `MultiPoint`, have the common supertype `Geometry`,
+/// but as arrays their common supertype is the array of the common supertype of their elements, `Array(Point)`.
+/// Otherwise, it is the same as `getLeastSupertype`.
+DataTypePtr getLeastSupertypeOfArrays(const DataTypes & types);
+
 /// Same as above but return String type instead of throwing exception.
 /// All types can be cast to String, because they can be serialized to String.
 DataTypePtr getLeastSupertypeOrString(const DataTypes & types);

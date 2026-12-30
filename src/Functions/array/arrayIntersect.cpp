@@ -628,7 +628,7 @@ ColumnPtr FunctionArrayIntersect::executeImpl(const ColumnsWithTypeAndName & arg
     if (mode == ArraySetMode::Intersect)
         return_type_with_nulls = getMostSubtype(data_types, true, true);
     else
-        return_type_with_nulls = getLeastSupertype(data_types);
+        return_type_with_nulls = getLeastSupertypeOfArrays(data_types);
 
     auto cast_columns = castColumns(arguments, result_type, return_type_with_nulls);
 

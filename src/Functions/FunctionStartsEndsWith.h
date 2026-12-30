@@ -160,7 +160,7 @@ private:
     [[nodiscard]] ColumnPtr executeImplArray(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         DataTypePtr common_type
-            = getLeastSupertype(DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & arg) { return arg.type; })});
+            = getLeastSupertypeOfArrays(DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & arg) { return arg.type; })});
 
         Columns preprocessed_columns(2);
         for (size_t i = 0; i < 2; ++i)

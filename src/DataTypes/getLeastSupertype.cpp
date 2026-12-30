@@ -1129,6 +1129,25 @@ String getNumericVariantSupertypeHint(const DataTypePtr & type)
            "arguments, enable setting 'allow_lossy_numeric_supertype' to use a numeric supertype instead";
 }
 
+DataTypePtr getLeastSupertypeOfArrays(const DataTypes & types)
+{
+    DataTypePtr result = getLeastSupertype(types);
+    if (isArray(result))
+        return result;
+
+    DataTypes nested_types;
+    nested_types.reserve(types.size());
+    for (const auto & type : types)
+    {
+        const auto * type_array = typeid_cast<const DataTypeArray *>(type.get());
+        if (!type_array)
+            return result;
+        nested_types.push_back(type_array->getNestedType());
+    }
+
+    return make_intrusive<DataTypeArray>(getLeastSupertype(nested_types));
+}
+
 DataTypePtr tryGetLeastSupertype(const DataTypes & types)
 {
     return getLeastSupertype<LeastSupertypeOnError::Null>(types);
