@@ -417,8 +417,21 @@ TagNamesAndValuesPtr ReplaceTag::operator()(const TagNamesAndValuesPtr & old_tag
     {
         if (!fragment.text.empty())
             dest_value += fragment.text;
-        else
+        else if (fragment.capturing_group >= 0)
             dest_value += submatches.at(fragment.capturing_group);
+        else
+        {
+            /// The first participating group wins, even if it matched an empty string.
+            /// RE2 gives unmatched groups a null data pointer.
+            for (int index : fragment.named_groups)
+            {
+                if (auto match = submatches.at(index); match.data())
+                {
+                    dest_value += match;
+                    break;
+                }
+            }
+        }
     }
 
     /// Add the tag `dest_tag` to the list of tags.
@@ -497,10 +510,16 @@ void ReplaceTag::addCapturingGroupFragment(std::string_view name)
         return;
     }
 
-    const auto & groups = regex.NamedCapturingGroups();
-    auto it = groups.find(String{name});
-    if (it != groups.end())
-        addCapturingGroupFragment(it->second);
+    /// `NamedCapturingGroups` only keeps the first index for each name.
+    /// Build the lists once in capture order and share them across references.
+    if (groups_by_name.empty())
+    {
+        for (const auto & [index, group_name] : regex.CapturingGroupNames())
+            groups_by_name[group_name].push_back(index);
+    }
+
+    if (auto it = groups_by_name.find(name); it != groups_by_name.end())
+        replacement_fragments.emplace_back().named_groups = it->second;
 }
 
 void ReplaceTag::addCapturingGroupFragment(int capturing_group)

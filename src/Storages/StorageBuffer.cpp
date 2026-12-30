@@ -376,7 +376,7 @@ protected:
 
             if (metadata->isVirtualColumn(name))
                 columns.push_back(fillVirtualColumn(name, type, buffer.data.rows()));
-            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::All, name)))
+            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name)))
                 columns.push_back(std::move(physical_column));
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column or subcolumn '{}' not found in Buffer table", name);
@@ -739,7 +739,8 @@ void StorageBuffer::read(
             /// Each buffer has one block, and it not guaranteed that rows in each block are sorted by order keys
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<PartialSortingTransform>(header, query_info.input_order_info->sort_description_for_merging, 0);
+                return std::make_shared<PartialSortingTransform>(
+                    header, bindSortDescription(query_info.input_order_info->sort_description_for_merging, *header), 0);
             });
         }
     }
@@ -2027,6 +2028,7 @@ void registerStorageBuffer(StorageFactory & factory)
     {
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

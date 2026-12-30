@@ -62,6 +62,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -130,6 +131,7 @@ namespace Setting
     extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
     extern const SettingsUInt64 readonly;
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
 }
 
 namespace MergeTreeSetting
@@ -229,8 +231,13 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
         table_function_ptr->setPartitionBy(query.partition_by);
 
-        return table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
+        auto storage = table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
                                            /* cached_columns */ {}, /* use_global_context */ false, /* is_insert_query */true);
+        /// The `structure` argument may declare codecs.
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
+        StorageFactory::instance().checkColumnCodecsAreApplied(
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+        return storage;
     }
 
     if (query.table_id)
@@ -717,10 +724,19 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         && InsertDependenciesBuilder::forwardedInsertHidesDependentView(table, context);
     const bool dedup_single_stream = insertDeduplicationNeedsSingleStream(table, settings, async_insert, context);
 
+    /// `input()` reads the data sent by the client, see `flushes_by_time` in `buildInsertPipeline`.
+    bool reads_input_by_time = false;
+    if (settings[Setting::input_format_max_block_wait_ms] != 0)
+    {
+        ASTPtr input_function;
+        query.tryFindInputFunction(input_function);
+        reads_input_by_time = input_function != nullptr;
+    }
+
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination,
-        (dedup_single_stream || serial_hidden_views) ? 1 : max_insert_threads,
+        (dedup_single_stream || serial_hidden_views || reads_input_by_time) ? 1 : max_insert_threads,
         context, insert_start_gates, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
@@ -1259,8 +1275,13 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     /// branch of the write may actually reach a `ReplicatedMergeTree` table - the fan-out passed here
     /// stays available otherwise (see `computeQuorumStreamRequirements`). The dependent-view fan-out of
     /// such an insert is serialized separately, by the single-thread pipeline cap below.
+
+    /// With several write streams the source is asked for more data before the received block is written.
+    /// Waiting for that data can occupy the only thread of the query, so a timed flush needs a single stream.
+    const bool flushes_by_time = settings[Setting::input_format_max_block_wait_ms] != 0;
+
     const size_t insert_threads
-        = (async_insert || dedup_single_stream || serial_hidden_views) ? 1 : max_insert_threads;
+        = (async_insert || dedup_single_stream || serial_hidden_views || flushes_by_time) ? 1 : max_insert_threads;
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table,
         query_ptr,
