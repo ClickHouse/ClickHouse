@@ -20,3 +20,8 @@ dict_definer	rdb
 dict_none	rdb
 --- a view that hides rows stays sealed: rdb has a table of the same name without a row policy
 1
+--- parallel replicas over the view: rdb has no table of this name
+1
+1
+2
+3

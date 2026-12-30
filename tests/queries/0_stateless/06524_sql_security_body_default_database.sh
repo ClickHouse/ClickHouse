@@ -25,9 +25,9 @@ cleanup()
         DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
         DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
         DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_none, ${db}.v_invoker,
-            ${db}.v_join, ${db}.v_function, ${db}.v_plain SYNC;
+            ${db}.v_join, ${db}.v_function, ${db}.v_plain, ${db}.v_pr SYNC;
         DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
-        DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain SYNC;
+        DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain, ${db}.pr SYNC;
         DROP FUNCTION IF EXISTS ${is_allowed};
         DROP DATABASE IF EXISTS ${rdb} SYNC;
         DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_mv}, ${reader};
@@ -153,3 +153,22 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CLIENT} --query "
     USE ${rdb};
     SELECT countIf(explain LIKE '%ReadFromSealedView%') FROM (EXPLAIN SELECT id FROM ${db}.v_plain WHERE id = 1)"
+
+echo "--- parallel replicas over the view: rdb has no table of this name"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TEMPORARY TABLE pr (id UInt64);
+    CREATE VIEW ${db}.v_pr DEFINER = ${definer_db} SQL SECURITY DEFINER AS SELECT id FROM pr;
+    CREATE TABLE ${db}.pr (id UInt64) ENGINE = MergeTree ORDER BY id;
+    INSERT INTO ${db}.pr VALUES (1), (2), (3);
+    GRANT SELECT ON ${db}.pr TO ${definer_db};
+"
+# The initiator sends the view to the replicas only if it finds the MergeTree table that the view reads.
+${CLICKHOUSE_CLIENT} --query "
+    USE ${rdb};
+    SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'parallel_replicas',
+        parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_allow_view_over_mergetree = 1,
+        parallel_replicas_plan_based = 0, parallel_replicas_local_plan = 1, automatic_parallel_replicas_mode = 0,
+        parallel_replicas_min_number_of_rows_per_replica = 0;
+    SELECT count() > 0 FROM (EXPLAIN SELECT id FROM ${db}.v_pr)
+        WHERE explain LIKE '%ReadFromRemoteParallelReplicas%' AND explain LIKE '%v_pr%';
+    SELECT id FROM ${db}.v_pr ORDER BY id"

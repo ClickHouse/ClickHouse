@@ -797,7 +797,8 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context))
+    const auto view_context = metadata_snapshot->getSQLSecurityOverriddenContext(context);
+    if (isSealed(*metadata_snapshot, context, view_context))
         return nullptr;
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
@@ -805,8 +806,8 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     QueryTreeNodePtr inner_query_tree;
     try
     {
-        inner_query_tree = buildQueryTree(inner_query_ast->clone(), context);
-        QueryTreePassManager pass_manager(context);
+        inner_query_tree = buildQueryTree(inner_query_ast->clone(), view_context);
+        QueryTreePassManager pass_manager(view_context);
         /// A stored view body reads table names as written; the query of a table function such as `view` does not.
         addQueryTreePasses(
             pass_manager,
@@ -822,9 +823,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     }
     catch (const Exception &)
     {
-        /// The view may reference table functions, use SQL SECURITY DEFINER,
-        /// or have other constructs that prevent resolution with the current user's context.
-        /// Example: 03667_view_with_s3_cluster_and_sql_security_definer.
+        /// The view may reference table functions or have other constructs that prevent resolution with the context of its query.
         /// Just return nullptr to indicate the view is not suitable for this optimization.
         tryLogCurrentException(
             __func__, fmt::format("Failed to resolve inner query of view {}", getStorageID().getFullTableName()), LogsLevel::trace);
@@ -929,7 +928,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
         return nullptr;
     };
 
-    return find_storage(inner_query_tree.get(), context);
+    return find_storage(inner_query_tree.get(), view_context);
 }
 
 bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
