@@ -42,6 +42,10 @@ public:
     /// `recordApiCall` would refuse anyway. The API-call limit is enforced separately by `recordApiCall`.
     bool checkQuotas();
 
+    bool isExplaining() const { return explain_depth != 0; }
+    void enterExplain() { ++explain_depth; }
+    void leaveExplain() { --explain_depth; }
+
     /// Count one outbound API call against the request quota, only while under the limit. Should be
     /// called before each provider request (including retries), so a misbehaving
     /// endpoint can't bypass `ai_function_max_api_calls_per_query`. Returns true if the call is within
@@ -70,6 +74,7 @@ private:
     /// Sticky: used to check for requests submitted by a cancelled query (may outlive its `QueryStatus`).
     mutable std::atomic<bool> cancelled = false;
 
+    std::atomic<UInt64> explain_depth = 0;
     std::mutex mutex;
     bool quota_exceeded TSA_GUARDED_BY(mutex) = false;
     UInt64 input_tokens TSA_GUARDED_BY(mutex) = 0;

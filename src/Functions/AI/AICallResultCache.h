@@ -48,10 +48,14 @@ struct AICallResultWeight
     /// The key, the `shared_ptr` control block and the node of the hash table.
     static constexpr size_t AI_CALL_RESULT_CACHE_OVERHEAD = 128;
 
+    static size_t textWeight(size_t capacity)
+    {
+        return sizeof(AICallResult) + capacity + AI_CALL_RESULT_CACHE_OVERHEAD;
+    }
+
     size_t operator()(const AICallResult & result) const
     {
-        return sizeof(AICallResult) + result.text.capacity() + result.embedding.capacity() * sizeof(Float32)
-            + AI_CALL_RESULT_CACHE_OVERHEAD;
+        return textWeight(result.text.capacity()) + result.embedding.capacity() * sizeof(Float32);
     }
 };
 
@@ -70,6 +74,17 @@ public:
     {
     }
 
+    /// Read the SLRU queues without promoting entries.
+    auto snapshot() const
+    {
+        const auto ttl = getTTL();
+        const auto now = std::chrono::steady_clock::now();
+        return snapshotSLRU([&](const AICallResult & entry)
+        {
+            return isFresh(entry, now, ttl);
+        });
+    }
+
     /// Use `getIfFresh`.
     MappedPtr get(const Key & key) = delete;
 
@@ -80,9 +95,7 @@ public:
         if (!result)
             return nullptr;
 
-        const UInt64 ttl = ttl_seconds.load(std::memory_order_relaxed);
-        const auto age = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - result->created);
-        if (ttl == 0 || static_cast<UInt64>(age.count()) < ttl)
+        if (isFresh(*result, std::chrono::steady_clock::now(), getTTL()))
             return result;
 
         /// Another thread can have replaced it with a fresh response, which stays.
@@ -103,6 +116,12 @@ public:
     UInt64 getTTL() const { return ttl_seconds.load(std::memory_order_relaxed); }
 
 private:
+    static bool isFresh(const AICallResult & entry, std::chrono::steady_clock::time_point now, UInt64 ttl)
+    {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - entry.created);
+        return ttl == 0 || static_cast<UInt64>(age.count()) < ttl;
+    }
+
     /// Called for each response the cache drops to stay within its size, not by `clear` or `remove`.
     void onEntryRemoval(size_t /*weight_loss*/, const MappedPtr & /*mapped_ptr*/) override
     {

@@ -383,6 +383,12 @@ Dump query plan steps.
 Settings:
 
 - `optimize` — Controls whether query plan optimizations are applied before displaying the plan. Default: 1.
+- `show_ai_functions` — Shows which AI functions appear in expression and filter steps of a local optimized text plan. Default: 0.
+- `estimate_ai_calls` — Reads the inputs of `aiGenerate`, `aiClassify` and `aiFilter` to estimate calls and tokens without contacting the model. Default: 0.
+- `ai_sample` — Keeps one in N input keys for distinct counts. ClickHouse still reads the input rows. A sample factor greater than 1 disables the request and cost estimates. Default: 1.
+- `ai_response_bytes` — Overrides the estimated response size used to simulate cache eviction. Default: 0 (automatic).
+- `ai_output_tokens` — Overrides the expected number of output tokens per request. Default: 0 (automatic).
+- `ai_input_cents_per_million` and `ai_output_cents_per_million` — Prices in US cents per million tokens. A zero rate makes that direction free. Both default to 0.
 - `header` — Prints output header for step. Default: 0.
 - `description` — Prints step description. Default: 1.
 - `indexes` — Shows used indexes, the number of filtered parts and the number of filtered granules for every index applied. Default: 0. Supported for [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables. Starting from ClickHouse >= v25.9, this statement only shows reasonable output when used with `SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0`.
@@ -406,6 +412,18 @@ Prior to ClickHouse 26.7 the defaults for `actions`, `compact`, and `pretty` wer
 
 The `json` and `distributed` options do not enable the `pretty` defaults (`actions`, `compact`, and `pretty`), even when `explain_query_plan_default = 'pretty'`. To include action details in their output, set `actions = 1` manually.
 </Note>
+
+With `estimate_ai_calls = 1`, estimates depend on the input, the current result cache and the scheduling of concurrent requests. The estimate can read as much data as the query. It supports local final projections. Retries and provider discounts are excluded.
+
+For a single `aiGenerate` projection, `EXPLAIN` can estimate output length from up to 32 matching successful queries from the past seven days in the local query log. It uses the current user and database and requires access to the log and recorded token counts. When no matching history or override is available, `cost_at_max_output_usd` assumes the configured output limit for each estimated request.
+
+Example:
+
+```sql
+EXPLAIN PLAN estimate_ai_calls = 1, ai_input_cents_per_million = 50, ai_output_cents_per_million = 200
+SELECT aiGenerate(toString(number % 10), map('credentials', 'my_model', 'temperature', '0'))
+FROM numbers(100);
+```
 
 Example:
 

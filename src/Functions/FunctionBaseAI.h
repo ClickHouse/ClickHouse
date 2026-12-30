@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Functions/IFunction.h>
+#include <Common/SipHash.h>
 #include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/AI/IAIProvider.h>
@@ -16,8 +17,6 @@
 #include <optional>
 #include <string_view>
 #include <vector>
-
-class SipHash;
 
 namespace DB
 {
@@ -80,8 +79,21 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
-    /// Helpers for nullable col handling
+    struct RequestEstimate
+    {
+        AICallResultCachePtr cache;
+        SipHash prefix;
+        UInt64 max_tokens = 0;
+        UInt64 fixed_tokens = 0;
+        UInt64 output_tokens = 0;
+    };
+    RequestEstimate explainRequest(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const;
+    static UInt64 estimatePromptTokens(std::string_view text);
+    static UInt128 resultCacheKey(const SipHash & prefix, std::string_view input);
+    /// The returned view borrows either the original text or the caller's scratch buffer.
+    static std::string_view sanitizedView(std::string_view input, String & scratch);
 
+    /// Helpers for nullable col handling
     static bool isStringOrNullableString(const IDataType & type)
     {
         if (isString(type))
@@ -241,6 +253,9 @@ protected:
     virtual void insertProcessedResult(IColumn & column, const String & processed) const;
 
 private:
+    struct PreparedChat;
+    PreparedChat prepareChat(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const;
+
     /// Full parameter spec for this function: `commonParams` followed by `functionParams`.
     [[nodiscard]] AIParamSpecs allParams() const;
 

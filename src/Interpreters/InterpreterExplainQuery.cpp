@@ -32,6 +32,9 @@
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/AI/AIQuotaTracker.h>
+#include <Interpreters/ExplainAI.h>
+#include <Common/scope_guard_safe.h>
 #include <Parsers/parseQuery.h>
 
 #include <Access/Common/AccessFlags.h>
@@ -661,12 +664,15 @@ struct QueryPlanSettings
     /// Apply query plan optimizations.
     bool optimize = true;
     bool keep_logical_steps = false;
+    ExplainAISettings ai;
     bool json = false;
 
     constexpr static char name[] = "PLAN";
 
     std::unordered_map<std::string, std::reference_wrapper<bool>> boolean_settings =
     {
+            {"show_ai_functions", ai.show_functions},
+            {"estimate_ai_calls", ai.estimate_calls},
             {"header", query_plan_options.header},
             {"description", query_plan_options.description},
             {"actions", query_plan_options.actions},
@@ -687,7 +693,14 @@ struct QueryPlanSettings
             {"estimates", query_plan_options.estimates},
     };
 
-    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings;
+    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings =
+    {
+        {"ai_sample", ai.sample},
+        {"ai_response_bytes", ai.response_bytes},
+        {"ai_output_tokens", ai.output_tokens},
+        {"ai_input_cents_per_million", ai.input_cents_per_million},
+        {"ai_output_cents_per_million", ai.output_cents_per_million},
+    };
 };
 
 struct QueryPipelineSettings
@@ -1241,6 +1254,17 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
             settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
+            settings.ai.validate(*ast.getExplainedQuery(), query_context,
+                settings.optimize && !settings.json && !settings.query_plan_options.tree
+                && !settings.query_plan_options.fragments && !settings.query_plan_options.distributed);
+            auto ai_quota = settings.ai.enabled() ? query_context->getAIQuotaTracker() : nullptr;
+            if (ai_quota)
+                ai_quota->enterExplain();
+            SCOPE_EXIT({
+                if (ai_quota)
+                    ai_quota->leaveExplain();
+            });
+
             if (settings.query_plan_options.tree)
             {
                 if (settings.query_plan_options.fragments)
@@ -1304,6 +1328,12 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 plan.optimize(optimization_settings);
+
+                if (settings.ai.enabled())
+                {
+                    settings.ai.explain(plan, *ast.getExplainedQuery(), context, buf);
+                    break;
+                }
 
                 if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
                 {

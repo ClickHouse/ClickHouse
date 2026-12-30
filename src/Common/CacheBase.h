@@ -405,6 +405,13 @@ public:
         cache_policy->setQuotaForUser(user_id, max_size_in_bytes, max_entries);
     }
 
+    template <typename Keep>
+    auto snapshotSLRU(Keep keep) const
+    {
+        std::lock_guard lock(mutex);
+        return dynamic_cast<const SLRUCachePolicy<TKey, TMapped, HashFunction, WeightFunction> &>(*cache_policy).snapshot(keep);
+    }
+
     /// For unit tests.
     /// Do not use it anywhere else as this is not thread-safe.
     const CachePolicy & getCachePolicy()
