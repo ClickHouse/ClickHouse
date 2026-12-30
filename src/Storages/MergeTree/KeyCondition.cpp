@@ -1675,9 +1675,8 @@ static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::Node
     return &nested;
 }
 
-/// A function can throw for constants that the query never evaluates, e.g. `toUInt32('abc')` from
-/// `id < 100 OR toUInt32(materialize('abc')) = 1`. Its value is then unknown to index analysis,
-/// which finds an input by its name: no column has an empty name.
+/// A function can throw for constants that the query never evaluates: `id < 100 OR toUInt32(materialize('abc')) = 1`.
+/// Index analysis finds an input by its name, and no column has an empty name.
 static const ActionsDAG::Node & addFunctionOrUnknown(
     ActionsDAG & dag, const auto & function, ActionsDAG::NodeRawConstPtrs children, const DataTypePtr & result_type)
 {
