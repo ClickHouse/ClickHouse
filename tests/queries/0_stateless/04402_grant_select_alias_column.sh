@@ -10,6 +10,7 @@
 #    a trivial query needs a grant on any one column.
 # 3. A DEFAULT column is stored, so it needs only its own grant.
 # 4. A child row policy over an ALIAS column is not checked against the user's grants.
+# 5. The statements that read an ALIAS column to change the table require the same grants.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -18,9 +19,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 USER="user_${CLICKHOUSE_DATABASE}"
 USER2="user2_${CLICKHOUSE_DATABASE}"
 USER3="user3_${CLICKHOUSE_DATABASE}"
+USER4="user4_${CLICKHOUSE_DATABASE}"
 POLICY="policy_${CLICKHOUSE_DATABASE}"
 
-${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}, ${USER2}, ${USER3}"
+${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}, ${USER2}, ${USER3}, ${USER4}"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_alias (str String, sub_str String ALIAS substring(str, 1, 3)) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO test_alias(str) VALUES ('0123456')"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_alias_merge (sub_str String) ENGINE = Merge(currentDatabase(), '^test_alias$')"
@@ -106,10 +108,24 @@ ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(n) ON ${CLICKHOUSE_DATABASE}.test_ali
 ${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY ${POLICY} ON ${CLICKHOUSE_DATABASE}.test_alias_rp USING sub_str = '012' TO ${USER3}"
 run_as "${USER3}" "SELECT n FROM test_alias_rp_merge"
 
+echo "-- UPDATE, DELETE and column expressions that read an ALIAS column need the grants on its sources too"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE test_alias_alter (pub String, str String, a1 String ALIAS upper(str), a2 String ALIAS concat(a1, '!')) ENGINE = MergeTree ORDER BY ()"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO test_alias_alter (pub, str) VALUES ('p', 'abc')"
+${CLICKHOUSE_CLIENT} --query "CREATE USER ${USER4}"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(pub, a1, a2), ALTER UPDATE, ALTER DELETE, ALTER ADD COLUMN ON ${CLICKHOUSE_DATABASE}.test_alias_alter TO ${USER4}"
+UPDATE_QUERY="ALTER TABLE test_alias_alter UPDATE pub = a2 WHERE 1 SETTINGS mutations_sync = 1"
+denied_as "${USER4}" "${UPDATE_QUERY}"
+denied_as "${USER4}" "DELETE FROM test_alias_alter WHERE a2 = 'x'"
+denied_as "${USER4}" "ALTER TABLE test_alias_alter ADD COLUMN m String MATERIALIZED a2"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(str) ON ${CLICKHOUSE_DATABASE}.test_alias_alter TO ${USER4}"
+run_as "${USER4}" "${UPDATE_QUERY}"
+run_as "${USER4}" "SELECT pub FROM test_alias_alter"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias_alter"
 ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY ${POLICY} ON ${CLICKHOUSE_DATABASE}.test_alias_rp"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias_rp_merge"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias_rp"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias_nested"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias_merge"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_alias"
-${CLICKHOUSE_CLIENT} --query "DROP USER ${USER}, ${USER2}, ${USER3}"
+${CLICKHOUSE_CLIENT} --query "DROP USER ${USER}, ${USER2}, ${USER3}, ${USER4}"

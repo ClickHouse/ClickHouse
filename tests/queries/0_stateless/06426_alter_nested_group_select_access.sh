@@ -379,7 +379,7 @@ echo "-- allowed: a subcolumn with a grant of its own, and the names above after
 ${CLICKHOUSE_CLIENT} <<EOF
 GRANT SELECT(\`n.secret\`) ON $db.both TO $user_columns;
 GRANT SELECT(n) ON $db.shadow TO $user_columns;
-GRANT SELECT(\`j.a\`) ON $db.deep TO $user_columns;
+GRANT SELECT(\`j.a\`, secret) ON $db.deep TO $user_columns;
 GRANT SELECT(\`n.secret\`) ON $db.mixed TO $user;
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user_columns" --mutations_sync 2 <<EOF

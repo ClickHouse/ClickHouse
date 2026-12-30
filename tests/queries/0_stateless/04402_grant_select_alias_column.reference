@@ -37,3 +37,8 @@ abc
 ACCESS_DENIED
 -- a child row policy over an ALIAS column, read through a Merge table
 1
+-- UPDATE, DELETE and column expressions that read an ALIAS column need the grants on its sources too
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ABC!
