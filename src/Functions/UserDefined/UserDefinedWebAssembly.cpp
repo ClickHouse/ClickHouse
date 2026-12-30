@@ -83,7 +83,6 @@ extern const int BAD_ARGUMENTS;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int LOGICAL_ERROR;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-extern const int RESOURCE_NOT_FOUND;
 extern const int TOO_LARGE_STRING_SIZE;
 extern const int WASM_ERROR;
 }
@@ -234,7 +233,7 @@ public:
 
     explicit WasmMemoryManagerV01(WasmCompartment * compartment_, StopToken stop_token_)
         : compartment(compartment_)
-        , stop_token(stop_token_)
+        , stop_token(std::move(stop_token_))
     {
     }
 
@@ -345,7 +344,9 @@ public:
 
             {
                 WriteBufferFromStringWithMemoryTracking buf(input_data);
-                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty());
+                auto format_settings = getFormatSettings(context);
+                format_settings.write_utf8_bom = false;
+                auto out = context->getOutputFormat(format_name, buf, block.cloneEmpty(), format_settings);
                 formatBlock(out, block);
             }
 
@@ -520,6 +521,13 @@ public:
     /// as query-deterministic. `IFunction` answers `true` by default, which would let query plan
     /// optimizations duplicate or reorder such a call. `Executable` UDFs answer `false` here as well.
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
+    /// An argument without a declared name is passed with the name of its column (see `getArgumentsBlock`),
+    /// and a format such as `JSONEachRow` writes it.
+    bool dependsOnArgumentNames() const override
+    {
+        return argument_names.size() < user_defined_function->getArguments().size()
+            || std::ranges::any_of(argument_names, [](const String & argument_name) { return argument_name.empty(); });
+    }
     bool isSpatialPredicate() const override
     {
         auto val = user_defined_function->getSettings().getValue("is_spatial_predicate");
@@ -695,7 +703,9 @@ private:
     {
         auto block = getArgumentsBlock(arguments, start_idx, length);
         NullWriteBuffer measure_buf;
-        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty());
+        auto format_settings = getFormatSettings(context);
+        format_settings.write_utf8_bom = false;
+        auto measure_out = context->getOutputFormat(serialization_format, measure_buf, block.cloneEmpty(), format_settings);
         measure_out->write(block);
         measure_out->finalize();
         return measure_buf.count();
@@ -1090,27 +1100,6 @@ void UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(const Co
         context->getWasmModuleManager();
 }
 
-FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::get(const String & function_name, ContextPtr context)
-{
-    std::shared_ptr<UserDefinedWebAssemblyFunction> wasm_func = nullptr;
-    {
-        std::shared_lock lock(registry_mutex);
-        auto it = registry.find(function_name);
-        if (it == registry.end())
-        {
-            throw Exception(
-                ErrorCodes::RESOURCE_NOT_FOUND,
-                "WebAssembly function '{}' not found in [{}]",
-                function_name,
-                fmt::join(registry | std::views::transform([](const auto & pair) { return pair.first; }), ", "));
-        }
-        wasm_func = it->second.function;
-    }
-
-    auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
-    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
-}
-
 FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::tryGet(const String & function_name, ContextPtr context)
 {
     std::shared_ptr<UserDefinedWebAssemblyFunction> wasm_func = nullptr;
@@ -1122,6 +1111,7 @@ FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::tryGet(const 
         wasm_func = it->second.function;
     }
 
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
     auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
@@ -1164,7 +1154,7 @@ struct WebAssemblyFunctionSettingsConstraits : public IHints<>
 
     struct SettingStringFromSet
     {
-        [[nodiscard]] SettingDefinition withDefault(String default_value) const
+        [[nodiscard]] SettingDefinition withDefault(const String & default_value) const
         {
             return SettingDefinition(
                 [values_ = this->values](std::string_view name, Field & value) // NOLINT

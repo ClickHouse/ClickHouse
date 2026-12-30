@@ -35,10 +35,8 @@
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Util/MapConfiguration.h>
 
-#if USE_SSL
 #include <Common/tests/gtest_ephemeral_certificate.h>
 #include <Poco/Net/HTTPSClientSession.h>
-#endif
 
 #include <atomic>
 #include <chrono>
@@ -276,7 +274,7 @@ static void wait_until(std::function<bool()> pred)
         sleepForMilliseconds(10);
 }
 
-static void echoRequest(String data, HTTPSession & session)
+static void echoRequest(const String & data, HTTPSession & session)
 {
     {
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_PUT, "/", "HTTP/1.1"); // HTTP/1.1 is required for keep alive
@@ -605,10 +603,10 @@ TEST_F(ConnectionPoolTest, CanReconnectAndReuse)
 /// The code that logs a blob storage request (S3, Azure) opens an `HTTPConnectionInfoScope` around
 /// issuing the request and writing the row that describes it; nothing is published outside of one.
 /// This is that pattern in miniature: request, then take, inside one scope.
-static DB::HTTPConnectionInfo echoRequestAndTakeConnectionInfo(String data, HTTPSession & session)
+static DB::HTTPConnectionInfo echoRequestAndTakeConnectionInfo(const String & data, HTTPSession & session)
 {
     DB::HTTPConnectionInfoScope scope(true);
-    echoRequest(std::move(data), session);
+    echoRequest(data, session);
     return DB::takeCurrentHTTPConnectionInfo();
 }
 
@@ -1575,8 +1573,6 @@ TEST_F(ConnectionPoolTest, TransportsDoNotShareConnectionsButShareGroupMetrics)
     ASSERT_EQ(2, DB::CurrentThread::getProfileEvents()[metrics.reused]);
 }
 
-#if USE_SSL
-
 /// `HTTPSClientSession` tunnels through the proxy with ordinary Poco sockets, so a fiber-aware HTTPS connection over a
 /// tunneling proxy is rejected before it connects anywhere instead of blocking the thread of a fiber.
 TEST_F(ConnectionPoolTest, FiberAwareHTTPSThroughTunnelingProxyIsRejected)
@@ -1611,8 +1607,6 @@ TEST_F(ConnectionPoolTest, FiberAwareHTTPSThroughTunnelingProxyIsRejected)
     ASSERT_EQ(0, DB::CurrentThread::getProfileEvents()[metrics.created]);
     ASSERT_EQ(0, DB::CurrentThread::getProfileEvents()[metrics.errors]);
 }
-
-#endif
 
 #endif
 
@@ -2701,7 +2695,6 @@ TEST(HTTPClientSessionProxyTunnel, SkipsInterimResponses)
     }
 }
 
-#if USE_SSL
 TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
 {
     /// The proxy is named 127.0.0.1 but `connect` is handed 127.0.0.99: the tunnel must use
@@ -2733,4 +2726,3 @@ TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
         ASSERT_TRUE(e.displayText().contains("127.0.0.99")) << "The tunnel did not dial the given address: " << e.displayText();
     }
 }
-#endif
