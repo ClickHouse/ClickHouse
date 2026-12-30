@@ -50,7 +50,7 @@ UInt64 AsynchronousMetricsWithContext::getUserspacePageCacheBytes() const
 
 AsynchronousMetricsKeyValuesMode AsynchronousMetricsWithContext::getKeyValuesMode() const
 {
-    return getAsynchronousMetricsKeyValuesMode(context->getConfigRef());
+    return getAsynchronousMetricsKeyValuesMode(context->getConfigRefSlow());
 }
 
 void AsynchronousMetricsWithContext::updateEnvironmentImpl(AsynchronousMetricValues & new_values)
@@ -176,7 +176,7 @@ void AsynchronousMetricsWithContext::processWarningForMemoryOverload(const Async
     const double ratio = memory_resident / memory_total;
     const double clamped_ratio = std::clamp(ratio, 0.0, 1.0);
 
-    const auto & cfg = context->getConfigRef();
+    const auto & cfg = context->getConfigRefSlow();
     const double mem_warn_ratio = cfg.getDouble("resource_overload_warnings.memory_overload_warn_ratio", 0.9);
     const double mem_clear_ratio = cfg.getDouble("resource_overload_warnings.memory_overload_clear_ratio", 0.85);
     const UInt64 min_duration = cfg.getUInt64("resource_overload_warnings.memory_overload_duration_seconds", 600);
@@ -219,7 +219,7 @@ void AsynchronousMetricsWithContext::processWarningForCPUOverload(const Asynchro
     /// ensure that the value is always in [0.0, 1.0]
     const double busy_time = std::clamp(1.0 - idle_ptr->value - io_wait_ptr->value, 0.0, 1.0);
 
-    const auto & cfg = context->getConfigRef();
+    const auto & cfg = context->getConfigRefSlow();
     const double cpu_warn_ratio = cfg.getDouble("resource_overload_warnings.cpu_overload_warn_ratio", 0.9);
     const double cpu_clear_ratio = cfg.getDouble("resource_overload_warnings.cpu_overload_clear_ratio", 0.85);
     const UInt64 min_duration = cfg.getUInt64("resource_overload_warnings.cpu_overload_duration_seconds", 600);

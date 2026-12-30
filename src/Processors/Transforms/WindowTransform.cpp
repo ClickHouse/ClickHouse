@@ -126,7 +126,7 @@ bool isRowReady(const WindowFunctionRequirements & required, const Frame & frame
 }
 
 WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output_header_, const WindowTransformParams & params_)
-    : IProcessor({input_header_}, {output_header_})
+    : IProcessor({input_header_}, {std::move(output_header_)})
     , params(params_)
     , indexes(params)
     , arguments(params.input_header, params.functions)

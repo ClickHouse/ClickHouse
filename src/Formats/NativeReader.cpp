@@ -5,9 +5,11 @@
 #include <IO/VarInt.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Columns/ColumnLazy.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <base/range.h>
 #include <Common/typeid_cast.h>
@@ -17,6 +19,7 @@
 #include <Formats/castColumnToRequestedType.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <Common/logger_useful.h>
 
@@ -38,11 +41,13 @@ NativeReader::NativeReader(
     ReadBuffer & istr_,
     UInt64 server_revision_,
     std::optional<FormatSettings> format_settings_,
-    ISerialization::KindSet allowed_kinds_)
+    ISerialization::KindSet allowed_kinds_,
+    bool with_defaults_masks_)
     : istr(istr_)
     , server_revision(server_revision_)
     , format_settings(format_settings_ ? std::make_shared<const FormatSettings>(std::move(*format_settings_)) : nullptr)
     , allowed_kinds(allowed_kinds_)
+    , with_defaults_masks(with_defaults_masks_)
 {
 }
 
@@ -63,7 +68,8 @@ NativeReader::NativeReader(
     std::optional<FormatSettings> format_settings_,
     BlockMissingValues * block_missing_values_,
     NativeReaderTypeCache * type_cache_,
-    ISerialization::KindSet allowed_kinds_)
+    ISerialization::KindSet allowed_kinds_,
+    bool with_defaults_masks_)
     : istr(istr_)
     , header(header_)
     , server_revision(server_revision_)
@@ -71,6 +77,7 @@ NativeReader::NativeReader(
     , block_missing_values(block_missing_values_)
     , type_cache(type_cache_)
     , allowed_kinds(allowed_kinds_)
+    , with_defaults_masks(with_defaults_masks_)
 {
 }
 
@@ -112,7 +119,7 @@ void NativeReader::setHeaderFromIndex()
     Block new_header;
     for (const auto & column : index_columns)
     {
-        auto type = DataTypeFactory::instance().get(column.type);
+        auto type = getStoredDataType(column.type);
         new_header.insert(ColumnWithTypeAndName{ type, column.name });
     }
     header = std::move(new_header);
@@ -122,6 +129,25 @@ void NativeReader::resetParser()
 {
     istr_concrete = nullptr;
     use_index = false;
+}
+
+/// A `Variant` element is named by its type, so the stream name of a path in a nested type can be as long as the type.
+/// A stream whose column name and path names exceed 1 KiB in total is read without a size hint.
+static bool hasLongStreamName(const NameAndTypePair & column, const ISerialization::SubstreamPath & path)
+{
+    static constexpr size_t max_names_size = 1024;
+
+    size_t names_size = column.name.size();
+    if (names_size > max_names_size)
+        return true;
+
+    for (const auto & substream : path)
+    {
+        names_size += substream.name_of_substream.size() + substream.variant_element_name.size() + substream.object_path_name.size();
+        if (names_size > max_names_size)
+            return true;
+    }
+    return false;
 }
 
 void NativeReader::readData(
@@ -134,7 +160,7 @@ void NativeReader::readData(
     ValueSizeMap * avg_value_size_hints_)
 {
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
     settings.native_format = true;
     settings.format_settings = format_settings;
@@ -143,12 +169,16 @@ void NativeReader::readData(
     {
         settings.get_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path) -> double
         {
+            if (hasLongStreamName(*name_and_type, substream_path))
+                return 0.0;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             return (*avg_value_size_hints_)[stream_name];
         };
 
         settings.update_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
+            if (hasLongStreamName(*name_and_type, substream_path))
+                return;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[stream_name]);
         };
@@ -167,6 +197,95 @@ void NativeReader::readData(
             rows);
 }
 
+/// Reads the marker byte and, if it is 1, the defaults mask of a column.
+/// Returns the number of rows that take the default, and leaves the mask empty if there are none.
+static size_t readDefaultsMask(ReadBuffer & istr, const String & column_name, size_t rows, IColumn::Filter & defaults_mask)
+{
+    UInt8 has_defaults_mask = 0;
+    readBinary(has_defaults_mask, istr);
+    if (has_defaults_mask == 0)
+        return 0;
+
+    if (has_defaults_mask != 1)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Unexpected defaults mask marker {} of column {}, expected 0 or 1",
+            static_cast<UInt32>(has_defaults_mask),
+            column_name);
+
+    /// `rows` comes from the block header, so the mask grows only as its bytes arrive.
+    while (defaults_mask.size() < rows)
+    {
+        const size_t offset = defaults_mask.size();
+        const size_t size = std::min<size_t>(rows - offset, DEFAULT_INSERT_BLOCK_SIZE);
+        defaults_mask.resize(offset + size);
+        istr.readStrict(reinterpret_cast<char *>(defaults_mask.data() + offset), size);
+    }
+
+    const size_t num_defaults = countBytesInFilter(defaults_mask);
+    if (num_defaults == 0)
+        defaults_mask.clear();
+    return num_defaults;
+}
+
+/// `column` has the rows where `defaults_mask` is zero, or all `rows` rows if the mask is empty.
+/// Removes the rows that are NULL from it and sets them in the mask instead.
+static void moveNullsToDefaultsMask(ColumnWithTypeAndName & column, size_t rows, IColumn::Filter & defaults_mask)
+{
+    const IColumn & values = *column.column;
+    IColumn::Filter not_null(values.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        not_null[i] = !values.isNullAt(i);
+
+    const size_t num_not_null = countBytesInFilter(not_null);
+    if (num_not_null == values.size())
+        return;
+
+    if (defaults_mask.empty())
+        defaults_mask.resize_fill(rows, 0);
+
+    size_t values_row = 0;
+    for (auto & is_default : defaults_mask)
+    {
+        if (is_default)
+            continue;
+        is_default = !not_null[values_row];
+        ++values_row;
+    }
+
+    column.column = values.filter(not_null, num_not_null);
+}
+
+/// `values` has the rows where `defaults_mask` is zero. Returns all rows, with the default of `type` where the mask is set.
+static ColumnPtr expandByDefaultsMask(const IColumn & values, const IDataType & type, const IColumn::Filter & defaults_mask)
+{
+    auto res = values.cloneEmpty();
+    res->reserve(defaults_mask.size());
+
+    size_t values_row = 0;
+    for (size_t row = 0; row < defaults_mask.size();)
+    {
+        const bool is_default = defaults_mask[row] != 0;
+        size_t end = row + 1;
+        while (end < defaults_mask.size() && (defaults_mask[end] != 0) == is_default)
+            ++end;
+
+        if (!is_default)
+        {
+            res->insertRangeFrom(values, values_row, end - row);
+            values_row += end - row;
+        }
+        else if (type.isDefaultInsertTrivial())
+            res->insertManyDefaults(end - row);
+        else
+            type.insertManyDefaultsInto(*res, end - row);
+
+        row = end;
+    }
+
+    return res;
+}
+
 
 Block NativeReader::getHeader() const
 {
@@ -181,7 +300,7 @@ DataTypePtr NativeReader::getTypeByName(const String & type_name)
             return it->second;
     }
 
-    auto type = DataTypeFactory::instance().get(type_name);
+    auto type = getStoredDataType(type_name);
     setVersionToAggregateFunctions(type, true, server_revision);
     if (type_cache)
         type_cache->emplace(type_name, type);
@@ -264,7 +383,7 @@ Block NativeReader::read()
         String type_name;
         if (format_settings && format_settings->native.decode_types_in_binary_format)
         {
-            column.type = decodeDataType(istr, format_settings->binary.max_binary_type_complexity);
+            column.type = decodeStoredDataType(istr, format_settings->binary.max_binary_type_complexity);
             type_name = column.type->getName();
             setVersionToAggregateFunctions(column.type, true, server_revision);
         }
@@ -310,22 +429,36 @@ Block NativeReader::read()
             /// Note: we can't compare data types as strings, compatible data types may differ in parameters.
         }
 
+        /// Empty if no row of the column takes the default.
+        IColumn::Filter defaults_mask;
+        size_t rows_with_values = rows;
+        if (with_defaults_masks)
+            rows_with_values -= readDefaultsMask(istr, column.name, rows, defaults_mask);
+
         /// If no rows, nothing to read.
-        if (rows)
+        if (rows_with_values)
         {
             const auto * format = format_settings.get();
             NameAndTypePair name_and_type = {column.name, column.type};
-            readData(*serialization, *read_column, istr, format, rows, &name_and_type, &avg_value_size_hints);
+            readData(*serialization, *read_column, istr, format, rows_with_values, &name_and_type, &avg_value_size_hints);
         }
 
         column.column = std::move(read_column);
 
         bool use_in_result = true;
+        std::optional<size_t> header_position;
         if (!header.empty())
         {
             if (header.has(column.name))
             {
                 auto & header_column = header.getByName(column.name);
+                header_position = header.getPositionByName(column.name);
+
+                /// A NULL that the target column cannot hold takes the default like a row of the defaults mask: the conversion
+                /// below would mark it as missing at its position in the column, which lacks the rows already in the mask.
+                if (with_defaults_masks && format_settings && format_settings->null_as_default
+                    && isNullableOrLowCardinalityNullable(column.type) && !canContainNull(*header_column.type))
+                    moveNullsToDefaultsMask(column, rows, defaults_mask);
 
                 if (!header_column.type->equals(*column.type))
                 {
@@ -336,8 +469,9 @@ Block NativeReader::read()
                         header_column.type,
                         {.null_as_default = format_settings && format_settings->null_as_default,
                          .tuple_elements_by_name = false,
-                         .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion},
-                        header.getPositionByName(column.name),
+                         .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion,
+                         .check_conversion_from_numbers_to_enum = format_settings && format_settings->check_conversion_from_numbers_to_enum},
+                        *header_position,
                         block_missing_values);
                 }
                 else if (!haveSameAggregateStateVersions(*header_column.type, *column.type))
@@ -355,6 +489,16 @@ Block NativeReader::read()
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown column with name {} found while reading data in Native format", column.name);
                 use_in_result = false;
             }
+        }
+
+        if (use_in_result && !defaults_mask.empty())
+        {
+            /// Expanded only after the conversion to the type of the header: the rows that take the default have no value
+            /// to convert, and must get the default of the target type rather than a converted default of the source type.
+            column.column = expandByDefaultsMask(*column.column, *column.type, defaults_mask);
+
+            if (block_missing_values && header_position)
+                block_missing_values->setBitsFromNullMap(*header_position, defaults_mask);
         }
 
         if (use_in_result)

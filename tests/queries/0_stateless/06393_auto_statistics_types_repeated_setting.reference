@@ -1,0 +1,3 @@
+after CREATE	basic(auto)
+after MODIFY SETTING	basic(auto)
+after ATTACH	basic(auto)

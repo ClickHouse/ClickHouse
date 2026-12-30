@@ -52,7 +52,8 @@ namespace
 
             for (const auto & partition_column : partition_columns)
             {
-                const auto & child = tuple_function->arguments->children[index++];
+                const auto & child = tuple_function->arguments->children[index];
+                ++index;
 
                 concat_args.push_back(make_intrusive<ASTLiteral>(partition_column.name + "="));
 
@@ -132,7 +133,8 @@ namespace
         bool globbed_path,
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
-        const std::string & compression_method)
+        const std::string & compression_method,
+        bool format_may_be_unresolved)
     {
         if (!partition_by)
         {
@@ -149,7 +151,7 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Partition strategy hive can not be used with a '_partition_id' wildcard in the path");
         }
 
-        if (file_format.empty() || file_format == "auto")
+        if (file_format.empty() || (file_format == "auto" && !format_may_be_unresolved))
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "File format can't be empty for hive style partitioning");
         }
@@ -218,7 +220,7 @@ namespace
     }
 }
 
-IPartitionStrategy::IPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_)
+IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
 : partition_key_description(partition_key_description_), sample_block(sample_block_), context(context_)
 {
 }
@@ -264,7 +266,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                                                                  bool globbed_path,
                                                                  bool contains_partition_wildcard,
                                                                  bool partition_columns_in_data_file,
-                                                                 const std::string & compression_method)
+                                                                 const std::string & compression_method,
+                                                                 bool format_may_be_unresolved)
 {
     Block block;
     for (const auto & partition_column : partition_columns)
@@ -290,7 +293,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 globbed_path,
                 contains_partition_wildcard,
                 partition_columns_in_data_file,
-                compression_method);
+                compression_method,
+                format_may_be_unresolved);
         case StrategyType::NONE:
         {
             if (!partition_columns_in_data_file && strategy == PartitionStrategyFactory::StrategyType::NONE)
@@ -305,7 +309,7 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
     }
 }
 
-WildcardPartitionStrategy::WildcardPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_)
+WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
     : IPartitionStrategy(partition_key_description_, sample_block_, context_)
 {
     auto actions_with_column = getCachedOrBuildActions(
@@ -337,7 +341,7 @@ std::string WildcardPartitionStrategy::getPathForWrite(
 }
 
 HiveStylePartitionStrategy::HiveStylePartitionStrategy(
-    KeyDescription partition_key_description_,
+    const KeyDescription & partition_key_description_,
     const Block & sample_block_,
     ContextPtr context_,
     const std::string & file_format_,

@@ -91,7 +91,7 @@ template <class TDPTable, class TOptimizer>
 void
 EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subset, const UInt lhs_subset, const UInt rhs_subset)
 {
-    auto logger = optimizer.log;
+    const auto & logger = optimizer.log;
 
     /// A child is usable only if it is a base relation or a subset for which a valid join
     /// was already recorded. The enumerator's `setTableNeighbor` creates a DP entry for
@@ -106,6 +106,18 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
     };
     if (!is_buildable(lhs_subset) || !is_buildable(rhs_subset))
         return;
+
+    /// Skip a split that cannot beat the best plan of the subset even if its join returns the fewest rows it can. With
+    /// interesting orders the split may still give the cheapest plan sorted by some key.
+    if (!optimizer.useInterestingOrders())
+    {
+        const auto & lhs = dp_table[lhs_subset];
+        const auto & rhs = dp_table[rhs_subset];
+        const auto & best = dp_table[result_subset];
+        const double min_rows = optimizer.minJoinedRows(static_cast<UInt32>(result_subset), lhs.estimated_rows, rhs.estimated_rows);
+        if (!isCheaperPlan(lhs.cost + rhs.cost + min_rows, lhs.rows_cost + rhs.rows_cost + min_rows, best.cost, best.rows_cost))
+            return;
+    }
 
     const UInt32 left_mask = static_cast<UInt32>(lhs_subset);
     const UInt32 right_mask = static_cast<UInt32>(rhs_subset);
@@ -158,6 +170,7 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
         entry.cost = plan_cost;
         entry.rows_cost = rows_cost;
         entry.sel = selectivity.reported_value;
+        entry.assumes_unique_key = selectivity.assumesUniqueKey();
         entry.kind = kind;
         entry.strictness = strictness;
         entry.estimated_rows = optimizer.estimateCardinality(dp_table[lhs_subset].estimated_rows, dp_table[rhs_subset].estimated_rows, selectivity, kind, strictness);
@@ -183,7 +196,10 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::mergeInputCandidates(const UIn
     auto add = [&](const Plan & plan, Int8 plan_index, bool sorted, bool shardable)
     {
         if (plan.estimated_rows)
-            candidates.items[candidates.size++] = {plan_index, {plan.cost, *plan.estimated_rows, sorted, shardable}};
+        {
+            candidates.items[candidates.size] = {plan_index, {plan.cost, *plan.estimated_rows, sorted, shardable}};
+            ++candidates.size;
+        }
     };
 
     if (std::popcount(subset) == 1)
@@ -261,6 +277,7 @@ void EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::acceptMergeJoins(
         plan.cost = cost;
         plan.rows_cost = rows_cost;
         plan.sel = selectivity.reported_value;
+        plan.assumes_unique_key = selectivity.assumesUniqueKey();
         plan.kind = kind;
         plan.strictness = strictness;
         plan.estimated_rows = optimizer.estimateCardinality(left->input.rows, right->input.rows, selectivity, kind, strictness);

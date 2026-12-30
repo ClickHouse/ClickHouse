@@ -23,7 +23,6 @@
 #include "Poco/TextEncoding.h"
 #include <Common/XML/Parser.h>
 #include <algorithm>
-#include <istream>
 
 
 namespace Poco {
@@ -32,26 +31,6 @@ namespace XML {
 
 namespace
 {
-
-
-class StreamInput: public DB::XML::IInput
-{
-public:
-	explicit StreamInput(std::istream& istr):
-		_istr(istr)
-	{
-	}
-
-	size_t read(char* to, size_t size) override
-	{
-		if (!_istr.good()) return 0;
-		_istr.read(to, static_cast<std::streamsize>(size));
-		return static_cast<size_t>(_istr.gcount());
-	}
-
-private:
-	std::istream& _istr;
-};
 
 
 class Handler: public DB::XML::IHandler
@@ -270,12 +249,10 @@ void ParserEngine::setErrorHandler(ErrorHandler* pErrorHandler)
 
 void ParserEngine::parse(InputSource* pInputSource)
 {
-	std::istream* pStream = pInputSource->getCharacterStream();
-	if (!pStream) pStream = pInputSource->getByteStream();
-	if (!pStream) throw XMLException("Input source has no stream");
+	DB::XML::IInput* pInput = pInputSource->getInput();
+	if (!pInput) throw XMLException("Input source has no stream");
 
-	StreamInput input(*pStream);
-	parse(input, pInputSource->getPublicId(), pInputSource->getSystemId());
+	parse(*pInput, pInputSource->getPublicId(), pInputSource->getSystemId());
 }
 
 

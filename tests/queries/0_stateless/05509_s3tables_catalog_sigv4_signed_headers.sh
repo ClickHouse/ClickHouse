@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: an S3 Tables catalog needs the USE_AVRO, USE_SSL and USE_AWS_S3 build options, and python3.
+# Tag no-fasttest: an S3 Tables catalog needs the USE_AVRO and USE_AWS_S3 build options, and python3.
 
 # A `DataLakeCatalog` database with `catalog_type = 's3tables'` signs every catalog request with AWS
 # SigV4 instead of a bearer token. The stub below recomputes the SigV4 HMAC from the test credentials

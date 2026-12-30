@@ -198,12 +198,21 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map.
+    /// An `Array` index out of range gives the default value too, except a constant index 0, see `perform`.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
-        if (arguments.size() == 2)
-            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
-                return isEnum(map_type->getKeyType());
-        return {};
+        if (arguments.size() != 2)
+            return {};
+        if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
+            return isEnum(map_type->getKeyType());
+        if (!typeid_cast<const DataTypeArray *>(arguments[0].type.get())
+            || !isNativeInteger(removeNullable(removeLowCardinality(arguments[1].type))))
+            return {};
+        if (!arguments[1].is_const)
+            return false;
+        if (!arguments[1].column || !isNativeInteger(arguments[1].type))
+            return {};
+        return arguments[1].column->getUInt(0) == 0;
     }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
@@ -232,6 +241,10 @@ private:
 
     /// Element access over a lazily replicated array (Replicated(Array)) without materializing it.
     [[nodiscard]] ColumnPtr executeReplicated(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
+
+    /// Returns nullptr if the index differs between rows of the same array.
+    [[nodiscard]] ColumnPtr tryExecuteReplicatedWithOneIndexPerArray(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const;
 
     template <typename IndexType>
@@ -374,7 +387,7 @@ private:
     static bool isNullableJSON(const DataTypePtr & type);
 
     /// Fold the null map of a `Nullable(JSON)` first argument into the path extracted from its nested
-    /// column, so that the outer NULLs are visible in the result.
+    /// column, so that the outer NULLs are visible in the result. A null `null_map_column` means no NULLs.
     static ColumnPtr applyOuterNullMap(
         const ColumnPtr & element_column, const DataTypePtr & element_type, const ColumnPtr & null_map_column);
 
@@ -1253,13 +1266,13 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
     if (!col_nested_elem)
         return nullptr;
 
-    const auto * string_null_map = col_nullable ? &col_nullable->getNullMapColumn() : nullptr;
+    const auto * string_null_map = col_nullable ? col_nullable->tryGetNullMapColumn() : nullptr;
     auto res_string = ColumnString::create();
     auto res_offsets = ColumnArray::ColumnOffsets::create();
-    auto res_string_null_map = col_nullable ? ColumnUInt8::create() : nullptr;
+    auto res_string_null_map = string_null_map ? ColumnUInt8::create() : nullptr;
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
     {
-        if (col_nullable)
+        if (string_null_map)
             ArrayElementArrayStringImpl<mode>::template vectorConst<false, true>(
                 col_nested_elem->getChars(),
                 col_array->getOffsets(),
@@ -1288,7 +1301,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayStringConst(
     }
     else if (index.getType() == Field::Types::Int64)
     {
-        if (col_nullable)
+        if (string_null_map)
             ArrayElementArrayStringImpl<mode>::template vectorConst<true, true>(
                 col_nested_elem->getChars(),
                 col_array->getOffsets(),
@@ -1357,21 +1370,24 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
     if (static_cast<bool>(res_nullable) != static_cast<bool>(col_nullable))
         return nullptr;
 
-    ColumnFixedSizeHelper * res_data
-        = tryGetResultColumnOfNumbers(res_nullable ? res_nullable->getNestedColumn() : res_array->getData(), *col_nested_elem);
+    std::optional<NullMapView> null_map = col_nullable ? col_nullable->tryGetNullMapData() : std::nullopt;
+
+    /// Do not create the null map of the result when the source has none.
+    IColumn * res_data_column = &res_array->getData();
+    if (res_nullable)
+        res_data_column = null_map ? &res_nullable->getNestedColumn() : &res_nullable->getNestedColumnNoMaterialize();
+
+    ColumnFixedSizeHelper * res_data = tryGetResultColumnOfNumbers(*res_data_column, *col_nested_elem);
     if (!res_data)
         return nullptr;
 
     const char * data = col_nested_elem->getRawData().data();
-    std::optional<NullMapView> null_map;
-    if (col_nullable)
-        null_map = col_nullable->getNullMapData();
     auto & res_offsets = res_array->getOffsets();
-    NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
+    NullMap * res_null_map = res_nullable && null_map ? &res_nullable->getNullMapData() : nullptr;
 
     if (index.getType() == Field::Types::UInt64 || (index.getType() == Field::Types::Int64 && index.safeGet<Int64>() >= 0))
     {
-        if (col_nullable)
+        if (null_map)
             ArrayElementArrayNumImpl<mode>::template vectorConst<false, true>(
                 data,
                 element_size,
@@ -1406,7 +1422,7 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumberConst(
         /// Negative array indices work this way:
         /// arr[-1] is the element at offset 0 from the last
         /// arr[-2] is the element at offset 1 from the last and so on.
-        if (col_nullable)
+        if (null_map)
             ArrayElementArrayNumImpl<mode>::template vectorConst<true, true>(
                 data,
                 element_size,
@@ -1470,19 +1486,22 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayNumber(
     if (static_cast<bool>(res_nullable) != static_cast<bool>(col_nullable))
         return nullptr;
 
-    ColumnFixedSizeHelper * res_data
-        = tryGetResultColumnOfNumbers(res_nullable ? res_nullable->getNestedColumn() : res_array->getData(), *col_nested_elem);
+    std::optional<NullMapView> null_map = col_nullable ? col_nullable->tryGetNullMapData() : std::nullopt;
+
+    /// Do not create the null map of the result when the source has none.
+    IColumn * res_data_column = &res_array->getData();
+    if (res_nullable)
+        res_data_column = null_map ? &res_nullable->getNestedColumn() : &res_nullable->getNestedColumnNoMaterialize();
+
+    ColumnFixedSizeHelper * res_data = tryGetResultColumnOfNumbers(*res_data_column, *col_nested_elem);
     if (!res_data)
         return nullptr;
 
     const char * data = col_nested_elem->getRawData().data();
-    std::optional<NullMapView> null_map;
-    if (col_nullable)
-        null_map = col_nullable->getNullMapData();
     auto & res_offsets = res_array->getOffsets();
-    NullMap * res_null_map = res_nullable ? &res_nullable->getNullMapData() : nullptr;
+    NullMap * res_null_map = res_nullable && null_map ? &res_nullable->getNullMapData() : nullptr;
 
-    if (col_nullable)
+    if (null_map)
         ArrayElementArrayNumImpl<mode>::template vector<IndexType, true>(
             data,
             element_size,
@@ -1561,12 +1580,12 @@ ColumnPtr FunctionArrayElement<mode>::executeArrayString(
     if (!col_nested_elem)
         return nullptr;
 
-    const auto * string_null_map = col_nullable ? &col_nullable->getNullMapColumn() : nullptr;
+    const auto * string_null_map = col_nullable ? col_nullable->tryGetNullMapColumn() : nullptr;
     auto res_string = ColumnString::create();
     auto res_offsets = ColumnArray::ColumnOffsets::create();
-    auto res_string_null_map = col_nullable ? ColumnUInt8::create() : nullptr;
+    auto res_string_null_map = string_null_map ? ColumnUInt8::create() : nullptr;
 
-    if (col_nullable)
+    if (string_null_map)
         ArrayElementArrayStringImpl<mode>::template vector<IndexType, true>(
             col_nested_elem->getChars(),
             col_array->getOffsets(),
@@ -2443,10 +2462,12 @@ ColumnPtr FunctionArrayElement<mode>::executeJSON(
         col = assert_cast<const ColumnConst &>(*col).getDataColumnPtr();
 
     /// Unwrap a `Nullable(JSON)` carrier and keep its null map to fold into the extracted path below.
+    bool is_nullable = false;
     ColumnPtr null_map_column;
     if (const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col.get()))
     {
-        null_map_column = nullable_col->getNullMapColumnPtr();
+        is_nullable = true;
+        null_map_column = nullable_col->tryGetNullMapColumnPtr();
         col = nullable_col->getNestedColumnPtr();
         object_type = assert_cast<const DataTypeNullable &>(*object_type).getNestedType();
     }
@@ -2454,7 +2475,7 @@ ColumnPtr FunctionArrayElement<mode>::executeJSON(
     auto element_type = object_type->getSubcolumnType(subcolumn_name);
     auto result_column = object_type->getSubcolumn(subcolumn_name, col);
 
-    if (null_map_column)
+    if (is_nullable)
         result_column = applyOuterNullMap(result_column, element_type, null_map_column);
 
     /// The default `LowCardinality` handling rebuilds the dictionary itself and dispatches here with the
@@ -2487,6 +2508,9 @@ ColumnPtr FunctionArrayElement<mode>::applyOuterNullMap(
     /// the subcolumn directly.
     if (canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(element_type) || canContainNull(*element_type))
         return NullableSubcolumnCreator(null_map_column).create(element_column, element_type);
+
+    if (!null_map_column)
+        return element_column;
 
     /// A typed path that has no NULL representation at all (e.g. `Array`, `Map`) is default-filled for the
     /// outer-NULL rows, matching the stored subcolumn, instead of leaking the payload hidden under the mask.
@@ -2624,15 +2648,11 @@ ColumnPtr FunctionArrayElement<mode>::executeWithArrayIndex(
     ColumnPtr index_column_holder = recursiveRemoveLowCardinality(col_index_array->getDataPtr());
     const ColumnNullable * nullable_index = checkAndGetColumn<ColumnNullable>(index_column_holder.get());
     const IColumn & index_data_col = nullable_index ? nullable_index->getNestedColumn() : *index_column_holder;
-    std::optional<NullMapView> index_null_map;
-    if (nullable_index)
-        index_null_map = nullable_index->getNullMapData();
+    std::optional<NullMapView> index_null_map = nullable_index ? nullable_index->tryGetNullMapData() : std::nullopt;
 
     const ColumnNullable * nullable_data = checkAndGetColumn<ColumnNullable>(&data_col);
     const IColumn & inner_data = nullable_data ? nullable_data->getNestedColumn() : data_col;
-    std::optional<NullMapView> source_null_map;
-    if (nullable_data)
-        source_null_map = nullable_data->getNullMapData();
+    std::optional<NullMapView> source_null_map = nullable_data ? nullable_data->tryGetNullMapData() : std::nullopt;
 
     /// For const source, every row uses the same single array (offset 0..data_offsets[0])
     const size_t const_array_size = is_data_const ? data_offsets[0] : 0;
@@ -2926,9 +2946,7 @@ template <typename T>
     const IColumn & unwrapped_qbit
         = qbit_is_const ? assert_cast<const ColumnConst &>(*arguments[0].column).getDataColumn() : *arguments[0].column;
     const auto * nullable_qbit = checkAndGetColumn<ColumnNullable>(&unwrapped_qbit);
-    std::optional<NullMapView> source_null_map;
-    if (nullable_qbit)
-        source_null_map = nullable_qbit->getNullMapData();
+    std::optional<NullMapView> source_null_map = nullable_qbit ? nullable_qbit->tryGetNullMapData() : std::nullopt;
     const auto & qbit_col = assert_cast<const ColumnQBit &>(nullable_qbit ? nullable_qbit->getNestedColumn() : unwrapped_qbit);
     const auto & tuple = qbit_col.getNestedData();
 
@@ -2948,9 +2966,7 @@ template <typename T>
     ColumnPtr index_holder = recursiveRemoveLowCardinality(index_array->getDataPtr());
     const auto * nullable_index = checkAndGetColumn<ColumnNullable>(index_holder.get());
     const IColumn & index_data = nullable_index ? nullable_index->getNestedColumn() : *index_holder;
-    std::optional<NullMapView> index_null_map;
-    if (nullable_index)
-        index_null_map = nullable_index->getNullMapData();
+    std::optional<NullMapView> index_null_map = nullable_index ? nullable_index->tryGetNullMapData() : std::nullopt;
     const auto & offsets = index_array->getOffsets();
     const size_t total_indices = input_rows_count ? offsets[static_cast<ssize_t>(input_rows_count) - 1] : 0;
 
@@ -2958,7 +2974,7 @@ template <typename T>
     auto & result_data = result->getData();
     memset(result_data.data(), 0, total_indices * sizeof(T));
 
-    const bool result_is_nullable = is_null_mode || nullable_index || source_null_map;
+    const bool result_is_nullable = is_null_mode || nullable_index || nullable_qbit;
     ColumnUInt8::MutablePtr null_map;
     if (result_is_nullable)
         null_map = ColumnUInt8::create(total_indices, UInt8(0));
@@ -3093,9 +3109,7 @@ template <typename T>
     const IColumn & unwrapped_qbit
         = qbit_is_const ? assert_cast<const ColumnConst &>(*arguments[0].column).getDataColumn() : *arguments[0].column;
     const auto * nullable_qbit = checkAndGetColumn<ColumnNullable>(&unwrapped_qbit);
-    std::optional<NullMapView> source_null_map;
-    if (nullable_qbit)
-        source_null_map = nullable_qbit->getNullMapData();
+    std::optional<NullMapView> source_null_map = nullable_qbit ? nullable_qbit->tryGetNullMapData() : std::nullopt;
     const auto & qbit_col = assert_cast<const ColumnQBit &>(nullable_qbit ? nullable_qbit->getNestedColumn() : unwrapped_qbit);
     const auto & tuple = qbit_col.getNestedData();
 
@@ -3111,7 +3125,7 @@ template <typename T>
     ColumnUInt8::MutablePtr null_map;
     if constexpr (is_null_mode)
         null_map = ColumnUInt8::create(input_rows_count, UInt8(0));
-    else if (source_null_map || index_is_nullable)
+    else if (nullable_qbit || index_is_nullable)
         null_map = ColumnUInt8::create(input_rows_count, UInt8(0));
 
     auto plane_chars = [&](size_t group, size_t bit) -> const UInt8 *
@@ -3231,9 +3245,7 @@ template <typename T>
     {
         const auto * nullable_index = checkAndGetColumn<ColumnNullable>(&index_column);
         const IColumn & nested_index_column = nullable_index ? nullable_index->getNestedColumn() : index_column;
-        std::optional<NullMapView> index_null_map;
-        if (nullable_index)
-            index_null_map = nullable_index->getNullMapData();
+        std::optional<NullMapView> index_null_map = nullable_index ? nullable_index->tryGetNullMapData() : std::nullopt;
 
         auto execute_index_type = [&]<typename IndexType>() -> bool
         {
@@ -3657,7 +3669,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             arguments[1],
         };
 
-        builder.initSource(nullable_col.getNullMapData().data());
+        builder.initSource(nullable_col.getNullMapRawDataOrZeros());
     }
     else
     {
@@ -3672,7 +3684,7 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
             arguments[1],
         };
 
-        builder.initSource(nullable_col.getNullMapData().data());
+        builder.initSource(nullable_col.getNullMapRawDataOrZeros());
     }
 
     auto res = perform(source_columns, tmp_ret_type, builder, input_rows_count);
@@ -3723,10 +3735,13 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
     const auto * col_array = typeid_cast<const ColumnArray *>(replicated_array->getNestedColumn().get());
 
     /// Fall back to materialization for the shapes the fast path does not cover:
-    /// Replicated over Map, and LowCardinality elements (their handling is layered above this function
-    bool fast_path_supported = col_array
-        && !typeid_cast<const ColumnLowCardinality *>(&col_array->getData())
-        && !typeid_cast<const ColumnMap *>(&col_array->getData());
+    /// Replicated over Map with a non-constant key, and LowCardinality elements (their handling is layered above this function).
+    bool is_map_with_constant_key
+        = isColumnConst(*args[1].column) && typeid_cast<const ColumnMap *>(replicated_array->getNestedColumn().get());
+    bool fast_path_supported = is_map_with_constant_key
+        || (col_array
+            && !typeid_cast<const ColumnLowCardinality *>(&col_array->getData())
+            && !typeid_cast<const ColumnMap *>(&col_array->getData()));
     if (!fast_path_supported)
     {
         args[0].column = args[0].column->convertToFullColumnIfReplicated();
@@ -3750,6 +3765,11 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
             ColumnReplicated::create(std::move(nested_res), compact.compact_indexes));
     }
 
+    /// For a NULL index and a result that cannot be NULL, the number under the NULL is used, and it can differ between "equal" indexes.
+    if (isLazyReplicationUseful(col_array->getDataPtr()) && !(args[1].type->isNullable() && !result_type->isNullable()))
+        if (auto res = tryExecuteReplicatedWithOneIndexPerArray(args, result_type, input_rows_count))
+            return res;
+
     const auto & offsets = col_array->getOffsets();
     const IColumn * data = &col_array->getData();
 
@@ -3758,7 +3778,7 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
     if (is_array_of_nullable)
     {
         const auto & nullable_data = assert_cast<const ColumnNullable &>(*data);
-        builder.initSource(nullable_data.getNullMapData().data());
+        builder.initSource(nullable_data.getNullMapRawDataOrZeros());
         data = &nullable_data.getNestedColumn();
     }
 
@@ -3790,6 +3810,54 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
         return ColumnNullable::create(immutable_result, std::move(builder).getNullMapColumnPtr());
 
     return immutable_result;
+}
+
+template <ArrayElementExceptionMode mode>
+ColumnPtr FunctionArrayElement<mode>::tryExecuteReplicatedWithOneIndexPerArray(
+    const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+{
+    const auto & replicated_array = assert_cast<const ColumnReplicated &>(*arguments[0].column);
+    const auto & replication_indexes = replicated_array.getIndexes();
+    const auto & nested_array = replicated_array.getNestedColumn();
+    const auto & index_column = *arguments[1].column;
+
+    if (!replicated_array.hasManyRepeatedRows(0, input_rows_count))
+        return nullptr;
+
+    size_t previous_array = replication_indexes.getIndexAt(0);
+    for (size_t i = 1; i < input_rows_count; ++i)
+    {
+        const size_t array = replication_indexes.getIndexAt(i);
+        if (array == previous_array && index_column.compareAt(i, i - 1, index_column, /* nan_direction_hint= */ 1) != 0)
+            return nullptr;
+        previous_array = array;
+    }
+
+    auto positions = ColumnUInt32::create();
+    const auto & positions_data = positions->getData();
+    const auto used_arrays = replication_indexes.getUsedRows(0, input_rows_count, nested_array->size(), &positions->getData());
+
+    auto first_rows = ColumnUInt64::create();
+    auto & first_rows_data = first_rows->getData();
+    first_rows_data.reserve(used_arrays.rows->size());
+    for (size_t i = 0; i < input_rows_count; ++i)
+    {
+        /// The arrays are numbered in the order of their first rows. The adjacent rows of an array are compared above.
+        const size_t array = positions_data[i];
+        if (array == first_rows_data.size())
+            first_rows_data.push_back(i);
+        else if (array != positions_data[i - 1]
+            && index_column.compareAt(i, first_rows_data[array], index_column, /* nan_direction_hint= */ 1) != 0)
+            return nullptr;
+    }
+
+    const size_t arrays_count = first_rows_data.size();
+    ColumnsWithTypeAndName nested_args
+        = {{used_arrays.is_identity ? nested_array : nested_array->index(*used_arrays.rows, 0), arguments[0].type, arguments[0].name},
+           {index_column.index(*first_rows, 0), arguments[1].type, arguments[1].name}};
+    ColumnPtr nested_res = executeImpl(nested_args, result_type, arrays_count);
+
+    return convertToFullColumnIfReplicationNotUseful(ColumnReplicated::create(nested_res, std::move(positions)));
 }
 
 template <ArrayElementExceptionMode mode>

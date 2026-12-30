@@ -154,6 +154,17 @@ public:
         is_recursive_cte = is_recursive_cte_value;
     }
 
+    /// The same as `QueryNode::isRemovalOfUnusedColumnsDeferred`.
+    [[nodiscard]] bool isRemovalOfUnusedColumnsDeferred() const
+    {
+        return is_removal_of_unused_columns_deferred;
+    }
+
+    void setIsRemovalOfUnusedColumnsDeferred(bool value)
+    {
+        is_removal_of_unused_columns_deferred = value;
+    }
+
     /// Returns true if union node has recursive CTE table, false otherwise
     [[nodiscard]] bool hasRecursiveCTETable() const
     {
@@ -176,6 +187,24 @@ public:
     void setRecursiveCTETable(RecursiveCTETable recursive_cte_table_value)
     {
         recursive_cte_table.emplace(std::move(recursive_cte_table_value));
+    }
+
+    /// Returns true if union node is a keyed recursive CTE (WITH RECURSIVE name USING KEY (...) AS), false otherwise
+    [[nodiscard]] bool hasRecursiveCTEKeyColumns() const
+    {
+        return !recursive_cte_key_columns.empty();
+    }
+
+    /// Get keyed recursive CTE key column names
+    [[nodiscard]] const Names & getRecursiveCTEKeyColumns() const
+    {
+        return recursive_cte_key_columns;
+    }
+
+    /// Set keyed recursive CTE key column names
+    void setRecursiveCTEKeyColumns(Names recursive_cte_key_columns_value)
+    {
+        recursive_cte_key_columns = std::move(recursive_cte_key_columns_value);
     }
 
     /// Get union node CTE name
@@ -251,11 +280,6 @@ public:
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::UNION;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:
@@ -272,7 +296,9 @@ private:
     bool is_cte = false;
     bool is_materialized = false;
     bool is_recursive_cte = false;
+    bool is_removal_of_unused_columns_deferred = false;
     std::optional<RecursiveCTETable> recursive_cte_table;
+    Names recursive_cte_key_columns;
     std::string cte_name;
     ContextMutablePtr context;
     SelectUnionMode union_mode;

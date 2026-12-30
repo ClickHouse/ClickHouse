@@ -80,7 +80,8 @@ PartsRanges splitByMergePredicate(PartsRange && range, const MergePredicatePtr &
 {
     const auto & build_next_range = [&](PartsRange::iterator & current_it)
     {
-        PartsRange mergeable_range = {*current_it++};
+        PartsRange mergeable_range = {*current_it};
+        ++current_it;
 
         while (current_it != range.end())
         {

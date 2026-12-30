@@ -302,6 +302,12 @@ void IAggregateFunction::insertMergeResultInto(AggregateDataPtr __restrict place
     insertResultInto(place, to, arena);
 }
 
+void IAggregateFunction::insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const
+{
+    for (size_t i = 0; i < size; ++i)
+        insertMergeResultInto(places[i], to, arena);
+}
+
 void IAggregateFunction::addBatchSparseSinglePlace(
     size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena * arena) const
 {

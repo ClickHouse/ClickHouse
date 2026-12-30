@@ -19,7 +19,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <base/range.h>
 #include <filesystem>
 #include <memory>
@@ -273,10 +273,7 @@ String DiskAccessStorage::getStorageParamsJSON() const
     bool readonly_loaded = readonly;
     if (readonly_loaded)
         json.set("readonly", Poco::Dynamic::Var{true});
-    std::ostringstream oss;         // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 
@@ -757,10 +754,10 @@ bool DiskAccessStorage::removeNoLock(const UUID & id, bool throw_if_not_exists, 
     }
 
     /// Step 3: We modify memory_storage only if disk operation succeeded.
-    if (!memory_storage.remove(id, /* throw_if_not_exists= */ false))
+    if (!memory_storage.removeImpl(id, /* throw_if_not_exists= */ false))
     {
         /// We have already validated the operation against memory_storage at step 1,
-        /// so this call of memory_storage.remove() must be successful.
+        /// so this call of memory_storage.removeImpl() must be successful.
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Entity {} disappeared from memory_storage during remove", toString(id));
     }

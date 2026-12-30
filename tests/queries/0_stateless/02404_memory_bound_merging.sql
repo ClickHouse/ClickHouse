@@ -65,8 +65,6 @@ create table pr_t(a UInt64, b UInt64) engine=MergeTree order by a;
 insert into pr_t select number % 1000, number % 1000 from numbers_mt(1e6);
 
 SET automatic_parallel_replicas_mode = 0;
--- Plan-based parallel replicas does not use the memory-bound merging of aggregation results yet: https://github.com/ClickHouse/ClickHouse/issues/136065
-SET parallel_replicas_plan_based = 0;
 set enable_parallel_replicas = 1;
 set parallel_replicas_for_non_replicated_merge_tree = 1;
 set max_parallel_replicas = 3;
@@ -76,8 +74,10 @@ set distributed_aggregation_memory_efficient=1;
 select count() from pr_t;
 
 -- { echoOn } --
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 settings parallel_replicas_local_plan=0;
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 SETTINGS parallel_replicas_local_plan=1;
+-- The step that reads from the other replicas is named `ReadFromRemoteParallelReplicas` with query-based parallel replicas and
+-- `ReadFromParallelReplicas` with plan-based ones; the pipelines are otherwise the same.
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) settings parallel_replicas_local_plan=0;
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) SETTINGS parallel_replicas_local_plan=1;
 
 select a, count() from pr_t group by a order by a limit 5 offset 500;
 select a, count() from pr_t group by a, b order by a limit 5 offset 500;
