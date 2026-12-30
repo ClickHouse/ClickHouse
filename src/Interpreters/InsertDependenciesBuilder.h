@@ -2,6 +2,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
+#include <Core/Names.h>
 #include <Interpreters/QueryViewsLog.h>
 #include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
@@ -126,6 +127,10 @@ public:
     Chain createChainWithDependencies(InputPort * returning_input = nullptr) const;
     Chain createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const;
     bool isViewsInvolved() const;
+
+    /// Returns true if no direct dependent view reads `virtual_column` of the source table. Then the views get the block without it.
+    /// Call it before the pipeline runs.
+    bool trySkipVirtualColumn(const String & virtual_column) const;
 
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
@@ -325,6 +330,8 @@ private:
         StorageID::DatabaseAndTableNameEqual>;
 
     mutable SquashingProcessorsMap squashing_processors;
+
+    const std::shared_ptr<NameSet> skipped_virtual_columns = std::make_shared<NameSet>();
 
     ViewErrorsRegistryPtr views_error_registry;
 

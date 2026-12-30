@@ -33,29 +33,17 @@ Check out more documentation on cardinality and primary indexes:
 ## Time granularity matters {#time-granularity}
 When using timestamps in your ORDER BY clause, consider the cardinality vs precision trade-off. Microsecond-precision timestamps create very high cardinality (nearly one unique value per row), which reduces the effectiveness of ClickHouse's sparse primary index. Rounded timestamps create lower cardinality that enables better index skipping, but you lose precision for time-based queries.
 
-```sql runnable editable
--- Challenge: Try different time functions like toStartOfMinute or toStartOfWeek
--- Experiment: Compare the cardinality differences with your own timestamp data
-SELECT 
-    'Microsecond precision' as granularity,
-    uniq(created_at) as unique_values,
-    'Creates massive cardinality - bad for sort key' as impact
-FROM github.github_events
-WHERE created_at >= '2024-01-01'
-UNION ALL
-SELECT 
-    'Hour precision',
-    uniq(toStartOfHour(created_at)),
-    'Much better for sort key - enables skip indexing'
-FROM github.github_events
-WHERE created_at >= '2024-01-01'
-UNION ALL  
-SELECT 
-    'Day precision',
-    uniq(toStartOfDay(created_at)),
-    'Best for reporting queries'
-FROM github.github_events
-WHERE created_at >= '2024-01-01';
+Compare the number of distinct timestamps, hours, and days for issues in the ClickHouse repository. The `created_at` column in `datasets.github_events` has second precision.
+
+```sql
+SELECT
+    uniqExact(created_at) AS seconds,
+    uniqExact(toStartOfHour(created_at)) AS hours,
+    uniqExact(toDate(created_at)) AS days
+FROM datasets.github_events
+WHERE event_type = 'IssuesEvent'
+  AND repo_name = 'ClickHouse/ClickHouse'
+  AND created_at >= '2024-01-01';
 ```
 
 ## Focus on individual queries, not averages {#focus-on-individual-queries-not-averages}
