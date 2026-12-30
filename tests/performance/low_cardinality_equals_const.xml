@@ -1,0 +1,25 @@
+<test>
+    <create_query>CREATE TABLE test_lc_eq_s (x UInt64, lc LowCardinality(String)) ENGINE = MergeTree ORDER BY x</create_query>
+    <create_query>CREATE TABLE test_lc_eq_m (x UInt64, lc LowCardinality(String)) ENGINE = MergeTree ORDER BY x</create_query>
+    <create_query>CREATE TABLE test_lc_eq_n (x UInt64, lc LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY x</create_query>
+
+    <fill_query>INSERT INTO test_lc_eq_s SELECT number, concat('service_', toString(cityHash64(number) % 128)) FROM numbers(50000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE test_lc_eq_s FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+
+    <fill_query>INSERT INTO test_lc_eq_m SELECT number, concat('endpoint_path_', toString(cityHash64(number) % 4096)) FROM numbers(50000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE test_lc_eq_m FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+
+    <fill_query>INSERT INTO test_lc_eq_n SELECT number, if(number % 10 = 0, NULL, concat('service_', toString(cityHash64(number) % 512))) FROM numbers(50000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE test_lc_eq_n FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+
+    <query>SELECT count() FROM test_lc_eq_s WHERE lc = 'service_42' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_lc_eq_s WHERE lc != 'service_42' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_lc_eq_s WHERE lc = 'absent_value' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_lc_eq_m WHERE lc = 'endpoint_path_1024' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_lc_eq_m WHERE lc = 'absent_value' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_lc_eq_n WHERE lc = 'service_42' SETTINGS optimize_move_to_prewhere = 0, use_query_condition_cache = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS test_lc_eq_s</drop_query>
+    <drop_query>DROP TABLE IF EXISTS test_lc_eq_m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS test_lc_eq_n</drop_query>
+</test>
