@@ -12,6 +12,14 @@ mv_scalar	1	100	1
 mv_scalar	2	100	1
 mv_nested	1	6	1
 mv_nested	2	6	1
+mv_aliased	1	6	2	1
+mv_aliased	2	6	3	1
+mv_union	1	6
+mv_union	2	6
+mv_union	11	7
+mv_union	12	7
+mv_cte	1	6
+mv_cte	2	6
 mv_by_value	1	1	5
 mv_by_value	2	77	1
 mv_to after refresh	3	1	0

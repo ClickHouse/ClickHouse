@@ -25,6 +25,10 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/QueryNode.h>
+#include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -559,6 +563,34 @@ static bool hasSubquery(const IAST & ast)
 }
 
 
+/// Whether a result column is an expression and not a column of a table. Subqueries can pass it through.
+static bool isExpression(const QueryTreeNodePtr & source, const String & name)
+{
+    /// The first query gives the names of a union.
+    if (const auto * union_node = source->as<UnionNode>())
+        return isExpression(union_node->getQueries().getNodes().at(0), name);
+
+    if (const auto * table_node = source->as<TableNode>())
+        return table_node->isMaterializedCTE() && isExpression(table_node->getMaterializedCTESubquery(), name);
+
+    const auto * query_node = source->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    const auto & projection_columns = query_node->getProjectionColumns();
+    const auto it = std::ranges::find(projection_columns, name, &NameAndTypePair::name);
+    if (it == projection_columns.end())
+        return false;
+
+    const auto * column_node = query_node->getProjection().getNodes().at(it - projection_columns.begin())->as<ColumnNode>();
+    if (!column_node)
+        return true;
+
+    const auto column_source = column_node->getColumnSourceOrNull();
+    return column_source && isExpression(column_source, column_node->getColumnName());
+}
+
+
 /// For source chunk, execute view query over it.
 template <typename Executor>
 class ExecutingInnerQueryFromViewTransform final : public ExceptionKeepingTransform
@@ -663,12 +695,15 @@ private:
         written_columns_recorded = true;
     }
 
-    /// The analyzer names an expression with a subquery and without an alias with `_subquery_<N>` or, for a folded `EXISTS`, with
-    /// its value. Such a name can differ between the definition and an execution, so this restores the one of the definition.
-    ColumnsWithTypeAndName restoreGeneratedNames(ColumnsWithTypeAndName columns, const Names & definition_names) const
+    /// The analyzer can name an expression differently when it executes the subqueries: the number in `_subquery_<N>` can change, a folded
+    /// `EXISTS` is named by its value, and `if` with a constant condition by the branch that is taken. This restores the definition's names.
+    ColumnsWithTypeAndName restoreDefinitionNames(ColumnsWithTypeAndName columns, InterpreterSelectQueryAnalyzer & definition) const
     {
-        auto is_generated = [](const String & name) { return name.contains("_subquery_"); };
-        if (std::ranges::none_of(definition_names, is_generated))
+        const auto definition_names = definition.getSampleBlock()->getNames();
+        const auto is_expression = [&](const String & name) { return isExpression(definition.getQueryTree(), name); };
+
+        if (std::ranges::all_of(definition_names, [&](const String & name)
+                { return std::ranges::contains(columns, name, &ColumnWithTypeAndName::name) || !is_expression(name); }))
             return columns;
 
         const auto target_columns = inner_metadata->getColumns().getOrdinary();
@@ -676,7 +711,7 @@ private:
         for (size_t i = 0; same_columns && i < columns.size(); ++i)
         {
             auto & name = columns[i].name;
-            if (!is_generated(definition_names[i]))
+            if (!is_expression(definition_names[i]))
                 same_columns = name == definition_names[i];
             /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
             else if (target_columns.contains(definition_names[i]) || !target_columns.contains(name) || std::ranges::contains(definition_names, name))
@@ -708,7 +743,7 @@ private:
             source_metadata->virtuals));
 
         QueryPipelineBuilder pipeline;
-        Names definition_names;
+        std::optional<ColumnsWithTypeAndName> restored_columns;
 
         {
             /// Mark this region to avoid counting the `QueryExecutionCounters` metrics several times:
@@ -721,25 +756,24 @@ private:
 
             /// The analysis is the one that `CREATE` does. It executes no subqueries.
             if (has_subquery && pipeline.getHeader().getNames() != view_metadata->getColumns().getOrdinary().getNames())
-                definition_names = InterpreterSelectQueryAnalyzer(
-                    select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource())
-                    .getSampleBlock()->getNames();
+            {
+                InterpreterSelectQueryAnalyzer definition(
+                    select_query, local_context, SelectQueryOptions().analyze().createView().ignoreAccessCheck(), local_context->getViewSource());
+                restored_columns = restoreDefinitionNames(pipeline.getHeader().getColumnsWithTypeAndName(), definition);
+            }
         }
 
         pipeline.resize(1);
         pipeline.dropTotalsAndExtremes();
 
-        if (!definition_names.empty())
-        {
-            const auto & executed_columns = pipeline.getHeader().getColumnsWithTypeAndName();
+        if (restored_columns)
             pipeline.addTransform(std::make_shared<ExpressionTransform>(
                 pipeline.getSharedHeader(),
                 std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
-                    executed_columns,
-                    restoreGeneratedNames(executed_columns, definition_names),
+                    pipeline.getHeader().getColumnsWithTypeAndName(),
+                    *restored_columns,
                     ActionsDAG::MatchColumnsMode::Position,
                     local_context))));
-        }
 
         /// Take the result columns of the SELECT before the conversion below replaces the header with the structure
         /// of the target, which adds the DEFAULT columns nobody supplied and drops the columns the target lacks.

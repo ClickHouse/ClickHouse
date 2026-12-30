@@ -8,6 +8,9 @@ DROP TABLE IF EXISTS src_dropped;
 DROP TABLE IF EXISTS rmv_to_src;
 DROP TABLE IF EXISTS rmv_from_src;
 DROP TABLE IF EXISTS mv_by_value;
+DROP TABLE IF EXISTS mv_cte;
+DROP TABLE IF EXISTS mv_union;
+DROP TABLE IF EXISTS mv_aliased;
 DROP TABLE IF EXISTS mv_nested;
 DROP TABLE IF EXISTS mv_scalar;
 DROP TABLE IF EXISTS mv_literal;
@@ -51,6 +54,28 @@ CREATE MATERIALIZED VIEW mv_scalar ENGINE = MergeTree ORDER BY a AS
 CREATE MATERIALIZED VIEW mv_nested ENGINE = MergeTree ORDER BY a AS
     SELECT * FROM (SELECT a, if(EXISTS (SELECT a FROM t2), 6, (SELECT 5)), EXISTS (SELECT a FROM t2) FROM src);
 
+-- The names contain only aliases. Executing `many` fails, so the INSERT sees only the branch that is taken, with its name.
+CREATE MATERIALIZED VIEW mv_aliased ENGINE = MergeTree ORDER BY a AS
+    WITH (SELECT count() > 0 FROM t2) AS cond, (SELECT a FROM t2) AS many
+    SELECT a, if(cond, 6, many), CASE WHEN cond THEN b ELSE many END, EXISTS (SELECT a FROM t2) FROM src;
+
+CREATE MATERIALIZED VIEW mv_union ENGINE = MergeTree ORDER BY a AS
+    SELECT * FROM
+    (
+        WITH (SELECT count() > 0 FROM t2) AS cond, (SELECT a FROM t2) AS many SELECT a, if(cond, 6, many) FROM src
+        UNION ALL
+        SELECT a + 10, 7 FROM src
+    );
+
+-- With one reference, the CTE is inlined.
+SET enable_materialized_cte = 1;
+CREATE MATERIALIZED VIEW mv_cte ENGINE = MergeTree ORDER BY a AS
+    WITH
+        (SELECT count() > 0 FROM t2) AS cond,
+        (SELECT a FROM t2) AS many,
+        cte AS MATERIALIZED (SELECT a, if(cond, 6, many) FROM src)
+    SELECT * FROM cte WHERE a IN (SELECT a FROM cte);
+
 -- The view can write only the name that the folded `EXISTS` gets.
 CREATE TABLE dst_by_value (a Int32, `1` UInt8 DEFAULT 77, `in(1, _subquery_1)` UInt8 MATERIALIZED 5) ENGINE = MergeTree ORDER BY a;
 CREATE MATERIALIZED VIEW mv_by_value TO dst_by_value AS SELECT a, EXISTS (SELECT a FROM t2) FROM src
@@ -66,6 +91,9 @@ SELECT 'mv_shifted', * FROM mv_shifted ORDER BY a;
 SELECT 'mv_literal', * FROM mv_literal ORDER BY a;
 SELECT 'mv_scalar', * FROM mv_scalar ORDER BY a;
 SELECT 'mv_nested', * FROM mv_nested ORDER BY a;
+SELECT 'mv_aliased', * FROM mv_aliased ORDER BY a;
+SELECT 'mv_union', * FROM mv_union ORDER BY a;
+SELECT 'mv_cte', * FROM mv_cte ORDER BY a;
 SELECT 'mv_by_value', *, `in(1, _subquery_1)` FROM dst_by_value ORDER BY a;
 
 SET execute_exists_as_scalar_subquery = 1;
@@ -103,6 +131,9 @@ DROP TABLE src_dropped;
 DROP TABLE rmv_to_src;
 DROP TABLE rmv_from_src;
 DROP TABLE mv_by_value;
+DROP TABLE mv_cte;
+DROP TABLE mv_union;
+DROP TABLE mv_aliased;
 DROP TABLE mv_nested;
 DROP TABLE mv_scalar;
 DROP TABLE mv_literal;
