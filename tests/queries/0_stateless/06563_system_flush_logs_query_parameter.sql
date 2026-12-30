@@ -4,8 +4,8 @@
 
 SELECT formatQuery('SYSTEM FLUSH LOGS');
 SELECT formatQuery('SYSTEM FLUSH LOGS query_log');
-SELECT formatQuery('SYSTEM FLUSH LOGS system.query_log, part_log');
-SELECT formatQuery('SYSTEM FLUSH ASYNC INSERT QUEUE');
+SELECT formatQuery('SYSTEM FLUSH LOGS system.part_log, query_log');
+EXPLAIN SYNTAX SYSTEM FLUSH ASYNC INSERT QUEUE;
 SELECT formatQuery('SYSTEM FLUSH ASYNC INSERT QUEUE db.t, t2');
 
 SELECT formatQuery('SYSTEM FLUSH LOGS {t:Identifier}'); -- { serverError SYNTAX_ERROR }
