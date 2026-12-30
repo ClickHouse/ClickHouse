@@ -1283,6 +1283,8 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 /// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
 bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
 

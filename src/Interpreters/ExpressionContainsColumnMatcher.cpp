@@ -9,6 +9,7 @@
 #include <Parsers/ASTSelectQuery.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <base/types.h>
 
@@ -26,6 +27,8 @@ bool isColumnMatcher(const IAST & ast)
 
 const IAST * findColumnMatcherInExpressionImpl(const IAST & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
+    checkStackSize();
+
     if (isColumnMatcher(ast))
         return &ast;
 

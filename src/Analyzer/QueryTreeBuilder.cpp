@@ -5,6 +5,7 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingSource.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/FieldToDataType.h>
@@ -747,6 +748,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression
 
 QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, const ContextPtr & context) const
 {
+    checkStackSize();
+
     QueryTreeNodePtr result;
 
     if (const auto * ast_identifier = expression->as<ASTIdentifier>())

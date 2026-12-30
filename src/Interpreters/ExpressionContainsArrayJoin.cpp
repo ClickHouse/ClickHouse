@@ -8,6 +8,7 @@
 #include <Parsers/ASTSelectQuery.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <base/types.h>
 
@@ -34,6 +35,8 @@ bool nameIsOrHidesArrayJoin(const String & name, bool can_be_udf, UnorderedSetWi
 
 bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
+    checkStackSize();
+
     if (const auto * function = ast.as<ASTFunction>())
     {
         /// A node written with operator syntax (such as the `f | g` composition) is never a call of a SQL UDF.
