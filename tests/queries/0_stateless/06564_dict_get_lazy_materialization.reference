@@ -1,0 +1,8 @@
+SHUFFLE LIMIT	1
+ORDER BY LIMIT	1
+JOIN ORDER BY LIMIT	1
+cheap condition first	1
+used by a join key	0	0	9	1
+independent lookups	9
+used by another column	0	0	9	1
+independent lookups	9

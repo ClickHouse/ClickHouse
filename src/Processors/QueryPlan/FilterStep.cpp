@@ -386,7 +386,7 @@ static bool isHeavyAndChainAtom(const ActionsDAG::Node * atom)
 }
 
 /// Does the atom contain stateful functions, functions with observable side effects (like `sleep`),
-/// or functions that are not deterministic in the scope of the query (like `rand` or `rowNumberInBlock`)?
+/// or functions that are not deterministic within one execution (like `rand` or `rowNumberInBlock`)?
 /// Such an atom must not be evaluated on fewer rows than in the original order, so no atom can be moved in front of it.
 static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
 {
@@ -395,7 +395,7 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
         if (node->type == ActionsDAG::ActionType::FUNCTION
             && (node->function_base->isStateful()
                 || node->function_base->hasObservableSideEffects()
-                || !node->function_base->isDeterministicInScopeOfQuery()))
+                || !node->function_base->isDeterministicInScopeOfExecution()))
             return true;
 
         return false;
