@@ -267,10 +267,12 @@ struct BoundNames
 
         if (auto alias = ast->tryGetAlias(); !alias.empty())
         {
+            /// A compound name does not refer to a lambda.
             const auto * identifier = ast->as<ASTIdentifier>();
-            if (identifier && callable.contains(identifier->name())
-                && !parameters.contains(identifier->name()) && !columns.has(identifier->name()))
-                aliases_of_callable.emplace_back(alias, identifier->name());
+            const String name = identifier && !identifier->compound() ? identifier->name() : "";
+            if (callable.contains(name) && !parameters.contains(name)
+                && !columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name) && !columns.hasNested(name))
+                aliases_of_callable.emplace_back(alias, name);
             else
                 aliases.back().insert(alias);
         }
