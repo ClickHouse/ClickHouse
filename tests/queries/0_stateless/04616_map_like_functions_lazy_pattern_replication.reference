@@ -11,5 +11,6 @@
 1	1	{'k0':'v0'}	{'k0':'v0'}
 0	0	{}	{}
 0	0	{}	{}
--- large non-constant pattern is copied one time fewer at peak
-1
+-- large non-constant pattern is copied once
+0
+0
