@@ -217,7 +217,7 @@ def test_s3_prefetch_retry_after_cancellation(s3_cancellation_table, broken_s3, 
     node, table = s3_cancellation_table
     query_id = uuid.uuid4().hex
     if sdk_retry:
-        broken_s3.setup_at_object_get(action="slow_down", action_args=[503])
+        broken_s3.setup_at_object_get(action="slow_down", action_args=["SlowDown", "503"])
         message = "Slow Down."
     else:
         node.query("SYSTEM DROP S3 CLIENT CACHE")
@@ -1140,7 +1140,7 @@ def test_s3_engine_heavy_write_check_mem(
     node.query(
         "CREATE TABLE s3_test"
         " ("
-        "   key UInt32 CODEC(NONE), value String CODEC(NONE)"
+        "   key UInt32, value String"
         " )"
         " ENGINE S3('http://resolver:8085/root/data/test-upload.csv', 'minio', '{minio_secret_key}', 'CSV')",
     )

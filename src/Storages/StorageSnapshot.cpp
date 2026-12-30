@@ -7,9 +7,10 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Compression/ICompressionCodec.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 
 namespace DB
 {
@@ -82,9 +83,15 @@ ColumnsDescription StorageSnapshot::getAllColumnsDescription() const
     return ColumnsDescription{column_names_and_types};
 }
 
+static GetColumnsOptions withoutEphemeral(GetColumnsOptions options)
+{
+    options.kind = static_cast<GetColumnsOptions::Kind>(options.kind & ~GetColumnsOptions::Ephemeral);
+    return options;
+}
+
 NamesAndTypesList StorageSnapshot::getColumns(const GetColumnsOptions & options) const
 {
-    auto all_columns = metadata->getColumns().get(options);
+    auto all_columns = metadata->getColumns().get(withoutEphemeral(options));
 
     if (options.virtuals_kind == VirtualsKind::None || metadata->virtuals.empty())
         return all_columns;
@@ -123,7 +130,7 @@ NamesAndTypesList StorageSnapshot::getColumnsByNames(const GetColumnsOptions & o
 std::optional<NameAndTypePair> StorageSnapshot::tryGetColumn(const GetColumnsOptions & options, const String & column_name) const
 {
     const auto & columns = metadata->getColumns();
-    if (auto column = columns.tryGetColumn(options, column_name))
+    if (auto column = columns.tryGetColumn(withoutEphemeral(options), column_name))
         return column;
 
     if (options.virtuals_kind != VirtualsKind::None)
@@ -152,7 +159,7 @@ Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_n
 
 std::optional<NameAndTypePair> StorageSnapshot::tryGetSampleColumn(const String & column_name) const
 {
-    if (auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+    if (auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name))
         return column;
 
     /// Virtual columns are looked up after ordinary ones, because a user can override them.
@@ -182,9 +189,19 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
+
+    /// In the table's order: a default that names a Nested prefix is resolved in it.
+    UnorderedSetWithMemoryTracking<String> requested(column_names.begin(), column_names.end());
+    for (const auto & column : columns)
+        if (requested.contains(column.name) && column.default_desc.kind != ColumnDefaultKind::Ephemeral)
+            res.add(column, "", false, false);
+
     for (const auto & name : column_names)
     {
-        auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
+        if (res.has(name))
+            continue;
+
+        auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::AllPhysicalAndAliases, name);
         if (column)
         {
             res.add(*column, "", false, false);
@@ -217,20 +234,13 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
     if (column_names.empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
-    absl::flat_hash_set<std::string_view> unique_names;
+    AbslFlatHashSet<std::string_view> unique_names;
     unique_names.reserve(column_names.size());
 
     for (const auto & name : column_names)
     {
-        /// A name of an `EPHEMERAL` column means that column, not a subcolumn of the same name, and it is not stored.
-        const auto * column = columns.tryGet(name);
-        bool is_ephemeral = column && column->default_desc.kind == ColumnDefaultKind::Ephemeral;
-        bool has_column = (!is_ephemeral && columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)) || metadata->virtuals.has(name);
-
-        if (!has_column && is_ephemeral)
-            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-                "Column {} of table {} is EPHEMERAL, it is not stored and cannot be read",
-                backQuote(name), storage.getStorageID().getNameForLogs());
+        /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
+        bool has_column = columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name) || metadata->virtuals.has(name);
 
         if (!has_column)
             throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
@@ -244,8 +254,15 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
 
 std::optional<ColumnDefault> StorageSnapshot::getDefault(const String & column_name) const
 {
-    if (auto column_default = metadata->getColumns().getDefault(column_name))
-        return column_default;
+    /// The default of an `EPHEMERAL` column is not the default of a stored subcolumn of the same name, which is read instead.
+    /// Without such a subcolumn the name means the `EPHEMERAL` column, which a stored `DEFAULT` may depend on: the default of
+    /// a column missing in a part is evaluated from it, so its own dependencies must be read too.
+    const auto & columns = metadata->getColumns();
+    if (auto column_default = columns.getDefault(column_name))
+    {
+        if (column_default->kind != ColumnDefaultKind::Ephemeral || !columns.hasSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name))
+            return column_default;
+    }
 
     return metadata->virtuals.getDefault(column_name);
 }
