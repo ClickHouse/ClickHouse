@@ -45,7 +45,7 @@ struct BitRotateRightImpl
 
     template <typename Result = ResultType>
     NO_SANITIZE_UNSIGNED_OVERFLOW
-    static Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
+    static Result apply(A a, B b)
     {
         if constexpr (is_big_int_v<A> || is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Bit rotate is not implemented for big integers");
