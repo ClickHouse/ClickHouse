@@ -1,7 +1,5 @@
 #include <Core/InterserverSecretHash.h>
 
-#if USE_SSL
-
 #include <Core/ProtocolDefines.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -59,5 +57,3 @@ std::string calculateInterserverQueryHash(
 }
 
 }
-
-#endif
