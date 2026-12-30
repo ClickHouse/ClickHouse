@@ -47,6 +47,13 @@
             "clickstack/observability/notebooks",
             "clickstack/observability/text-to-chart",
             "clickstack/observability/text-to-dashboard",
+            {
+              "group": "Apps",
+              "pages": [
+                "clickstack/observability/features/apps/overview",
+                "clickstack/observability/features/apps/sdk"
+              ]
+            },
             "clickstack/observability/features/event-patterns",
             "clickstack/observability/features/event-deltas",
             "clickstack/observability/features/alerts",
@@ -62,6 +69,13 @@
                 {
                   "group": "2026",
                   "pages": [
+                    {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/observability/demo-days/2026/2026-12-10",
+                        "clickstack/observability/demo-days/2026/2026-12-04"
+                      ]
+                    },
                     {
                       "group": "November",
                       "pages": [
@@ -157,6 +171,9 @@
                 "clickstack/observability/ingesting-data/overview",
                 "clickstack/observability/ingesting-data/opentelemetry",
                 "clickstack/observability/ingesting-data/vector",
+                "clickstack/observability/ingesting-data/fluent-bit",
+                "clickstack/observability/ingesting-data/telegraf",
+                "clickstack/observability/ingesting-data/grafana-alloy",
                 {
                   "group": "Integrations",
                   "pages": [
@@ -183,8 +200,20 @@
                     "clickstack/observability/integration-examples/postgres-metrics",
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
+                    "clickstack/observability/integration-examples/kong",
+                    "clickstack/observability/integration-examples/jenkins",
+                    "clickstack/observability/integration-examples/buildkite",
+                    "clickstack/observability/integration-examples/keycloak",
+                    "clickstack/observability/integration-examples/modal",
+                    "clickstack/observability/integration-examples/traefik",
+                    "clickstack/observability/integration-examples/istio",
+                    "clickstack/observability/integration-examples/argo-workflows",
+                    "clickstack/observability/integration-examples/tyk",
+                    "clickstack/observability/integration-examples/circleci",
                     "clickstack/observability/integration-examples/cloudflare",
+                    "clickstack/observability/integration-examples/vercel",
                     "clickstack/observability/integration-examples/kafka-logs",
+                    "clickstack/observability/integration-examples/supabase",
                     "clickstack/observability/integration-examples/mongodb-logs"
                   ]
                 },
@@ -225,7 +254,9 @@
                     "clickstack/observability/migration/elastic/migrating-sdks"
                   ]
                 },
-                "clickstack/observability/migration/datadog/index"
+                "clickstack/observability/migration/datadog/index",
+                "clickstack/observability/migration/jaeger/index",
+                "clickstack/observability/migration/new-relic/index"
               ]
             }
           ]
@@ -237,6 +268,7 @@
             "clickstack/observability/integration-partners/index",
             "clickstack/observability/integration-partners/bindplane",
             "clickstack/observability/integration-partners/bitdrift",
+            "clickstack/observability/integration-partners/encore",
             "clickstack/observability/integration-partners/odigos",
             "clickstack/observability/integration-partners/telflo"
           ]
@@ -296,6 +328,17 @@
                 "PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}",
                 "DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}",
                 "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/validate"
+              ]
+            },
+            {
+              "group": "Apps",
+              "pages": [
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+                "GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+                "POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/validate"
               ]
             },
             {
@@ -360,6 +403,7 @@
           "group": "Onboarding guides",
           "hidden": true,
           "pages": [
+            "clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
             "clickstack/managed-onboarding/instrument-application-serverless",
             "clickstack/managed-onboarding/instrument-application",
             "clickstack/managed-onboarding/managed-getting-started",
@@ -371,6 +415,7 @@
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "clickstack/managed-onboarding/tuning-clickstack-schema",
+            "clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "clickstack/observability/managed-onboarding/instrument-application",
             "clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "clickstack/observability/managed-onboarding/monitoring-kubernetes",
@@ -451,7 +496,13 @@
                 "clickstack/deployment/docker-compose",
                 "clickstack/deployment/hyperdx-only",
                 "clickstack/deployment/local-mode-only",
-                "clickstack/deployment/clickhouse-embedded"
+                "clickstack/deployment/clickhouse-embedded",
+                {
+                  "group": "Private",
+                  "pages": [
+                    "clickstack/deployment/private-versions"
+                  ]
+                }
               ]
             },
             "clickstack/features/search",
@@ -462,7 +513,8 @@
                 "clickstack/features/dashboards/dashboard-templates",
                 "clickstack/features/dashboards/sql-visualizations",
                 "clickstack/features/dashboards/row-click-drilldowns",
-                "clickstack/features/dashboards/release-markers"
+                "clickstack/features/dashboards/release-markers",
+                "clickstack/features/dashboards/promql"
               ]
             },
             "clickstack/text-to-chart",
@@ -480,6 +532,13 @@
                 {
                   "group": "2026",
                   "pages": [
+                    {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/demo-days/2026/2026-12-10",
+                        "clickstack/demo-days/2026/2026-12-04"
+                      ]
+                    },
                     {
                       "group": "November",
                       "pages": [

@@ -1,0 +1,4 @@
+missing default database: ERR 81, connection closed
+first session: OK
+second session over max_sessions_for_user: ERR 700, connection closed
+server is alive

@@ -11,7 +11,7 @@ namespace DB
 struct ColumnWithSortDescription
 {
     ColumnPtr column = nullptr;
-    SortColumnDescription description;
+    SortColumnOrder description;
 
     /// It means, that this column is ColumnConst
     bool column_const = false;

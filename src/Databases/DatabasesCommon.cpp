@@ -7,12 +7,16 @@
 #include <Core/Settings.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -22,7 +26,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
+#include <IO/ReadSettings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
@@ -108,6 +114,11 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     if (columns_desc.getInsertable().empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_PASSED, "Cannot CREATE table without insertable columns");
 
+    /// The whole resulting metadata is analysed again, not only what the query defines, so the aggregates in it are not checked
+    /// against the codec settings of the query (`IAggregateFunction::checkAllowedBySettings`). What the query defines is checked
+    /// by `AlterCommands::validate`.
+    auto stored_context = createContextForStoredDefinition(context);
+
     /// Default expressions are only validated in level CREATE, so let's check them now
     DefaultExpressionsInfo default_expr_info;
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
@@ -131,23 +142,28 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     /// virtual-column rule here: a legacy table may already have such a default and an unrelated ALTER
     /// must not fail on it. New/modified defaults are checked by AlterCommands::validate.
     if (default_expr_info.expr_list)
-        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), context);
+        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), stored_context);
 
     constexpr bool escape_index_filenames = true; /// We don't care, we are only doing validation and discarding the result
     bool is_implicitly_created = false; /// Same
     if (columns.indices)
     {
         for (const auto & child : columns.indices->children)
-            IndexDescription::getIndexFromAST(child, columns_desc, is_implicitly_created, escape_index_filenames, context);
+            /// Validation of the whole resulting metadata, including for ordinary `ALTER`s, so the
+            /// fresh-definition-only checks are not enforced here - the same reasoning as for defaults above.
+            IndexDescription::getIndexFromAST(
+                child, columns_desc, is_implicitly_created, escape_index_filenames, stored_context, /* validate_expressions = */ false);
     }
     if (columns.constraints)
     {
-        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, context);
+        /// Re-resolve the existing constraints against the resulting columns, so that e.g. dropping a column
+        /// referenced by a constraint is rejected. Grandfathered constraints with a subquery are skipped.
+        InterpreterCreateQuery::getConstraintsDescription(columns.constraints, columns_desc, stored_context, /* validate_expressions = */ true);
     }
     if (columns.projections)
     {
         for (const auto & child : columns.projections->children)
-            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, context);
+            ProjectionDescription::getProjectionFromAST(child, columns_desc, nullptr, stored_context);
     }
     if (!new_query.storage)
         return;
@@ -156,15 +172,15 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     std::optional<KeyDescription> primary_key;
     /// First get the key description from order by, so if there is no primary key we will use that
     if (storage.order_by)
-        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, context);
+        primary_key = KeyDescription::getKeyFromAST(storage.order_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.primary_key)
-        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, context);
+        primary_key = KeyDescription::getKeyFromAST(storage.primary_key->ptr(), columns_desc, virtuals, stored_context);
     if (storage.partition_by)
-        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, context);
+        KeyDescription::getKeyFromAST(storage.partition_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.sample_by)
-        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, context);
+        KeyDescription::getKeyFromAST(storage.sample_by->ptr(), columns_desc, virtuals, stored_context);
     if (storage.ttl_table && primary_key.has_value())
-        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, context, *primary_key, TTLValidationMode::Attach);
+        TTLTableDescription::getTTLForTableFromAST(storage.ttl_table->ptr(), columns_desc, stored_context, *primary_key, TTLValidationMode::Attach);
 }
 }
 
@@ -309,6 +325,52 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
         ast_create_query.columns_list->projections->children.push_back(definition_ast->clone());
 }
 
+void rewriteStoredDataTypes(ASTCreateQuery & create)
+{
+    if (create.columns_list && create.columns_list->columns)
+    {
+        for (const auto & column : create.columns_list->columns->children)
+        {
+            auto * declaration = column->as<ASTColumnDeclaration>();
+            if (!declaration || !declaration->getType())
+                continue;
+            const ASTPtr type = declaration->getType();
+
+            /// A stored `T NULL` is read as a stored `Nullable(T)`, see `InterpreterCreateQuery::getColumnType`.
+            if (declaration->null_modifier && *declaration->null_modifier)
+            {
+                ASTPtr nullable = getStoredDataTypeAST(makeASTDataType("Nullable", type));
+                if (const auto * top = nullable->as<ASTDataType>(); top && top->name != "Nullable")
+                {
+                    declaration->setType(std::move(nullable));
+                    declaration->null_modifier.reset();
+                    continue;
+                }
+            }
+
+            if (ASTPtr stored = getStoredDataTypeAST(type); stored != type)
+                declaration->setType(std::move(stored));
+        }
+    }
+
+    if (create.dictionary_attributes_list)
+    {
+        for (const auto & attribute : create.dictionary_attributes_list->children)
+        {
+            auto * declaration = attribute->as<ASTDictionaryAttributeDeclaration>();
+            if (!declaration || !declaration->type)
+                continue;
+            ASTPtr stored = getStoredDataTypeAST(declaration->type);
+            if (stored == declaration->type)
+                continue;
+            declaration->replace(declaration->type, std::move(stored));
+        }
+    }
+
+    if (create.is_time_series_table)
+        rewriteTimeSeriesStoredTypes(create);
+}
+
 
 ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
     uint32_t max_parser_depth, uint32_t max_parser_backtracks, bool throw_on_error, ContextPtr context)
@@ -404,7 +466,10 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query)
 
 String readMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path)
 {
-    auto read_buf = disk->readFile(file_path, getReadSettingsForMetadata());
+    /// A concurrent `ALTER` can replace the file after its size was taken and before it is opened.
+    auto read_settings = getReadSettingsForMetadata();
+    read_settings.remote_fs_settings.ignore_object_size = true;
+    auto read_buf = disk->readFile(file_path, read_settings);
     String content;
     readStringUntilEOF(content, *read_buf);
 
@@ -545,7 +610,7 @@ void DatabaseWithOwnTablesBase::ensurePopulated() const TSA_NO_THREAD_SAFETY_ANA
     populating_thread = std::this_thread::get_id();
     lock.unlock();
 
-    auto finish = [this](std::exception_ptr error)
+    auto finish = [this](const std::exception_ptr & error)
     {
         {
             std::lock_guard finish_lock(populate_mutex);
@@ -855,7 +920,7 @@ void DatabaseWithOwnTablesBase::shutdown()
             {
                 std::lock_guard lock(mutex);
                 if (!error)
-                    error = e;
+                    error = std::move(e);
             }
         };
         auto recorder = std::make_shared<ErrorRecorder>();

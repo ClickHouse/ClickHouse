@@ -61,6 +61,16 @@ Informe os detalhes da conexão obtidos durante a configuração do ClickHouse.
 
 O Tableau Online inspecionará o banco de dados e exibirá uma lista das tabelas disponíveis. Arraste a tabela desejada para a área à direita. Além disso, você pode clicar em &quot;Update Now&quot; para visualizar os dados e ajustar com mais precisão os tipos ou nomes dos campos identificados.
 
+<Note>
+  O Tableau usa `INFORMATION_SCHEMA` para descobrir as tabelas disponíveis. No ClickHouse, `information_schema` e `INFORMATION_SCHEMA` são bancos de dados distintos. Para um usuário MySQL com privilégios mínimos, conceda `SELECT` em ambos os bancos de dados e em `system.parts`, além das tabelas que o usuário precisa consultar:
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![Página da fonte de dados do Tableau Online mostrando as tabelas do banco de dados à esquerda e a área à direita com funcionalidade de arrastar e soltar](/images/integrations/data-visualization/tableau_online_04.webp)

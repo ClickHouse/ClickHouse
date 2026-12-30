@@ -1,13 +1,23 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/FieldToDataType.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Parsers/NullsAction.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -17,7 +27,9 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/WindowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <WindowFunctions/IGeneralWindowFunction.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -50,7 +62,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 static Block addWindowFunctionResultColumns(const Block & block,
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions)
+    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
 {
     auto result = block;
 
@@ -67,19 +79,138 @@ static Block addWindowFunctionResultColumns(const Block & block,
     return result;
 }
 
+static const ActionsDAG::Node * castToType(ActionsDAG & actions, const ActionsDAG::Node * node, const DataTypePtr & type, const ContextPtr & context)
+{
+    if (removeNullable(node->result_type)->equals(*type))
+        return node;
+    else
+        return &actions.addCast(*node, node->result_type->isNullable() ? makeNullable(type) : type, {}, context);
+}
+
+static const ActionsDAG::Node * addRangeBound(
+    ActionsDAG & actions,
+    const ActionsDAG::Node * key,
+    const Field & offset,
+    const std::optional<IntervalKind> & offset_interval_kind,
+    bool is_before_key,
+    const String & bound_name,
+    const ContextPtr & context)
+{
+    DataTypePtr offset_type;
+    if (offset_interval_kind)
+        offset_type = make_intrusive<DataTypeInterval>(*offset_interval_kind);
+    else
+        offset_type = applyVisitor(FieldToDataType(), offset);
+
+    const String offset_name = applyVisitor(FieldVisitorToString(), offset) + "_" + offset_type->getName();
+    const ActionsDAG::Node * offset_node = &actions.addColumn(offset_type->createColumnConst(1, offset), offset_type, offset_name);
+    const FunctionOverloadResolverPtr shift = FunctionFactory::instance().get(is_before_key ? "minus" : "plus", context);
+
+    const DataTypePtr key_type = removeNullable(key->result_type);
+    const DataTypePtr number_type = tryGetNumberTypeOfColumn(*key_type);
+    const ActionsDAG::Node * bound = nullptr;
+
+    if (isInterval(offset_type) && isDate(key_type))
+    {
+        const ActionsDAG::Node * date32_key = castToType(actions, key, make_intrusive<DataTypeDate32>(), context);
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {date32_key, offset_node}, {});
+        bound = castToType(actions, shifted, number_type, context);
+    }
+    else if (isInterval(offset_type))
+    {
+        bound = &actions.addFunction(shift, {key, offset_node}, {});
+    }
+    else if (number_type)
+    {
+        const ActionsDAG::Node * number_key = castToType(actions, key, number_type, context);
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {number_key, offset_node}, {});
+        bound = castToType(actions, shifted, number_type, context);
+    }
+    else
+    {
+        const ActionsDAG::Node * shifted = &actions.addFunction(shift, {key, offset_node}, {});
+        bound = castToType(actions, shifted, key_type, context);
+    }
+
+    return &actions.addAlias(*bound, bound_name);
+}
+
+static void addRangeBoundColumns(
+    QueryPipelineBuilder & pipeline,
+    const WindowDescription & window_description,
+    const ExpressionActionsSettings & actions_settings,
+    const ContextPtr & context)
+{
+    ActionsDAG actions(pipeline.getHeader().getColumnsWithTypeAndName());
+    const WindowFrame & frame = window_description.frame;
+    const SortColumnDescription & order = window_description.order_by.front();
+    const ActionsDAG::Node * key = &actions.findInOutputs(order.column_name);
+
+    if (frame.begin_type == WindowFrame::BoundaryType::Offset)
+    {
+        const bool is_before_key = frame.begin_preceding == (order.direction > 0);
+        const String bound_name = window_description.getRangeBeginBoundColumnName();
+        actions.getOutputs().push_back(addRangeBound(actions, key, frame.begin_offset, frame.begin_offset_interval_kind, is_before_key, bound_name, context));
+    }
+
+    if (frame.end_type == WindowFrame::BoundaryType::Offset)
+    {
+        const bool is_before_key = frame.end_preceding == (order.direction > 0);
+        const String bound_name = window_description.getRangeEndBoundColumnName();
+        actions.getOutputs().push_back(addRangeBound(actions, key, frame.end_offset, frame.end_offset_interval_kind, is_before_key, bound_name, context));
+    }
+
+    auto expression = std::make_shared<ExpressionActions>(std::move(actions), actions_settings);
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<ExpressionTransform>(header, expression);
+    });
+}
+
+static bool isFrameRead(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+{
+    for (const auto & function : window_functions)
+    {
+        if (function.general_function)
+        {
+            const WindowFunctionRequirements requirements = function.general_function->getRequirements(window_description);
+            if (requirements.frame_start || requirements.frame_end)
+                return true;
+        }
+        else
+        {
+            /// An aggregate function always reads the frame.
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool needsRangeBoundColumns(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+{
+    const WindowFrame & frame = window_description.frame;
+    const bool is_range = frame.type == WindowFrame::FrameType::RANGE;
+    const bool has_offset = frame.begin_type == WindowFrame::BoundaryType::Offset || frame.end_type == WindowFrame::BoundaryType::Offset;
+    const bool is_frame_read = isFrameRead(window_description, window_functions);
+    return is_range && has_offset && is_frame_read;
+}
+
 WindowStep::WindowStep(
     const SharedHeader & input_header_,
     const WindowDescription & window_description_,
     const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
     bool streams_fan_out_,
     const SortingStep::Settings & sort_settings_,
-    const WindowFunctionSettings & function_settings_)
+    const WindowFunctionSettings & function_settings_,
+    ContextPtr context_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_functions_)), getTraits(!streams_fan_out_))
     , window_description(window_description_)
     , window_functions(window_functions_)
     , streams_fan_out(streams_fan_out_)
     , sort_settings(sort_settings_)
     , function_settings(function_settings_)
+    , context(std::move(context_))
 {
     // We don't remove any columns, only add, so probably we don't have to update
     // the output DataStream::distinct_columns.
@@ -88,7 +219,7 @@ WindowStep::WindowStep(
 
 }
 
-void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto num_threads = pipeline.getNumThreads();
 
@@ -102,14 +233,16 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// which an `arrayJoin` can expand into several unsorted rows.
     if (!window_description.full_sort_description.empty())
         SortingStep::fullSortStreams(
-            pipeline, sort_settings, window_description.full_sort_description, /*limit_=*/0,
+            pipeline, sort_settings, bindSortDescription(window_description.full_sort_description, pipeline.getHeader()), /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
-    pipeline.addSimpleTransform(
-        [&](const SharedHeader & /*header*/)
-        {
-            return std::make_shared<WindowTransform>(input_headers.front(), output_header, WindowTransformParams::create(*input_headers.front(), window_description, window_functions, function_settings));
-        });
+    if (needsRangeBoundColumns(window_description, window_functions))
+        addRangeBoundColumns(pipeline, window_description, settings.getActionsSettings(), context);
+
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<WindowTransform>(header, output_header, WindowTransformParams::create(*header, *output_header, window_description, window_functions, function_settings));
+    });
 
     if (streams_fan_out)
     {
@@ -201,8 +334,29 @@ QueryPlanStepPtr WindowStep::clone() const
     return std::make_unique<WindowStep>(*this);
 }
 
-static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
+static void serializeIntervalKind(const IntervalKind & kind, WriteBuffer & out)
 {
+    writeIntBinary(kind.toBinary(), out);
+}
+
+static IntervalKind deserializeIntervalKind(ReadBuffer & in)
+{
+    UInt8 kind = 0;
+    readIntBinary(kind, in);
+    return IntervalKind::fromBinary(kind);
+}
+
+static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out, UInt64 step_version, UInt64 version)
+{
+    /// Step version 0 has no room for the `IntervalKind`, and a peer reading it would apply the count of
+    /// units as a plain offset, so fail closed instead of shipping a frame it would evaluate differently.
+    bool has_interval_kind = frame.begin_offset_interval_kind || frame.end_offset_interval_kind;
+    if (has_interval_kind && step_version < 1)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A Window step with an INTERVAL window frame offset requires query plan serialization version >= {} "
+            "(Window step version 1), but the peer only supports version {}; all nodes must be upgraded",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL, version);
+
     UInt8 flags = 0;
     if (frame.is_default)
         flags |= 1;
@@ -210,6 +364,10 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
         flags |= 2;
     if (frame.end_preceding)
         flags |= 4;
+    if (frame.begin_offset_interval_kind)
+        flags |= 8;
+    if (frame.end_offset_interval_kind)
+        flags |= 16;
     writeIntBinary(flags, out);
 
     writeIntBinary(static_cast<UInt8>(frame.type), out);
@@ -218,9 +376,14 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
 
     writeFieldBinary(frame.begin_offset, out);
     writeFieldBinary(frame.end_offset, out);
+
+    if (frame.begin_offset_interval_kind)
+        serializeIntervalKind(*frame.begin_offset_interval_kind, out);
+    if (frame.end_offset_interval_kind)
+        serializeIntervalKind(*frame.end_offset_interval_kind, out);
 }
 
-static WindowFrame deserializeWindowFrame(ReadBuffer & in)
+static WindowFrame deserializeWindowFrame(ReadBuffer & in, UInt64 step_version)
 {
     WindowFrame frame;
 
@@ -229,6 +392,12 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in)
     frame.is_default = bool(flags & 1);
     frame.begin_preceding = bool(flags & 2);
     frame.end_preceding = bool(flags & 4);
+    bool has_begin_interval_kind = bool(flags & 8);
+    bool has_end_interval_kind = bool(flags & 16);
+
+    if ((has_begin_interval_kind || has_end_interval_kind) && step_version < 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "WindowStep: INTERVAL window frame offset is not expected in Window step version {}", step_version);
 
     /// The plan may be client-supplied (TCPHandler::receiveQueryPlan), so reject out-of-range enum
     /// values instead of casting an arbitrary byte into the enum (which downstream switches would not
@@ -244,15 +413,25 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in)
     if (begin_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame begin boundary type {}", static_cast<UInt16>(begin_type));
     frame.begin_type = static_cast<WindowFrame::BoundaryType>(begin_type);
+    /// The parser forbids these two boundaries, and `WindowFrame::checkValid` only asserts it.
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded && !frame.begin_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame start cannot be UNBOUNDED FOLLOWING");
 
     UInt8 end_type = 0;
     readIntBinary(end_type, in);
     if (end_type > static_cast<UInt8>(WindowFrame::BoundaryType::Offset))
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: invalid window frame end boundary type {}", static_cast<UInt16>(end_type));
     frame.end_type = static_cast<WindowFrame::BoundaryType>(end_type);
+    if (frame.end_type == WindowFrame::BoundaryType::Unbounded && frame.end_preceding)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep: window frame end cannot be UNBOUNDED PRECEDING");
 
     frame.begin_offset = readFieldBinary(in);
     frame.end_offset = readFieldBinary(in);
+
+    if (has_begin_interval_kind)
+        frame.begin_offset_interval_kind = deserializeIntervalKind(in);
+    if (has_end_interval_kind)
+        frame.end_offset_interval_kind = deserializeIntervalKind(in);
 
     return frame;
 }
@@ -300,16 +479,16 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
     UInt64 num_functions = 0;
     readVarUInt(num_functions, in);
 
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions(num_functions);
-    for (auto & func : window_functions)
+    VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
+    for (size_t function_num = 0; function_num < num_functions; ++function_num)
     {
+        auto & func = window_functions.emplace_back();
         readStringBinary(func.column_name, in);
 
         UInt64 num_argument_names = 0;
         readVarUInt(num_argument_names, in);
-        func.argument_names.resize(num_argument_names);
-        for (auto & argument_name : func.argument_names)
-            readStringBinary(argument_name, in);
+        for (size_t argument_num = 0; argument_num < num_argument_names; ++argument_num)
+            readStringBinary(func.argument_names.emplace_back(), in);
 
         /// The plan may come from an untrusted client (TCPHandler::receiveQueryPlan). Derive the argument
         /// types from the actual input columns rather than trusting the wire: WindowTransform sizes its
@@ -332,9 +511,8 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
         UInt64 num_parameters = 0;
         readVarUInt(num_parameters, in);
-        func.function_parameters.resize(num_parameters);
-        for (auto & param : func.function_parameters)
-            param = readFieldBinary(in);
+        for (size_t param_num = 0; param_num < num_parameters; ++param_num)
+            func.function_parameters.push_back(readFieldBinary(in));
 
         if (WindowFunctionFactory::instance().isWindowFunctionName(function_name))
         {
@@ -361,22 +539,13 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
 void WindowStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    sort_settings.updatePlanSettings(settings);
+    sort_settings.updatePlanSettings(settings, version);
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_SLIDING_AGGREGATION)
         settings[QueryPlanSerializationSetting::window_sliding_aggregation_min_frame_rows] = function_settings.sliding_aggregation_min_frame_rows;
 }
 
 void WindowStep::serialize(Serialization & ctx) const
 {
-    /// `WindowStep` is only registered under `QueryPlanStepRegistry` since query-plan serialization
-    /// version 4; an older worker does not know the "Window" step name at all and would throw
-    /// `UNKNOWN_IDENTIFIER` on it, or worse, misparse the stream if it ever did partially recognize the
-    /// name. Fail closed here rather than write bytes an older peer cannot understand.
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: serializing a WindowStep requires query plan serialization "
-            "version >= {}; all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP);
-
     UInt8 flags = 0;
     if (streams_fan_out)
         flags |= 1;
@@ -394,20 +563,13 @@ void WindowStep::serialize(Serialization & ctx) const
     serializeSortDescription(window_description.partition_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
     serializeSortDescription(window_description.order_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeWindowFrame(window_description.frame, ctx.out);
+    serializeWindowFrame(window_description.frame, ctx.out, ctx.step_version, ctx.version);
 
     serializeWindowFunctions(window_functions, ctx);
 }
 
 QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
 {
-    /// Mirrors the guard in `serialize`: a "Window" step never legitimately arrives from a stream
-    /// written below this version, since a peer that old cannot have written one (see `serialize`).
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: deserializing a WindowStep requires query plan serialization "
-            "version >= {}; all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP);
-
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "WindowStep must have one input stream");
 
@@ -418,10 +580,10 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
     WindowDescription window_description;
     readStringBinary(window_description.window_name, ctx.in);
 
-    deserializeSortDescription(window_description.partition_by, ctx.in, ctx.version, ctx.max_type_complexity);
-    deserializeSortDescription(window_description.order_by, ctx.in, ctx.version, ctx.max_type_complexity);
+    deserializeSortDescription(window_description.partition_by, ctx.in, ctx.max_type_complexity);
+    deserializeSortDescription(window_description.order_by, ctx.in, ctx.max_type_complexity);
 
-    window_description.frame = deserializeWindowFrame(ctx.in);
+    window_description.frame = deserializeWindowFrame(ctx.in, ctx.step_version);
 
     /// `full_sort_description` is not serialized: it is the concatenation of PARTITION BY and
     /// ORDER BY, reconstructed here exactly as the planner builds it (see PlannerWindowFunctions).
@@ -439,13 +601,15 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
         window_description.window_functions,
         streams_fan_out,
         SortingStep::Settings(ctx.settings),
-        WindowFunctionSettings::create(ctx.settings));
+        WindowFunctionSettings::create(ctx.settings),
+        ctx.context);
 }
 
 void registerWindowStep(QueryPlanStepRegistry & registry);
 void registerWindowStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("Window", WindowStep::deserialize);
+    registry.registerStep("Window", WindowStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL}});
 }
 
 }

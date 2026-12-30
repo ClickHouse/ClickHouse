@@ -14,11 +14,11 @@ Ces paramètres configurent le serveur ClickHouse et sont générés automatique
 
 ## gpu_expression_kernel_cache_elements_size {#gpu_expression_kernel_cache_elements_size}
 
-<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />Nombre maximal de kernels dans le cache des kernels compilés par le moteur GPU pour les expressions. La modification prend effet sans redémarrage.
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />Nombre maximal de kernels dans le cache des kernels compilés par le moteur GPU pour les expressions. La modification prend effet sans redémarrage.
 
 ## gpu_expression_kernel_cache_size {#gpu_expression_kernel_cache_size}
 
-<SettingsInfoBlock type="UInt64" default_value="268435456" changeable_without_restart="No" />Taille maximale, en octets de PTX, du cache des kernels que le moteur GPU compile pour les expressions. Les kernels au-delà de cette limite sont déchargés du périphérique. La modification prend effet sans redémarrage.
+<SettingsInfoBlock type="UInt64" default_value="268435456" changeable_without_restart="Yes" />Taille maximale, en octets de PTX, du cache des kernels que le moteur GPU compile pour les expressions. Les kernels au-delà de cette limite sont déchargés du périphérique. La modification prend effet sans redémarrage.
 
 ## gpu_memory_pool_release_threshold {#gpu_memory_pool_release_threshold}
 

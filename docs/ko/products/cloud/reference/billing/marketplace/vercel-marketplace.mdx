@@ -1,0 +1,252 @@
+---
+slug: /cloud/billing/marketplace/vercel-marketplace
+title: 'Vercel 마켓플레이스'
+description: 'Vercel 마켓플레이스에서 ClickHouse Cloud 및 ClickHouse Managed Postgres 사용하기: 빠른 시작, 계획 변경, 인보이스 발행 및 문제 해결.'
+keywords: ['vercel', 'marketplace', 'billing', 'postgres', 'next.js', 'integration']
+doc_type: 'guide'
+hidden: true
+---
+
+[Vercel 마켓플레이스](https://vercel.com/marketplace/clickhouse)의 ClickHouse 통합을 사용하면 Vercel에서 ClickHouse Cloud 서비스와 Managed Postgres 데이터베이스를 생성하고 Vercel 프로젝트에 연결할 수 있습니다. Vercel은 연결 정보를 환경 변수로 프로젝트에 주입하며, 요금은 Vercel 인보이스를 통해 결제됩니다.
+
+## 개요 {#overview}
+
+이 통합은 두 가지 제품을 제공합니다.
+
+| 제품         | 제공 내용                              | 클라우드 제공업체 |
+| ---------- | ---------------------------------- | --------- |
+| ClickHouse | 분석용 ClickHouse Cloud 서비스           | AWS       |
+| Postgres   | ClickHouse Managed Postgres 데이터베이스 | AWS       |
+
+Vercel 마켓플레이스를 통해 생성된 조직에는 다음 사항이 적용됩니다.
+
+* 로그인, 멤버 및 역할, 계획과 청구는 Vercel에서 관리합니다.
+* ClickHouse Cloud에서는 SAML SSO를 사용하거나 멤버를 초대할 수 없습니다. 멤버는 Vercel 팀 구성을 따릅니다.
+* ClickStack, Langfuse, Inference 등 다른 ClickHouse Cloud 제품은 활성화할 수 없습니다.
+* 통합을 설치하면 새 ClickHouse Cloud 조직이 생성됩니다. AWS, GCP, Azure 마켓플레이스와 달리 기존 조직은 연결할 수 없습니다.
+
+리전은 리소스를 생성할 때 선택합니다. ClickHouse는 다음 Vercel 리전에서 사용할 수 있습니다: 워싱턴 D.C., 클리블랜드, 포틀랜드, 몬트리올, 더블린, 런던, 프랑크푸르트, 뭄바이, 싱가포르, 시드니, 도쿄, 서울. Postgres는 몬트리올을 제외한 동일한 리전에서 사용할 수 있습니다. 최신 목록은 Vercel의 리소스 생성 양식에서 확인하세요.
+
+## 사전 요구 사항 {#prerequisites}
+
+* Vercel 팀
+* 해당 팀에서 통합을 설치할 수 있는 역할
+
+## 빠른 시작: ClickHouse {#quick-start-clickhouse}
+
+<Steps>
+  <Step title="통합 설치" id="clickhouse-install">
+    Vercel 마켓플레이스에서 [ClickHouse 통합](https://vercel.com/marketplace/clickhouse)을 열고 **Install**을 선택한 다음, [서비스 이용약관](https://clickhouse.com/legal/agreements/terms-of-service)에 동의하고 계획을 선택하십시오. [개인정보 처리방침](https://clickhouse.com/legal/privacy-policy)도 함께 참고하십시오.
+  </Step>
+
+  <Step title="리소스 생성" id="clickhouse-create-resource">
+    **ClickHouse**를 선택하고 리전을 고른 다음 리소스를 생성하십시오. ClickHouse는 이 설치를 위해 해당 AWS 리전에 ClickHouse Cloud 서비스를 생성합니다. 리전은 생성 후에는 변경할 수 없습니다.
+  </Step>
+
+  <Step title="프로젝트 연결" id="clickhouse-connect-project">
+    리소스를 Vercel 프로젝트에 연결하십시오. Vercel이 프로젝트에 다음 환경 변수를 추가합니다:
+
+    | 변수                    | 값                                                                 |
+    | --------------------- | ----------------------------------------------------------------- |
+    | `CLICKHOUSE_HOST`     | 서비스의 전체 URL(예: `https://abc.us-east-1.aws.clickhouse.cloud:8443`) |
+    | `CLICKHOUSE_USER`     | 사용자 이름                                                            |
+    | `CLICKHOUSE_PASSWORD` | 비밀번호                                                              |
+
+    로컬에서 사용하려면 디렉터리를 Vercel 프로젝트에 연결한 다음 변수를 가져오십시오:
+
+    ```bash
+    npx vercel link
+    npx vercel env pull .env.local
+    ```
+  </Step>
+
+  <Step title="Next.js에서 쿼리하기" id="clickhouse-nextjs">
+    [공식 JavaScript 클라이언트](/ko/integrations/language-clients/js/index)를 설치하십시오:
+
+    ```bash
+    npm install @clickhouse/client
+    ```
+
+    Server Component에서 클라이언트를 사용하십시오. `connection()`을 사용하면 쿼리가 빌드 시점이 아닌 요청 시점에 렌더링됩니다:
+
+    ```tsx
+    // app/page.tsx
+    import { createClient } from '@clickhouse/client';
+    import { connection } from 'next/server';
+    import { Suspense } from 'react';
+
+    const client = createClient({
+      url: process.env.CLICKHOUSE_HOST,
+      username: process.env.CLICKHOUSE_USER,
+      password: process.env.CLICKHOUSE_PASSWORD,
+    });
+
+    async function Version() {
+      await connection();
+      const result = await client.query({
+        query: 'SELECT version() AS version',
+        format: 'JSONEachRow',
+      });
+      const rows = await result.json<{ version: string }>();
+      return <p>ClickHouse {rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+실제로 동작하는 앱으로 바로 시작하려면
+[`vercel-clickhouse` 템플릿](https://github.com/ClickHouse/examples/tree/main/applications/vercel-clickhouse)을 사용하십시오.
+템플릿의 **Deploy with Vercel** 버튼을 누르면 서비스가 프로비저닝되고 페이지 조회수 카운터가 배포됩니다.
+
+## 빠른 시작: Postgres {#quick-start-postgres}
+
+<Steps>
+  <Step title="통합 설치" id="postgres-install">
+    아직 설치하지 않았다면 Vercel 마켓플레이스에서 [ClickHouse 통합](https://vercel.com/marketplace/clickhouse)을 설치하십시오. 하나의 설치에 두 제품의 리소스를 모두 포함할 수 있습니다.
+  </Step>
+
+  <Step title="리소스 생성" id="postgres-create-resource">
+    **Postgres**를 선택하고 리전을 고른 다음 리소스를 생성하십시오. ClickHouse가 해당 AWS 리전에 Managed Postgres 데이터베이스를 생성합니다. 리전은 생성 후에는 변경할 수 없습니다.
+  </Step>
+
+  <Step title="프로젝트 연결" id="postgres-connect-project">
+    리소스를 Vercel 프로젝트에 연결하십시오. Vercel이 프로젝트에 다음 환경 변수를 추가하며, 모두 데이터베이스 직접 연결에 사용됩니다:
+
+    | 변수             | 값                         |
+    | -------------- | ------------------------- |
+    | `DATABASE_URL` | 연결 문자열(Connection String) |
+    | `PGHOST`       | 호스트                       |
+    | `PGPORT`       | 포트                        |
+    | `PGUSER`       | 사용자 이름                    |
+    | `PGPASSWORD`   | 비밀번호                      |
+    | `PGDATABASE`   | 데이터베이스 이름                 |
+
+    서버리스 함수는 수명이 짧은 연결을 많이 열 수 있습니다. 이러한 연결을 풀링하려면 [PgBouncer](/ko/products/managed-postgres/connection#pgbouncer)를 사용하십시오. 콘솔에서 **via PgBouncer**를 켠 상태로 연결 문자열을 복사해 프로젝트에 별도 변수(예: `DATABASE_POOLED_URL`)로 저장한 다음, 아래 스니펫에서 `DATABASE_URL` 대신 이 변수를 읽도록 하십시오.
+  </Step>
+
+  <Step title="Next.js에서 쿼리하기" id="postgres-nextjs">
+    [`pg`](https://node-postgres.com)와 해당 타입, [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)를 설치하십시오:
+
+    ```bash
+    npm install pg @vercel/functions
+    npm install -D @types/pg
+    ```
+
+    로컬에서 실행하려면 ClickHouse 빠른 시작과 같은 방식으로 변수를 가져오십시오.
+
+    이 예시에서는 Server Component에서 사용합니다. `libpq` 방식의 `sslmode=require`(`uselibpqcompat=true`)로 연결하므로, 연결은 암호화되지만 서버 인증서는 검증하지 않습니다. 다른 TLS 옵션은 [TLS 구성](/ko/products/managed-postgres/connection#tls)을 참조하십시오.
+
+    ```tsx
+    // app/page.tsx
+    import { attachDatabasePool } from '@vercel/functions';
+    import { connection } from 'next/server';
+    import { Pool } from 'pg';
+    import { Suspense } from 'react';
+
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.delete('sslrootcert');
+    url.searchParams.set('sslmode', 'require');
+    url.searchParams.set('uselibpqcompat', 'true');
+
+    const pool = new Pool({
+      connectionString: url.toString(),
+    });
+
+    // 유휴 상태의 클라이언트는 페일오버 중 등에 서버에 의해 연결이 끊길 수 있습니다.
+    // 이 핸들러가 없으면 오류로 인해 프로세스가 중단됩니다.
+    pool.on('error', (err) => {
+      console.error('Idle client error:', err.message);
+    });
+
+    // Vercel이 함수를 일시 중단하기 전에 유휴 연결을 닫아 누수를 방지합니다.
+    attachDatabasePool(pool);
+
+    async function Version() {
+      await connection();
+      const { rows } = await pool.query('SELECT version()');
+      return <p>{rows[0].version}</p>;
+    }
+
+    export default function Page() {
+      return (
+        <Suspense fallback={<p>Loading…</p>}>
+          <Version />
+        </Suspense>
+      );
+    }
+    ```
+  </Step>
+</Steps>
+
+동작하는 앱에서 바로 시작하려면
+[`vercel-postgres` 템플릿](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres)을 사용하십시오.
+템플릿의 **Deploy with Vercel** 버튼을 누르면 데이터베이스가 프로비저닝되고 할 일 목록 앱이 배포됩니다.
+
+## Vercel 및 ClickHouse Cloud 콘솔에서 관리하는 항목 {#managed-in-vercel-and-console}
+
+| 작업                        | 위치                  |
+| ------------------------- | ------------------- |
+| 로그인 및 멤버 관리               | Vercel              |
+| 계획 변경, 인보이스 조회, 결제 수단 관리 | Vercel              |
+| 리소스 생성 및 삭제               | Vercel              |
+| 프로젝트에 리소스 연결 및 환경 변수 관리   | Vercel              |
+| 쿼리 실행, 서비스의 테이블·사용자·설정 관리 | ClickHouse Cloud 콘솔 |
+| 사용량 조회 및 서비스 모니터링         | ClickHouse Cloud 콘솔 |
+
+콘솔을 열려면 Vercel의 리소스 페이지에서 **Open in ClickHouse**를 선택하십시오. Vercel 계정으로 콘솔에 자동 로그인됩니다. ClickHouse는 멤버가 추가될 때와 해당 멤버의 Vercel 역할이 변경될 때마다 멤버의 액세스 권한을 설정합니다. 통합을 관리할 수 있는 Vercel 역할을 가진 멤버에게는 관리자 권한이, Billing 및 Viewer 멤버에게는 읽기 전용 액세스 권한이 부여됩니다. 콘솔에서 제거한 멤버라도 다음에 Vercel에서 ClickHouse를 열면 다시 추가됩니다. 멤버와 역할은 Vercel에서 관리하십시오.
+
+## 계획 및 요금 {#plans-and-pricing}
+
+이 통합은 Basic, Scale, Enterprise 계획을 제공합니다. 계획은 설치 전체 단위로 적용되며, 해당 설치에 포함된 ClickHouse 서비스와 Postgres 데이터베이스는 하나의 계획과 하나의 청구서를 공유합니다. 각 계획에 포함된 내용과 비용은 [요금](https://clickhouse.com/pricing) 페이지를 참조하십시오.
+
+## 계획 변경 {#change-plan}
+
+Vercel에서 해당 통합의 **Installation Settings** &gt; **Update Billing Plan**으로 이동하여 계획을 변경하십시오. 변경 사항은 재설치 없이 기존 설치에 바로 적용됩니다.
+
+조직에서 상위 계획의 기능을 사용 중이면 다운그레이드가 거부될 수 있습니다. 이 경우 Vercel은 거부 사유와 함께 ClickHouse Cloud 콘솔의 계획 페이지 주소를 표시합니다.
+
+## 제거 및 재설치 {#uninstall-and-reinstall}
+
+리소스를 삭제하거나 통합을 제거하면 서비스 또는 데이터베이스가 삭제됩니다. 삭제된 항목은 복원할 수 없으므로 필요한 데이터를 먼저 내보내십시오. 통합을 제거하면 해당 설치에 속한 모든 리소스가 삭제됩니다.
+
+제거 후에도 Vercel은 설치 정보를 최대 24시간 동안 보관하며, 이를 통해 ClickHouse가 그 시점까지의 사용량에 대한 최종 인보이스를 발송할 수 있습니다. 이 기간에는 통합을 다시 설치하지 못할 수 있습니다.
+
+## 청구 {#invoicing}
+
+Vercel은 ClickHouse 사용량에 대한 인보이스를 발행합니다. 월별 인보이스 외에도, 월중에 사용량이 결제 임계값(이 문서 작성 시점 기준 USD 1,000)에 도달하면 인보이스가 추가로 발행될 수 있습니다.
+
+따라서 한 청구 기간에 인보이스가 여러 건 발행될 수 있습니다. 모든 인보이스는 Vercel에서 확인할 수 있습니다. 요금은 인보이스가 발행된 후에만 Vercel에 표시됩니다. 현재 사용량은 ClickHouse Cloud 콘솔에서 확인하십시오.
+
+인보이스가 결제되지 않으면 ClickHouse가 리소스를 중지할 수 있으며, 이 경우 Vercel에는 해당 리소스가 일시 중단됨 상태로 표시됩니다.
+
+## 문제 해결 {#troubleshooting}
+
+### 생성 직후 연결이 실패하는 경우 {#connection-after-creation}
+
+Vercel에서는 새 리소스가 즉시 준비된 상태로 표시되지만, ClickHouse 서비스나 Postgres 데이터베이스는 아직 시작 중일 수 있습니다. 이 때문에 처음 몇 분 동안은 초기 연결이 실패할 수 있으며, 이 시간에 연결을 시도하는 배포에서는 오류가 반환될 수 있습니다. 몇 분 정도 기다린 후 다시 시도하십시오.
+
+### 통합을 다시 설치할 수 없음 {#reinstall-blocked}
+
+기존 설치가 삭제되는 동안에는 통합을 다시 설치하지 못할 수 있습니다. 이 상태는 제거 후 ClickHouse가 최종 인보이스를 발송할 때까지, 최대 24시간 동안 지속됩니다. 최종 인보이스가 발송된 후 다시 설치하십시오. 자세한 내용은 [제거 및 재설치](#uninstall-and-reinstall)를 참조하십시오.
+
+### 프로젝트에 환경 변수가 없는 경우 {#missing-environment-variables}
+
+리소스가 프로젝트에 연결되어 있는지, 그리고 배포 대상 환경에서 변수가 활성화되어 있는지 확인하십시오. 그런 다음 다시 배포하십시오. 배포는 빌드 시점에 존재하던 변수만 인식합니다.
+
+변수가 없으면 ClickHouse 클라이언트는 `localhost:8123`에 연결되고, Postgres 코드 스니펫은 `Invalid URL` 오류를 내며 실패합니다.
+
+### SAML SSO를 사용하거나 멤버를 초대할 수 없습니다 {#members-and-sso}
+
+로그인과 조직 멤버는 Vercel에서 관리합니다. 멤버 추가 및 제거는 Vercel 팀에서 하십시오.
+
+## 지원 {#support}
+
+서비스 관련 문제나 청구 관련 문의는 [ClickHouse 지원팀](https://clickhouse.com/support/program)에 연락하십시오. Vercel 설치와 관련된 계정 및 계획 문의는 Vercel에 먼저 문의하십시오.

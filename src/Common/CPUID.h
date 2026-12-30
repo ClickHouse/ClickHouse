@@ -15,6 +15,10 @@
 #endif
 #endif
 
+#if defined(__aarch64__) && defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+
 #include <cstring>
 
 #ifdef OS_LINUX
@@ -185,12 +189,13 @@ inline bool haveAVX2() noexcept
 
 inline bool haveBMI1() noexcept
 {
-    return (CPUInfo(0x7, 0).registers.ebx >> 3) & 1u;
+    /// An Intel CPU without the leaf 7 answers with the data of its highest leaf, so the presence of the leaf is checked.
+    return CPUInfo(0x0).registers.eax >= 0x7 && ((CPUInfo(0x7, 0).registers.ebx >> 3) & 1u);
 }
 
 inline bool haveBMI2() noexcept
 {
-    return (CPUInfo(0x7, 0).registers.ebx >> 8) & 1u;
+    return CPUInfo(0x0).registers.eax >= 0x7 && ((CPUInfo(0x7, 0).registers.ebx >> 8) & 1u);
 }
 
 inline bool haveLZCNT() noexcept
@@ -418,6 +423,24 @@ inline bool haveSVE() noexcept
 #endif
 }
 
+/// The SHA3 extension of AArch64. Apart from the SHA-3 instructions, it has `EOR3`: the XOR of three vectors.
+inline bool haveSHA3() noexcept
+{
+#if defined(__aarch64__) && defined(__linux__)
+    return (getauxval(AT_HWCAP) & HWCAP_SHA3) != 0;
+#elif defined(__aarch64__) && defined(__FreeBSD__)
+    /// See `haveSVE` about `elf_aux_info`.
+    unsigned long hwcap = 0;
+    return elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap)) == 0 && (hwcap & HWCAP_SHA3) != 0;
+#elif defined(__aarch64__) && defined(__APPLE__)
+    int value = 0;
+    size_t size = sizeof(value);
+    return sysctlbyname("hw.optional.arm.FEAT_SHA3", &value, &size, nullptr, 0) == 0 && value != 0;
+#else
+    return false;
+#endif
+}
+
 #define CPU_ID_ENUMERATE(OP) \
     OP(SSE) \
     OP(SSE2) \
@@ -470,7 +493,8 @@ inline bool haveSVE() noexcept
     OP(AMXTILE) \
     OP(AMXINT8) \
     OP(GenuineIntel) \
-    OP(SVE)
+    OP(SVE) \
+    OP(SHA3)
 
 }
 }

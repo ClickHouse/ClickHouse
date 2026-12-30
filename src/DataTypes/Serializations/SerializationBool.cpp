@@ -4,6 +4,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -224,7 +225,7 @@ ReturnType deserializeImpl(
             "Cannot parse boolean value here: '{}', should be '{}' or '{}' controlled by setting bool_true_representation and "
             "bool_false_representation or one of "
             "True/False/T/F/Y/N/Yes/No/On/Off/Enable/Disable/Enabled/Disabled/1/0",
-            String(buf.position(), std::min(10lu, buf.available())),
+            String(buf.position(), std::min(10uz, buf.available())),
             settings.bool_true_representation, settings.bool_false_representation);
 
     return ReturnType(false);
@@ -237,6 +238,16 @@ void SerializationBool::deserializeBinary(DB::Field & field, DB::ReadBuffer & is
     nested_serialization->deserializeBinary(field, istr, settings);
     if (!settings.binary.read_bool_field_as_int)
         field = bool(field.safeGet<bool>());
+}
+
+void SerializationBool::deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+{
+    nested_serialization->deserializeBinary(column, istr, settings);
+    if (settings.binary.read_nonzero_bool_as_true)
+    {
+        auto & value = assert_cast<ColumnUInt8 &>(column).getData().back();
+        value = value != 0;
+    }
 }
 
 SerializationBool::SerializationBool(const SerializationPtr &nested_)
@@ -455,7 +466,7 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
                     ErrorCodes::CANNOT_PARSE_BOOL,
                     "Cannot parse boolean value here: '{}', should be true/false, 1/0 or on of "
                     "True/False/T/F/Y/N/Yes/No/On/Off/Enable/Disable/Enabled/Disabled/1/0 in quotes",
-                    String(istr.position(), std::min(10ul, istr.available())));
+                    String(istr.position(), std::min(10uz, istr.available())));
             return ReturnType(false);
         }
     }

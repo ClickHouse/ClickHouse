@@ -1,10 +1,10 @@
 #include <Common/Elf.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
+#include <IO/Deflate/Deflate.h>
 #include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
-#include <zlib.h>
 #include <zstd.h>
 
 #include <algorithm>
@@ -151,37 +151,14 @@ std::optional<Elf::Section> Elf::findSectionByName(const char * name) const
 namespace
 {
 
-/// `avail_in` and `avail_out` are 32-bit, so the streams are fed in chunks.
+/// The compressed data must be a zlib stream that takes the whole `source` and expands to exactly `size` bytes.
 bool inflateZlib(std::string_view source, char * destination, size_t size)
 {
-    constexpr size_t max_chunk = 1ULL << 30;
-    z_stream stream{};
-    if (inflateInit(&stream) != Z_OK)
-        return false;
-
-    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(source.data()));
-    stream.next_out = reinterpret_cast<Bytef *>(destination);
-    size_t input_left = source.size();
-    size_t output_left = size;
-    int result = Z_OK;
-    while (result == Z_OK)
-    {
-        if (stream.avail_in == 0)
-        {
-            stream.avail_in = static_cast<uInt>(std::min(input_left, max_chunk));
-            input_left -= stream.avail_in;
-        }
-        if (stream.avail_out == 0)
-        {
-            stream.avail_out = static_cast<uInt>(std::min(output_left, max_chunk));
-            output_left -= stream.avail_out;
-        }
-        result = inflate(&stream, Z_NO_FLUSH);
-    }
-
-    bool done = result == Z_STREAM_END && stream.avail_in == 0 && input_left == 0 && stream.avail_out == 0 && output_left == 0;
-    inflateEnd(&stream);
-    return done;
+    Deflate::Decompressor decompressor;
+    size_t source_used = 0;
+    return Deflate::Result::Success == Deflate::decompress(
+            decompressor, Deflate::Format::Zlib, source.data(), source.size(), destination, size, &source_used)
+        && source_used == source.size();
 }
 
 bool decompressSection(const ElfCompressionHeader & header, std::string_view payload, char * destination)

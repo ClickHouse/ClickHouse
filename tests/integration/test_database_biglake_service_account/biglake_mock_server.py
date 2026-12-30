@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""A mock of the Google OAuth 2.0 token endpoint and of the BigLake Iceberg REST catalog,
-sufficient to check service account authentication of the `DataLakeCatalog` database engine:
+"""A mock of the Google OAuth 2.0 token endpoint, of the Google metadata service and of the BigLake
+Iceberg REST catalog, sufficient to check Google authentication of the `DataLakeCatalog` database engine:
   - OAuth 2.0 token  POST /token (jwt-bearer grant)
+  - metadata service GET /computeMetadata/v1/instance/service-accounts/<account>/token
   - catalog          GET /iceberg/v1/config, GET /iceberg/v1/namespaces (an empty catalog)
   - control          GET /__stats__, GET /__reset__
+
+It listens on every port of the command line: the metadata service is always at port 80.
 
 The mock does not verify the JWT signature (it runs inside the ClickHouse container without
 third-party Python packages); it records the assertions for the test to verify.
@@ -13,12 +16,15 @@ import base64
 import http.server
 import json
 import sys
+import threading
 import urllib.parse
 
 SA_CLIENT_EMAIL = "tester@example-project.iam.gserviceaccount.com"
 SA_TOKEN = "test-sa-token"
+METADATA_TOKEN = "test-metadata-token"
+METADATA_PREFIX = "/computeMetadata/v1/instance/service-accounts/"
 
-STATS = {"assertions": [], "catalog_requests": []}
+STATS = {"assertions": [], "catalog_requests": [], "metadata_requests": []}
 # Lifetime of the issued tokens in seconds; `/__set_expires_in__?seconds=N` shortens it to test renewal.
 TOKEN = {"expires_in": 3600}
 
@@ -52,12 +58,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/__reset__":
             STATS["assertions"].clear()
             STATS["catalog_requests"].clear()
+            STATS["metadata_requests"].clear()
             TOKEN["expires_in"] = 3600
             self.send_json(200, {})
             return
         if parsed.path == "/__set_expires_in__":
             TOKEN["expires_in"] = int(urllib.parse.parse_qs(parsed.query)["seconds"][0])
             self.send_json(200, {})
+            return
+        if parsed.path.startswith(METADATA_PREFIX):
+            flavor = self.headers.get("Metadata-Flavor", "")
+            STATS["metadata_requests"].append({"path": parsed.path, "flavor": flavor})
+            # As the real service does, refuse a request without this header.
+            if flavor != "Google":
+                self.send_json(403, {"error": "missing Metadata-Flavor header"})
+                return
+            self.send_json(
+                200,
+                {
+                    "access_token": METADATA_TOKEN,
+                    "token_type": "Bearer",
+                    "expires_in": TOKEN["expires_in"],
+                },
+            )
             return
 
         STATS["catalog_requests"].append(
@@ -68,7 +91,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             }
         )
 
-        if self.headers.get("Authorization", "") != f"Bearer {SA_TOKEN}":
+        if self.headers.get("Authorization", "") not in (
+            f"Bearer {SA_TOKEN}",
+            f"Bearer {METADATA_TOKEN}",
+        ):
             self.send_json(401, {"error": {"code": 401, "message": "unauthenticated"}})
             return
         if parsed.path == "/iceberg/v1/config":
@@ -125,5 +151,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), Handler)
-    httpd.serve_forever()
+    servers = [
+        http.server.ThreadingHTTPServer(("0.0.0.0", int(port)), Handler)
+        for port in sys.argv[1:]
+    ]
+    for server in servers[1:]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    servers[0].serve_forever()

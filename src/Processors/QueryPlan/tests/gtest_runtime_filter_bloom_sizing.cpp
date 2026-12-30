@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <limits>
 
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
@@ -35,6 +36,25 @@ TEST(RuntimeFilterBloomSizing, StatisticsSizingRetainsCapAndConfiguredMinimum)
 {
     EXPECT_EQ(growRuntimeBloomFilterBytesFromStats(1ULL << 40, 3, 512 * 1024, 0.5), 4 * 1024 * 1024);
     EXPECT_EQ(growRuntimeBloomFilterBytesFromStats(1ULL << 40, 3, 8 * 1024 * 1024, 0.5), 8 * 1024 * 1024);
+}
+
+TEST(RuntimeFilterBloomSizing, MaxRatioOfSetBitsKeepsTheFalsePositiveRate)
+{
+    EXPECT_EQ(maxRatioOfSetBitsAtBitsPerKey(0.7, 3, 3), 0.7);
+    EXPECT_EQ(maxRatioOfSetBitsAtBitsPerKey(0.7, 0, 3), 0.7);
+
+    for (const Float64 max_ratio_of_set_bits : {0.005, 0.05, 0.4, 0.7})
+    {
+        const Float64 false_positive_rate = std::pow(max_ratio_of_set_bits, 3.0);
+        EXPECT_NEAR(
+            std::pow(maxRatioOfSetBitsAtBitsPerKey(max_ratio_of_set_bits, 3, 8), 8.0), false_positive_rate, 1e-12 * false_positive_rate)
+            << max_ratio_of_set_bits;
+    }
+
+    EXPECT_EQ(maxRatioOfSetBitsAtBitsPerKey(0.0, 3, 8), 0.0);
+    EXPECT_EQ(maxRatioOfSetBitsAtBitsPerKey(1.0, 3, 8), 1.0);
+
+    EXPECT_GT(growRuntimeBloomFilterBytesFromStats(50000, 8, 256, 0.4), growRuntimeBloomFilterBytesFromStats(50000, 8, 256, 0.5));
 }
 
 }

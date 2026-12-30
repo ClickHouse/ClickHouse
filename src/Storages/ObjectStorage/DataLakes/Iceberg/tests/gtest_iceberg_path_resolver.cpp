@@ -2,12 +2,18 @@
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Common/Exception.h>
+#include <tuple>
 
 #include "config.h"
 
 #if USE_AVRO
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #endif
+
+namespace DB::ErrorCodes
+{
+extern const int ACCESS_DENIED;
+}
 
 using namespace DB;
 using Iceberg::BlobStorageDescription;
@@ -127,6 +133,31 @@ TEST(IcebergDeriveTableRoot, EmptyTailIsNotARoot)
         "", IcebergPathResolver::RootRelation::Unknown});
 }
 
+/// The native GCS object storage reads every key from its own bucket. A path in another bucket must
+/// not be reduced to its key, which would read the object with the same key in the table's bucket.
+TEST(IcebergPathResolver, NativeGCSRejectsForeignBucket)
+{
+    IcebergPathResolver resolver(
+        "gs://bucket-a/table",
+        "table",
+        Iceberg::BlobStorageDescription{
+            .type_name = "gcs", .namespace_name = "bucket-a", .allow_foreign_namespaces = false, .reject_foreign_namespaces = true});
+
+    using Iceberg::IcebergPathFromMetadata;
+    EXPECT_EQ(resolver.resolve(IcebergPathFromMetadata::deserialize("gs://bucket-a/table/data/a.parquet")), "table/data/a.parquet");
+    EXPECT_EQ(resolver.resolve(IcebergPathFromMetadata::deserialize("gs://bucket-a/other/table/data/a.parquet")), "table/data/a.parquet");
+    EXPECT_THROW(std::ignore = resolver.resolve(IcebergPathFromMetadata::deserialize("gs://bucket-b/table/data/a.parquet")), DB::Exception);
+    EXPECT_THROW(std::ignore = resolver.resolve(IcebergPathFromMetadata::deserialize("s3://bucket-b/table/data/a.parquet")), DB::Exception);
+}
+
+/// Iceberg implementations resolve Google Cloud Storage locations by the `gs` scheme, not by the
+/// `gcs` token of the native backend.
+TEST(IcebergLocationURI, NativeGCSUsesGsScheme)
+{
+    EXPECT_EQ(Iceberg::makeIcebergLocationURI("gcs", "bucket", "table/metadata/v1.metadata.json"),
+        "gs://bucket/table/metadata/v1.metadata.json");
+}
+
 /// Hadoop writes `file:/x`, a URI with no authority.
 TEST(IcebergDeriveTableRoot, HadoopFileLocation)
 {
@@ -193,8 +224,6 @@ TEST(IcebergPathResolver, Unchanged)
 {
     check({"s3", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
         "s3://bucket/warehouse/tbl/data/a.parquet", "warehouse/tbl/data/a.parquet"});
-    check({"s3, outside the location, containing the table root", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
-        "s3://bucket/data/warehouse/tbl/x.parquet", "warehouse/tbl/x.parquet"});
     check({"hdfs", "hdfs://nn:9000/warehouse/tbl", "/warehouse/tbl", hdfsStorage(),
         "hdfs://nn:9000/warehouse/tbl/data/a", "/warehouse/tbl/data/a"});
     check({"hdfs, outside the location", "hdfs://nn:9000/warehouse/tbl", "/warehouse/tbl", hdfsStorage(),
@@ -241,6 +270,10 @@ TEST(IcebergPathResolver, OutsideLocation)
     check({"sibling table", "/w/db/t1", "tea/db/t1", localStorage(), "/w/db/t2/metadata/snap.avro", "tea/db/t2/metadata/snap.avro"});
     check({"s3a location, s3 path", "s3a://bucket/doris/multi_partition2", "doris/multi_partition2", s3Storage(),
         "s3://bucket/data/doris_x/a.parquet", "data/doris_x/a.parquet"});
+    check({"s3, outside the location, containing the table root", "s3://bucket/warehouse/tbl", "warehouse/tbl", s3Storage(),
+        "s3://bucket/data/warehouse/tbl/x.parquet", "data/warehouse/tbl/x.parquet"});
+    check({"object storage layout of a table at the bucket root", "s3://bucket/my_table", "my_table", s3Storage(),
+        "s3://bucket/data/0123abcd//my_table/part=A/f.parquet", "data/0123abcd//my_table/part=A/f.parquet"});
     check({"table root longer than the location", "/t", "very/long/root/t", localStorage(), "/other/x", "very/long/root/other/x"});
 
     check({"./ location", "./lineitem_iceberg", "lineitem_iceberg", localStorage(), "./lineitem_iceberg/metadata/snap.avro",
@@ -253,6 +286,8 @@ TEST(IcebergPathResolver, OutsideLocation)
 
     check({"another bucket", "s3://bucket/x/t", "x/t", s3Storage(), "s3://other/y/z", std::nullopt});
     check({"more directories outside the location than in the table root", "/a/b/c/t", "t", localStorage(), "/q/x", std::nullopt});
+    check({"more directories outside the location than in the table root, containing the table root", "/a/b/c/t", "t", localStorage(),
+        "/q/t/x", "t/x"});
     check({"another storage", "file:///a/t", "a/t", localStorage(), "s3://bucket/x/snap.avro", std::nullopt});
 }
 
@@ -262,6 +297,61 @@ TEST(IcebergPathResolver, EmptyComponents)
     check({"object storage", "s3://bucket/x/t", "x/t", s3Storage(), "s3://bucket/x//t/data/a", "x//t/data/a"});
     check({"local", "/w/t", "w/t", localStorage(), "/w//t/data/a", "w/t/data/a"});
     check({"hdfs", "hdfs://nn/x/t", "/x/t", hdfsStorage(), "hdfs://nn/x/t/data//a", "/x/t/data//a"});
+}
+
+/// A call allowed by a source grant with a filter checks the grant for each resolved path.
+TEST(IcebergPathResolver, ChecksAccessToResolvedPaths)
+{
+    std::vector<std::pair<String, bool>> checked;
+    auto with_check = [&](BlobStorageDescription storage)
+    {
+        storage.check_access = [&](const String & path, bool is_uri)
+        {
+            checked.emplace_back(path, is_uri);
+            if (path.contains("secret"))
+                throw Exception(ErrorCodes::ACCESS_DENIED, "denied");
+        };
+        return storage;
+    };
+    auto expect_access_denied = [](const IcebergPathResolver & resolver, const String & path)
+    {
+        try
+        {
+            std::ignore = resolver.resolve(metadataPath(path));
+            ADD_FAILURE() << path << " is resolved";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::ACCESS_DENIED) << path;
+        }
+    };
+
+    IcebergPathResolver s3("s3://bucket/dir/t", "dir/t", with_check(s3Storage(/* allow_foreign_namespaces */ true)));
+    EXPECT_EQ(s3.resolve(metadataPath("s3://bucket/dir/t/data/a.parquet")), "dir/t/data/a.parquet");
+    EXPECT_EQ(s3.resolve(metadataPath("s3://bucket/other/a.parquet")), "other/a.parquet");
+    EXPECT_EQ(s3.resolve(metadataPath("s3://other/dir/t/data/a.parquet")), "s3://other/dir/t/data/a.parquet");
+    expect_access_denied(s3, "s3://bucket/secret/a.parquet");
+    expect_access_denied(s3, "s3://secret/a.parquet");
+    s3.checkAccess("dir/t/metadata/v1.metadata.json");
+
+    IcebergPathResolver local("/ufp/t", "/ufp/t", with_check(localStorage()));
+    EXPECT_EQ(local.resolve(metadataPath("/ufp/t/data/a")), "/ufp/t/data/a");
+    expect_access_denied(local, "/ufp/secret/a");
+
+    const std::vector<std::pair<String, bool>> expected = {
+        {"dir/t/data/a.parquet", false},
+        {"other/a.parquet", false},
+        {"s3://other/dir/t/data/a.parquet", true},
+        {"secret/a.parquet", false},
+        {"s3://secret/a.parquet", true},
+        {"dir/t/metadata/v1.metadata.json", false},
+        {"/ufp/t/data/a", false},
+        {"/ufp/secret/a", false},
+    };
+    EXPECT_EQ(checked, expected);
+
+    IcebergPathResolver unchecked("s3://bucket/dir/t", "dir/t", s3Storage(/* allow_foreign_namespaces */ true));
+    EXPECT_EQ(unchecked.resolve(metadataPath("s3://secret/a.parquet")), "s3://secret/a.parquet");
 }
 
 TEST(IcebergPathResolver, TryStorageIdentity)
@@ -379,20 +469,20 @@ TEST(IcebergPathResolver, StorageIdentity)
     auto identity = [](const IcebergPathResolver & resolver, const String & path)
     { return resolver.storageIdentity(Iceberg::IcebergPathFromMetadata::deserialize(path)); };
 
-    IcebergPathResolver s3("s3://bucket/tbl", "tbl", {.type_name = "s3", .namespace_name = "bucket", .allow_foreign_namespaces = true});
+    IcebergPathResolver s3("s3://bucket/tbl", "tbl", {.type_name = "s3", .namespace_name = "bucket", .allow_foreign_namespaces = true, .reject_foreign_namespaces = false});
     EXPECT_EQ(identity(s3, "s3://bucket/tbl/data/x.parquet"), "bucket/tbl/data/x.parquet");
     EXPECT_EQ(identity(s3, "s3a://bucket/tbl/data/x.parquet"), "bucket/tbl/data/x.parquet");
     EXPECT_EQ(identity(s3, "s3://other/tbl/x.parquet"), "other/tbl/x.parquet");
     EXPECT_EQ(identity(s3, "s3a://other/tbl/x.parquet"), "other/tbl/x.parquet");
 
-    IcebergPathResolver azure("abfss://c@a.dfs.core.windows.net", "", {.type_name = "azure", .namespace_name = "c", .allow_foreign_namespaces = false});
+    IcebergPathResolver azure("abfss://c@a.dfs.core.windows.net", "", {.type_name = "azure", .namespace_name = "c", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
     EXPECT_EQ(identity(azure, "abfss://c@a.dfs.core.windows.net/foo://bar/x"), "c/foo://bar/x");
 
-    IcebergPathResolver local("/w/t", "/w/t", {.type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false});
+    IcebergPathResolver local("/w/t", "/w/t", {.type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
     for (const auto * path : {"/w/t/metadata/s.avro", "file:///w/t/metadata/s.avro", "/w/t/metadata//s.avro", "/w/t/./metadata/s.avro"})
         EXPECT_EQ(identity(local, path), "/w/t/metadata/s.avro") << path;
 
-    IcebergPathResolver hdfs("hdfs://h:9000/w/t", "/w/t", {.type_name = "hdfs", .namespace_name = "h:9000", .allow_foreign_namespaces = false});
+    IcebergPathResolver hdfs("hdfs://h:9000/w/t", "/w/t", {.type_name = "hdfs", .namespace_name = "h:9000", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
     for (const auto * path : {"hdfs://h:9000/w/t/data/x.parquet", "hdfs://h:9000/w/t/data//x.parquet", "hdfs://h:9000/w/t/./data/x.parquet"})
         EXPECT_EQ(identity(hdfs, path), "/w/t/data/x.parquet") << path;
 }

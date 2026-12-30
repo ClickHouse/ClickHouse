@@ -31,14 +31,23 @@ En este tutorial se da por hecho que tienes una copia local del repositorio de C
 
 Primero, consulte la [documentación general sobre requisitos previos](/es/resources/develop-contribute/introduction/developer-instruction).
 
-ClickHouse usa CMake y Ninja para la compilación.
+ClickHouse usa CMake y Ninja para el build.
 
-Opcionalmente, puede instalar ccache para que la compilación reutilice archivos objeto ya compilados.
+Opcionalmente, puede instalar ccache para que el build reutilice archivos objeto ya compilados.
 
 ```bash
 sudo apt-get update
 sudo apt-get install build-essential git cmake ccache python3 ninja-build nasm yasm gawk lsb-release wget software-properties-common gnupg
 ```
+
+<Tip>
+  Con Rust instalado, Ninja 1.12 o superior acelera un build desde cero, ya que inicia antes el build de Rust.
+  Ubuntu 24.04 incluye Ninja 1.11.1.
+
+  Para obtener una versión más reciente, ejecute `sudo apt-get install pipx` y `pipx install ninja`.
+  Esto instala `ninja` en `~/.local/bin`, que Ubuntu sitúa en primer lugar en el `PATH` la próxima vez que inicie sesión.
+  Compruebe que `ninja --version` muestra 1.12 o superior.
+</Tip>
 
 ## Instalar el compilador Clang {#install-the-clang-compiler}
 
@@ -50,14 +59,9 @@ chmod +x llvm.sh
 sudo ./llvm.sh 23
 ```
 
-<Note>
-  `apt.llvm.org` proporciona paquetes de Clang 23 para Ubuntu 24.04 (Noble) y versiones posteriores, y para Debian 12 (Bookworm) y versiones posteriores.
-  No existe un repositorio de Clang 23 para Ubuntu 22.04 (Jammy); en Jammy, instala Clang 21 en su lugar con `sudo ./llvm.sh 21`.
-</Note>
-
 Para otras distribuciones de Linux, comprueba si puedes instalar alguno de los [paquetes precompilados](https://releases.llvm.org/download.html) de LLVM.
 
-Desde febrero de 2026, se requiere Clang 21 o una versión superior.
+Se requiere Clang 22 o una versión superior.
 GCC y otros compiladores no son compatibles.
 
 <Tip>
@@ -83,6 +87,15 @@ rustup toolchain install nightly-2026-11-02
 rustup default nightly-2026-11-02
 rustup component add rust-src
 ```
+
+En Linux x86&#95;64 y aarch64, ClickHouse se enlaza estáticamente con musl de forma predeterminada, por lo que Rust también debe usar musl como destino.
+`rustup` solo instala el destino `*-unknown-linux-gnu`, así que añade el de musl; de lo contrario, `cmake` fallará con `Target x86_64-unknown-linux-musl is not installed for toolchain nightly-2026-11-02`:
+
+```bash
+rustup target add --toolchain nightly-2026-11-02 "$(uname -m)-unknown-linux-musl"
+```
+
+Un build con `-DUSE_MUSL=OFF` (glibc) usa el destino `*-unknown-linux-gnu`, que `rustup` instala de forma predeterminada.
 
 <Tip>
   ccache no almacena en caché el código de Rust, por lo que un nuevo directorio de build vuelve a compilar todos los crates de Rust.

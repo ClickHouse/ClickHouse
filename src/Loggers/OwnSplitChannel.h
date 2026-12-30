@@ -38,6 +38,11 @@ using AsyncLogQueueSizes = VectorWithMemoryTracking<AsyncLogQueueSize>;
 class ExtendedLogMessage;
 enum class ThreadName : uint8_t;
 
+/// Messages (and the arguments of their format strings) longer than this are cut: the head and the tail are kept
+/// and the middle is replaced with a marker. 0 means no limit. Applies to every log channel, `system.text_log`
+/// and the logs sent to clients.
+void setMaxLogMessageSize(size_t max_size);
+
 class OwnSplitChannelBase : public Poco::Channel
 {
 public:
@@ -74,6 +79,9 @@ public:
     /// Makes an extended message from msg and passes it to the client logs queue and child (if possible)
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
+
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
 
     void open() override;
     void close() override;
@@ -121,6 +129,9 @@ public:
 
     void log(const Poco::Message & msg) override;
     void log(Poco::Message && msg) override;
+
+    /// Logs a message that is already masked and cut if `is_masked_and_cut`.
+    void logImpl(Poco::Message && msg, bool is_masked_and_cut);
     void runChannel(size_t i);
     void runTextLog();
 

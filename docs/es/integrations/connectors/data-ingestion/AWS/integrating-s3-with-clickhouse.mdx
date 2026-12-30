@@ -865,6 +865,88 @@ SELECT * FROM s3_table1;
   </Frame>
 </div>
 
+## Buenas prácticas para discos S3 {#s3-disk-best-practices}
+
+Una tabla `MergeTree` en un disco `s3` guarda sus datos en el bucket y, en el disco local del servidor, los metadata que asocian cada objeto a un archivo de una parte.
+Solo ese servidor sabe qué objetos utiliza.
+Los ajustes del bucket que se indican a continuación rompen ese vínculo o conservan en el bucket datos que nada utiliza.
+
+### Cancelar cargas multiparte incompletas {#s3-abort-incomplete-multipart-uploads}
+
+ClickHouse escribe los archivos grandes mediante cargas multiparte.
+Si una carga falla, ClickHouse la cancela; sin embargo, si el servidor sufre una terminación inesperada o se termina durante una carga, las partes ya cargadas permanecen en el bucket, y el servidor no las elimina al reiniciarse.
+Las cargas incompletas no son objetos, por lo que no aparecen al enumerar los objetos, pero el almacenamiento que ocupan sí se factura.
+Agregue una regla de ciclo de vida que cancele las cargas multiparte incompletas al cabo de unos días.
+Para Amazon S3, consulte [Configuring a bucket lifecycle configuration to delete incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html).
+
+### No haga expirar ni elimine objetos fuera de ClickHouse {#s3-do-not-delete-objects}
+
+ClickHouse elimina por sí mismo los objetos de una parte cuando esta ya no es necesaria, por ejemplo, después de una fusión, una mutación o un `DROP TABLE`.
+No añada reglas de ciclo de vida que hagan expirar objetos bajo la ruta del disco ni los elimine manualmente.
+Una consulta que lea un objeto ausente falla con `The specified key does not exist` y la métrica [`DiskS3NoSuchKeyErrors`](/es/reference/system-tables/metrics#disks3nosuchkeyerrors) aumenta.
+Una tabla `ReplicatedMergeTree` puede volver a recuperar la parte desde otra réplica, pero una tabla `MergeTree` no dispone de ninguna otra copia.
+Para conservar los datos durante un tiempo limitado, utilice en su lugar un [TTL de la tabla](/es/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).
+
+### No habilite el control de versiones {#s3-do-not-enable-versioning}
+
+ClickHouse elimina los objetos sin especificar un ID de versión.
+En un bucket con el control de versiones habilitado, una eliminación solo añade un marcador de eliminación, por lo que los datos de cada parte eliminada por una fusión, una mutación o un `DROP TABLE` permanecen en el bucket como versiones no actuales.
+Como las fusiones reescriben datos constantemente, estas versiones crecen en función de la cantidad de datos escritos, no del tamaño de las tablas.
+Si el control de versiones debe permanecer habilitado, añada una regla de ciclo de vida que haga caducar las versiones no actuales.
+
+### No utilice la replicación de buckets {#s3-do-not-use-bucket-replication}
+
+Los objetos de un disco `s3` no pueden convertirse de nuevo en tablas por sí solos: la correspondencia entre cada objeto y su archivo se registra únicamente en la metadata local del servidor.
+Por lo tanto, un bucket replicado duplica el costo de almacenamiento sin proporcionarle una copia que pueda restaurar.
+Para mantener una copia de los datos en otro bucket o región, utilice [`BACKUP`](/es/concepts/features/backup-restore/overview) o una réplica de una tabla `ReplicatedMergeTree` con su propio disco.
+
+### No use FUSE sobre S3 como disco local {#s3-do-not-use-fuse}
+
+Herramientas como s3fs o Mountpoint for Amazon S3 montan un bucket como sistema de archivos, pero no admiten enlaces físicos ni el renombrado atómico de directorios.
+Una tabla `MergeTree` en un disco local depende de ambos: de los enlaces físicos para las mutaciones, `ALTER TABLE ... FREEZE` y las copias de seguridad, y del renombrado de directorios para hacer commit de las partes.
+Configure en su lugar un disco `s3`.
+
+### Asigne a cada servidor su propia ruta {#s3-one-path-per-server}
+
+Las claves de los objetos son aleatorias y cada servidor registra solo los objetos que escribe, por lo que un servidor no puede rastrear ni limpiar los objetos que otro servidor escribe en la misma ruta.
+Los discos con [metadata `plain_rewritable`](/es/concepts/features/configuration/server-config/storing-data#s3-plain-rewritable-storage) guardan su metadata en el bucket y la reconstruyen durante el inicio enumerando el contenido de su ruta.
+Los servidores que comparten una misma ruta de este tipo ven los archivos de los demás, y un servidor puede eliminar datos que otro todavía está leyendo.
+
+Asigne una ruta propia a cada servidor que escriba.
+Solo los discos con `readonly` establecido en `true` pueden apuntar a la ruta de un disco que escribe, como se describe en [Instantánea de metadata](/es/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot).
+Los parámetros `endpoint` y `endpoint_subpath` expanden [macros](/es/reference/settings/server-settings/settings/other#macros), de modo que un único archivo de configuración sirve para todos los servidores:
+
+```xml
+<endpoint>https://my-bucket.s3.amazonaws.com/clickhouse/{shard}/{replica}/</endpoint>
+```
+
+### Use un bucket independiente para ClickHouse {#s3-separate-bucket}
+
+Las reglas de ciclo de vida, el control de versiones, la replicación y las políticas de acceso se configuran a nivel de bucket completo.
+En un bucket compartido con otros workloads, un parámetro de configuración pensado para ellos, como una regla de expiración, también puede afectar a los objetos de ClickHouse.
+
+### Comprobar si hay objetos huérfanos {#s3-check-orphaned-objects}
+
+Los objetos a los que ningún servidor hace referencia permanecen en el bucket y se siguen facturando; por ejemplo, después de que un servidor haya perdido su metadata local.
+Para localizarlos, compare el tamaño de la ruta del disco en el bucket con el tamaño de los archivos a los que ClickHouse hace referencia, según [`system.remote_data_paths`](/es/reference/system-tables/remote_data_paths):
+
+```sql
+SELECT formatReadableSize(sum(size)) AS referenced
+FROM
+(
+    SELECT DISTINCT remote_path, size
+    FROM system.remote_data_paths
+    WHERE disk_name = 's3_disk'
+)
+SETTINGS traverse_shadow_remote_data_paths = 1
+```
+
+El parámetro de configuración [`traverse_shadow_remote_data_paths`](/es/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) también contabiliza las partes congeladas con [`ALTER TABLE ... FREEZE`](/es/reference/statements/alter/partition#freeze-partition), que permanecen en el bucket hasta que se descongelan, incluso después de eliminar su tabla.
+La consulta no contabiliza las copias de seguridad escritas con `BACKUP ... TO Disk('s3_disk', ...)`: son copias de las partes, con sus propios objetos bajo la misma ruta.
+Mantenga las copias de seguridad en un disco dedicado exclusivamente a ellas, tal como se recomienda en [BACKUP / RESTORE en disco](/es/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk).
+Una ruta mucho mayor que `referenced` puede contener objetos huérfanos o copias de seguridad escritas en el mismo disco.
+Una ruta menor que `referenced` indica que faltan objetos que se eliminaron fuera de ClickHouse.
+
 <div id="s3-multi-region">
   ## Replicar un único segmento entre dos regiones de AWS mediante almacenamiento de objetos en S3 {#s3-multi-region}
 </div>

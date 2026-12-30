@@ -1,3 +1,4 @@
+#include <Common/QueueWithMemoryTracking.h>
 #include <Processors/ResizeProcessor.h>
 
 #include <Processors/Port.h>
@@ -176,7 +177,7 @@ IProcessor::Status StrictResizeProcessor::prepare(const UpdatedInputPorts & upda
         return Status::Finished;
     }
 
-    std::queue<InputPort *> inputs_with_data;
+    QueueWithMemoryTracking<InputPort *> inputs_with_data;
 
     for (auto * input_port : updated_inputs)
     {
@@ -462,14 +463,16 @@ IProcessor::Status StickyResizeProcessor::prepare(const UpdatedInputPorts & upda
         {
             if (!inputs_state[from].finished)
             {
-                waiting_outputs[still_waiting++] = output_number;
+                waiting_outputs[still_waiting] = output_number;
+                ++still_waiting;
                 continue;
             }
 
             from = oldestInputWithData();
             if (from == NO_INPUT)
             {
-                waiting_outputs[still_waiting++] = output_number;
+                waiting_outputs[still_waiting] = output_number;
+                ++still_waiting;
                 continue;
             }
         }
@@ -510,7 +513,8 @@ void StickyResizeProcessor::updateInput(size_t input_number)
     else if (!input.has_data && input.port->hasData())
     {
         input.has_data = true;
-        input.data_order = ++data_counter;
+        ++data_counter;
+        input.data_order = data_counter;
     }
 }
 

@@ -46,19 +46,21 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
-| 子句                                                                   | 描述                                           |
-| -------------------------------------------------------------------- | -------------------------------------------- |
-| [属性](/zh/reference/statements/create/dictionary/attributes)             | 字典属性的指定方式与表列类似。唯一必需的属性是类型，其他属性都可以设置默认值。      |
-| PRIMARY KEY                                                          | 定义字典查找使用的键列。根据布局，可以将一个或多个属性指定为键。             |
-| [`SOURCE`](/zh/reference/statements/create/dictionary/sources/overview) | 定义字典的数据源 (例如 ClickHouse 表、HTTP、PostgreSQL) 。 |
-| [`LAYOUT`](/zh/reference/statements/create/dictionary/layouts/overview) | 控制字典在内存中的存储方式 (例如 `FLAT`、`HASHED`、`CACHE`) 。 |
-| [`LIFETIME`](/zh/reference/statements/create/dictionary/lifetime)       | 设置字典的刷新时间间隔。                                 |
-| [`ON CLUSTER`](/zh/reference/statements/distributed-ddl)                | 在集群上创建字典。可选。                                 |
-| `SETTINGS`                                                           | 额外的字典设置。可选。                                  |
-| `COMMENT`                                                            | 为字典添加文本注释。可选。                                |
+| 子句                                                                   | 描述                                                                                                                                                 |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [属性](/zh/reference/statements/create/dictionary/attributes)             | 字典属性的指定方式与表列类似。唯一必需的属性是类型，其他属性都可以设置默认值。                                                                                                            |
+| PRIMARY KEY                                                          | 定义字典查找使用的键列。根据布局，可以将一个或多个属性指定为键。                                                                                                                   |
+| [`SOURCE`](/zh/reference/statements/create/dictionary/sources/overview) | 定义字典的数据源 (例如 ClickHouse 表、HTTP、PostgreSQL) 。                                                                                                       |
+| [`LAYOUT`](/zh/reference/statements/create/dictionary/layouts/overview) | 控制字典在内存中的存储方式 (例如 `FLAT`、`HASHED`、`CACHE`) 。                                                                                                       |
+| [`LIFETIME`](/zh/reference/statements/create/dictionary/lifetime)       | 设置字典的刷新时间间隔。                                                                                                                                       |
+| [`ON CLUSTER`](/zh/reference/statements/distributed-ddl)                | 在集群上创建字典。可选。                                                                                                                                       |
+| `SETTINGS`                                                           | 额外的字典设置。可选。                                                                                                                                        |
+| `DEFINER`、`SQL SECURITY`                                             | 对于位于同一服务器上且未指定 `user` 和 `password` 的 [ClickHouse 数据源](/zh/reference/statements/create/dictionary/sources/clickhouse#sql-security)，指定以哪个用户的特权读取数据源。可选。 |
+| `COMMENT`                                                            | 为字典添加文本注释。可选。                                                                                                                                      |
 
 ## 使用配置文件创建字典 {#creating-a-dictionary-with-a-configuration-file}
 

@@ -23,6 +23,8 @@ public:
 
     std::optional<size_t> readNumberOrRows() override;
 
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
+
 private:
     const bool stream;
     const FormatSettings format_settings;

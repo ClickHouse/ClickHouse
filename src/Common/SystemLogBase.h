@@ -1,12 +1,14 @@
 #pragma once
 
+#include <algorithm>
 #include <condition_variable>
 #include <limits>
 #include <memory>
 #include <type_traits>
-#include <vector>
 #include <base/types.h>
+#include <absl/container/chunked_queue.h>
 
+#include <Columns/IColumn_fwd.h>
 #include <Common/Logger_fwd.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
@@ -133,7 +135,6 @@ struct SystemLogQueueSettings
 {
     String database;
     String table;
-    size_t reserved_size_rows{};
     size_t max_size_rows{};
     size_t buffer_size_rows_flush_threshold{};
     size_t flush_interval_milliseconds{};
@@ -141,17 +142,22 @@ struct SystemLogQueueSettings
     bool turn_off_logger{};
 };
 
+/// A linked list of blocks of at most 8 KiB, each with a header of two pointers.
+/// Not a vector: it would move all the elements under the mutex of the queue when it grows, and keep up to half of its
+/// memory unused.
 template <typename LogElement>
-class SystemLogQueue
-{
-    /// `queue` reallocates while `mutex` is held. libc++ relocates with std::move_if_noexcept, so an element
-    /// that can throw on move is deep-copied instead, and the critical section becomes O(queue size).
-    static_assert(std::is_nothrow_move_constructible_v<LogElement>);
+using SystemLogElements = absl::chunked_queue<LogElement, std::max<size_t>(1, (8192 - 2 * sizeof(void *)) / sizeof(LogElement))>;
 
+/// The part of the queue of a system log that does not depend on the type of the log element.
+/// It is not a template, so that its code is compiled once and not for every system log.
+class SystemLogQueueBase
+{
 public:
     using Index = ISystemLog::Index;
 
-    explicit SystemLogQueue(const SystemLogQueueSettings & settings_);
+    explicit SystemLogQueueBase(const SystemLogQueueSettings & settings_);
+
+    virtual ~SystemLogQueueBase();
 
     void shutdown();
 
@@ -162,18 +168,6 @@ public:
     /// one's flush interval and size limits.
     void restart();
 
-    // producer method: fill the element in place under a memory-tracker blocker, then enqueue it (moved).
-    template <typename FillElement>
-    requires std::is_invocable_r_v<void, FillElement, LogElement &>
-    void add(FillElement && fill)
-    {
-        MemoryTrackerUntrackedAllocationsBlockerInThread untracked_allocations_blocker;
-        ServerOwnedMemoryScope block_memory_tracker;
-        LogElement element{};
-        fill(element);
-        push(std::move(element));
-    }
-
     Index getLastLogIndex();
     void notifyFlush(Index expected_flushed_index, bool should_prepare_tables_anyway);
     void waitFlush(Index expected_flushed_index, bool should_prepare_tables_anyway);
@@ -181,10 +175,22 @@ public:
     /// Handles crash, flushes log without blocking if notify_flush_on_crash is set
     void handleCrash();
 
+    /// The log elements taken out of the queue to be written to the table.
+    class Batch
+    {
+    public:
+        virtual ~Batch();
+        [[nodiscard]] virtual size_t size() const = 0;
+        /// Appends every element as a row to the columns of the table and frees it, so that the elements,
+        /// the block and the buffers of the insert are not in memory all at once.
+        virtual void moveToBlock(MutableColumns & columns) = 0;
+    };
+
     struct PopResult
     {
         Index last_log_index = 0;
-        std::vector<LogElement> logs = {};
+        /// Not set if there was nothing in the queue.
+        std::unique_ptr<Batch> logs = {};
         bool create_table_force = false;
         bool is_shutdown = false;
     };
@@ -193,19 +199,22 @@ public:
     PopResult pop();
     void confirm(Index last_flashed_index);
 
-private:
-    /// Enqueue an already-built element. Private so add() (which holds the memory blocker) is the only entry.
-    void push(LogElement && element);
-
+protected:
     void notifyFlushUnlocked(Index expected_flushed_index, bool should_prepare_tables_anyway);
+
+    /// Writes a message to the server log that the queue has reached `buffer_size_rows_flush_threshold`.
+    void logFlushThresholdReached();
+
+    /// The elements are kept by `SystemLogQueue`. The methods with `Unlocked` are called with `mutex` held.
+    [[nodiscard]] virtual size_t sizeUnlocked() const = 0;
+    virtual void clearUnlocked() = 0;
+    /// Takes all elements out of the queue, in constant time.
+    [[nodiscard]] virtual std::unique_ptr<Batch> takeUnlocked() = 0;
 
     /// Data shared between callers of add()/flush()/shutdown(), and the saving thread
     std::mutex mutex;
 
     LoggerPtr log;
-
-    // Queue is bounded. But its size is quite large to not block in all normal cases.
-    std::vector<LogElement> queue;
 
     // An always-incrementing index of the first message currently in the queue.
     // We use it to give a global sequential index to every message, so that we
@@ -237,33 +246,48 @@ private:
     const SystemLogQueueSettings settings;
 };
 
-
 template <typename LogElement>
+class SystemLogQueue : public SystemLogQueueBase
+{
+public:
+    explicit SystemLogQueue(const SystemLogQueueSettings & settings_);
+
+    // producer method: fill the element in place under a memory-tracker blocker, then enqueue it (moved).
+    template <typename FillElement>
+    requires std::is_invocable_r_v<void, FillElement, LogElement &>
+    void add(FillElement && fill)
+    {
+        MemoryTrackerUntrackedAllocationsBlockerInThread untracked_allocations_blocker;
+        ServerOwnedMemoryScope block_memory_tracker;
+        LogElement element{};
+        fill(element);
+        push(std::move(element));
+    }
+
+private:
+    /// Enqueue an already-built element. Private so add() (which holds the memory blocker) is the only entry.
+    void push(LogElement && element);
+
+    [[nodiscard]] size_t sizeUnlocked() const override;
+    void clearUnlocked() override;
+    [[nodiscard]] std::unique_ptr<Batch> takeUnlocked() override;
+
+    // Queue is bounded. But its size is quite large to not block in all normal cases.
+    SystemLogElements<LogElement> queue;
+};
+
+
+/// It is not a template, so that its code is compiled once and not for every system log.
+/// The elements are added to the log with `SystemLog::add`.
 class SystemLogBase : public ISystemLog
 {
 public:
     using Index = ISystemLog::Index;
     using Self = SystemLogBase;
 
-    explicit SystemLogBase(
-        const SystemLogQueueSettings & settings_,
-        std::shared_ptr<SystemLogQueue<LogElement>> queue_ = nullptr);
+    explicit SystemLogBase(std::shared_ptr<SystemLogQueueBase> queue_);
 
     void startup() override;
-
-    /** Append a record into log (asynchronous; may be lost on failure).
-      *
-      * The callback fills the element in place: it is built under a memory-tracker blocker and moved into
-      * the queue, so its allocations are charged to the global tracker only (the flush thread frees them
-      * later and cannot credit the query/user tracker). Build or copy the fields inside the callback; do not
-      * std::move() in buffers allocated before the call - that keeps their charge on the query/user tracker.
-      */
-    template <typename FillElement>
-    requires std::is_invocable_r_v<void, FillElement, LogElement &>
-    void add(FillElement && fill)
-    {
-        queue->add(std::forward<FillElement>(fill));
-    }
 
     Index getLastLogIndex() override;
 
@@ -275,15 +299,12 @@ public:
     /// Handles crash, flushes log without blocking if notify_flush_on_crash is set
     void handleCrash() override;
 
-    [[nodiscard]] String getName() const override { return LogElement::name(); }
-
     static const char * getDefaultPartitionBy() { return "toYYYYMM(event_date)"; }
     static const char * getDefaultOrderBy() { return "event_date, event_time"; }
     static const char * getDefaultTTL() { return ""; }
     /// Additional engine SETTINGS added to the default table definition (when no custom engine is configured).
     static const char * getDefaultEngineSettings() { return ""; }
     static consteval size_t getDefaultMaxSize() { return 1048576; }
-    static consteval size_t getDefaultReservedSize() { return 8192; }
     static consteval size_t getDefaultFlushIntervalMilliseconds() { return 7500; }
     static consteval bool shouldNotifyFlushOnCrash() { return false; }
     static consteval bool shouldTurnOffLogger() { return false; }
@@ -291,6 +312,6 @@ public:
 protected:
     void stopFlushThread() final;
 
-    std::shared_ptr<SystemLogQueue<LogElement>> queue;
+    std::shared_ptr<SystemLogQueueBase> queue;
 };
 }
