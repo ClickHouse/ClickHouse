@@ -114,7 +114,8 @@ def test_drop_database(started_cluster, engine):
     create_force_drop_flag(node)
     node.query(f"DROP DATABASE {db} SYNC")
     assert (
-        node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'") == "0\n"
+        node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'")
+        == "0\n"
     )
 
     # Two tables above the limit and one flag: refused before any table is touched.
@@ -235,7 +236,8 @@ def test_drop_database_lazy_load_tables(started_cluster, engine):
     create_force_drop_flag(node)
     node.query(f"DROP DATABASE {db} SYNC")
     assert (
-        node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'") == "0\n"
+        node.query(f"SELECT count() FROM system.databases WHERE name = '{db}'")
+        == "0\n"
     )
 
 

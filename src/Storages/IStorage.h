@@ -895,9 +895,12 @@ public:
     /// Otherwise - throws an exception with detailed information.
     /// We do not use mutex because it is not very important that the size could change during the operation.
     virtual void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const {}
-    /// Runs `checkTableCanBeDropped` and returns the context for `truncate`. If the check has consumed the `force_drop_table` flag,
-    /// the returned context has no size limit: one flag allows the whole statement, including the size checks inside `truncate`.
-    virtual ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const;
+    /// Same for `truncate`. Returns the context for it: a table that truncates other tables checks them here and lifts the size limit.
+    virtual ContextPtr checkTableCanBeTruncated(ContextPtr query_context) const
+    {
+        checkTableCanBeDropped(query_context);
+        return query_context;
+    }
     /// Similar to `checkTableCanBeDropped` but checks for DETACH. It's only used for DICTIONARIES.
     virtual void checkTableCanBeDetached() const {}
 

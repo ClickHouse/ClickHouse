@@ -521,18 +521,6 @@ NameDependencies IStorage::getDependentViewsByColumn(ContextPtr context) const
     return name_deps;
 }
 
-ContextPtr IStorage::checkTableCanBeTruncated(ContextPtr query_context) const
-{
-    const size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-    checkTableCanBeDropped(query_context);
-    if (Context::getForceDropFlagConsumptionsInCurrentThread() == flag_consumptions_before)
-        return query_context;
-
-    auto unlimited_context = Context::createCopy(query_context);
-    unlimited_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
-    return unlimited_context;
-}
-
 bool IStorage::isStaticStorage() const
 {
     auto storage_policy = getStoragePolicy();

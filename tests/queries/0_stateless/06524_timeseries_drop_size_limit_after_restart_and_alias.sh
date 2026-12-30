@@ -42,6 +42,21 @@ $CLICKHOUSE_LOCAL --multiline -q "
     SELECT 'dropped', count() FROM m.big;
 "
 
+echo "--- the target of an Alias in place of an inner table is missing"
+$CLICKHOUSE_LOCAL --multiline -q "
+    SET allow_experimental_time_series_table = 1;
+    CREATE DATABASE m ENGINE = Memory;
+    CREATE TABLE m.big (x UInt64) ENGINE = Memory;
+    CREATE TABLE m.ts ENGINE = TimeSeries;
+    INSERT INTO m.ts (metric_name, tags, samples) VALUES ('m', map('a', 'b'), [(now64(3), 1)]);
+    DROP TABLE m.\`.inner.tags.ts\`;
+    CREATE TABLE m.\`.inner.tags.ts\` ENGINE = Alias(m, big);
+    DROP TABLE m.big SETTINGS check_table_dependencies = 0, check_referential_table_dependencies = 0;
+
+    TRUNCATE TABLE m.ts; -- { serverError UNKNOWN_TABLE }
+    SELECT 'samples', count() FROM m.\`.inner.samples.ts\`;
+"
+
 echo "--- DROP DATABASE with an inner table moved to another database"
 $CLICKHOUSE_LOCAL --path "$path" --multiline -q "
     SET allow_experimental_time_series_table = 1;

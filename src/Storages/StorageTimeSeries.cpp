@@ -686,6 +686,18 @@ VectorWithMemoryTracking<StorageID> StorageTimeSeries::getInnerTables(ContextPtr
     return inner_tables;
 }
 
+/// One `force_drop_table` flag allows the whole statement.
+static void checkTableSizesBelowDropLimit(const std::vector<StoragePtr> & tables, const ContextPtr & context)
+{
+    const size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
+    for (const auto & table : tables)
+    {
+        table->checkTableSizeBelowDropLimit(context);
+        if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+            return;
+    }
+}
+
 void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) const
 {
     if (!hasInnerTables())
@@ -696,20 +708,13 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
     if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
         database->waitDatabaseStarted();
 
+    std::vector<StoragePtr> inner_tables;
     for (auto target_kind : getTargetKinds())
-    {
-        if (!isInnerTable(target_kind))
-            continue;
+        if (isInnerTable(target_kind))
+            if (auto inner_table = tryGetTargetTable(target_kind, query_context))
+                inner_tables.push_back(std::move(inner_table));
 
-        if (auto inner_table = tryGetTargetTable(target_kind, query_context))
-        {
-            size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-            inner_table->checkTableSizeBelowDropLimit(query_context);
-            /// One `force_drop_table` flag allows the whole statement.
-            if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
-                return;
-        }
-    }
+    checkTableSizesBelowDropLimit(inner_tables, query_context);
 }
 
 bool StorageTimeSeries::supportsTruncate() const
@@ -746,10 +751,7 @@ ContextPtr StorageTimeSeries::checkTableCanBeTruncated(ContextPtr query_context)
         if (!visited.insert(id).second)
             continue;
 
-        auto table = DatabaseCatalog::instance().tryGetTable(id, query_context);
-        if (!table)
-            continue;
-
+        auto table = DatabaseCatalog::instance().getTable(id, query_context);
         if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Load))
         {
             for (const auto & [target_database, target_table] : alias->getTargetChain())
@@ -765,14 +767,7 @@ ContextPtr StorageTimeSeries::checkTableCanBeTruncated(ContextPtr query_context)
     }
 
     /// The sizes are checked after all the grants: the exception reveals the size of the table.
-    for (const auto & table : tables_to_check_size)
-    {
-        size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-        table->checkTableSizeBelowDropLimit(query_context);
-        /// One `force_drop_table` flag allows the whole statement.
-        if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
-            break;
-    }
+    checkTableSizesBelowDropLimit(tables_to_check_size, query_context);
 
     auto truncate_context = Context::createCopy(query_context);
     truncate_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));

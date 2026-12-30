@@ -5,6 +5,8 @@
 refused	1000
 no limit	0
 dropped	1000
+--- the target of an Alias in place of an inner table is missing
+samples	1
 --- DROP DATABASE with an inner table moved to another database
 refused	5
 samples	1000
