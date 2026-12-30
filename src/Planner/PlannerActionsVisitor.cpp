@@ -785,7 +785,7 @@ public:
         return scope_node;
     }
 
-    /// Whether the function that takes this lambda is lazily executed by itself, even if none of its arguments is.
+    /// Whether the function that takes this lambda is lazily executed even if none of its arguments is.
     [[nodiscard]] bool isOwnerLazilyExecuted() const { return is_owner_lazily_executed; }
 
     [[nodiscard]] bool containsNode(const std::string & node_name) const
@@ -932,8 +932,7 @@ DataTypesWithConstInfo getTypesWithConstInfo(const ColumnsWithTypeAndName & argu
     return types;
 }
 
-/// Whether a lambda can calculate the function for every array element instead of once per row outside of the lambda:
-/// the result is the same, and only numbers are copied for every element, not strings or arrays of any size.
+/// Only numbers are accepted: a string or an array copied for every array element can take too much memory.
 bool canBeCalculatedPerArrayElement(const FunctionNode & function_node, const ColumnsWithTypeAndName & arguments)
 {
     const auto function = function_node.getFunction();
@@ -945,7 +944,6 @@ bool canBeCalculatedPerArrayElement(const FunctionNode & function_node, const Co
         && std::ranges::all_of(arguments, [&](const auto & argument) { return argument.column || is_number(argument.type); });
 }
 
-/// Whether the function can throw on some rows and a short-circuit function executes it only on the rows it needs.
 bool isThrowingAndLazilyExecuted(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments, ShortCircuitFunctionEvaluation mode)
 {
     const auto types = getTypesWithConstInfo(arguments);
@@ -1675,8 +1673,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     /// An in-function is resolved with exactly two arguments, so the left operand alone remains.
     size_t function_arguments_size = ignore_set ? 1 : function_arguments.size();
 
-    /// A short-circuit function in a lambda protects only what is calculated in the lambda. So a function in its lazily executed
-    /// argument that can throw is calculated in the same scope, even if it does not depend on the lambda arguments.
+    /// A short-circuit function in a lambda protects only what is calculated in the lambda.
     auto short_circuit_mode = ShortCircuitFunctionEvaluation::DISABLE;
     if (actions_stack.size() > 1)
         short_circuit_mode = planner_context->getQueryContext()->getSettingsRef()[Setting::short_circuit_function_evaluation];
@@ -1689,14 +1686,11 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     const size_t lambda_level = is_short_circuit || outer_guard_level ? getLambdaArgumentsLevel(node) : 0;
     const bool is_below_guard = lambda_level < outer_guard_level;
     const auto argument_columns = is_below_guard ? function_node.getArgumentColumns() : ColumnsWithTypeAndName{};
-    /// A short-circuit function outside of the lambda already protects its arguments there, also those that cannot move.
-    /// Nothing moves into the lambda of a function that is not lazily executed by itself (`mapExists`): it is lazy, and protected by
-    /// an outer short-circuit function, only while its lambda captures a lazily executed function.
+    /// A function like `mapExists` is lazily executed only while its lambda captures a lazily executed function.
     const bool is_movable = is_below_guard && !is_short_circuit && canBeCalculatedPerArrayElement(function_node, argument_columns)
         && (short_circuit_mode == ShortCircuitFunctionEvaluation::FORCE_ENABLE
             || std::all_of(actions_stack.begin() + lambda_level + 1, actions_stack.begin() + outer_guard_level + 1,
                 [](const auto & scope) { return scope.isOwnerLazilyExecuted(); }));
-    /// A function that stays outside of the lambda needs all its arguments there.
     const size_t arguments_guard_level = is_below_guard && !is_movable ? 0 : outer_guard_level;
 
     Names function_arguments_node_names;
