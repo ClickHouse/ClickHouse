@@ -85,10 +85,7 @@ void registerTableFunctions()
     registerDataLakeTableFunctions(factory);
     registerDataLakeClusterTableFunctions(factory);
 
-#if USE_YTSAURUS
     registerTableFunctionYTsaurus(factory);
-#endif
-
 }
 
 }
