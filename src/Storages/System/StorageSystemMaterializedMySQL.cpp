@@ -105,16 +105,21 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
     forEachDatabase(context, [&](const String & name, const MaterializedMySQLDatabaseInfo & info)
     {
         size_t index = 0;
-        res_columns[index++]->insert(name);
-        res_columns[index++]->insert(info.status);
-        res_columns[index++]->insert(info.mysql_host);
-        res_columns[index++]->insert(info.mysql_port);
-        res_columns[index++]->insert(info.mysql_database);
-        res_columns[index++]->insert(info.mysql_version);
-        res_columns[index++]->insert(info.use_gtid);
-        res_columns[index++]->insert(info.position);
-        res_columns[index++]->insert(static_cast<UInt64>(info.last_event_time));
-        res_columns[index++]->insert(static_cast<UInt64>(info.last_synchronized_time));
+        auto insert_next = [&](const Field & value)
+        {
+            res_columns[index]->insert(value);
+            ++index;
+        };
+        insert_next(name);
+        insert_next(info.status);
+        insert_next(info.mysql_host);
+        insert_next(info.mysql_port);
+        insert_next(info.mysql_database);
+        insert_next(info.mysql_version);
+        insert_next(info.use_gtid);
+        insert_next(info.position);
+        insert_next(static_cast<UInt64>(info.last_event_time));
+        insert_next(static_cast<UInt64>(info.last_synchronized_time));
 
         /// The messages of the errors can have the names of the tables and the values of the rows.
         const bool messages_are_visible = messagesAreVisible(*access, name, info);
@@ -124,15 +129,15 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         for (const auto & table : info.tables)
             if (table.status == "broken" && (show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name, table.name)))
                 broken_tables.push_back(table.name);
-        res_columns[index++]->insert(broken_tables);
+        insert_next(broken_tables);
 
-        res_columns[index++]->insert(info.events_read);
-        res_columns[index++]->insert(info.bytes_read);
-        res_columns[index++]->insert(info.transactions);
-        res_columns[index++]->insert(info.rows_written);
-        res_columns[index++]->insert(info.ignored_statements);
-        res_columns[index++]->insert(messages_are_visible || info.last_error.empty() ? info.last_error : String(hidden_text));
-        res_columns[index++]->insert(static_cast<UInt64>(info.last_error_time));
+        insert_next(info.events_read);
+        insert_next(info.bytes_read);
+        insert_next(info.transactions);
+        insert_next(info.rows_written);
+        insert_next(info.ignored_statements);
+        insert_next(messages_are_visible || info.last_error.empty() ? info.last_error : String(hidden_text));
+        insert_next(static_cast<UInt64>(info.last_error_time));
     });
 }
 
@@ -172,14 +177,19 @@ void StorageSystemMaterializedMySQLTables::fillData(
                 continue;
 
             size_t index = 0;
-            res_columns[index++]->insert(name);
-            res_columns[index++]->insert(table.name);
-            res_columns[index++]->insert(table.status);
+            auto insert_next = [&](const Field & value)
+            {
+                res_columns[index]->insert(value);
+                ++index;
+            };
+            insert_next(name);
+            insert_next(table.name);
+            insert_next(table.status);
             /// The reason can name other tables: in the statement which has stopped the table, or in itself
             /// (the other table of an exchange of a partition). The statement can have the values of the rows.
-            res_columns[index++]->insert(messages_are_visible || table.message.empty() ? table.message : String(hidden_text));
-            res_columns[index++]->insert(table.rows_read);
-            res_columns[index++]->insert(table.rows_written);
+            insert_next(messages_are_visible || table.message.empty() ? table.message : String(hidden_text));
+            insert_next(table.rows_read);
+            insert_next(table.rows_written);
         }
     });
 }

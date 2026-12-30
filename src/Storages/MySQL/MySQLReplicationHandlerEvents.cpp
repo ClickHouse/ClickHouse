@@ -1741,13 +1741,15 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
                 case RowsEvent::Kind::Write:
                     decoder.decodeRow(in, event.columns_present, buffer.columns);
                     is_deleted.push_back(static_cast<UInt8>(0));
-                    versions.push_back(next_version++);
+                    versions.push_back(next_version);
+                    ++next_version;
                     break;
 
                 case RowsEvent::Kind::Delete:
                     decoder.decodeRow(in, event.columns_present, buffer.columns, &buffer.identity_columns);
                     is_deleted.push_back(static_cast<UInt8>(1));
-                    versions.push_back(next_version++);
+                    versions.push_back(next_version);
+                    ++next_version;
                     break;
 
                 case RowsEvent::Kind::Update:
@@ -1766,12 +1768,14 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
                     {
                         decoder.decodeRow(before, event.columns_present, buffer.columns, &buffer.identity_columns);
                         is_deleted.push_back(static_cast<UInt8>(1));
-                        versions.push_back(next_version++);
+                        versions.push_back(next_version);
+                        ++next_version;
                     }
 
                     decoder.decodeRow(after, event.columns_present_after, buffer.columns);
                     is_deleted.push_back(static_cast<UInt8>(0));
-                    versions.push_back(next_version++);
+                    versions.push_back(next_version);
+                    ++next_version;
                     break;
                 }
             }
@@ -1890,7 +1894,10 @@ void MySQLReplicationHandler::commitPreparedTransaction(const String & xid)
         const size_t count = rows.front()->size();
         auto & versions = assert_cast<ColumnUInt64 &>(*rows.back()).getData();
         for (auto & version : versions)
-            version = next_version++;
+        {
+            version = next_version;
+            ++next_version;
+        }
 
         for (size_t i = 0; i < rows.size(); ++i)
             buffer.columns[i]->insertRangeFrom(*rows[i], 0, count);

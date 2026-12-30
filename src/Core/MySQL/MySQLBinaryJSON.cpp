@@ -95,7 +95,8 @@ struct Fragment
         for (size_t i = 0; i < 5; ++i)
         {
             check(offset, 1);
-            const UInt8 byte = static_cast<UInt8>(data[offset++]);
+            const UInt8 byte = static_cast<UInt8>(data[offset]);
+            ++offset;
             res |= static_cast<UInt64>(byte & 0x7F) << (7 * i);
             if (!(byte & 0x80))
                 return res;
@@ -148,14 +149,18 @@ void writePadded(UInt64 value, size_t width, WriteBuffer & out)
     size_t size = 0;
     do
     {
-        digits[size++] = static_cast<char>('0' + value % 10);
+        digits[size] = static_cast<char>('0' + value % 10);
+        ++size;
         value /= 10;
     } while (value);
 
     for (size_t i = size; i < width; ++i)
         out.write('0');
     while (size)
-        out.write(digits[--size]);
+    {
+        --size;
+        out.write(digits[size]);
+    }
 }
 
 /// A value of a temporal type inside of JSON: eight bytes of the packed form.

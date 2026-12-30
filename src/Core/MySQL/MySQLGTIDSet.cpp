@@ -116,7 +116,10 @@ std::array<UInt8, 16> parseServerUUID(std::string_view text)
 
         valid = isHexDigit(text[i]) && isHexDigit(text[i + 1]);
         if (valid)
-            res[byte++] = unhex2(text.data() + i);
+        {
+            res[byte] = unhex2(text.data() + i);
+            ++byte;
+        }
         i += 2;
     }
 

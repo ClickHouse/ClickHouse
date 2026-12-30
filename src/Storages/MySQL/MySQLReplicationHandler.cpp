@@ -1587,7 +1587,8 @@ void MySQLReplicationHandler::dumpTable(Connection & connection, const String & 
     const Block header(std::move(header_columns));
 
     /// All the rows which are read have one version: the changes from the binary log have larger ones.
-    const UInt64 version = next_version++;
+    const UInt64 version = next_version;
+    ++next_version;
     if (next_version > state.next_version)
     {
         state.next_version = next_version + version_reservation;
@@ -2103,7 +2104,8 @@ void MySQLReplicationHandler::executeCommand(Command command)
     UInt64 id = 0;
     {
         std::lock_guard lock(commands_mutex);
-        id = ++last_command_id;
+        ++last_command_id;
+        id = last_command_id;
         command.id = id;
         commands.push_back(std::move(command));
     }

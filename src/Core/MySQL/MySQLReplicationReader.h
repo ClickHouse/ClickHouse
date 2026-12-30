@@ -60,7 +60,9 @@ public:
     UInt8 readUInt8()
     {
         check(1);
-        return static_cast<UInt8>(*pos++);
+        const UInt8 res = static_cast<UInt8>(*pos);
+        ++pos;
+        return res;
     }
 
     /// Little endian, `size` is from 1 to 8.
