@@ -466,14 +466,13 @@ MutableColumns makeMutableColumns(const Block & block, size_t rows_to_reserve = 
     return columns;
 }
 
-/// The blocks are sorted by the names that their header gives to the keys.
-SortDescription getSortDescription(const Block & header, const VectorWithMemoryTracking<size_t> & key_positions)
+PositionalSortDescription getSortDescription(const VectorWithMemoryTracking<size_t> & key_positions)
 {
-    SortDescription description;
+    PositionalSortDescription description;
     std::unordered_set<size_t> used_positions;
     for (size_t position : key_positions)
         if (used_positions.insert(position).second)
-            description.emplace_back(header.getByPosition(position).name, /*direction*/ 1, MergeJoin::nulls_direction);
+            description.emplace_back(SortColumnOrder{.direction = 1, .nulls_direction = MergeJoin::nulls_direction}, position);
     return description;
 }
 
@@ -687,8 +686,8 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
         right_key_positions.push_back(key.right);
     }
 
-    left_sort_description = getSortDescription(left_sample_block, left_key_positions);
-    right_sort_description = getSortDescription(right_sample_block, right_key_positions);
+    left_sort_description = getSortDescription(left_key_positions);
+    right_sort_description = getSortDescription(right_key_positions);
 
     /// The added columns are the columns that are not keys, and then the keys that the result has.
     Block right_keys;
