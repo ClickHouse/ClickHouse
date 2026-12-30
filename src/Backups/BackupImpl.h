@@ -27,7 +27,7 @@ class IArchiveReader;
 class IArchiveWriter;
 class TemporaryDataRawFile;
 class TemporaryDataOnDiskScope;
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
 class BackupEncryptionSidecar;
 #endif
 
@@ -41,8 +41,7 @@ class BackupImpl : public IBackup
     /// Reopens a destination this backup already owns, which needs the writer, the lock file and the
     /// helpers below that claim and release it.
     friend class BackupResumer;
-#endif
-#if CLICKHOUSE_CLOUD && USE_SSL
+
     /// Owns `encryption_config.json` in the destination, which needs the writer, the reader and the
     /// archive name.
     friend class BackupEncryptionSidecar;
@@ -112,7 +111,7 @@ public:
     size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const override;
     void writeFile(const BackupFileInfo & info, BackupEntryPtr entry) override;
     void writeFilePack(size_t pack_id, const PackMembers & members) override;
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// See `getBackupEncryptionKeyInfos`, which is how the rest of the code reaches it.
     BackupEncryptionSidecar & getEncryptionSidecar() const { return *encryption_sidecar; }
 #endif
@@ -306,7 +305,7 @@ private:
     std::shared_ptr<IArchiveReader> archive_reader;
     std::shared_ptr<IArchiveWriter> archive_writer;
     String lock_file_name;
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// `encryption_config.json` next to the backup, if this one holds files of KMS-encrypted disks.
     /// It keeps the keys and its own size, which the sizes reported here include.
     std::unique_ptr<BackupEncryptionSidecar> encryption_sidecar;
