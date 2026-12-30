@@ -466,6 +466,7 @@ struct HashJoin::DelayedBuild
     };
 
     /// The thresholds for an early round on repeated keys. A round forced by a size limit can run sooner.
+    /// Over the spill threshold, a round needs no minimum of rows.
     static constexpr size_t min_waiting_rows_for_round = 1 << 20;
     static constexpr size_t min_rows_per_key_for_round = 4;
 
@@ -496,6 +497,7 @@ struct HashJoin::DelayedBuild
 
     /// The waiting counts include all streams until `openRound` finishes planning.
     std::atomic<size_t> waiting_rows = 0;
+    std::atomic<size_t> waiting_block_bytes = 0;
     std::atomic<size_t> rows_at_refresh = 0;
     /// Written by the refresher under `refresh_mutex`, read by `openRound` under the exclusive lock.
     RoundPlan last_plan;
@@ -527,6 +529,7 @@ struct HashJoin::DelayedBuild
     void resetWaitingCounters()
     {
         rows_taken.fetch_add(waiting_rows.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
+        waiting_block_bytes.store(0, std::memory_order_relaxed);
         rows_at_refresh.store(0, std::memory_order_relaxed);
         estimated_next_round_bytes.store(0, std::memory_order_relaxed);
         estimated_min_next_round_bytes.store(0, std::memory_order_relaxed);
@@ -1631,6 +1634,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
         data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
         countRowsDroppedBeforeStore(dropped_rows);
         delayed->waiting_key_bytes += key_bytes;
+        delayed->waiting_block_bytes.fetch_add(block_bytes, std::memory_order_relaxed);
         waiting_rows = delayed->waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
     }
     doDebugAsserts();
@@ -2967,7 +2971,8 @@ bool HashJoin::canRunRepeatedRounds() const
 bool HashJoin::repeatedRoundDue() const
 {
     /// A store can force a round for a limit or to free waiting columns. Otherwise only run
-    /// when the maps can drop blocks, and double the number of input rows between rounds.
+    /// when the maps can drop blocks, and double the number of input rows between rounds, unless the join is over the
+    /// spill threshold.
     /// Compare the key estimate with the rows it was made from, as other streams store while one refreshes it.
     auto & state = *delayed;
     if (state.stopped())
@@ -2976,7 +2981,11 @@ bool HashJoin::repeatedRoundDue() const
         return true;
     const size_t taken = state.rows_taken.load(std::memory_order_relaxed);
     const size_t waiting = state.waiting_rows.load(std::memory_order_relaxed);
-    return waiting >= std::max(DelayedBuild::min_waiting_rows_for_round, taken)
+    /// A `GraceHashJoin` bucket takes blocks past the spill threshold when no split can help, and right after a split. A round
+    /// drops the blocks that only repeat keys, so run it as soon as the waiting blocks are half of the join.
+    const bool over_threshold = data->budget->exhausted()
+        && state.waiting_block_bytes.load(std::memory_order_relaxed) >= data->budget->getUsed() / 2;
+    return (over_threshold || waiting >= std::max(DelayedBuild::min_waiting_rows_for_round, taken))
         && taken + state.rows_at_refresh.load(std::memory_order_relaxed)
             >= DelayedBuild::min_rows_per_key_for_round * state.estimated_keys.load(std::memory_order_relaxed)
         && canRunRepeatedRounds();
