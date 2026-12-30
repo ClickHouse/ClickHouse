@@ -16,7 +16,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/StorageID.h>
-#include <Interpreters/TableJoin.h>
 #include <Parsers/IAST.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -745,6 +744,12 @@ public:
             auto merging_sorted_step = std::make_unique<SortingStep>(
                 new_split_node.step->getOutputHeader(), sort_description, sorting_step->getSettings(), limit, read_till_end);
             merging_sorted_step->setStepDescription("merge sorted streams from replicas");
+
+            /// Buffering reads all replicas ahead. Their requests for read tasks come with their rows, so they get the next task
+            /// without waiting for the merge. With a limit, the merge needs only a few rows.
+            if (limit == 0)
+                merging_sorted_step->enableBuffering();
+
             parent_node->step = std::move(merging_sorted_step);
             parent_node->children = {&new_split_node};
             return;

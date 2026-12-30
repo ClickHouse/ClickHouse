@@ -34,7 +34,7 @@ struct DivideFloatingImpl
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
 
     template <typename Result = ResultType>
-    static NO_SANITIZE_UNDEFINED Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
+    static NO_SANITIZE_UNDEFINED Result apply(A a, B b)
     {
         return static_cast<Result>(a) / static_cast<Result>(b);
     }
