@@ -752,7 +752,9 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     if (!classified)
         return false;
 
-    auto stats = storage->getColumnDefaultnessStats(classified->column_name, query_context);
+    /// The snapshot that the row scan of the table would read, so that the stats are consistent with it.
+    const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
+    auto stats = storage->getColumnDefaultnessStats(classified->column_name, storage_snapshot, query_context);
     if (!stats)
         return false;
 
@@ -1239,6 +1241,10 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
     /// so the filters keyed by that name must not be applied to it.
     if (storage->isSyntheticDataSource())
+        return;
+
+    /// The inserted block that a materialized view reads is not the table of the caller's filters.
+    if (query_context->ignoresAdditionalTableFilters(*storage))
         return;
 
     const auto & settings = query_context->getSettingsRef();

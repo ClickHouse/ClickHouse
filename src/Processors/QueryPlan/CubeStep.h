@@ -1,26 +1,24 @@
 #pragma once
+#include <Core/Names.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Core/Names.h>
-#include <Interpreters/Aggregator.h>
 
 namespace DB
 {
-
-struct AggregatingTransformParams;
-using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
 /// WITH CUBE. See CubeTransform.
 class CubeStep : public ITransformingStep
 {
 public:
-    CubeStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_);
+    CubeStep(AggregationDescription description_, AggregationSettings aggregation_settings_);
 
     [[nodiscard]] String getName() const override { return "Cube"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
-    [[nodiscard]] const Aggregator::Params & getParams() const;
+    /// The input has the keys and then the states of the aggregates.
+    [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
@@ -31,13 +29,14 @@ public:
     void serialize(Serialization & ctx) const override;
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
     [[nodiscard]] bool isSerializable() const override { return true; }
+
 private:
     void updateOutputHeader() override;
 
-    size_t keys_size;
-    Aggregator::Params params;
-    bool final;
-    bool use_nulls;
+    [[nodiscard]] SharedHeader makeOutputHeader() const;
+
+    AggregationDescription description;
+    AggregationSettings aggregation_settings;
     NameSet conditions_copied_below;
 };
 
