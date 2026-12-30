@@ -1101,7 +1101,7 @@ def test_plain_optimize_rejected_with_catalog(started_cluster):
     error = str(exc_info.value)
     assert (
         "OPTIMIZE is not supported for catalog-backed Iceberg tables in this build" in error
-        or "Enable `allow_experimental_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables." in error
+        or "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables." in error
     ), error
     assert catalog_state() == state_before
     assert node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before

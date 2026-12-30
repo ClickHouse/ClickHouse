@@ -1067,6 +1067,8 @@ The oldest supported serialization version is `21`. A sender does not serialize 
 
 Inside the plan stream, every step carries its settings as a settings list in the same encoding as the [Query packet's settings list](#setting) in the `STRINGS_WITH_FLAGS` form: zero or more `(String name, VarUInt flags, String value)` triples, terminated by an empty name. Only the settings that the step changed from their defaults are written. The writer sets only the `Important` flag (`0x01`), for a plan setting declared important. A receiver that does not know a setting name skips the entry with a warning if `Important` is not set, and rejects the plan with `UNKNOWN_SETTING` (code `115`) if it is set.
 
+**Byte order on big-endian platforms.** The fixed-width numbers of the constants in the plan stream (parameters of aggregate and window functions, `WITH FILL` bounds, window frame offsets) are little-endian. The element count of a constant that is an array, a tuple or a map is an exception: it is in the byte order of the sender. Before version 27.1, a server on a big-endian platform (s390x) wrote and read all these numbers in its own byte order. No serialization version marks the correction, because the layout and the sizes are the same: between a big-endian server older than 27.1 and any other server (a little-endian one, or a big-endian one of 27.1 or later), the numbers arrive reversed. Plans between little-endian servers were never affected.
+
 ## Configuration {#configuration}
 
 This section covers the tunables that shape native protocol connections:
