@@ -14,3 +14,6 @@ totals
 0	300
 materialized CTE
 1000	24950000
+filter with a set of the outer query	1
+view with SQL SECURITY DEFINER	500	12475000
+system table	1

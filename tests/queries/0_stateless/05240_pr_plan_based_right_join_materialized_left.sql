@@ -11,9 +11,10 @@
 -- plan-based, which ships a serialized plan fragment rather than SQL.
 --
 -- Plan-based ships the join itself when the left side is shippable - a `View` or a materialized view
--- over `MergeTree` - and then the fragment contains `JoinLogical`. A left side that cannot be serialized -
--- a `Memory` table, say - is sent to the replicas as a temporary table, as query-based does, and the join
--- is shipped too.
+-- over `MergeTree` - and then the fragment contains `JoinLogical`. When the left side is not
+-- shippable - a `Memory` table, say - only the right side's read is
+-- distributed and the join runs on the initiator. Both cases answer correctly, so the difference
+-- costs parallelism rather than correctness.
 --
 -- `sum(l.key)` is there because the preserved right side alone would answer the same with no left
 -- row matched.
@@ -48,6 +49,8 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3,
     parallel_replicas_for_non_replicated_merge_tree = 1,
     parallel_replicas_plan_based = 1;
 SET explain_query_plan_default = 'legacy';
+-- Keeps the `Memory` table on the left: on the right, it is sent to the replicas as a temporary table.
+SET query_plan_join_swap_table = 'false';
 SET join_algorithm = 'hash', join_use_nulls = 0;
 
 SELECT 'non-MergeTree left: reads from replicas';

@@ -1,4 +1,5 @@
 #include <functional>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
@@ -52,9 +53,9 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/StorageFromMergeTreeProjection.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageLog.h>
 #include <Storages/StorageMemory.h>
 #include <Storages/StorageMerge.h>
-#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -208,19 +209,6 @@ static bool subtreeHasStep(const QueryPlan::Node * node, const std::function<boo
     return false;
 }
 
-/// A step that keeps a broadcast side from running into a temporary table, see `runIntoTemporaryTable`:
-/// - a lookup into a dictionary or a `Join` table reads only the keys it needs, and a `cache` dictionary cannot be read in full;
-/// - the table keeps the rows, not the totals;
-/// - a materialized CTE is filled later, above the join.
-static bool keepsSideFromTemporaryTable(const IQueryPlanStep & step)
-{
-    if (typeid_cast<const JoinStepLogicalLookup *>(&step) || typeid_cast<const TotalsHavingStep *>(&step))
-        return true;
-    if (const auto * read = typeid_cast<const ReadFromMemoryStorageStep *>(&step))
-        if (const auto * memory = typeid_cast<const StorageMemory *>(read->getStorage().get()); memory && memory->getMaterializedCTE())
-            return true;
-    return false;
-}
 
 static bool isSplitMarker(const IQueryPlanStep & step)
 {
@@ -464,14 +452,57 @@ static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, cons
         node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, visited); });
 }
 
+/// A broadcast side that `runIntoTemporaryTable` runs: a read of a `Memory`, temporary, `Log` or `TinyLog` table, with only
+/// expressions and filters above it. Such a side reads only the rows that are already in the table, so running it during the
+/// plan optimization gives the same rows as running it with the query.
+static bool sideCanRunIntoTemporaryTable(const QueryPlan::Node * node)
+{
+    const auto & step = *node->step;
+    if (node->children.empty())
+    {
+        if (typeid_cast<const ReadFromStorageLogStep *>(&step))
+            return true;
+        const auto * read = typeid_cast<const ReadFromMemoryStorageStep *>(&step);
+        if (!read || read->isDelayedReadForGlobalSubqueries())
+            return false;
+        const auto * memory = typeid_cast<const StorageMemory *>(read->getStorage().get());
+        return memory && !memory->getMaterializedCTE();
+    }
+
+    if (node->children.size() != 1 || (!typeid_cast<const ExpressionStep *>(&step) && !typeid_cast<const FilterStep *>(&step)))
+        return false;
+    return sideCanRunIntoTemporaryTable(node->children.front());
+}
+
+/// True if an expression of the subtree uses the set of a subquery that is not built yet. Such a set is built when the query
+/// runs, by a step above the subtree.
+static bool usesSetNotBuiltYet(const QueryPlan::Node * node)
+{
+    return checkQueryPlanActionDAGs(node, [](const ActionsDAG & dag)
+    {
+        for (const auto & dag_node : dag.getNodes())
+        {
+            if (!dag_node.column || !WhichDataType(dag_node.result_type).isSet())
+                continue;
+            const auto * column_set = typeid_cast<const ColumnSet *>(dag_node.column->getDataColumnPtr().get());
+            if (!column_set)
+                continue;
+            const auto * from_subquery = typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get());
+            if (from_subquery && !from_subquery->get())
+                return true;
+        }
+        return false;
+    });
+}
+
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
 {
     QueryPlan & query_plan;
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
     const Optimization::ExtraSettings & extra_settings;
-    /// The temporary tables made by `runIntoTemporaryTable`.
-    NameSet temporary_tables;
+    /// The temporary tables made by `runIntoTemporaryTable`, with the query contexts that hold them.
+    MapWithMemoryTracking<String, ContextPtr> temporary_tables;
 
 public:
     ApplyParallelReplicasVisitor(
@@ -487,7 +518,7 @@ public:
     {
     }
 
-    [[nodiscard]] const NameSet & getTemporaryTables() const { return temporary_tables; }
+    [[nodiscard]] const MapWithMemoryTracking<String, ContextPtr> & getTemporaryTables() const { return temporary_tables; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
@@ -524,12 +555,14 @@ public:
     /// Runs the subtree here and writes its result into a temporary table of the query, which is sent to the replicas with
     /// the query. Returns a node that reads the table by its name, which a replica resolves to the table it received, or
     /// nullptr if the subtree cannot be written into a table.
-    QueryPlan::Node * runIntoTemporaryTable(QueryPlan::Node * subtree)
+    QueryPlan::Node * runIntoTemporaryTable(QueryPlan::Node * subtree, QueryPlan::Node * coordinated)
     {
-        const auto current_query_context = CurrentThread::tryGetQueryContext();
-        if (!current_query_context)
+        /// The fragment is sent and resolved with the context of the coordinated read, which may have a query context of its
+        /// own, e.g. in a view with `SQL SECURITY DEFINER`.
+        const auto reads = collectReadsToDistribute(coordinated);
+        if (reads.empty())
             return nullptr;
-        const auto query_context = current_query_context->getQueryContext();
+        const auto query_context = typeid_cast<const ReadFromMergeTree &>(*reads.front().node->step).getContext()->getQueryContext();
 
         /// The read finds the columns of the table by the names of the header. The table stores the columns that are not
         /// constant, and the constant ones are added back after the read, with their values from the header.
@@ -568,7 +601,7 @@ public:
         auto table = executeQueryPlanIntoTemporaryTable(
             subtree_plan, subtree_optimization_settings, stored_header->getNamesAndTypesList(), query_context);
         query_context->addExternalTable(table_name, std::move(table));
-        temporary_tables.insert(table_name);
+        temporary_tables.emplace(table_name, query_context);
 
         auto & read_node = nodes.emplace_back();
         read_node.step = std::make_unique<ReadFromTableStep>(stored_header, table_name, TableExpressionModifiers{});
@@ -614,21 +647,27 @@ public:
         const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
         auto *& broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
 
-        /// A broadcast side with a step that cannot be serialized, e.g. a read of a `Memory` table, runs here into a temporary
-        /// table, as for a `GLOBAL JOIN`. The table goes to the replicas with the query, which lets the join run on the replicas.
-        if (const auto * offending = findNonSerializableStep(broadcast_child);
-            offending && !subtreeHasStep(broadcast_child, keepsSideFromTemporaryTable)
+        /// A broadcast side that reads a `Memory`, temporary or `Log` table, which cannot be serialized, runs here into a
+        /// temporary table, as for a `GLOBAL JOIN`. The table goes to the replicas with the query, which lets the join run on
+        /// the replicas. Only the right side, from which the join builds its hash table: the left side streams through the join.
+        /// The build of a runtime filter on top of the side stays in the plan, so that every replica builds the filter from the
+        /// table.
+        QueryPlan::Node ** side = &broadcast_child;
+        while (typeid_cast<const BuildRuntimeFilterStep *>((*side)->step.get()) && (*side)->children.size() == 1)
+            side = &(*side)->children.front();
+        if (const auto * offending = findNonSerializableStep(*side); offending && broadcast_side == JoinSide::Right
+            && sideCanRunIntoTemporaryTable(*side) && !usesSetNotBuiltYet(*side)
             && node->step->isSerializable() && !findNonSerializableStep(coordinated_child, isSplitMarker))
         {
             /// Running the side consumes its nodes.
             const auto offending_step_name = offending->step->getName();
-            if (auto * read_of_table = runIntoTemporaryTable(broadcast_child))
+            if (auto * read_of_table = runIntoTemporaryTable(*side, coordinated_child))
             {
                 LOG_DEBUG(
                     getLogger("ApplyParallelReplicas"),
                     "The broadcast side of the join with step '{}' is sent to the replicas as a temporary table",
                     offending_step_name);
-                broadcast_child = read_of_table;
+                *side = read_of_table;
             }
         }
 
@@ -970,6 +1009,10 @@ public:
 
         // build plan fragment
         auto [plan_fragment, context] = buildPlanFragment(current_node);
+        /// No read of the fragment can use parallel replicas anymore, e.g. after a read of a system table disabled them. The
+        /// split is left as a pass-through, and the subtree runs here.
+        if (!context)
+            return;
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
@@ -1287,12 +1330,8 @@ void applyParallelReplicas(
 
 /// A split that is not converted, e.g. because of a set that cannot be shipped, leaves its subtree to run here. A broadcast
 /// side sent as a temporary table is then read from the table here, see `runIntoTemporaryTable`.
-static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const NameSet & temporary_tables)
+static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables)
 {
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    if (!query_context)
-        return;
-
     VectorWithMemoryTracking<QueryPlan::Node *> reads;
     VectorWithMemoryTracking<QueryPlan::Node *> stack{query_plan.getRootNode()};
     while (!stack.empty())
@@ -1309,7 +1348,7 @@ static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const Nam
     {
         QueryPlan read_plan;
         read_plan.addStep(node->step->clone());
-        read_plan.resolveStorages(query_context);
+        read_plan.resolveStorages(temporary_tables.at(typeid_cast<const ReadFromTableStep &>(*node->step).getTable()));
         query_plan.replaceNodeWithPlan(node, std::move(read_plan));
     }
 }

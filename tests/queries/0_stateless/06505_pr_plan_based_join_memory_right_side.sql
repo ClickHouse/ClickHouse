@@ -1,7 +1,7 @@
--- Plan-based parallel replicas run a broadcast side of a join that cannot be serialized, e.g. a read of a `Memory` table,
--- on the initiator into a temporary table, as for a `GLOBAL JOIN`, and the join runs on the replicas. A temporary table of
--- the session exists only on the initiator, so its join returns the right result only if the replicas get its rows.
--- Over `max_rows_to_transfer`, the query fails, as with query-based parallel replicas.
+-- Plan-based parallel replicas run the right side of a join that reads a `Memory`, temporary or `Log` table, which cannot be
+-- serialized, on the initiator into a temporary table, as for a `GLOBAL JOIN`, and the join runs on the replicas. A temporary
+-- table of the session exists only on the initiator, so its join returns the right result only if the replicas get its rows.
+-- Over `max_rows_to_transfer`, the query fails, as with query-based parallel replicas. Any other side stays on the initiator.
 
 DROP TABLE IF EXISTS jm_fact;
 DROP TABLE IF EXISTS jm_dim;
@@ -68,7 +68,19 @@ WITH d AS MATERIALIZED (SELECT k, v FROM jm_dim)
 SELECT count(), sum(r.v) FROM jm_fact INNER JOIN (SELECT k, v FROM d UNION ALL SELECT k, v FROM d) AS r USING (k)
 SETTINGS enable_materialized_cte = 1;
 
-SELECT count() FROM jm_fact JOIN jm_dim ON jm_fact.k = jm_dim.k SETTINGS max_rows_to_transfer = 100; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+-- The set of the `IN` pushed down into the side is built when the query runs, so the side stays on the initiator.
+SELECT 'filter with a set of the outer query', count() FROM jm_fact JOIN jm_log ON jm_fact.k = jm_log.k WHERE jm_log.v IN (SELECT 100);
+
+-- The fragment is resolved with the query context of the view, which holds the temporary table.
+DROP VIEW IF EXISTS jm_fact_v;
+CREATE VIEW jm_fact_v DEFINER = default SQL SECURITY DEFINER AS SELECT k FROM jm_fact;
+SELECT 'view with SQL SECURITY DEFINER', count(), sum(jm_log.v) FROM jm_fact_v AS f JOIN jm_log ON f.k = jm_log.k;
+DROP VIEW jm_fact_v;
+
+-- A read of a system table that disables parallel replicas.
+SELECT 'system table', count() > 0 FROM jm_fact LEFT JOIN (SELECT length(name) AS k FROM system.functions) AS f ON jm_fact.k = f.k;
+
+SELECT count(), sum(jm_dim.v) FROM jm_fact JOIN jm_dim ON jm_fact.k = jm_dim.k SETTINGS max_rows_to_transfer = 100; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 DROP TABLE jm_fact;
 DROP TABLE jm_dim;

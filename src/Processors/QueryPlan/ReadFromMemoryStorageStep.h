@@ -68,6 +68,9 @@ public:
 
     [[nodiscard]] const StoragePtr & getStorage() const { return storage; }
 
+    /// Whether the step takes the blocks of the storage when the query runs, as for a table of a `GLOBAL` subquery.
+    [[nodiscard]] bool isDelayedReadForGlobalSubqueries() const { return delay_read_for_global_sub_queries; }
+
     /// The key of the query condition cache for the filter of the query pushed down to this step,
     /// or std::nullopt if the cache cannot be used for it. See `updateQueryConditionCache`.
     [[nodiscard]] std::optional<UInt64> getFilterConditionHashForQueryConditionCache() const;
