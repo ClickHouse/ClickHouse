@@ -5,6 +5,10 @@
 SET enable_analyzer = 1;
 SET query_plan_merge_filters_into_join = 1;
 SET query_plan_filter_push_down = 0;
+SET query_plan_optimize_join_order_limit = 64;
+SET query_plan_merge_expression_into_join = 1;
+-- The last check counts `Filter` steps in the plan: a runtime join filter, which a randomized join order can add, is also one.
+SET enable_join_runtime_filters = 0;
 
 DROP TABLE IF EXISTS va;
 DROP TABLE IF EXISTS vb;
