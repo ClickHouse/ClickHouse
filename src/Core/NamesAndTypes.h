@@ -16,6 +16,7 @@
 namespace DB
 {
 
+using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 class ReadBuffer;

@@ -13,7 +13,6 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/HTTPCommon.h>
@@ -83,8 +82,8 @@ void JWTProvider::storeAccessTokenFromResponse(const Poco::JSON::Object::Ptr & t
 
 JWTProvider::JWTProvider(
     JWTProviderOptions options,
-    WriteBuffer & out,
-    WriteBuffer & err)
+    std::ostream & out,
+    std::ostream & err)
     : oauth_url(normalizeOAuthIssuerURL(std::move(options.auth_url)))
     , oauth_client_id(std::move(options.client_id))
     , oauth_client_secret(std::move(options.client_secret))
@@ -277,7 +276,7 @@ void JWTProvider::deviceCodeLogin()
         = Poco::Timestamp().epochTime() + device_code_object->getValue<int>("expires_in");
 
     output_stream << formatDeviceLoginInstructions(
-        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI()) << flush;
+        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI());
 
     const std::string open_url = browserVerificationURL(verification_uri_complete, verification_uri);
     if (!verification_uri_complete.empty())
@@ -301,7 +300,7 @@ void JWTProvider::deviceCodeLogin()
         }
 
         error_stream << "Warning: token polling failed (" << failure_message << "); retrying in "
-                     << interval_seconds << "s\n" << flush;
+                     << interval_seconds << "s\n";
     };
 
     while (Poco::Timestamp().epochTime() < expires_at_ts)
@@ -499,7 +498,7 @@ void JWTProvider::tryOpenURLInBrowser(const std::string & url)
 #endif
 }
 
-void JWTProvider::tryPrintQRCode(const std::string & url, WriteBuffer & out)
+void JWTProvider::tryPrintQRCode(const std::string & url, std::ostream & out)
 {
     if (url.empty())
         return;
@@ -534,19 +533,17 @@ void JWTProvider::tryPrintQRCode(const std::string & url, WriteBuffer & out)
         return;
     }
 
-    /// Flushed here: the code is read from another process, which is a wait.
-    out << "\nQR code for the shortcut URL (scan with another device):\n" << flush;
+    out << "\nQR code for the shortcut URL (scan with another device):\n";
     char buffer[4096];
     ssize_t n = 0;
     while ((n = read(pipefd[0], buffer, sizeof(buffer))) > 0)
-        out.write(buffer, static_cast<size_t>(n));
-    out << flush;
+        out.write(buffer, static_cast<std::streamsize>(n));
     closeFD(pipefd[0]);
 
     int wait_status = 0;
     waitpid(pid, &wait_status, 0);
     if (WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0)
-        out << "\n" << flush;
+        out << "\n";
 #else
     (void)url;
     (void)out;
@@ -578,8 +575,8 @@ bool JWTProviderOptions::empty() const
 std::unique_ptr<JWTProvider> createJwtProvider(
     JWTProviderOptions options,
     const std::string & host,
-    WriteBuffer & out,
-    WriteBuffer & err)
+    std::ostream & out,
+    std::ostream & err)
 {
     /// Explicit OAuth options mean that the user authenticates against their own IdP, so the generic
     /// device flow is used even for ClickHouse Cloud hosts (for example, a Cloud service with JWT

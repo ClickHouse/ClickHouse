@@ -13,8 +13,6 @@
 #include <base/range.h>
 #include <boost/container/flat_set.hpp>
 #include <base/insertAtEnd.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -130,9 +128,9 @@ namespace
 
 
     bool parseForClauses(
-        IParserBase::Pos & pos, Expected & expected, bool alter, VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
+        IParserBase::Pos & pos, Expected & expected, bool alter, std::vector<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
     {
-        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
+        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
 
         auto parse_for_clause = [&]
         {
@@ -258,7 +256,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
     String new_short_name;
     std::optional<bool> is_restrictive;
-    VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
     String storage_name;
 
     while (true)
@@ -276,7 +274,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
             }
         }
 
-        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
+        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
         if (parseForClauses(pos, expected, alter, new_filters))
         {
             insertAtEnd(filters, std::move(new_filters));
@@ -310,17 +308,16 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     query->names = std::move(names);
     query->new_short_name = std::move(new_short_name);
     query->is_restrictive = is_restrictive;
-    for (auto & [filter_type, filter] : filters)
-        query->addFilter(filter_type, std::move(filter));
+    query->filters = std::move(filters);
     query->roles = std::move(roles);
     query->storage_name = std::move(storage_name);
 
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
+std::map<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CREATE ROW POLICY"] =
     {
@@ -328,7 +325,7 @@ MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocu
 Creates a [row policy](/concepts/features/security/access-rights#row-policy-management), i.e. a filter used to determine which rows a user can read from a table.
 
 <Tip>
-Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
+Row policies make sense only for users with readonly access. If a user can modify a table or copy partitions between tables, it defeats the restrictions of row policies.
 </Tip>
 
 Syntax:

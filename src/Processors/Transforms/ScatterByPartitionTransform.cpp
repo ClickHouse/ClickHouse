@@ -1,5 +1,4 @@
 #include <Columns/IColumn.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/ColumnNumbers.h>
 #include <Interpreters/castColumn.h>
 #include <Processors/Port.h>
@@ -238,10 +237,10 @@ void ScatterByPartitionTransform::generateOutputChunks()
         if (cast_type && !cast_type->equals(*hash_input_types[i]))
         {
             auto casted = castColumn({column, hash_input_types[i], ""}, cast_type);
-            replaceNegativeZeros(casted)->computeHashInto(0, num_rows, hash.data(), false);
+            casted->computeHashInto(0, num_rows, hash.data(), false);
         }
         else
-            replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
+            column->computeHashInto(0, num_rows, hash.data(), false);
     }
 
     selector.resize(num_rows);

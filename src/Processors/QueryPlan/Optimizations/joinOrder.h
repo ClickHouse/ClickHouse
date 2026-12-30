@@ -50,9 +50,6 @@ struct DPJoinEntry
     /// For join nodes
     JoinOperator join_operator;
     JoinMethod join_method = JoinMethod::None;
-    /// For a merge join: the column its result is sorted by (the key of its left input), and whether it is sharded.
-    String merge_order_column;
-    bool sharded = false;
 
     /// For leaf nodes
     int relation_id = -1;
@@ -187,10 +184,12 @@ struct QueryGraph
     {
         Names prefix;
         size_t primary_key_prefix = 0;
-        bool from_join = false;
     };
     /// Per relation. Called by DPsub only when it uses interesting orders, since it probes the storage order of every input.
     std::function<VectorWithMemoryTracking<ReadInOrder>(const VectorWithMemoryTracking<NameSet> & candidates)> find_read_in_order_prefixes;
+
+    /// Whether `columns` of a relation include all the columns of the sorting key of the table it reads.
+    std::function<bool(size_t relation, const NameSet & columns)> covers_sorting_key;
 
     /// Build equivalence classes from existing edges. Call after all edges are populated.
     void buildColumnEquivalences();

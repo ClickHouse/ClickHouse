@@ -23,26 +23,26 @@ ColumnsDescription StorageSystemZooKeeperConnection::getColumnsDescription()
     for (const auto & [feature_flag, feature_flag_string] : magic_enum::enum_entries<KeeperFeatureFlag>())
         feature_flags_enum_values.push_back(std::pair{std::string{feature_flag_string}, static_cast<Int16>(feature_flag)});
 
-    auto feature_flags_enum = make_intrusive<DataTypeEnum16>(std::move(feature_flags_enum_values));
+    auto feature_flags_enum = std::make_shared<DataTypeEnum16>(std::move(feature_flags_enum_values));
 
     return ColumnsDescription
     {
-        /* 0 */ {"name", make_intrusive<DataTypeString>(), "ZooKeeper cluster's name."},
-        /* 1 */ {"host", make_intrusive<DataTypeString>(), "The hostname/IP of the ZooKeeper node that ClickHouse connected to."},
-        /* 2 */ {"port", make_intrusive<DataTypeUInt16>(), "The port of the ZooKeeper node that ClickHouse connected to."},
-        /* 3 */ {"index", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "The index of the ZooKeeper node that ClickHouse connected to. The index is from ZooKeeper config. If not connected, this column is NULL."},
-        /* 4 */ {"connected_time", make_intrusive<DataTypeDateTime>(), "When the connection was established."},
-        /* 5 */ {"session_uptime_elapsed_seconds", make_intrusive<DataTypeUInt64>(), "Seconds elapsed since the connection was established."},
-        /* 6 */ {"is_expired", make_intrusive<DataTypeUInt8>(), "Is the current connection expired."},
-        /* 7 */ {"keeper_api_version", make_intrusive<DataTypeUInt8>(), "Keeper API version."},
-        /* 8 */ {"client_id", make_intrusive<DataTypeInt64>(), "Session id of the connection."},
-        /* 9 */ {"xid", make_intrusive<DataTypeInt64>(), "XID of the current session."},
-        /* 10*/ {"enabled_feature_flags", make_intrusive<DataTypeArray>(std::move(feature_flags_enum)),
+        /* 0 */ {"name", std::make_shared<DataTypeString>(), "ZooKeeper cluster's name."},
+        /* 1 */ {"host", std::make_shared<DataTypeString>(), "The hostname/IP of the ZooKeeper node that ClickHouse connected to."},
+        /* 2 */ {"port", std::make_shared<DataTypeUInt16>(), "The port of the ZooKeeper node that ClickHouse connected to."},
+        /* 3 */ {"index", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "The index of the ZooKeeper node that ClickHouse connected to. The index is from ZooKeeper config. If not connected, this column is NULL."},
+        /* 4 */ {"connected_time", std::make_shared<DataTypeDateTime>(), "When the connection was established."},
+        /* 5 */ {"session_uptime_elapsed_seconds", std::make_shared<DataTypeUInt64>(), "Seconds elapsed since the connection was established."},
+        /* 6 */ {"is_expired", std::make_shared<DataTypeUInt8>(), "Is the current connection expired."},
+        /* 7 */ {"keeper_api_version", std::make_shared<DataTypeUInt8>(), "Keeper API version."},
+        /* 8 */ {"client_id", std::make_shared<DataTypeInt64>(), "Session id of the connection."},
+        /* 9 */ {"xid", std::make_shared<DataTypeInt64>(), "XID of the current session."},
+        /* 10*/ {"enabled_feature_flags", std::make_shared<DataTypeArray>(std::move(feature_flags_enum)),
             "Feature flags which are enabled. Only applicable to ClickHouse Keeper."
         },
-        /* 11*/ {"availability_zone", make_intrusive<DataTypeString>(), "Availability zone"},
-        /* 12*/ {"session_timeout_ms", make_intrusive<DataTypeUInt64>(), "Session timeout (in milliseconds)"},
-        /* 13*/ {"last_zxid_seen", make_intrusive<DataTypeInt64>(), "Last zxid seen by the current session."},
+        /* 11*/ {"availability_zone", std::make_shared<DataTypeString>(), "Availability zone"},
+        /* 12*/ {"session_timeout_ms", std::make_shared<DataTypeUInt64>(), "Session timeout (in milliseconds)"},
+        /* 13*/ {"last_zxid_seen", std::make_shared<DataTypeInt64>(), "Last zxid seen by the current session."},
     };
 }
 

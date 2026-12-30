@@ -65,21 +65,6 @@ From what number of keys, a two-level aggregation starts. 0 - the threshold is n
 
 From what size of the aggregation state in bytes, a two-level aggregation begins to be used. 0 - the threshold is not set. Two-level aggregation is used when at least one of the thresholds is triggered.
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nested tuples of a GROUP BY key are unwrapped at every level, except with ROLLUP, CUBE and GROUPING SETS. `compatibility` with an earlier version keeps `(a, b)` of `GROUP BY ((a, b), c)` as one key."}]}]}/>
-
-Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
-
-It does not apply to `WITH ROLLUP`, `WITH CUBE` and `GROUPING SETS`, where `(a, b)` stays one key. The element of a one-element `tuple(...)` always stays one key.
-
-Possible values:
-
-- 0 - Only the outer tuple is unwrapped, so `(a, b)` stays one key, as in versions before 26.12.
-- 1 - Tuples are unwrapped at every level.
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

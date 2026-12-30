@@ -12,9 +12,6 @@ ACCESS_DENIED: SELECT ON db.src
 ACCESS_DENIED: SELECT ON db.src, SELECT(id) ON db.src
 -- the destination needs INSERT
 ACCESS_DENIED: INSERT ON db.dst
--- through an Alias table, the target needs INSERT too
-ACCESS_DENIED: INSERT ON db.dst
-OK
 -- every table of this server that uses the path must be readable
 ACCESS_DENIED: SELECT ON db.src_r2
 -- allowed once all of them are readable

@@ -104,11 +104,11 @@ public:
 
 private:
     /// All the previous column keys.
-    QueryTreeNodePtrWithLocalHashSet existing_keys;
+    QueryTreeNodePtrWithHashSet existing_keys;
     /// The previous column keys that compare by value. Only they make a function of them redundant.
-    QueryTreeNodePtrWithLocalHashSet exact_keys;
+    QueryTreeNodePtrWithHashSet exact_keys;
 
-    static bool isRedundantExpression(QueryTreeNodePtr function, const QueryTreeNodePtrWithLocalHashSet & keys)
+    static bool isRedundantExpression(QueryTreeNodePtr function, const QueryTreeNodePtrWithHashSet & keys)
     {
         QueryTreeNodes nodes_to_process{ function };
         while (!nodes_to_process.empty())
@@ -126,7 +126,7 @@ private:
                     if (function_arguments.empty())
                         return false;
                     const auto & function_base = function_node->getFunction();
-                    if (!function_base || !function_base->isDeterministicInScopeOfQuery() || function_base->isStateful())
+                    if (!function_base || !function_base->isDeterministicInScopeOfQuery())
                         return false;
 
                     // Process arguments in order

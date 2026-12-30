@@ -6,7 +6,9 @@ tags: ['ネイティブクライアントとインターフェイス', 'エラ�
 keywords: ['ODBC', 'Power BI Connector', '認証失敗']
 ---
 
-## 質問 {#question}
+<div id="question">
+  ## 質問
+</div>
 
 コネクタを使ってPowerBIからClickHouseに接続しようとすると、認証エラーが発生します。
 
@@ -24,13 +26,17 @@ ClickHouse is installed.
 ```
 
 <div className="ch-image-md">
-  <Frame>
-    ![Power BI ODBC 認証エラーのダイアログ](/images/knowledgebase/powerbi_odbc_authentication_error.webp)
-  </Frame>
+
+<Frame>
+
+![Power BI ODBC の認証エラーダイアログ](/images/knowledgebase/powerbi_odbc_authentication_error.webp)
+
+</Frame>
+
 </div>
 
 <div id="answer">
-  ## 回答 {#answer}
+  ## 回答
 </div>
 
 ClickHouse ODBC ドライバをバージョン [1.4.1](https://github.com/ClickHouse/clickhouse-odbc/releases/tag/1.4.1.20250523) に更新してください。

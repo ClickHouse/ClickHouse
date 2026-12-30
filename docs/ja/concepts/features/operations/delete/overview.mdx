@@ -17,7 +17,9 @@ ClickHouseでデータを削除する方法はいくつかあり、それぞれ�
 
 以下に、ClickHouseでデータを削除するさまざまな方法の概要を示します。
 
-## 論理削除 {#lightweight-deletes}
+<div id="lightweight-deletes">
+  ## 論理削除
+</div>
 
 論理削除では、行は直ちに削除済みとしてマークされ、以降のすべての `SELECT` クエリで自動的に除外されます。これらの削除済み行はその後、通常のマージサイクルの中で削除されるため、I/O の負荷を抑えられます。そのため、一定期間は、データが実際にストレージから削除されず、削除済みとしてマークされているだけの場合があります。データが確実に削除される必要がある場合は、上記の ミューテーション コマンドを検討してください。
 
@@ -34,7 +36,9 @@ DELETE FROM posts WHERE toYear(CreationDate) = 2018
 
 [論理削除](/ja/concepts/features/operations/delete/lightweight-delete)の詳細をご覧ください。
 
-## 削除ミューテーション {#delete-mutations}
+<div id="delete-mutations">
+  ## 削除ミューテーション
+</div>
 
 削除ミューテーションは、たとえば `ALTER TABLE ... DELETE` コマンドを使用して発行できます。
 
@@ -43,12 +47,12 @@ DELETE FROM posts WHERE toYear(CreationDate) = 2018
 ALTER TABLE posts DELETE WHERE toYear(CreationDate) = 2018
 ```
 
-これらは、非同期的に (デフォルト) または同期的に ([mutations&#95;sync](/ja/reference/settings/session-settings/mutations#mutations_sync) 設定で決まります) 実行できます。これらは非常に I/O 負荷が高く、`WHERE` 式に一致するすべてのパーツを書き換えます。この処理にはアトミック性がありません。ミューテーション後のパーツは準備ができ次第すぐに置き換えられるため、ミューテーションの実行中に開始された `SELECT` クエリでは、すでにミューテーション済みのパーツのデータと、まだミューテーションされていないパーツのデータの両方が見えることになります。ユーザーは [system.mutations](/ja/reference/system-tables/mutations#monitoring-mutations) テーブルで進行状況を追跡できます。これらは I/O 負荷の高い操作であり、クラスターの `SELECT` パフォーマンスに影響する可能性があるため、使用は最小限にとどめるべきです。
+これらは、同期的に (non-replicated の場合はデフォルト) または非同期的に ([mutations&#95;sync](/ja/reference/settings/session-settings/mutations#mutations_sync) 設定で決まります) 実行できます。これらは非常に I/O 負荷が高く、`WHERE` 式に一致するすべてのパーツを書き換えます。この処理にはアトミック性がありません。ミューテーション後のパーツは準備ができ次第すぐに置き換えられるため、ミューテーションの実行中に開始された `SELECT` クエリでは、すでにミューテーション済みのパーツのデータと、まだミューテーションされていないパーツのデータの両方が見えることになります。ユーザーは [system.mutations](/ja/reference/system-tables/mutations#monitoring-mutations) テーブルで進行状況を追跡できます。これらは I/O 負荷の高い操作であり、クラスターの `SELECT` パフォーマンスに影響する可能性があるため、使用は最小限にとどめるべきです。
 
 [削除ミューテーション](/ja/reference/statements/alter/delete) の詳細を参照してください。
 
 <div id="truncate-table">
-  ## テーブルをTRUNCATEする {#truncate-table}
+  ## テーブルをTRUNCATEする
 </div>
 
 テーブル内のすべてのデータを削除する必要がある場合は、以下に示す `TRUNCATE TABLE` コマンドを使用します。これは軽量な処理です。
@@ -60,7 +64,7 @@ TRUNCATE TABLE posts
 [TRUNCATE TABLE](/ja/reference/statements/truncate) の詳細については、こちらをご覧ください。
 
 <div id="drop-partition">
-  ## パーティションの削除 {#drop-partition}
+  ## パーティションの削除
 </div>
 
 データにカスタムのパーティションキーを指定している場合は、パーティションを効率的に削除できます。カーディナリティの高いパーティション化は避けてください。
@@ -72,7 +76,7 @@ ALTER TABLE posts (DROP PARTITION '2008')
 [DROP PARTITION](/ja/reference/statements/alter/partition) の詳細については、こちらをご覧ください。
 
 <div id="more-resources">
-  ## 関連リソース {#more-resources}
+  ## 関連リソース
 </div>
 
 * [ClickHouse における更新および削除の処理](https://clickhouse.com/blog/handling-updates-and-deletes-in-clickhouse)

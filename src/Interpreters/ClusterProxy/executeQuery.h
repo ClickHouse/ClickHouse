@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/ListWithMemoryTracking.h>
 #include <Client/ConnectionPool_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
@@ -39,7 +38,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 struct StorageID;
 
 struct StorageLimits;
-using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
+using StorageLimitsList = std::list<StorageLimits>;
 
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
@@ -119,13 +118,6 @@ getShardFilterGeneratorForCustomKey(const Cluster & cluster, ContextPtr context,
 bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const ContextPtr & context);
 bool canUseParallelReplicasOnInitiator(const ContextPtr & context);
 
-/// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores the
-/// tags of a series, and the others look them up by the series id or group. A replica does not have the tags stored on
-/// another server and fails with `Unknown identifier`, so a query that uses them is not executed with parallel replicas
-/// until the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090. Such a function takes the
-/// collector when it is built, during the analysis, so the query has it before parallel replicas are decided.
-bool queryUsesTimeSeriesTags(const ContextPtr & context);
-
 /// Whether 'max_execution_time_leaf' requires all leaf reading of a parallel-replicas query to happen on
 /// remote replicas. The local replica executes inside the initiator's pipeline and shares the initiator's
 /// 'QueryStatus', so it cannot be bounded by the leaf timeout separately - the leaf timeout is substituted
@@ -140,10 +132,6 @@ bool leafTimeoutRequiresRemoteOnlyLeafReading(const Settings & settings);
 /// It is the same `is_active` signal that `system.clusters` reports. Returns an empty vector when the
 /// liveness is unknown; the caller must then treat all replicas as usable.
 std::vector<bool> getReplicasLiveness(const String & cluster_name, const ClusterPtr & cluster);
-
-/// Number of replicas a parallel replicas query over `cluster` reads from, as the reading coordinator counts them:
-/// the active replicas (all of them when the liveness is unknown), at most `max_parallel_replicas`.
-size_t getReplicasCountForParallelReplicas(const ContextPtr & context, const ClusterPtr & cluster);
 
 /// Builds the `_shard_num` scalar shipped to a shard, recording which shard numbering the number belongs
 /// to: `Cluster::getShardScopeIdentity`, not the name, since a derived cluster keeps the name and may

@@ -74,7 +74,7 @@ private:
         ExpressionActionsPtr actions;
         Block input_header;
         /// Positions of the required columns in the source chunk.
-        VectorWithMemoryTracking<size_t> required_column_positions;
+        std::vector<size_t> required_column_positions;
         /// Mapping from action inputs to positions in the reduced input header.
         VectorWithMemoryTracking<ssize_t> action_input_positions;
         /// Positions of the boundary columns in the evaluated result.
@@ -124,7 +124,7 @@ private:
     bool has_repeated_unbounded_window = false;
 
     /// Rows of the current chunk selected for output; reused across chunks.
-    VectorWithMemoryTracking<ChunkRowRange> output_slices;
+    std::vector<ChunkRowRange> output_slices;
 };
 
 }

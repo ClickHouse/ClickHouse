@@ -50,7 +50,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Config Workflow' --workflow "VectorSearchStress" --ci --timestamp
 
   dockers_build_amd:
-    runs-on: [self-hosted, amd-small-ci-service]
+    runs-on: [self-hosted, amd-tiny]
     needs:
     - config_workflow
     name: "Dockers Build (amd)"
@@ -84,7 +84,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (amd)' --workflow "VectorSearchStress" --ci --timestamp
 
   dockers_build_arm:
-    runs-on: [self-hosted, arm-small-ci-service]
+    runs-on: [self-hosted, arm-tiny]
     needs:
     - config_workflow
     name: "Dockers Build (arm)"

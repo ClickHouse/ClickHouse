@@ -47,7 +47,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return make_intrusive<DataTypeInterval>(kind);
+        return std::make_shared<DataTypeInterval>(kind);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

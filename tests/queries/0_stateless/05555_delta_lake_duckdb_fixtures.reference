@@ -35,8 +35,8 @@ v	Nullable(String)
 -- types that cannot be read are refused
 geography: DELTA_KERNEL_ERROR
 geometry: DELTA_KERNEL_ERROR
-interval_day_time: NOT_IMPLEMENTED
-interval_year_month: NOT_IMPLEMENTED
+interval_day_time: DELTA_KERNEL_ERROR
+interval_year_month: DELTA_KERNEL_ERROR
 user_defined: DELTA_KERNEL_ERROR
 -- catalog_managed: DELTA_KERNEL_ERROR
 -- variant: NOT_IMPLEMENTED

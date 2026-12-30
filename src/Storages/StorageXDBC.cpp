@@ -585,7 +585,6 @@ SELECT * FROM odbc_t
         xdbcSecretArguments(),
         {
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
-            .named_collection_argument = true,
         },
         documentation);
     }

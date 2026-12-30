@@ -28,18 +28,8 @@ enum class AzureConnectionValue
     Unmaskable,
 };
 
-/// Azure reads a value not starting with `http` as a connection string, whose pairs end at ';'. An `abfs[s]` location
-/// without one is a single pair, the location itself, so it carries no secret key and is masked as a URL.
-bool isABFSLocation(std::string_view value)
-{
-    return (value.starts_with("abfs://") || value.starts_with("abfss://")) && !value.contains(';');
-}
-
 AzureConnectionValue classifyAzureConnectionValue(const String & value)
 {
-    if (isABFSLocation(value))
-        return AzureConnectionValue::ConnectionString;
-
     static constexpr std::string_view SEPARATOR = "://";
     const size_t separator = value.find(SEPARATOR);
     const std::string_view scheme = std::string_view(value).substr(0, std::min(separator, value.length()));
@@ -82,9 +72,7 @@ bool maskAzureConnectionString(FunctionSecretArgumentsFinder & finder, ssize_t u
             return false;
     }
 
-    const bool masked = isABFSLocation(url_arg) ? maskURICredentials(url_arg)
-                                                : !url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg);
-    if (masked)
+    if (!url_arg.starts_with("http") && maskAzureConnectionStringSecrets(url_arg))
     {
         chassert(result.count == 0); /// We shouldn't use replacement with masking other arguments
         result.start = url_arg_idx;
@@ -113,8 +101,8 @@ bool isAzureCollectionKey(std::string_view key)
 {
     static const std::unordered_set<std::string_view> keys = {"blob_path", "container", "format", "compression", "structure",
         "compression_method", "account_name", "account_key", "connection_string", "storage_account_url", "partition_strategy",
-        "partition_columns_in_data_file", "client_id", "tenant_id", "version_id"};
-    return keys.contains(key) || isAzureBlobMetadataKey(key);
+        "partition_columns_in_data_file", "client_id", "tenant_id"};
+    return keys.contains(key);
 }
 
 /// The key of a `key = value` argument if it is one of those keys. Any other left operand can be the
@@ -255,7 +243,7 @@ std::vector<size_t> azureSlotArguments(FunctionSecretArgumentsFinder & finder, s
             const auto key = tryGetAzureKey(*f);
             if (!key)
                 finder.markSecretArgument(i);
-            else if ((key != "partition_strategy" && key != "partition_columns_in_data_file" && key != "version_id") || !f->arguments->at(1)->tryGetLiteralText(nullptr))
+            else if ((key != "partition_strategy" && key != "partition_columns_in_data_file") || !f->arguments->at(1)->tryGetLiteralText(nullptr))
                 finder.markSecretArgument(i, /* argument_is_named= */ true);
             continue;
         }
@@ -451,12 +439,6 @@ SecretArgumentsSpec azureTableFunctionSecretArguments(bool is_cluster_function)
     /// azureBlobStorageCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])
     return {.custom = [is_cluster_function](FunctionSecretArgumentsFinder & finder)
             { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }, .destination_keys = {"connection_string", "storage_account_url"}};
-}
-
-bool isAzureBlobMetadataKey(std::string_view key)
-{
-    static constexpr std::string_view prefix = "metadata.";
-    return key.starts_with(prefix) && key.size() > prefix.size() && key.find('.', prefix.size()) == std::string_view::npos;
 }
 
 SecretArgumentsSpec azureTableEngineSecretArguments()

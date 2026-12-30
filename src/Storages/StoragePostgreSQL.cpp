@@ -126,8 +126,8 @@ StoragePostgreSQL::StoragePostgreSQL(
 VirtualColumnsDescription StoragePostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -357,7 +357,7 @@ public:
                     }
                     else
                     {
-                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, getDefaultFormatSettings());
+                        data_types[j]->getDefaultSerialization()->serializeText(*columns[j], i, ostr, FormatSettings{});
                     }
 
                     row[j] = ostr.str();
@@ -493,11 +493,6 @@ public:
         {
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             nested_column = ColumnDecimal<Decimal256>::create(0, type->getScale());
-        }
-        else if (which.isDecimal512())
-        {
-            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
-            nested_column = ColumnDecimal<Decimal512>::create(0, type->getScale());
         }
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Type conversion not supported");
@@ -767,9 +762,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
     return ssl_params;
 }
 
-StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(
-    const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_,
-    const RemoteDescriptionCaller & caller, bool require_table)
+StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult(const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_, bool require_table)
 {
     StoragePostgreSQL::Configuration configuration;
     ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> required_arguments = {"user", "username", "password", "database", "db"};
@@ -802,7 +795,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
     {
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
         configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 5432, caller);
+            configuration.addresses_expr, max_addresses, 5432);
     }
 
     configuration.username = named_collection.getAny<String>({"username", "user"});
@@ -828,14 +821,13 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
 
 StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
     ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
-    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
+    const StorageID * table_id, const ASTSetQuery * settings)
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
             engine_args, context, mysqlPostgreSQLSecretArguments(4), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, table_id, settings))
     {
-        configuration = StoragePostgreSQL::processNamedCollectionResult(
-            *named_collection, storage_settings, context, caller, /*require_table=*/ true);
+        configuration = StoragePostgreSQL::processNamedCollectionResult(*named_collection, storage_settings, context, /*require_table=*/ true);
     }
     else
     {
@@ -875,8 +867,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
 
-        configuration.addresses = parseRemoteDescriptionForExternalDatabase(
-            configuration.addresses_expr, max_addresses, 5432, caller);
+        configuration.addresses = parseRemoteDescriptionForExternalDatabase(configuration.addresses_expr, max_addresses, 5432);
         if (configuration.addresses.size() == 1)
         {
             configuration.host = configuration.addresses[0].first;
@@ -912,12 +903,11 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         PostgreSQLSettings postgresql_settings;
 
         auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getLocalContext(), &postgresql_settings,
-            globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings);
+            args.engine_args, args.getLocalContext(), &postgresql_settings, &args.table_id, args.storage_def->settings);
 
         postgresql_settings.loadFromQuery(*args.storage_def);
 
-        /// Unlike `isFreshDefinition`, also on the other replicas of a `Replicated` database, which run the original query
+        /// Unlike `isFreshTableDefinition`, also on the other replicas of a `Replicated` database, which run the original query
         /// with the initiator's settings. Not on `RESTORE`, which rejects a definition that differs from the backup.
         bool is_new_definition = !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
             && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
@@ -951,7 +941,6 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         .supports_settings = true,
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
-        .named_collection_argument = true,
         .has_builtin_setting_fn = PostgreSQLSettings::hasBuiltin,
     },
     Documentation{
@@ -1299,8 +1288,7 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
     /// replicas) to obtain the result columns without fetching any data. The wrapping mirrors how the data
     /// is read later (see buildQueryForExternalDatabaseSubquery).
     pqxx::ReadTransaction tx(connection);
-    pqxx::result sample{
-        tx.exec(buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL) + " LIMIT 0")};
+    pqxx::result sample{tx.exec("SELECT * FROM (" + query + ") AS __subquery LIMIT 0")};
 
     const auto num_columns = sample.columns();
     if (num_columns == 0)
@@ -1356,7 +1344,7 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
             ndims_exprs.push_back("array_ndims(c" + std::to_string(i) + ")");
 
         pqxx::result ndims_result{tx.exec(
-            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + "\n) AS __subquery("
+            "SELECT " + boost::algorithm::join(ndims_exprs, ",") + " FROM (" + query + ") AS __subquery("
             + boost::algorithm::join(alias_columns, ",") + ") LIMIT 1")};
 
         if (!ndims_result.empty())

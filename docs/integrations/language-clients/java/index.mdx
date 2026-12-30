@@ -73,9 +73,6 @@ Java Client was developed far back in 2015. Its codebase became very hard to mai
 |Variant                |✔                    |✗                    |
 |Dynamic                |✔                    |✗                    |
 |JSON                   |✔                    |✗                    |
-|MultiPoint             |✔                    |✗                    |
-|BFloat16               |✔                    |✗                    |
-|QBit                   |✔                    |✗                    |
 
 [ClickHouse Data Types](/reference/data-types/index)
 
@@ -91,7 +88,6 @@ Java Client was developed far back in 2015. Its codebase became very hard to mai
 - **Decimal** — `SET output_format_decimal_trailing_zeros=1` in 21.9+ for consistency.
 - **Enum** — can be treated as both string and integer.
 - **UInt64** — mapped to `long` in client-v1.
-- **JSON** — client-v1 does not support `JSON`. In a `RowBinary` format, for example in the V1 JDBC driver, it reads a `JSON` value as a `String`, and the server writes the value as a string only with `output_format_binary_write_json_as_string=1`. With the default settings, the result has wrong values and can have extra rows ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)). The read can fail at the end of the result, or it gives no error. To read the JSON text, set `output_format_binary_write_json_as_string=1` in the client option `custom_settings`, in a `SETTINGS` clause of the query, or in the settings of the user. For client-v2, see [Data Types](/integrations/language-clients/java/client#data-types).
 </Info>
 
 ### Features {#features}
@@ -101,10 +97,10 @@ Table of features of the clients:
 | Name                                         | Client V2 | Client V1 | Comments
 |----------------------------------------------|:---------:|:---------:|:---------:|
 | Http Connection                              |✔       |✔      | |
-| Http Compression                             |✔       |✔      | |
+| Http Compression (LZ4)                       |✔       |✔      | |
 | Application Controlled Compression           |✔       |✗      | |
-| Server Response Compression - LZ4, ZSTD      |✔       |✗      | |
-| Client Request Compression - LZ4, ZSTD       |✔       |✔      | |
+| Server Response Compression - LZ4            |✔       |✔      | |
+| Client Request Compression - LZ4             |✔       |✔      | |
 | HTTPS                                        |✔       |✔      | |
 | Client SSL Cert (mTLS)                       |✔       |✔      | |
 | Http Proxy                                   |✔       |✔      | |
@@ -112,15 +108,14 @@ Table of features of the clients:
 | Connection Pool                              |✔       |✔      | When Apache HTTP Client used |
 | Named Parameters                             |✔       |✔      | |
 | Retry on failure                             |✔       |✔      | |
-| Failover                                     |✗       |✔      | Client V2 quarantines a failing endpoint for 30 s |
+| Failover                                     |✗       |✔      | |
 | Load-balancing                               |✗       |✔      | |
 | Server auto-discovery                        |✗       |✔      | |
 | Log Comment                                  |✔       |✔      | |
 | Session Roles                                |✔       |✔      | |
 | SSL Client Authentication                    |✔       |✔      | |
 | SNI Configuration                            |✔       |✗      | |
-| Sessions                                     |✔       |✔      | |
-| Telemetry (tracing, metrics)                 |✔       |✗      | |
+| Session timezone                             |✔       |✔      | |
 
 JDBC Drive inherits same features as underlying client implementation. Other JDBC features are listed on its [page](/integrations/language-clients/java/jdbc).
 
@@ -193,41 +188,5 @@ This is going to depend on the logging framework you're using. For example, if y
     <logger name="com.clickhouse" level="info" />
 </configuration>
 ```
-
-#### HTTP wire logs {#http-wire-logs}
-
-The client (`client-v2`) and the JDBC driver (`jdbc-v2`) never write HTTP wire logs, which are the bytes of requests and responses, to the Apache HttpClient logger `org.apache.hc.client5.http.wire`. This is also true when that logger or the root logger is set to `DEBUG`. Wire logs contain credentials, SQL, and data. To examine HTTP traffic, use a packet capture in a test environment with test credentials.
-
-The Apache HttpClient header logger `org.apache.hc.client5.http.headers` is not disabled. At `DEBUG`, it writes all request and response headers, including the credentials in `Authorization` and `X-ClickHouse-Key`. Keep it at `INFO` or higher in production. In a shaded artifact, the logger name starts with the relocation prefix of that artifact: `com.clickhouse.shaded.` for `client-v2` with the `all` classifier (`com.clickhouse.shaded.org.apache.hc.client5.http.headers`), and `com.clickhouse.client.internal.` for `clickhouse-jdbc-all`, which also contains the unshaded name. The table in [Safe logging configuration](#safe-logging-configuration) lists all three names.
-
-#### What the client and the driver log {#what-the-client-logs}
-
-The client (`client-v2`) and the JDBC driver (`jdbc-v2`) do not log the data of the application at any level, `TRACE` included. They never log:
-
-- SQL statements, bound parameter values, rows, or request and response bodies
-- credentials, tokens, or header values
-- full URLs or URL query strings, and configuration values
-- the client name and client metadata
-
-Query IDs are not sensitive. The client logs the query ID and the server address (host and port) with request failures and server errors, so that you can find the query in `system.query_log`. A request without a query ID is logged as `unknown`. A logged failure carries its exception with the stack trace. The message of a server error can quote parts of the SQL, so the `DEBUG` log of a failed request can contain these parts. The levels are used as follows:
-
-- `ERROR`: a failure that cannot be reported to the application, for example a failed driver registration.
-- `WARN`: a state that degrades the client: a server error response (with the query ID and the server address), an operation that succeeded after retries (with the retry count and the type of the last failure, once per operation), an endpoint that is quarantined (with its host name only, on each failure that quarantines it), all endpoints unavailable (once until an endpoint is available again), ignored or conflicting configuration (with the names of the options only), and a server error message that cannot be read.
-- `DEBUG`: bounded diagnostics, such as the settings a client was created with, failed requests (with the server address and the exception), and cleanup failures (with the exception). `DEBUG` messages are not written per row, per value, per retry, or per metadata object.
-- `TRACE`: detailed diagnostics, for example an insert that the SQL parser handles as a function call, or a column type that cannot be mapped to a JDBC type.
-
-For deeper diagnosis use the client metrics and spans (see [Observability & Monitoring](/integrations/language-clients/java/client#v2-o11y)), or a packet capture in a test environment with test credentials.
-
-#### Safe logging configuration {#safe-logging-configuration}
-
-Set these loggers in the logging configuration of the application. A level set explicitly for a logger also applies when the root logger is set to `DEBUG`. To silence a logger completely, use `OFF`.
-
-| Logger | Recommended level | What it shows |
-|--------|-------------------|---------------|
-| `com.clickhouse` | `INFO` | All ClickHouse Java modules. For `client-v2` and `jdbc-v2` at `INFO`: failures that cannot reach the application, server errors, retries that succeeded, quarantined endpoints, and ignored configuration, without application data (see [What the client and the driver log](#what-the-client-logs)). |
-| `com.clickhouse.client.api` | `INFO`; `DEBUG` for a short time to diagnose an issue | The client (`client-v2`). At `DEBUG`, also the settings of a new client, failed requests with the server address and the exception, and cleanup failures. |
-| `com.clickhouse.jdbc` | `INFO`; `DEBUG` for a short time to diagnose an issue | The JDBC driver (`jdbc-v2`). At `DEBUG` and `TRACE`, also driver diagnostics, such as statements that the SQL parser handles in a special way, without the SQL itself. |
-| `org.apache.hc.client5.http.headers`<br/>`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br/>`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` or higher; never `DEBUG` in production | Apache HttpClient header logger, under its plain name and its names in the shaded artifacts. At `DEBUG`, it writes all request and response headers, including the credentials in `Authorization` and `X-ClickHouse-Key` (see [HTTP wire logs](#http-wire-logs)). |
-| `org.apache.hc.client5.http.wire` | No need to set it | Apache HttpClient wire logger. The client never writes to it, at any level (see [HTTP wire logs](#http-wire-logs)). |
 
 [Changelog](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)

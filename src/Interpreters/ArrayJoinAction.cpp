@@ -28,14 +28,15 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
 }
 
-boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
+std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
 {
-    if (typeid_cast<const DataTypeArray *>(type.get()))
-        return boost::static_pointer_cast<const DataTypeArray>(type);
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return std::shared_ptr<const DataTypeArray>{type, array_type};
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
         const auto & nested_type = map_type->getNestedType();
-        return boost::static_pointer_cast<const DataTypeArray>(nested_type);
+        const auto * nested_array_type = typeid_cast<const DataTypeArray *>(nested_type.get());
+        return std::shared_ptr<const DataTypeArray>{nested_type, nested_array_type};
     }
     return nullptr;
 }
@@ -171,7 +172,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
         auto rows = block.rows();
-        auto uint64 = make_intrusive<DataTypeUInt64>();
+        auto uint64 = std::make_shared<DataTypeUInt64>();
         auto max_length = ColumnUInt64::create(rows, (is_left ? 1u : 0u));
 
         for (const auto & name : columns)
@@ -234,12 +235,12 @@ void ArrayJoinResultIterator::initAnyArray()
     for (size_t row = 0; row < replicated_offsets.size(); ++row)
     {
         size_t index = indexes.getIndexAt(row);
-        accumulated += nested_offsets[index] - nested_offsets[static_cast<ssize_t>(index) - 1];
+        accumulated += nested_offsets[index] - nested_offsets[index - 1];
         replicated_offsets[row] = accumulated;
     }
 }
 
-IColumn::OffsetsView ArrayJoinResultIterator::anyOffsets() const
+const IColumn::Offsets & ArrayJoinResultIterator::anyOffsets() const
 {
     return any_array ? any_array->getOffsets() : replicated_offsets;
 }
@@ -283,7 +284,7 @@ Block ArrayJoinResultIterator::next()
     size_t next_row = current_row;
     for (; next_row < total_rows; ++next_row)
     {
-        if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+        if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
             break;
     }
     if (next_row == current_row)
@@ -344,7 +345,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
     {
         size_t next_row = current_row;
         for (; next_row < total_rows; ++next_row)
-            if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+            if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
                 break;
         if (next_row == current_row)
             ++next_row;
@@ -389,23 +390,23 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Avoids copying the whole filter into a fresh vector on every window.
         IColumn::Filter constant_mask;
         std::optional<FilterDescription> filter_description;
-        std::optional<IColumn::FilterView> mask_data;
+        const IColumn::Filter * mask_data = nullptr;
         if (constant_filter.always_true)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(1));
-            mask_data = constant_mask;
+            mask_data = &constant_mask;
         }
         else if (constant_filter.always_false)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(0));
-            mask_data = constant_mask;
+            mask_data = &constant_mask;
         }
         else
         {
             filter_description.emplace(*filter_column);
             mask_data = filter_description->data;
         }
-        IColumn::FilterView mask = *mask_data;
+        const IColumn::Filter & mask = *mask_data;
 
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
@@ -422,7 +423,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
-        auto get_result_offsets = [&]() -> IColumn::OffsetsView
+        auto get_result_offsets = [&]() -> const IColumn::Offsets &
         {
             if (all_survive)
                 return win_offsets;
@@ -432,7 +433,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
                 size_t accumulated = 0;
                 for (size_t row = 0; row != window_rows; ++row)
                 {
-                    for (size_t pos = win_offsets[static_cast<ssize_t>(row) - 1]; pos != win_offsets[row]; ++pos)
+                    for (size_t pos = win_offsets[row - 1]; pos != win_offsets[row]; ++pos)
                         accumulated += (mask[pos] != 0);
                     new_offsets[row] = accumulated;
                 }

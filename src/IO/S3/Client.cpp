@@ -10,12 +10,12 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
+#include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
-#include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -650,11 +650,10 @@ Model::CreateMultipartUploadOutcome Client::CreateMultipartUpload(CreateMultipar
         request, [this](Model::CreateMultipartUploadRequest & req) { return CreateMultipartUpload(req); });
 }
 
-bool Client::isWriteAlreadyApplied(
-    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven,
-    const PutObjectRequest * body_only_put) const
+bool Client::isObjectWrittenWithIdempotencyId(
+    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven) const
 {
-    if (idempotency_id.empty() && !body_only_put)
+    if (idempotency_id.empty())
         return false;
 
     Expect404ResponseScope scope; /// The object is absent whenever the write did not land.
@@ -684,29 +683,8 @@ bool Client::isWriteAlreadyApplied(
 
     const auto & metadata = head_outcome.GetResult().GetMetadata();
     auto it = metadata.find(IDEMPOTENCY_ID_METADATA_KEY);
-    if (!idempotency_id.empty() && it != metadata.end() && it->second == idempotency_id)
+    if (it != metadata.end() && it->second == idempotency_id)
         return true;
-
-    if (body_only_put)
-    {
-        /// The HTTP client has read the body to its end, which leaves the stream failed.
-        auto & body = *body_only_put->GetBody();
-        body.clear();
-        body.seekg(0);
-        /// Not the SDK's MD5: it is unavailable under FIPS.
-        MD5Hasher hasher;
-        char chunk[4096];
-        while (const size_t n = static_cast<size_t>(body.read(chunk, sizeof(chunk)).gcount()))
-            hasher.update(chunk, n);
-        const auto digest = hasher.finalize();
-        const auto md5 = Aws::Utils::HashingUtils::HexEncode(
-            Aws::Utils::ByteBuffer(reinterpret_cast<const unsigned char *>(digest.data()), digest.size()));
-        const auto & head = head_outcome.GetResult();
-        /// The ETag of an object written by one PUT is the MD5 of its bytes. S3 quotes it.
-        if (body.eof() && (head.GetETag() == md5 || head.GetETag() == "\"" + md5 + "\"")
-            && head.GetContentType() == body_only_put->GetContentType())
-            return true;
-    }
 
     LOG_IMPL(log, logs_level, priority, "The object at the key is another write's. Key: {}, Bucket: {}", key, bucket);
     return false;
@@ -731,7 +709,7 @@ Model::CompleteMultipartUploadOutcome Client::CompleteMultipartUpload(CompleteMu
         /// A 412 can be an ordinary lost race for the key; an upload id the server no longer has cannot.
         const bool warn_if_unproven = outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_UPLOAD;
 
-        if (isWriteAlreadyApplied(bucket, key, request.getIdempotencyId(), warn_if_unproven))
+        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), warn_if_unproven))
         {
             LOG_INFO(
                 log,
@@ -784,19 +762,12 @@ Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
-    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too.
     if (!outcome.IsSuccess() && outcome.GetError().GetExceptionName() == "PreconditionFailed")
     {
         const auto & key = request.GetKey();
         const auto & bucket = request.GetBucket();
 
-        /// Any other header sets a property of the object: metadata, a condition, encryption, a checksum...
-        const bool body_only = request.GetBody() && client_configuration.extra_headers.empty()
-            && std::ranges::all_of(
-                request.GetRequestSpecificHeaders(), [](const auto & header) { return header.first == "content-length"; });
-
-        if (isWriteAlreadyApplied(
-                bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false, body_only ? &request : nullptr))
+        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false))
         {
             LOG_INFO(log, "Object was put by an earlier attempt of this write. Key: {}, Bucket: {}", key, bucket);
             outcome = Aws::S3::Model::PutObjectOutcome(Aws::S3::Model::PutObjectResult());
@@ -1382,10 +1353,8 @@ void ClientCache::clearCache()
 
 ClientCacheRegistry & ClientCacheRegistry::instance()
 {
-    /// Never destroyed: an `S3::Client` owned by a static can outlive static destruction, and
-    /// `~Client` would then unregister from a destroyed registry. Reachable, so not a leak.
-    static ClientCacheRegistry * registry = new ClientCacheRegistry;
-    return *registry;
+    static ClientCacheRegistry registry;
+    return registry;
 }
 
 void ClientCacheRegistry::registerClient(const std::shared_ptr<ClientCache> & client_cache)
@@ -1613,10 +1582,6 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         credentials_configuration.use_environment_credentials =
             credentials_configuration.use_environment_credentials || (credentials.IsEmpty() && !credentials_configuration.role_arn.empty());
 
-    /// The web identity credentials provider calls STS in the region of this S3 client,
-    /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
-    credentials_configuration.s3_client_region = client_configuration.region;
-
     auto credentials_provider = getCredentialsProvider(client_configuration, credentials, credentials_configuration);
 
     /// Only after the credentials providers have taken their copies of the configuration: their
@@ -1663,7 +1628,7 @@ PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
 {
     auto context = Context::getGlobalContextInstance();
     chassert(context);
-    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRefSlow());
+    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRef());
 
     auto per_request_configuration = [=]{ return proxy_configuration_resolver->resolve(); };
     auto error_report = [=](const ProxyConfiguration & req) { proxy_configuration_resolver->errorReport(req); };

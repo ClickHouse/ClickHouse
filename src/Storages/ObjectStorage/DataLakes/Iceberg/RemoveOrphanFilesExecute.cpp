@@ -247,8 +247,8 @@ RemoveOrphanFilesResult tallyByCategory(const std::vector<String> & paths, Int64
 Pipe resultToPipe(const RemoveOrphanFilesResult & result)
 {
     Block header{
-        ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "metric_name"),
-        ColumnWithTypeAndName(make_intrusive<DataTypeInt64>(), "metric_value"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "metric_name"),
+        ColumnWithTypeAndName(std::make_shared<DataTypeInt64>(), "metric_value"),
     };
 
     MutableColumns columns = header.cloneEmptyColumns();

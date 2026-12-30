@@ -4,6 +4,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -20,6 +21,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_database_cluster;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
 }
@@ -27,6 +29,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int THERE_IS_NO_QUERY;
     extern const int UNKNOWN_TABLE;
 }
@@ -187,6 +190,13 @@ void registerDatabaseCluster(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args) -> DatabasePtr
     {
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+        if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_cluster])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Cluster` database engine is disabled. Enable the setting `enable_database_cluster` to use it");
+
         auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine->name;
@@ -196,7 +206,7 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// starting; every user query, including an explicit `ATTACH DATABASE`, is validated in full.
         /// The loader flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run
         /// user statements as internal ones.
-        const bool is_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
 
         if (!engine->arguments || engine->arguments->children.size() != 2)
             throw Exception(
@@ -216,6 +226,10 @@ void registerDatabaseCluster(DatabaseFactory & factory)
         /// server from starting.
         if (!is_metadata_replay)
             args.context->getCluster(args.context->getMacros()->expand(cluster_name));
+
+        /// The same holds for the database of temporary tables, see `DatabaseRemote::tryGetLocalDatabase`.
+        if (!is_metadata_replay)
+            DatabaseCatalog::assertNotTemporaryDatabase(remote_database);
 
         auto database = std::make_shared<DatabaseCluster>(
             args.context,

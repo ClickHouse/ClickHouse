@@ -52,8 +52,8 @@ public:
     [[nodiscard]] std::string signatureAlgorithm() const;
     [[nodiscard]] std::string issuerName() const;
     [[nodiscard]] std::string subjectName() const;
-    [[nodiscard]] std::string issuerName(unsigned nid) const;
-    [[nodiscard]] std::string subjectName(unsigned nid) const;
+    [[nodiscard]] std::string issuerName(uint nid) const;
+    [[nodiscard]] std::string subjectName(uint nid) const;
     [[nodiscard]] std::string commonName() const;
     [[nodiscard]] std::string publicKeyAlgorithm() const;
     [[nodiscard]] std::string validFrom() const;
@@ -76,15 +76,11 @@ public:
     private:
         std::array<container, size_t(Type::SAN) + 1> subjects;
 
-        static void canonicalizeSANTypePrefix(String & subject);
-
     public:
         [[nodiscard]] const container & at(Type type_) const;
         bool empty();
 
         void insert(const String & subject_type_, String && subject);
-        /// A SAN subject with a recognized type prefix ("DNS:", "URI:", "EMAIL:") in any case
-        /// is stored with the prefix in canonical uppercase form.
         void insert(Type type_, String && subject);
 
         static X509Certificate::Subjects::Type parseSubjectType(const String & type_);

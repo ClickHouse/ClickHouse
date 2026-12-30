@@ -1,16 +1,13 @@
 #pragma once
 
-#include <IO/LZMA/LZMA.h>
-
 #include <string>
 
 namespace DB
 {
 
-/// bzip2 has no counterpart of zlib's zError() for its return codes.
+/// bzip2 and liblzma have no counterpart of zlib's zError() for their return codes.
 std::string bzip2ErrorToString(int code);
-/// The data error and the buffer error have different meanings in encoders and decoders.
-/// The messages contain the names of the corresponding errors of liblzma, because they are widely known.
-std::string lzmaErrorToString(LZMA::Status status, bool is_encoder);
+/// liblzma gives LZMA_DATA_ERROR and LZMA_BUF_ERROR different meanings in encoders and decoders.
+std::string lzmaErrorToString(int code, bool is_encoder);
 
 }

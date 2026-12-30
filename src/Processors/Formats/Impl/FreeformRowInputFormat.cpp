@@ -330,7 +330,7 @@ DataTypePtr RestOfLineFieldMatcher::getDataTypeFromField(const String &)
 {
     /// The remainder of a line is a message, and a message is text whatever it happens to look like
     /// in the first rows: `42` in one row and `restarted` in the next must not invalidate the solution.
-    return make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 FreeformFieldMatcher::FreeformFieldMatcher(PeekableReadBuffer & in_, const FormatSettings & settings_)

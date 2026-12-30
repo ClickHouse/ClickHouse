@@ -163,16 +163,10 @@ public:
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
-
-    /// The text search functions that take the tokenizer, the preprocessor or the postprocessor of a text index over the
-    /// expression they read instead of their own (see `TextIndexDAGReplacer`). has/hasAll/hasAny bypass all three.
-    static bool needApplyTokenizer(const String & function_name);
-    static bool needApplyPreprocessor(const String & function_name);
-    static bool needApplyPostprocessor(const String & function_name);
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
-    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     [[nodiscard]] std::string getDescription() const override;
 
     [[nodiscard]] bool hasSearchPatterns() const;
@@ -186,9 +180,6 @@ public:
     [[nodiscard]] TextSearchQueryPtr createTextSearchQuery(const ActionsDAG::Node & node) const;
     /// Whether the index can answer the predicate of the function node.
     [[nodiscard]] bool canAnswerFunctionNode(const ActionsDAG::Node & node) const;
-    /// Whether `node` is the index expression itself, not an expression the index answers through it,
-    /// such as an element of an indexed `mapValues` or a JSON path.
-    [[nodiscard]] bool isIndexExpression(const ActionsDAG::Node & node) const;
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;
@@ -239,22 +230,12 @@ private:
     /// is a constant one that denotes the index tokenizer.
     [[nodiscard]] bool tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const;
 
-    /// `allow_direct_read = false` keeps the index from replacing the predicate: the search query then
-    /// only skips granules, for a predicate that implies the query but is not equivalent to it.
-    /// `condition_node` is the whole condition if `function_node` is a part of it, e.g. `position` in `position(m['k'], 'x') > 0`.
-    /// It is checked to be false for a key the map does not hold.
     bool traverseFunctionNode(
         const RPNBuilderFunctionTreeNode & function_node,
         const RPNBuilderTreeNode & argument_node,
         DataTypePtr value_type,
         Field value_field,
-        RPNElement & out,
-        bool allow_direct_read = true,
-        const RPNBuilderFunctionTreeNode * condition_node = nullptr) const;
-
-    /// `position(haystack, 'needle')`, `countSubstrings(haystack, 'needle')` and their `UTF8` and `CaseInsensitive` variants,
-    /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
-    bool traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
+        RPNElement & out) const;
 
     [[nodiscard]] TextIndexDirectReadMode getHintOrNoneMode() const;
 
@@ -282,7 +263,7 @@ private:
         const Field & value_field,
         RPNElement & out) const;
 
-    /// `m['key'] IN (...)` and `has(array, m['key'])`: one pair token per element, searched as one `Any` query.
+    /// `m['key'] IN (...)`: one pair token per set element, searched as one `Any` query.
     bool traverseMapElementKeyValueSetNode(
         const RPNBuilderTreeNode & lhs,
         const RPNBuilderTreeNode & rhs,
@@ -303,11 +284,9 @@ private:
     [[nodiscard]] std::vector<VectorWithMemoryTracking<String>> regexpToTokensForQueries(const String & regexp_string) const;
     /// Supports '%needle%', 'needle%' and '%needle'. See isInfixPattern for which of them is exact.
     /// `allow_arbitrary_patterns` needs a non-nullable value: an exact read of a NULL raises in the fallback (#113332).
-    /// `ascii_case_folding`: the case-insensitive search folds ASCII letters only, as `positionCaseInsensitive` does, not `ilike`.
     [[nodiscard]] std::vector<OptimizedRegularExpression>
-    stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding = false) const;
+    stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns) const;
 
-    /// `lhs IN rhs`, or `has(rhs, lhs)` with a constant array `rhs`, which the index treats as `lhs IN rhs`.
     bool tryPrepareSetForTextSearch(const RPNBuilderTreeNode & lhs, const RPNBuilderTreeNode & rhs, const String & function_name, RPNElement & out) const;
 
     [[nodiscard]] bool hasIndexForColumn(const String & column_name) const { return header.has(column_name) || column_name == normalized_index_column_name; }
@@ -324,6 +303,8 @@ private:
     Block header;
     /// Argument types of the JSON index functions of this index, by position in `header`.
     JSONIndexArgumentTypes json_argument_types;
+    /// Whether the index is defined over an `Array` column, whose positions restart for every element.
+    bool indexed_column_is_array = false;
     /// N when the index is defined over a `FixedString(N)`, directly or as the array element type.
     std::optional<size_t> indexed_fixed_string_size;
     std::optional<String> normalized_index_column_name;

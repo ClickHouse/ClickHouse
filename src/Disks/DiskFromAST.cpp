@@ -8,6 +8,7 @@
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
+#include <Common/Config/ConfigProcessor.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
@@ -20,8 +21,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
-#include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Poco/DOM/Document.h>
+#include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 
 #include "config.h"
 
@@ -83,9 +83,27 @@ static void checkBackendsSourceAccess(const DiskPtr & disk, const ContextPtr & c
             DiskFromAST::checkObjectStorageSourceAccess(storage->getType(), context);
 }
 
-/// The configuration a disk is built from.
-static Poco::AutoPtr<Poco::Util::XMLConfiguration> loadDiskConfiguration(Poco::AutoPtr<Poco::XML::Document> xml_document)
+/// Resolve `include`, `from_env` and `from_zk` in a disk definition.
+static Poco::AutoPtr<Poco::Util::XMLConfiguration> resolveDiskConfiguration(
+    Poco::AutoPtr<Poco::XML::Document> xml_document, ContextPtr context, bool attach)
 {
+    Poco::AutoPtr<Poco::XML::NamePool> name_pool(new Poco::XML::NamePool());
+    Poco::XML::DOMParser dom_parser(name_pool);
+
+    std::vector<std::pair<std::string, std::string>> substitutions;
+    zkutil::ZooKeeperNodeCache zk_node_cache([&]() { return context->getZooKeeper(); });
+
+    ConfigProcessor::processIncludes(
+        xml_document,
+        substitutions,
+        context->getConfigRef().getString("include_from", ""),
+        /* throw_on_bad_incl= */!attach,
+        dom_parser,
+        getLogger("getOrCreateCustomDisk"),
+        /*contributing_zk_paths=*/ {},
+        /*contributing_files=*/ {},
+        &zk_node_cache);
+
     Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration());
     config->load(xml_document);
     return config;
@@ -107,12 +125,14 @@ static bool hasCredentialsMarker(const ASTs & args, const std::string & marker)
     return std::ranges::any_of(args, [&](const ASTPtr & arg) { return getCredentialsMarker(arg) == marker; });
 }
 
-/// `serializations` holds the definition, then other forms of it (other credentials markers, other disks below it).
-/// Returns the indexes and names of the registered disks the forms match, the one used first. The others are returned
-/// only if this session may use them. If none matches, the first form is created.
+/// `serializations` holds the definition, then other forms of it (other credentials markers, other disks below it);
+/// `adds_marker` tells which of them add a marker. Returns the indexes and names of the registered disks the forms match,
+/// the one used first. The others are returned only if this session may use them. If none matches, the first form is
+/// created.
 static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     const ASTs & disk_args,
     const std::vector<std::string> & serializations,
+    const std::vector<bool> & adds_marker,
     ContextPtr context,
     bool attach,
     bool for_system_database,
@@ -123,15 +143,17 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     bool restriction_exempt = false;
     {
         DynamicS3DiskCredentialInfo s3_disk_info;
-        config = loadDiskConfiguration(
-            getDiskConfigurationFromASTImpl(disk_args, context, attach, &s3_disk_info, for_system_database, stored_definition));
+        auto xml_document = getDiskConfigurationFromASTImpl(disk_args, context, attach, &s3_disk_info, for_system_database, stored_definition);
+        config = resolveDiskConfiguration(xml_document, context, attach);
 
-        /// The check of the definition decided that the disk must load anonymously.
+        /// Applied after `processIncludes`. If the pre-resolution check already decided the disk must load
+        /// anonymously, enforce it now (an `include` cannot re-introduce server credentials). Otherwise
+        /// re-validate the resolved config, so an `include` that injects an S3 backend with server-managed
+        /// auth (past a literal non-S3 `type` in the AST) is still caught.
         if (s3_disk_info.load_anonymously)
             forceAnonymousS3DiskConfig(*config);
-
-        /// Unlike the S3 path there is no anonymous downgrade -- the check is unconditional and fail-closed.
-        validateResolvedGCSDiskCredentials(*config, context, attach, s3_disk_info, stored_definition);
+        else
+            validateResolvedS3DiskCredentials(*config, context, attach, s3_disk_info);
 
         validateResolvedAzureDiskCredentials(*config, context, attach, for_system_database);
 
@@ -141,14 +163,12 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
 
     const bool restricted = !attach && !restriction_exempt && context->shouldRestrictUserQueryS3Credentials();
 
-    /// `ServerCredentialMarkerInjector` records the opt-in in the definition of such a disk, except in a definition with
-    /// a nested disk function, which it takes for a wrapper.
+    /// The Azure marker was chosen from an earlier resolution of the definition (see `ServerCredentialMarkerInjector`).
     if (!attach && !stored_definition && !context->shouldRestrictUserQueryS3Credentials() && azureDiskUsesServerIdentity(*config)
         && !hasCredentialsMarker(disk_args, AZURE_SERVER_CREDENTIALS_MARKER))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "The disk `{}` uses the server's own Azure identity, which cannot be recorded in its definition: "
-            "it contains a nested disk function",
+            "The configuration of the disk `{}` changed while it was being created (`include` or `from_zk`). Retry the query.",
             serializations[0]);
 
     Poco::Util::AbstractConfiguration::Keys disk_settings_keys;
@@ -181,7 +201,8 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
 
     /// A disk declared by an older version is registered under the form of the definition that version stored. Reusing it
     /// is safe: this session passed the credential checks for its definition, the forms differ only in markers and in the
-    /// equivalent disks below, and the caller stores the form of the reused disk.
+    /// equivalent disks below, a form that adds a marker is refused below without the opt-in, and the caller stores the
+    /// form of the reused disk.
     std::vector<std::pair<size_t, std::string>> matches;
     if (!attach)
     {
@@ -192,7 +213,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
             const auto it = disks.find(name);
             if (it == disks.end() || !it->second->isCustomDisk() || it->second->getCustomDiskSettings() != hashes[i])
                 continue;
-            if (!matches.empty() && restricted && it->second->customDiskUsesServerCredentials())
+            if (!matches.empty() && restricted && (adds_marker[i] || it->second->customDiskUsesServerCredentials()))
                 continue;
             matches.emplace_back(i, std::move(name));
         }
@@ -204,34 +225,24 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     const auto disk_settings_hash = hashes[chosen];
     const auto & disk_name = matches.front().second;
 
+    /// A marker is an allowance persisted for reload, which only a session with the opt-in may store.
+    if (adds_marker[chosen] && restricted)
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "The disk `{}` was declared by a session with `s3_allow_server_credentials_in_user_queries`. Declare it again from such a session.",
+            disk_name);
+
     if (!attach && (disk_name.empty() || disk_name == "." || disk_name == ".." || disk_name.contains('/')))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk name cannot be empty, `.`, `..` or contain `/` ({})", disk_name);
 
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
 
-    /// The collection of this definition, checked before the disk is created. The collections of a disk that is reused
-    /// or wrapped are checked below: their creator, which looks them up, does not run again.
-    const auto cache_name = getCacheNameOfDisk(*config, "");
-    if (!cache_name.empty())
-        NamedCollectionFactory::checkAccess(cache_name, context);
-
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {
         /// A wrapper (`encrypted`, `cache`) names a disk another session may have created with the opt-in. It is looked up
         /// in the map the wrapper is created from, so that it cannot be registered in between.
         const auto wrapped = disks_map.find(config->getString(".disk", ""));
         const bool wraps_server_credentials = wrapped != disks_map.end() && wrapped->second->customDiskUsesServerCredentials();
-        NameSet named_collections;
-        if (!cache_name.empty())
-            named_collections.insert(cache_name);
-        if (wrapped != disks_map.end())
-        {
-            for (const auto & name : wrapped->second->getCustomDiskNamedCollections())
-            {
-                NamedCollectionFactory::checkAccess(name, context);
-                named_collections.insert(name);
-            }
-        }
         if (wraps_server_credentials && restricted)
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,
@@ -251,7 +262,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
         auto result = DiskFactory::instance().create(
             disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
         /// Mark that disk can be used without storage policy.
-        result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials, std::move(named_collections));
+        result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials);
         return result;
     });
 
@@ -267,8 +278,8 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
                 "The disk `{}` is already configured as a custom disk in another table. It can't be redefined with different settings.",
                 disk_name);
 
-    /// The disk may have been created by a session with the opt-in, e.g. as a wrapper of a disk with server credentials
-    /// (which is checked only when the wrapper is created), so the check of this session's definition does not cover it.
+    /// The disk may have been created by a session with the opt-in, from a configuration that resolved differently then
+    /// (`include` or `from_zk` changed since), so the check of this session's definition does not cover it.
     if (restricted && disk->customDiskUsesServerCredentials())
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
@@ -282,9 +293,6 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     /// disks it holds, not those its definition names now. For a disk created just now this repeats the factory check.
     if (check_remote_hosts)
         checkCustomDiskRemoteHosts(disk, context);
-
-    for (const auto & name : disk->getCustomDiskNamedCollections())
-        NamedCollectionFactory::checkAccess(name, context);
 
     return matches;
 }
@@ -310,16 +318,37 @@ static ASTPtr makeCredentialsMarker(const std::string & marker)
 }
 
 
-/// How a form of a disk definition stored by an older version differs from the current one: the credentials markers
-/// it does not have.
+/// Whether a disk definition uses `include`, `from_env` or `from_zk`.
+static bool usesIndirectValues(const ASTs & args)
+{
+    return std::ranges::any_of(args, [](const ASTPtr & arg)
+    {
+        const auto * eq = arg->as<ASTFunction>();
+        if (!eq || eq->name != "equals" || !eq->arguments || eq->arguments->children.size() < 2)
+            return false;
+        if (const auto * key = eq->arguments->children[0]->as<ASTIdentifier>(); key && key->name() == "include")
+            return true;
+        String str;
+        if (const auto * identifier = eq->arguments->children[1]->as<ASTIdentifier>())
+            str = identifier->name();
+        else if (const auto * literal = eq->arguments->children[1]->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            str = literal->value.safeGet<String>();
+        return str.starts_with("from_env") || str.starts_with("from_zk");
+    });
+}
+
+/// How a form of a disk definition stored by an older version differs from the current one.
 struct CredentialsMarkersChange
 {
     std::set<std::string> drop;
+    bool add_azure = false;
 };
 
 static void applyCredentialsMarkersChange(ASTs & args, const CredentialsMarkersChange & change)
 {
     args.erase(std::remove_if(args.begin(), args.end(), [&](const ASTPtr & arg) { return change.drop.contains(getCredentialsMarker(arg)); }), args.end());
+    if (change.add_azure)
+        args.push_back(makeCredentialsMarker(AZURE_SERVER_CREDENTIALS_MARKER));
 }
 
 struct DiskConfigurationFlattenerData
@@ -336,6 +365,7 @@ struct DiskAlternative
 {
     std::string name;
     std::vector<std::pair<ASTPtr, CredentialsMarkersChange>> edits;
+    bool adds_marker = false;
 };
 
 /// A disk function already replaced by the name of its disk, and the disks it may resolve to, the used one first.
@@ -362,13 +392,19 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
     std::vector<CredentialsMarkersChange> changes{{}};
     if (!data.attach && !data.stored_definition)
     {
-        /// Forms stored by older versions: 26.7 to 26.10 had no Azure marker, and older versions no marker at all.
+        /// Forms stored by older versions. 26.11 added the Azure marker to any definition with `include`, `from_env` or
+        /// `from_zk` when the session had the opt-in. Tried for any session, so that a session without the opt-in is refused
+        /// instead of getting a new disk.
+        if (!hasCredentialsMarker(args, AZURE_SERVER_CREDENTIALS_MARKER) && usesIndirectValues(args))
+            changes.push_back({.drop = {}, .add_azure = true});
+
+        /// 26.7 to 26.10 had no Azure marker, and older versions no marker at all.
         for (std::set<std::string> drop : {std::set<std::string>{AZURE_SERVER_CREDENTIALS_MARKER},
                                            std::set<std::string>{AZURE_SERVER_CREDENTIALS_MARKER, S3_SERVER_CREDENTIALS_MARKER}})
         {
             std::erase_if(drop, [&](const std::string & marker) { return !hasCredentialsMarker(args, marker); });
             if (!drop.empty() && std::ranges::none_of(changes, [&](const auto & change) { return change.drop == drop; }))
-                changes.push_back({.drop = std::move(drop)});
+                changes.push_back({.drop = std::move(drop), .add_azure = false});
         }
     }
 
@@ -395,6 +431,7 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
     };
 
     std::vector<std::string> serializations;
+    std::vector<bool> adds_marker;
     std::vector<DiskAlternative> forms;
     for (const auto & combination : combinations)
     {
@@ -405,19 +442,24 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
             applyCredentialsMarkersChange(getDiskFunctionArguments(candidate), change);
             serializations.push_back(candidate->formatWithSecretsOneLine());
 
-            DiskAlternative form{.name = {}, .edits = {}};
-            if (!change.drop.empty())
+            DiskAlternative form{.name = {}, .edits = {}, .adds_marker = change.add_azure};
+            if (!change.drop.empty() || change.add_azure)
                 form.edits.emplace_back(original, change);
             for (size_t i = 0; i < below.size(); ++i)
-                std::ranges::copy(below[i].alternatives[combination[i]].edits, std::back_inserter(form.edits));
+            {
+                const auto & alternative = below[i].alternatives[combination[i]];
+                std::ranges::copy(alternative.edits, std::back_inserter(form.edits));
+                form.adds_marker |= alternative.adds_marker;
+            }
             forms.push_back(std::move(form));
+            adds_marker.push_back(forms.back().adds_marker);
         }
     }
     /// The disk is created, if it is, from the disks used below.
     set_disks_below(combinations.front());
 
     const auto matches = getOrCreateCustomDisk(
-        args, serializations, data.context, data.attach, data.for_system_database, data.stored_definition);
+        args, serializations, adds_marker, data.context, data.attach, data.for_system_database, data.stored_definition);
 
     std::vector<DiskAlternative> alternatives;
     for (const auto & [index, name] : matches)
@@ -429,16 +471,10 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
     return {FlattenedDisk{.literal = &flat, .alternatives = std::move(alternatives)}};
 }
 
-/// Persist the credential opt-in into the stored disk definition. For each leaf dynamic disk that resolves
+/// Persist the credential opt-in into the stored disk definition. For each leaf dynamic S3 disk that resolves
 /// server-managed credentials and is currently allowed (the session opted in), add a `_server_credentials_allowed`
 /// marker, so on reload the disk is not re-restricted (the marker is honored only when loading from metadata).
 /// Operates on the original AST (not the flattening clone), so the marker reaches the stored metadata.
-///
-/// The decision is confirmed against the configuration the disk is built from, not just the AST. The AST-level
-/// answer is deliberately conservative -- a disk is treated as S3/GCS if either its `type` or its
-/// `object_storage_type` says so -- which is what refusing a create needs, but it would grant a durable exemption
-/// to a disk whose backend is neither. So the marker is written only when the configuration the disk factory will
-/// actually build really does rely on server-managed credentials.
 class ServerCredentialMarkerInjector
 {
 public:
@@ -463,7 +499,7 @@ public:
         /// load), so a server-written marker in stored metadata is never stripped. As a result a persisted
         /// marker is only ever one this injector wrote below for a disk that actually needed server credentials
         /// while the session had the opt-in -- a user cannot pre-seed it to bypass the restriction on reload.
-        applyCredentialsMarkersChange(args, {.drop = {S3_SERVER_CREDENTIALS_MARKER, AZURE_SERVER_CREDENTIALS_MARKER}});
+        applyCredentialsMarkersChange(args, {.drop = {S3_SERVER_CREDENTIALS_MARKER, AZURE_SERVER_CREDENTIALS_MARKER}, .add_azure = false});
 
         /// A wrapper disk (a nested `disk = disk(...)`) is not itself an S3 disk; the marker belongs on the
         /// inner leaf S3 disk, which the visitor reaches separately. (Markers were already stripped above.)
@@ -476,15 +512,14 @@ public:
         }
 
         DynamicS3DiskCredentialInfo info;
-        auto config = loadDiskConfiguration(
-            getDiskConfigurationFromASTImpl(args, data.context, /* is_loading_from_existing_metadata */ false, &info, data.for_system_database));
-        if (info.may_persist_server_credentials_allowance && resolvedDiskConfigReliesOnServerCredentials(*config, info))
+        auto xml_document = getDiskConfigurationFromASTImpl(args, data.context, /* is_loading_from_existing_metadata */ false, &info, data.for_system_database);
+        if (info.persist_server_credentials_allowance)
             args.push_back(makeCredentialsMarker(S3_SERVER_CREDENTIALS_MARKER));
 
-        /// The marker is added exactly when a session without the opt-in would be refused the disk. Otherwise the same
-        /// definition would get a different name depending on the session setting.
+        /// Decided on the resolved definition, so the marker is added exactly when a session without the opt-in would be
+        /// refused the disk. Otherwise the same definition would get a different name depending on the session setting.
         if (!data.context->shouldRestrictUserQueryS3Credentials()
-            && azureDiskUsesServerIdentity(*config))
+            && azureDiskUsesServerIdentity(*resolveDiskConfiguration(xml_document, data.context, /* attach */ false)))
             args.push_back(makeCredentialsMarker(AZURE_SERVER_CREDENTIALS_MARKER));
     }
 };
@@ -518,10 +553,6 @@ std::string DiskFromAST::createCustomDisk(
 
 void DiskFromAST::ensureDiskIsAllowed(const DiskPtr & disk, ContextPtr context, bool check_remote_hosts)
 {
-    /// A custom disk can be named by another session than the one that created it, through its storage policy.
-    for (const auto & name : disk->getCustomDiskNamedCollections())
-        NamedCollectionFactory::checkAccess(name, context);
-
     /// A custom disk can be named by another session than the one that created it.
     if (disk->customDiskUsesServerCredentials() && context->shouldRestrictUserQueryS3Credentials())
         throw Exception(
@@ -584,9 +615,6 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
             return AccessTypeObjects::Source::HDFS;
         case ObjectStorageType::Web:
             return AccessTypeObjects::Source::URL;
-        /// As for the `GCS` table engine, which is granted by the `S3` source.
-        case ObjectStorageType::GCS:
-            return AccessTypeObjects::Source::S3;
         case ObjectStorageType::None:
         case ObjectStorageType::Local:
         case ObjectStorageType::Max:

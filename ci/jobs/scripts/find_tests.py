@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import time
@@ -16,8 +17,6 @@ from ci.jobs.scripts.coverage_selection import (
     build_bracket_spans_queries,
     build_candidate_queries,
     build_candidate_query,
-    build_covered_tests_queries,
-    build_snapshot_revisions_query,
     build_selector_smoke_seed_query,
     canonical_coverage_path,
     load_snapshots,
@@ -33,20 +32,13 @@ from ci.jobs.scripts.test_selection_config import (
     SELECTION_CONFIG,
 )
 
-from ci.praktika.cidb import CIDB, CIDBTimeoutError
+from ci.praktika.cidb import CIDB
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell
 from ci.settings.settings import SECRET_CI_DB_CONNECTION
 
 GITHUB_API_URL = "https://api.github.com"
-
-# The targeted-selection pre-hook (`ci/jobs/scripts/job_hooks/select_tests_hook.py`)
-# runs the CIDB/GitHub-backed selection on the runner host — where the CIDB
-# connection secret is reachable — and writes its result here for the in-docker
-# job to read, so the job itself never resolves the secret. `ci/tmp` is
-# gitignored and bind-mounted into the job container.
-PREHOOK_SELECTION_MANIFEST = Path("ci/tmp/test_selection_prehook.json")
 
 # Query to fetch failed tests from CIDB for a given PR.
 # Pre-filters out commit/check_name combinations with >= 20 failures — these indicate
@@ -85,8 +77,8 @@ FAILED_TESTS_QUERY = """ \
 
 class GitHubUnavailableError(RuntimeError):
     """A GitHub API read of the test selection kept failing for a reason outside
-    the pull request: a server or network error, a rate limit, a diff that
-    GitHub was still generating, or a pull request that GitHub did not show."""
+    the pull request: a server or network error, a rate limit, or a diff that
+    GitHub was still generating."""
 
 
 class Targeting:
@@ -128,7 +120,6 @@ class Targeting:
                 url=conn.get("url"),
                 user=conn.get("user"),
                 passwd=conn.get("password"),
-                refused_retry_sec=self.config.cidb_refused_retry_sec,
             )
         return self._cidb
 
@@ -190,8 +181,8 @@ class Targeting:
         A data fixture may sit next to its test (`02995_settings_26_4_1.tsv`) or
         in a subdirectory (`data_parquet/02716_data.parquet`); either way it has
         no test of its own, so `_derive_test_name` skips it. But such a fixture
-        change still alters the surface of the test that consumes it, and a check
-        that skipped it would false-green the very change it exists to catch.
+        change still alters the surface of the test that consumes it, and a drift
+        guard that skips it would false-green the very drift it exists to catch.
 
         Fixtures carry their owning test's five-digit prefix by convention, so
         the prefix narrows the candidates to the `NNNNN_*` tests at the suite
@@ -554,9 +545,9 @@ class Targeting:
             # (`data_parquet/02716_data.parquet`) or a root-level orphan data file
             # (`02995_settings_26_4_1.tsv`) with no sibling test. Map it back to the
             # test(s) that own it so a fixture-only change still reruns the tests
-            # that consume it; otherwise the flaky and targeted checks would
-            # silently skip the very test surface the change affects. Emit only
-            # real tests: `_tests_owning_data_file` returns
+            # that consume it; otherwise the flaky check — and the merge-queue drift
+            # guard built on it — would silently skip the very test surface the
+            # change affects. Emit only real tests: `_tests_owning_data_file` returns
             # an empty list when nothing maps, so we never fabricate a no-match
             # pattern (which would make clickhouse-test exit 1).
             owning_tests = cls._tests_owning_data_file(fpath)
@@ -575,51 +566,69 @@ class Targeting:
 
         return sorted(result)
 
-    @classmethod
-    def merge_queue_master_tests_lookback_hours(cls, config=SELECTION_CONFIG):
-        """How far back `get_merge_queue_master_tests` looks on `master`.
+    # The merge queue reruns at most this many of the tests that `master` added
+    # or changed after the PR's last CI run, per job type: the integration
+    # targeted job of the merge queue has a 30-minute budget and its modules are
+    # much longer.
+    MERGE_QUEUE_DRIFT_TESTS_LIMIT = {STATELESS_JOB_TYPE: 30, INTEGRATION_JOB_TYPE: 10}
 
-        Every coverage shard used by the selection has an export at most
-        `coverage_max_age_hours` older than the selection cutoff (see
-        `validate_snapshots`), stamped at most `coverage_revision_lag_hours`
-        after the `master` revision it ran on was checked out. That revision had
-        every test merged before it, so a test that landed earlier than this is
-        in the coverage of its shard. `get_master_uncovered_tests_with_info`
-        checks the lag assumption and fails when an export breaks it. The window
-        starts at the time of the config job, a little after the cutoff (the
-        workflow start), so it is widened by the settle time and one more hour.
-        """
-        return (
-            config.coverage_max_age_hours
-            + config.coverage_revision_lag_hours
-            + config.coverage_settle_hours
-            + 1
+    # Name words that say nothing about the tested feature.
+    _NAME_STOP_WORDS = frozenset(
+        {
+            "test",
+            "with",
+            "from",
+            "into",
+            "when",
+            "without",
+            "check",
+            "data",
+            "impl",
+            "common",
+            "core",
+            "base",
+            "stateless",
+            "queries",
+            "reference",
+            "integration",
+            "storage",
+        }
+    )
+
+    @classmethod
+    def _name_words(cls, name):
+        """Lowercase words of a test name or a source file name, split at
+        underscores and CamelCase, with the plural `s` removed, so that
+        `05339_string_filters_during_scan_parquet` and `ParquetFilter.cpp`
+        share `parquet` and `filter`."""
+        words = set()
+        for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", name):
+            word = word.lower()
+            if len(word) > 4 and word.endswith("s"):
+                word = word[:-1]
+            if len(word) >= 4 and word not in cls._NAME_STOP_WORDS:
+                words.add(word)
+        return words
+
+    @classmethod
+    def _path_words(cls, fpath):
+        return cls._name_words(Path(fpath).name.split(".")[0]) | cls._name_words(
+            Path(fpath).parent.name
         )
 
-    # `master` commits are stored by this many leading characters.
-    MERGE_QUEUE_COMMIT_PREFIX = 12
-
     @classmethod
-    def get_merge_queue_master_tests(cls, now=None):
-        """The stateless tests that `master` added or changed after the last CI run
-        of the PR in a merge-queue entry, recently enough that the coverage
-        selection may not know them, with the `master` commit of the last change.
+    def get_merge_queue_drift_tests(cls, changed_files):
+        """The tests that `master` added or changed after the last CI run of the
+        PR in a merge-queue entry, by job type: stateless test names and
+        integration test modules.
 
-        The PR CI ran the full stateless suite on the PR merged into the `master`
-        of that time. A test that landed on `master` later never ran with the PR's
-        code, and until a coverage export of a revision with its current contents
-        records it, the coverage selection of the merge-queue targeted check
-        cannot select it either. So a PR can break it while both sides are green:
-        e.g. https://github.com/ClickHouse/ClickHouse/pull/136067 changed the
-        result of every PromQL query, and
-        `05876_promql_double_exponential_smoothing`, added to `master` by
-        https://github.com/ClickHouse/ClickHouse/pull/135090 after the PR's last
-        CI run, failed on `master` once both were merged.
-
-        The targeted check keeps only those of these tests that no coverage
-        snapshot of a revision with their current contents has recorded (see
-        `get_master_uncovered_tests_with_info`), so the ones the coverage
-        selection can already judge are not rerun for every unrelated PR.
+        The PR CI tested the PR merged into the `master` of that time. The tests
+        that landed later never ran with the PR's code, so a PR can break them
+        while every check is green on both sides: e.g.
+        https://github.com/ClickHouse/ClickHouse/pull/117198 broke
+        `test_storage_delta/test_writes_interop.py`, added to `master` after its
+        last CI run. The coverage selection cannot see such tests until a
+        `master` coverage run records them.
 
         Runs in the `Config Workflow` job of the merge queue, which unshallows
         the repository. HEAD is the merge-queue commit: the merge of the queue
@@ -627,14 +636,11 @@ class Targeting:
         have been based on a `master` older than the PR head commit, so the tests
         changed on the first-parent history of the queue base after the PR head
         commit time are the ones the PR CI may have missed. When the PR has
-        merged `master` since, its merge base bounds the range more tightly, and
-        `merge_queue_master_tests_lookback_hours` bounds it too.
+        merged `master` since, its merge base bounds the range more tightly.
 
-        Returns `{"tests": {test: commit}, "commits": [...], "base": commit,
-        "lookback_bound": bool}`: `commits` are the first-parent commits of the
-        range, newest first, `base` is the commit the range starts after, and
-        `lookback_bound` tells whether the lookback (not the PR CI) bounds it.
-        Commits are abbreviated to `MERGE_QUEUE_COMMIT_PREFIX` characters.
+        When there are more such tests than `MERGE_QUEUE_DRIFT_TESTS_LIMIT`, the
+        ones whose names share more words with the names of the files changed by
+        the PR come first, then the newest.
         """
         commits = Shell.get_output_or_raise("git rev-list --parents -n 1 HEAD").split()
         if len(commits) != 3:
@@ -643,185 +649,78 @@ class Targeting:
             )
         _, queue_base, pr_head = commits
         pr_head_time = Shell.get_output_or_raise(f"git log -1 --format=%cI {pr_head}")
-        lookback_hours = cls.merge_queue_master_tests_lookback_hours()
-        since = (
-            (now or datetime.now(timezone.utc)) - timedelta(hours=lookback_hours)
-        ).strftime("%Y-%m-%dT%H:%M:%SZ")
-        base = Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}")
-        pr_head_base = Shell.get_output(
+        drift_base = Shell.get_output_or_raise(
             f"git rev-list -n 1 --first-parent --before={pr_head_time} {queue_base}"
         )
-        if pr_head_base and Shell.check(
-            f"git merge-base --is-ancestor {base} {pr_head_base}"
-        ):
-            base = pr_head_base
-        lookback_base = Shell.get_output(
-            f"git rev-list -n 1 --first-parent --before={since} {queue_base}"
-        )
-        # Bound by the lookback only when it actually shortens the range.
-        lookback_bound = (
-            bool(lookback_base)
-            and lookback_base != base
-            and Shell.check(f"git merge-base --is-ancestor {base} {lookback_base}")
-        )
-        if lookback_bound:
-            base = lookback_base
+        merge_base = Shell.get_output_or_raise(f"git merge-base {queue_base} {pr_head}")
+        if Shell.check(f"git merge-base --is-ancestor {drift_base} {merge_base}"):
+            drift_base = merge_base
         print(
-            f"Stateless tests changed on master after the PR head {pr_head[:12]} "
-            f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
+            f"Tests changed in the merge-queue base after the PR head {pr_head[:12]} "
+            f"({pr_head_time}): {drift_base[:12]}..{queue_base[:12]}"
         )
-        cls.prefetch_trees(base, queue_base)
-        # One record per first-parent commit, newest first: `\0<commit>`, then the
-        # files it changed relative to its first parent. Deleted files count too: a
-        # deleted fixture changes the test that reads it, and `tests_from_changed_files`
-        # maps the files of a removed test to nothing.
-        log = Shell.get_output_or_raise(
-            f"git log --first-parent --diff-merges=first-parent --no-renames"
-            f" --diff-filter=AMD --name-only --format=%x00%H {base}..{queue_base}"
-            f" -- tests/queries/0_stateless/"
-        )
-        range_commits = Shell.get_output_or_raise(
-            f"git rev-list --first-parent {base}..{queue_base}"
-        ).split()
-        files_by_commit = {}
-        for record in log.split("\0")[1:]:
-            commit, *files = record.split("\n")
-            files_by_commit[commit.strip()] = [f for f in files if f.strip()]
-        tests = {}
-        for commit in range_commits:
-            for test in cls.tests_from_changed_files(
-                files_by_commit.get(commit, []), verbose=False
-            ):
-                tests.setdefault(test, commit[: cls.MERGE_QUEUE_COMMIT_PREFIX])
-        print(f"Found {len(tests)} tests: {tests}")
-        return {
-            "tests": dict(sorted(tests.items())),
-            "commits": [c[: cls.MERGE_QUEUE_COMMIT_PREFIX] for c in range_commits],
-            "base": base[: cls.MERGE_QUEUE_COMMIT_PREFIX],
-            "lookback_bound": lookback_bound,
-        }
-
-    # Tree objects requested per `git fetch` by `prefetch_trees`.
-    PREFETCH_TREES_BATCH = 500
-
-    @classmethod
-    def prefetch_trees(cls, base, head):
-        """Fetch the trees of the first-parent commits `base`..`head` and of `base`
-        at once, when the repository is a partial clone without them.
-
-        The `Config Workflow` unshallows the repository with `--filter=tree:0`
-        (`ci/praktika/native_jobs.py`), so it has the commits but no trees, and the
-        per-commit diff of `get_merge_queue_master_tests` would fetch every missing
-        tree from GitHub lazily, one request per tree: about 8 minutes for 4 days of
-        `master`, on the path of every job of the merge queue. One request for the
-        root trees with `--filter=blob:none` brings their subtrees too: about 20 s.
-        """
-        if Shell.get_output("git config --get remote.origin.promisor").strip() != "true":
-            return
-        trees = sorted(
-            set(
-                Shell.get_output_or_raise(f"git log -1 --format=%T {base}").split()
-                + Shell.get_output_or_raise(
-                    f"git log --first-parent --format=%T {base}..{head}"
-                ).split()
-            )
-        )
-        started = time.monotonic()
-        for i in range(0, len(trees), cls.PREFETCH_TREES_BATCH):
-            Shell.check(
-                "git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags"
-                " --no-write-fetch-head --recurse-submodules=no --filter=blob:none origin "
-                + " ".join(trees[i : i + cls.PREFETCH_TREES_BATCH]),
-                strict=True,
-            )
-        print(f"Fetched {len(trees)} trees in {time.monotonic() - started:.0f} s")
-
-    def get_master_uncovered_tests_with_info(self):
-        """The tests of `get_merge_queue_master_tests`, stored by the `Config
-        Workflow` job of the merge queue, that no coverage snapshot of this
-        selection recorded at a `master` revision with their current contents.
-
-        Fail-close: when the coverage snapshots are unhealthy or stale, or an
-        export breaks the `coverage_revision_lag_hours` assumption, the
-        selection fails as it does for a PR with changed source lines, even if
-        the PR itself has none: it cannot tell which tests coverage knows.
-        """
-        data = self.info.get_kv_data()["merge_queue_master_tests"]
-        tests = data["tests"]
-        uncovered = sorted(tests)
-        # With the range bound by the PR CI and no tests in it, there is nothing to
-        # judge. With the range bound by the lookback, the coverage must account for
-        # the history before it even when no test changed inside it.
-        if tests or data["lookback_bound"]:
-            order = {commit: i for i, commit in enumerate(data["commits"])}
-            snapshots = self.coverage_snapshots()
-            revisions = {
-                (row["observed_at"], row["snapshot_check_name"]): row["commit_sha"][
-                    : self.MERGE_QUEUE_COMMIT_PREFIX
-                ]
-                for row in self._query_rows(
-                    [build_snapshot_revisions_query(snapshots, self.config)]
-                )[0]
-            }
-            self.selection_diagnostics["snapshot_revisions"] = [
-                {"observed_at": t, "check_name": n, "commit": c}
-                for (t, n), c in sorted(revisions.items())
-            ]
-            if data["lookback_bound"]:
-                # A test that landed before the window must be in the coverage of
-                # its shard: the newest export of every shard must have run on the
-                # commit the window starts after or on a commit inside it.
-                newest = {}
-                for snapshot in snapshots:
-                    key = (snapshot["check_start_time"], snapshot["check_name"])
-                    newest[snapshot["check_name"]] = max(
-                        newest.get(snapshot["check_name"], key), key
-                    )
-                stale = {
-                    name: revisions.get(key, "")
-                    for name, key in newest.items()
-                    if revisions.get(key, "") not in order
-                    and revisions.get(key, "") != data["base"]
+        drift_files = Shell.get_output_or_raise(
+            f"git diff --no-renames --diff-filter=AM --name-only {drift_base} {queue_base}"
+            f" -- tests/queries/0_stateless/ tests/integration/"
+        ).splitlines()
+        candidates = {
+            cls.STATELESS_JOB_TYPE: cls.tests_from_changed_files(
+                [f for f in drift_files if f.startswith("tests/queries/")],
+                verbose=False,
+            ),
+            # Changed modules and the modules of packages whose supporting files
+            # (configs, data, package-local helpers) changed, as for the PR's own changes.
+            cls.INTEGRATION_JOB_TYPE: sorted(
+                {
+                    f.removeprefix("tests/integration/")
+                    for f in drift_files
+                    if cls.is_integration_test_file(f)
                 }
-                if stale:
-                    raise ValueError(
-                        "The newest coverage export of these shards ran on a revision "
-                        "older than the window of tests changed on master, or its job "
-                        f"was not found (coverage_revision_lag_hours): {stale}"
-                    )
-            if tests:
-                names = [self.selection_test_name(test).rstrip(".") for test in tests]
-                rows, _ = self._query_rows(
-                    build_covered_tests_queries(names, snapshots, self.config)
-                )
-                covered = set()
-                for row in rows:
-                    test = self.selection_test_name(row["test_name"])
-                    revision = revisions.get((row["observed_at"], row["check_name"]), "")
-                    # Commits are newest first: the snapshot ran on the commit of the
-                    # test's last change or a later one.
-                    if (
-                        test in tests
-                        and revision in order
-                        and order[revision] <= order[tests[test]]
-                    ):
-                        covered.add(test)
-                uncovered = [test for test in sorted(tests) if test not in covered]
-        self.selection_diagnostics["master_tests"] = {
-            "changed_on_master": tests,
-            "uncovered": uncovered,
+                | set(cls.owning_test_modules(drift_files))
+            ),
         }
-        info = (
-            f"Found {len(tests)} tests changed on master since the PR CI, "
-            f"{len(uncovered)} of them without coverage of their current version:\n"
-        )
-        for test in uncovered[:200]:
-            info += f" - {test}\n"
-        return uncovered, Result(
-            name="tests changed on master without coverage",
+
+        # A word weighs as many as the files of the PR whose names have it.
+        word_weights = Counter()
+        for fpath in changed_files:
+            word_weights.update(cls._path_words(fpath))
+        result = {}
+        for job_type, tests in candidates.items():
+            limit = cls.MERGE_QUEUE_DRIFT_TESTS_LIMIT[job_type]
+            scores = {
+                test: sum(word_weights[word] for word in cls._path_words(test))
+                for test in tests
+            }
+            tests.sort(key=lambda test: (scores[test], test), reverse=True)
+            print(f"{job_type} tests changed on master since the PR CI ({len(tests)}):")
+            for test in tests[:limit]:
+                print(f"  {test} (relevance {scores[test]})")
+            if len(tests) > limit:
+                print(f"Skipped {len(tests) - limit} less related tests: {tests[limit:]}")
+            result[job_type] = sorted(tests[:limit])
+        return result
+
+    def get_merge_queue_drift_tests_with_info(self):
+        """The tests `master` changed after the PR's last CI run, stored by the
+        `Config Workflow` job of the merge queue (see `get_merge_queue_drift_tests`)."""
+        tests = self.info.get_kv_data()["merge_queue_drift_tests"][self.job_type]
+        return tests, Result(
+            name="tests changed on master since the PR CI",
             status=Result.Status.OK,
-            info=info,
+            info=f"Found {len(tests)} tests: {tests}",
         )
+
+    def get_merge_queue_tests(self):
+        """The tests of the merge-queue flaky check: the PR's new/changed tests
+        and the tests `master` changed after the PR's last CI run, stored by the
+        `Config Workflow` job (see `get_merge_queue_drift_tests`)."""
+        changed_tests = self.get_changed_tests()
+        drift_tests = self.info.get_kv_data()["merge_queue_drift_tests"][
+            self.STATELESS_JOB_TYPE
+        ]
+        print(f"Changed/new tests of the PR ({len(changed_tests)}): {changed_tests}")
+        print(f"Tests changed on master since the PR CI ({len(drift_tests)}): {drift_tests}")
+        return sorted(set(changed_tests) | set(drift_tests))
 
     def get_previously_failed_tests(self):
         assert self.job_type, "Unsupported job type"
@@ -967,12 +866,9 @@ class Targeting:
                 ):
                     # GitHub asks not to retry before the limit resets.
                     raise GitHubUnavailableError(f"GitHub API {ex}") from ex
-                # GitHub generates a large diff in the background for a later request,
-                # and answers 404 while it hides the pull request or a replica lags.
+                # GitHub generates a large diff in the background for a later request.
                 if not (
-                    status >= 500
-                    or status == 404
-                    or (status == 422 and "too long to generate" in body)
+                    status >= 500 or (status == 422 and "too long to generate" in body)
                 ):
                     raise
             except (
@@ -1180,8 +1076,8 @@ class Targeting:
             tests = self.get_previously_failed_tests()
         except Exception as e:
             if strict:
-                # The targeted jobs skip when CIDB or GitHub is unavailable.
-                if isinstance(e, (CIDBTimeoutError, GitHubUnavailableError)):
+                # The targeted jobs skip when GitHub is unavailable.
+                if isinstance(e, GitHubUnavailableError):
                     raise
                 raise RuntimeError(
                     "Failed to get previously failed tests required for test selection"
@@ -1274,40 +1170,44 @@ class Targeting:
                     hunks.setdefault(current_file, []).append((start, end))
         return hunks
 
-    def get_change_diff(self):
-        """The change diff that the Config Workflow stored for this run, see
-        `Info.get_change_diff`. In the merge queue it is the diff of the linked PR."""
-        change_diff = self.info.get_change_diff()
-        if change_diff is None:
-            raise GitHubUnavailableError(
-                "The Config Workflow did not store the change diff"
-            )
-        return change_diff
-
     def get_diff_text(self) -> str:
-        """The PR diff text (cached on self._diff_text after first call).
+        """Fetch the PR diff text (cached on self._diff_text after first call).
 
-        In CI it is the diff the Config Workflow stored for the run, so the jobs of a
-        run select by the same diff. A local run uses `gh pr diff`.
+        CI containers have no `.git` directory. Fetch a comparison pinned to the PR SHA.
+        For public repos no auth is needed; for private repos GITHUB_TOKEN is used.
         """
         if hasattr(self, "_diff_text") and self._diff_text is not None:
             return self._diff_text
         assert self.pr_number > 0, "Diff fetching applicable for PRs only"
+        repo = self.info.repo_name or "ClickHouse/ClickHouse"
         if self.info.is_local_run:
-            repo = self.info.repo_name or "ClickHouse/ClickHouse"
             self._diff_text = Shell.get_output(
                 f"gh pr diff {self.pr_number} --repo {repo}"
             )
         else:
-            change_diff = self.get_change_diff()
-            self._diff_text = change_diff["diff"]
-            self.selection_diagnostics["diff_base_sha"] = change_diff["base_sha"]
+            metadata = self._github_get(f"pulls/{self.pr_number}").json()
+            head_sha = self.info.sha
+            if self.info.is_merge_queue_event:
+                # The merge group commit is the PR merged onto the queue base, not
+                # the PR head, and a PR cannot change while it is queued (a push
+                # removes it from the queue). Select by the PR's own diff.
+                head_sha = metadata["head"]["sha"]
+            elif metadata["head"]["sha"] != self.info.sha:
+                raise RuntimeError(
+                    "PR head changed before test selection; refusing a diff for a different SHA"
+                )
+            base_sha = metadata["base"]["sha"]
+            self._diff_text = self._github_get(
+                f"compare/{base_sha}...{head_sha}",
+                accept="application/vnd.github.diff",
+            ).text
+            self.selection_diagnostics["diff_base_sha"] = base_sha
         return self._diff_text
 
     def get_changed_lines_from_diff(self):
         """
         Return changed lines from the PR diff.
-        In CI reads the diff the Config Workflow stored; for local runs uses `gh pr diff`.
+        In CI fetches the diff from GitHub API; for local runs uses `gh pr diff`.
         """
         assert self.pr_number > 0, "Find tests by diff applicable for PRs only"
         return self._parse_diff_lines(self.get_diff_text())
@@ -1382,9 +1282,13 @@ class Targeting:
         if not self.info.is_merge_queue_event:
             failed, result = self.get_previously_failed_tests_with_info(strict=True)
             results.append(result)
-        master_uncovered = []
-        if self.info.is_merge_queue_event and self.job_type == self.STATELESS_JOB_TYPE:
-            master_uncovered, result = self.get_master_uncovered_tests_with_info()
+        drift = []
+        # The tests `master` changed after the PR's last CI run never ran with the
+        # PR's code, and the coverage selection may not know them yet. In the
+        # stateless job they are left to the merge-queue flaky check, which already
+        # reruns them (see `get_merge_queue_tests`).
+        if self.info.is_merge_queue_event and self.job_type == self.INTEGRATION_JOB_TYPE:
+            drift, result = self.get_merge_queue_drift_tests_with_info()
             results.append(result)
         _, result = self.get_most_relevant_tests()
         candidates = self._coverage_candidates
@@ -1395,12 +1299,7 @@ class Targeting:
             else lambda test: test
         )
         selection = protect_selection(
-            changed,
-            failed,
-            candidates,
-            normalize,
-            self.config,
-            master_uncovered=master_uncovered,
+            changed, failed, candidates, normalize, self.config, drift=drift
         )
         self.selection_diagnostics.update(
             {
@@ -1421,36 +1320,6 @@ class Targeting:
             status=Result.Status.OK,
             info=details,
             results=results,
-        )
-
-    def load_prehook_selection(self):
-        """Return the `(tests, Result)` of `get_all_relevant_tests_with_info` as
-        computed host-side by the targeted-selection pre-hook, re-raising the
-        same exception types so the job's skip/rerun handling is unchanged.
-
-        The pre-hook (`job_hooks/select_tests_hook.py`) runs the selection where
-        the CIDB connection secret is reachable (the runner host); the in-docker
-        job reads only the resulting test list and diagnostics from
-        `PREHOOK_SELECTION_MANIFEST`, never the secret.
-        """
-        if not PREHOOK_SELECTION_MANIFEST.is_file():
-            raise RuntimeError(
-                f"Test selection pre-hook left no manifest at [{PREHOOK_SELECTION_MANIFEST}]"
-            )
-        payload = json.loads(PREHOOK_SELECTION_MANIFEST.read_text())
-        status = payload.get("status")
-        if status == "ok":
-            self.selection_diagnostics = payload["selection_diagnostics"]
-            return payload["tests"], Result.from_dict(payload["selection_result"])
-        message = payload.get("message", "")
-        if status == "cidb_timeout":
-            raise CIDBTimeoutError(message or "CIDB timed out during test selection")
-        if status == "github_unavailable":
-            raise GitHubUnavailableError(
-                message or "GitHub API failed during test selection"
-            )
-        raise RuntimeError(
-            message or f"Test selection pre-hook failed (status [{status}])"
         )
 
 

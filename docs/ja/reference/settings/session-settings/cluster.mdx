@@ -15,11 +15,9 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ## cluster_for_parallel_replicas {#cluster_for_parallel_replicas}
 
-現在のサーバーが属する分片のクラスター
+現在のサーバーが配置されている分片のクラスター
 
-[parallel&#95;replicas&#95;plan&#95;based](/ja/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) を使用する場合、クラスターには全サーバーで共通の `secret` が必要です。レプリカは、サーバー設定 `process_query_plan_packet` を有効にしていない限り、この `secret` で認証済みの接続経由でのみイニシエーターから実行計画のフラグメントを受け付けます。名前付きクラスターを対象とする `Distributed`テーブル、または `cluster` および `remote` テーブル関数を使用する場合、並列レプリカは代わりにそのクラスターのレプリカを使用します。この場合、`secret` が必要になるのはそのクラスターです。
-
-Cloud でのデフォルト値: `default`。
+Cloud でのデフォルト値: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 
@@ -27,7 +25,7 @@ Cloud でのデフォルト値: `default`。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "新しい設定"}]}]} />
 
-`true` に設定すると、クラスター関数でアーカイブを処理する際のパフォーマンスが向上します。互換性を確保し、以前のバージョンでアーカイブを使用するクラスター関数を利用している場合に 25.7+ へのアップグレード中にエラーが発生するのを避けるため、`false` に設定してください。なお、アーカイブ内のすべてのファイルを同一ノード上で読み取る `fileCluster` には影響しません。
+`true` に設定すると、クラスター関数でアーカイブを処理する際のパフォーマンスが向上します。互換性を確保し、以前のバージョンでアーカイブを使用するクラスター関数を利用している場合に 25.7+ へのアップグレード中にエラーが発生するのを避けるため、`false` に設定してください。
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 

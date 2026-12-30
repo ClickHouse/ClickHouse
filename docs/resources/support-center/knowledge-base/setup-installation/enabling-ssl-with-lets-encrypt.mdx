@@ -10,17 +10,17 @@ keywords: ['SSL', 'Let/`s Encrypt']
 The following steps can be used to enable SSL for a single ClickHouse Server using [Let's Encrypt](https://letsencrypt.org/), a free, automated, and open Certificate Authority (CA) designed to make it easy for anyone to secure their websites with HTTPS. By automating the certificate issuance and renewal process, Let's Encrypt ensures websites remain secure without requiring manual intervention.
 
 <Note>
-We assume ClickHouse has been installed at the standard package locations in the following guide. We use the domain `clickhouse.example.com` for all examples. Substitute your domain accordingly.
+We assume ClickHouse has been installed at the standard package locations in the following guide. We use the domain `product-test-server.clickhouse-dev.com` for all examples. Substitute your domain accordingly.
 </Note>
 
-1. Verify you have a DNS `A` or `AAAA` record pointing to your server. This can be achieved using the Linux tool `dig.` For example, the response for `clickhouse.example.com` if using the Cloudflare DNS server `1.1.1.1`:
+1. Verify you have a DNS `A` or `AAAA` record pointing to your server. This can be achieved using the Linux tool `dig.` For example, the response for `product-test-server.clickhouse-dev.com` if using the Cloudflare DNS server `1.1.1.1`:
 
 <br/>
 
 ```bash
-dig @1.1.1.1 clickhouse.example.com
+dig @1.1.1.1 product-test-server.clickhouse-dev.com
 
-; <<>> DiG 9.18.28-0ubuntu0.22.04.1-Ubuntu <<>> @1.1.1.1 clickhouse.example.com
+; <<>> DiG 9.18.28-0ubuntu0.22.04.1-Ubuntu <<>> @1.1.1.1 product-test-server.clickhouse-dev.com
 ; (1 server found)
 ;; global options: +cmd
 ;; Got answer:
@@ -30,10 +30,10 @@ dig @1.1.1.1 clickhouse.example.com
 ;; OPT PSEUDOSECTION:
 ; EDNS: version: 0, flags:; udp: 1232
 ;; QUESTION SECTION:
-;clickhouse.example.com.    IN A
+;product-test-server.clickhouse-dev.com.    IN A
 
 ;; ANSWER SECTION:
-clickhouse.example.com. 300 IN A 203.0.113.9
+product-test-server.clickhouse-dev.com. 300 IN A 34.248.59.9
 
 ;; Query time: 52 msec
 ;; SERVER: 1.1.1.1#53(1.1.1.1) (UDP)
@@ -45,7 +45,7 @@ Notice the section below confirming the presence of an A record.
 
 ```bash
 ;; ANSWER SECTION:
-clickhouse.example.com. 300 IN A 203.0.113.9
+product-test-server.clickhouse-dev.com. 300 IN A 34.248.59.9
 ```
 
 2. Open port 80 on your server. This port will be used for automatic certificate renewal using the ACME protocol with certbot. For AWS, this can be achieved by [modifying the instance's associated Security Group](https://repost.aws/knowledge-center/connect-http-https-ec2).
@@ -85,12 +85,12 @@ How would you like to authenticate with the ACME CA?
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Select the appropriate number [1-2] then [enter] (press 'c' to cancel): 1
 Please enter the domain name(s) you would like on your certificate (comma and/or
-space separated) (Enter 'c' to cancel): clickhouse.example.com
-Requesting a certificate for clickhouse.example.com
+space separated) (Enter 'c' to cancel): product-test-server.clickhouse-dev.com
+Requesting a certificate for product-test-server.clickhouse-dev.com
 
 Successfully received certificate.
-Certificate is saved at: /etc/letsencrypt/live/clickhouse.example.com/fullchain.pem
-Key is saved at:         /etc/letsencrypt/live/clickhouse.example.com/privkey.pem
+Certificate is saved at: /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/fullchain.pem
+Key is saved at:         /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/privkey.pem
 This certificate expires on 2025-03-12.
 These files will be updated when the certificate renews.
 Certbot has set up a scheduled task to automatically renew this certificate in the background.
@@ -105,7 +105,7 @@ If you like Certbot, please consider supporting our work by:
 We don't have a web server running on our server, so use (1) allowing Certbot to use a standalone temporary web server.
 </Note>
 
-Enter the full domain name of your server e.g. `clickhouse.example.com` when requested.
+Enter the full domain name of your server e.g. `product-test-server.clickhouse-dev.com` when requested.
 
 <Note>
 Let's Encrypt has a policy of not issuing certificates for certain types of domains, such as public cloud provider-generated domains (e.g., AWS *.compute.amazonaws.com domains). These domains are considered shared infrastructure and are blocked for security and abuse prevention reasons.
@@ -116,7 +116,7 @@ Let's Encrypt has a policy of not issuing certificates for certain types of doma
 <br/>
 
 ```bash
-echo '* * * * * root cp -u /etc/letsencrypt/live/clickhouse.example.com/*.pem /etc/clickhouse-server/ && chown clickhouse:clickhouse /etc/clickhouse-server/*.pem && chmod 400 /etc/clickhouse-server/*.pem' | sudo tee /etc/cron.d/copy-certificates
+echo '* * * * * root cp -u /etc/letsencrypt/live/product-test-server.clickhouse-dev.com/*.pem /etc/clickhouse-server/ && chown clickhouse:clickhouse /etc/clickhouse-server/*.pem && chmod 400 /etc/clickhouse-server/*.pem' | sudo tee /etc/cron.d/copy-certificates
 ```
 
 This command sets up a cron job to automate the management of Let's Encrypt SSL certificates for a ClickHouse server. It runs every minute as the root user, copying the .pem files from the Let's Encrypt directory to the ClickHouse server's configuration directory, but only if the files have been updated. After copying, the script adjusts the ownership of the files to the clickhouse user and group, ensuring the server has the required access. It also sets secure read-only permissions (`chmod 400`) on the copied files to maintain strict file security. This ensures that the ClickHouse server always has access to the latest SSL certificates without requiring manual intervention, maintaining security and minimizing operational overhead.
@@ -148,7 +148,7 @@ sudo clickhouse restart
 <br/>
 
 ```bash
-curl https://clickhouse.example.com:8443/
+curl https://product-test-server.clickhouse-dev.com:8443/
 
 Ok.
 ```
@@ -156,7 +156,7 @@ Ok.
 For this last step to work you may need to ensure port 8443 is accessible e.g. included in your Security Group in AWS. Alternatively, if you only want to access ClickHouse from the server, modify your hosts file i.e.
 
 ```bash
-echo "127.0.0.1 clickhouse.example.com" | sudo tee -a /etc/hosts
+echo "127.0.0.1 product-test-server.clickhouse-dev.com" | sudo tee -a /etc/hosts
 ```
 
 <Warning>
@@ -172,7 +172,7 @@ See also: https://www.shodan.io/search?query=clickhouse
 The blog [Building single page applications with ClickHouse](https://clickhouse.com/blog/building-single-page-applications-with-clickhouse-and-http) can be used as guidance for securing public instances.
 </Warning>
 
-The following should also work if connecting from the local machine on which ClickHouse is running. To connect via `clickhouse.example.com` open port 9440 in your:
+The following should also work if connecting from the local machine on which ClickHouse is running. To connect via `product-test-server.clickhouse-dev.com` open port 9440 in your:
 
 ```bash
 clickhouse client --secure --user default --password <password>

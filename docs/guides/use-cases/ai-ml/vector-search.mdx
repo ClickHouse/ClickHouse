@@ -182,6 +182,7 @@ Although QBit speeds up vector search, its computational complexity remains O(n)
 Here's how to create a QBit column:
 
 ```sql
+SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -197,10 +198,6 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
-
-<Note>
-In versions 25.10 to 25.12, enable the `QBit` type with `SET allow_experimental_qbit_type = 1;` before creating the table.
-</Note>
 
 <div className="ch-image-md">
 
@@ -360,14 +357,12 @@ FROM dbpedia
 Next, add a QBit column:
 
 ```sql
+SET allow_experimental_qbit_type = 1;
+
 -- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
-
-<Note>
-In versions 25.10 to 25.12, enable the `QBit` type with `SET allow_experimental_qbit_type = 1;` before adding the column.
-</Note>
 
 ### Search query {#search-query}
 

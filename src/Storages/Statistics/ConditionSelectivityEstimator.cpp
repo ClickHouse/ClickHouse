@@ -15,14 +15,11 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/RPNBuilder.h>
-#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Formats/ParseError.h>
 #include <Functions/IFunction.h>
 
@@ -199,12 +196,15 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 {
                     left_element->finalize(column_estimators, metadata);
                     right_element->finalize(column_estimators, metadata);
-                    /// P(c1 and c2) = P(c1) * P(c2)
+                    /// P(c1 and c2) = P(c1) * P(c2), with the unknown conjuncts of both sides counted once.
                     if (element.function == RPNElement::FUNCTION_AND)
+                    {
                         element.selectivity = left_element->selectivity.applyAnd(right_element->selectivity);
+                        element.has_unknown_conjunct = left_element->has_unknown_conjunct || right_element->has_unknown_conjunct;
+                    }
                     /// P(c1 or c2) = 1 - (1 - P(c1)) * (1 - P(c2))
                     else
-                        element.selectivity = left_element->selectivity.applyOr(right_element->selectivity);
+                        element.selectivity = left_element->foldedSelectivity().applyOr(right_element->foldedSelectivity());
                     element.finalized = true;
                     rpn_stack.push(&element);
                 }
@@ -223,7 +223,11 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
                 if (!last_element->finalized && (last_element->hasAbsorbed() || last_element->isConstantFactor()))
                     last_element->finalize(column_estimators, metadata);
                 if (last_element->finalized)
-                    last_element->selectivity = last_element->selectivity.applyNot();
+                {
+                    /// The negation of a conjunction is not a conjunction, so the factor of its unknown conjuncts is applied first.
+                    last_element->selectivity = last_element->foldedSelectivity().applyNot();
+                    last_element->has_unknown_conjunct = false;
+                }
                 else
                 {
                     std::swap(last_element->column_ranges, last_element->column_not_ranges);
@@ -248,7 +252,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
     auto * final_element = rpn_stack.top();
     final_element->finalize(column_estimators, metadata);
     RelationProfile result;
-    Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
+    Float64 final_rows = final_element->foldedSelectivity().true_sel * static_cast<Float64>(total_rows);
     /// Clamp to [0, total_rows] and handle NaN/Inf to avoid undefined behavior
     /// in the float-to-UInt64 cast below (UBSAN float-cast-overflow).
     if (!std::isfinite(final_rows) || final_rows < 0)
@@ -326,7 +330,7 @@ bool isAlwaysTrueEquality(const ActionsDAG::Node & node)
 bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const
 {
     const auto * node_dag = node.getDAGNode();
-    if (node_dag && node_dag->result_type->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
+    if (node_dag && node_dag->result_type->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
     {
         /// If the inferred result type is Nullable(Nothing) at the query analysis stage,
         /// we don't analyze this node further as its condition will always be false.
@@ -515,10 +519,6 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             }
             else
                 return false;
-
-            /// Not for a set: `KeyCondition` would copy and sort all its elements.
-            if (!set_for_ranges && decideByColumnBounds(metadata, node, column_name, out))
-                return true;
 
             /// `<col>.null != 0` is a truthiness test of the stored NULL map, so it selects exactly
             /// the rows `IS NULL` does, and `= 0` the rows `IS NOT NULL` does. Recognising them keeps
@@ -858,61 +858,6 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     return negative ? selectivity.applyNot() : selectivity;
 }
 
-bool ConditionSelectivityEstimator::decideByColumnBounds(
-    const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const
-{
-    const auto * predicate = node.getDAGNode();
-    if (!predicate)
-        return false;
-
-    /// Not a boolean context: the estimate of the atom is negated by `NOT`, so NULL and FALSE must stay apart.
-    ActionsDAGWithInversionPushDown filter_dag(predicate, node.getContext(), /*boolean_context=*/ false);
-    if (!filter_dag.dag)
-        return false;
-
-    const NamesAndTypesList inputs = filter_dag.dag->getRequiredColumns();
-    if (inputs.size() != 1 || inputs.front().name == compared_name)
-        return false;
-    const String & column_name = inputs.front().name;
-
-    auto it = column_estimators.find(column_name);
-    if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
-        return false;
-
-    const ColumnStatisticsPtr & stats = it->second.stats;
-    const Estimate estimate = stats->getEstimate();
-    if (!estimate.min_max_covers_all_values || !estimate.null_count_covers_all_rows || stats->getNumRows() < described_rows)
-        return false;
-
-    /// Statistics of another type predate an ALTER. `equals` ignores the time zone, so `KeyCondition` gets the input's type.
-    const DataTypePtr type = inputs.front().type;
-    if (!type->equals(*stats->getDataType()))
-        return false;
-    const auto range = createRangeFromEstimate(estimate, isNullableOrLowCardinalityNullable(type));
-    if (!range)
-        return false;
-
-    KeyCondition condition(
-        filter_dag, node.getContext(), Names{column_name},
-        std::make_shared<ExpressionActions>(ActionsDAG(NamesAndTypesList{{column_name, type}})),
-        /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
-    const BoolMask mask = condition.checkInHyperrectangle(Hyperrectangle(1, *range), DataTypes{type});
-
-    std::optional<PlainRanges> ranges;
-    if (!mask.can_be_false && !condition.isRelaxed())
-        ranges = PlainRanges::makeUniverse();
-    /// The bounds skip NaN, which a function can map to a matching value. Counting NaN as matching is what the bare
-    /// column's estimate does too, so only the claim that no row matches needs a type without NaN.
-    else if (!mask.can_be_true && !KeyCondition::typeMayHideNaN(type))
-        ranges = PlainRanges::makeBlank();
-    else
-        return false;
-
-    out.function = RPNElement::FUNCTION_IN_RANGE;
-    out.column_ranges.emplace(column_name, std::move(*ranges));
-    return true;
-}
-
 const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom_map
 {
         {
@@ -1065,12 +1010,15 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
     {
         /// Carry over what either side absorbed, and absorb a side that is itself only a factor. Both
         /// are conjunctive factors, so they multiply into this clause's own factor. A finalized side
-        /// already knows its selectivity; an unknown atom does not, and `finalize` would give it
-        /// `default_unknown_cond_factor`.
+        /// already knows its selectivity. An unknown atom does not: it only marks the clause, and
+        /// `foldedSelectivity` gives all unknown conjuncts of the clause `default_unknown_cond_factor` once.
         for (const RPNElement * side : {&lhs, &rhs})
         {
             if (side->hasAbsorbed())
+            {
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->absorbed_and_selectivity);
+                has_unknown_conjunct = has_unknown_conjunct || side->has_unknown_conjunct;
+            }
 
             if (!side->isConstantFactor())
                 continue;
@@ -1078,7 +1026,7 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
             if (side->finalized)
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->selectivity);
             else if (side->function == FUNCTION_UNKNOWN)
-                absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0});
+                has_unknown_conjunct = true;
         }
 
         merge_column_ranges(column_ranges, lhs.column_ranges, rhs.column_ranges, false);
@@ -1090,6 +1038,11 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         return true;
     }
     return false;
+}
+
+ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::RPNElement::foldedSelectivity() const
+{
+    return has_unknown_conjunct ? selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0}) : selectivity;
 }
 
 /// finalization of a expression means we would calculate the seletivity and no longer analyze ranges further.
@@ -1108,9 +1061,11 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     const bool had_absorbed = hasAbsorbed();
     absorbed_and_selectivity = Selectivity{1.0, 0.0};
 
+    /// The factor of an unknown atom is not part of `selectivity`, see `has_unknown_conjunct`.
     if (function == FUNCTION_UNKNOWN)
     {
-        selectivity = {default_unknown_cond_factor, 0};
+        selectivity = Selectivity(1.0, 0.0);
+        has_unknown_conjunct = true;
         return;
     }
 

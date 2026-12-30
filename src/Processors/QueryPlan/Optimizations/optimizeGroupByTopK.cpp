@@ -1,11 +1,13 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/hasNullable.h>
-#include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionTopKFilter.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Databases/enableAllExperimentalSettings.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -16,10 +18,8 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromParallelReplicas.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -129,125 +129,47 @@ static bool outputsAreDeterministic(const ActionsDAG & dag, const NameSet & name
     return true;
 }
 
-static UInt64 groupByTopKPlanHash(
-    const String & key_name,
-    const DataTypePtr & key_type,
-    size_t num_key_columns,
-    size_t limit,
-    const AggregatingStep & aggregating_step,
-    const VectorWithMemoryTracking<const ActionsDAG *> & path_expressions,
-    const VectorWithMemoryTracking<int> & directions,
-    const VectorWithMemoryTracking<int> & nulls_directions)
+static bool hasNonDeterministicOutput(const ActionsDAG & dag)
 {
-    SipHash hash;
-    hash.update(std::string_view("group_by_top_k"));
-    hash.update(key_name);
-    const String type_name = key_type->getName();
-    hash.update(type_name);
-    hash.update(num_key_columns);
-    hash.update(limit);
-
-    const auto & aggregation_keys = aggregating_step.getParams().keys;
-    const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
-    hash.update(aggregation_keys.size());
-    for (const auto & aggregation_key : aggregation_keys)
-    {
-        hash.update(aggregation_key);
-        hash.update(aggregation_input_header.getByName(aggregation_key).type->getName());
-    }
-
-    hash.update(path_expressions.size());
-    for (const auto * expression : path_expressions)
-        expression->updateHash(hash);
-
-    hash.update(directions.size());
-    for (size_t i = 0; i < directions.size(); ++i)
-    {
-        hash.update(directions[i]);
-        hash.update(nulls_directions[i]);
-    }
-    return hash.get64();
+    return std::ranges::any_of(
+        dag.getOutputs(), [](const ActionsDAG::Node * output) { return !VirtualColumnUtils::isDeterministic(output); });
 }
 
-/// Links the top-K heap of the aggregation to a reading step of a format (Parquet) below it, through
-/// `FormatTopKFilterInfo` the way `tryOptimizeTopK` does for `ORDER BY column LIMIT n`: the reader drops
-/// the rows beyond the boundary and skips whole row groups by their statistics. The reader only ever acts
-/// on "every row beyond the boundary", which holds for a group as well as for a row, so the same filter
-/// serves the heap of the aggregation. Its query condition cache entries are keyed by `plan_hash`, which
-/// covers all grouping keys, so they are never shared with an `ORDER BY` read.
-static TopKThresholdTrackerPtr tryAttachFormatDynamicFilter(
-    IQueryPlanStep & step,
-    const String & key_name,
-    int direction,
-    int nulls_direction,
-    UInt64 plan_hash,
-    const NameSet & columns_deciding_threshold,
-    bool has_non_deterministic_expression,
-    const Optimization::ExtraSettings & settings,
-    const LoggerPtr & log)
+/// The defaults the reader evaluates, with its context, for the read columns it fills from them in some part. Throws if one does not resolve.
+static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & read)
 {
-    auto * source_step = dynamic_cast<SourceStepWithFilterBase *>(&step);
-    if (!source_step)
-        return nullptr;
-
-    /// Formats apply the row-level filter after the threshold filter.
-    const auto & prewhere_info = source_step->getPrewhereInfo();
-    const auto & row_level_filter = source_step->getRowLevelFilter();
-    if ((prewhere_info && dependsOnItsBlock(prewhere_info->prewhere_actions))
-        || (row_level_filter && dependsOnItsBlock(row_level_filter->actions)))
+    const auto & columns = read.getStorageMetadata()->getColumns();
+    auto missing_in_some_part = [&](const String & name)
     {
-        LOG_TRACE(log, "No dynamic filter: the filter of the reading step depends on its block");
-        return nullptr;
+        return columns.getDefault(name) && read.fillsColumnFromDefaultInSomePart(name);
+    };
+
+    NameSet read_columns;
+    NamesAndTypesList missing_read_columns;
+    for (const auto & name : read.getAllColumnNames())
+    {
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        if (!column)
+            continue;
+        String name_in_storage = column->getNameInStorage();
+        if (read_columns.insert(name_in_storage).second && missing_in_some_part(name_in_storage))
+            missing_read_columns.push_back(columns.getPhysical(name_in_storage));
     }
 
-    const auto * key_column = source_step->getOutputHeader()->findByName(key_name);
-    if (!key_column)
-    {
-        LOG_TRACE(log, "No dynamic filter: the key {} is not read from the source", key_name);
-        return nullptr;
-    }
+    if (missing_read_columns.empty())
+        return {};
 
-    const auto * key_tuple_type = typeid_cast<const DataTypeTuple *>(key_column->type.get());
-    if (hasRuntimeTypedType(key_column->type) || (key_tuple_type && key_tuple_type->getElements().empty())
-        || (!key_column->type->haveMaximumSizeOfValue() && !settings.use_top_k_dynamic_filtering_for_variable_length_types))
-    {
-        LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column->type->getName());
-        return nullptr;
-    }
+    Block present_in_all_parts;
+    for (const auto & column : columns.getAllPhysical())
+        if (!missing_in_some_part(column.name))
+            present_in_all_parts.insert(ColumnWithTypeAndName(column.type, column.name));
 
-    if (!source_step->supportsTopKDynamicFilter(*key_column))
-    {
-        LOG_TRACE(log, "No dynamic filter: the source does not filter by the key {} itself", key_name);
-        return nullptr;
-    }
-
-    if (has_non_deterministic_expression)
-    {
-        auto * read_from_object_storage = typeid_cast<ReadFromObjectStorageStep *>(source_step);
-        if (!read_from_object_storage)
-        {
-            LOG_TRACE(log, "No dynamic filter: an expression between the read and the aggregation is not deterministic");
-            return nullptr;
-        }
-        read_from_object_storage->disableTopKQueryConditionCache();
-    }
-
-    SortColumnDescription key_sort_description(key_name, direction, nulls_direction);
-    auto threshold_tracker = createTopKThresholdTracker(key_sort_description, *key_column->type);
-
-    auto info = std::make_shared<FormatTopKFilterInfo>();
-    info->column_name = key_name;
-    info->threshold_tracker = threshold_tracker;
-    info->plan_hash = plan_hash;
-    info->filter_rows = true;
-    info->columns_deciding_threshold.assign(columns_deciding_threshold.begin(), columns_deciding_threshold.end());
-    source_step->setTopKFilter(std::move(info));
-
-    LOG_TRACE(log, "Filtering rows and skipping row groups of {} by the top-K boundary of the aggregation", key_name);
-    return threshold_tracker;
+    auto context = Context::createCopy(read.getMergeTreeData().getContext());
+    enableAllExperimentalSettings(context);
+    return evaluateMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
 }
 
-/// Links the top-K heap of the aggregation to the reading step below it.
+/// Links the top-K heap of the aggregation to the `ReadFromMergeTree` step below it.
 ///
 /// The heap admits only keys not worse than its boundary once it holds `LIMIT` of them, so a row whose
 /// first ranked key column is beyond the boundary can never reach the result. When that column is a
@@ -289,9 +211,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     QueryPlan::Node * node = aggregating_node->children.front();
     FilterStep * closest_filter_step = nullptr;
     ReadFromMergeTree * read_step = nullptr;
-    /// A filter that is deterministic only within one query (a join runtime filter `__applyFilter` pushed below
-    /// the aggregation, `now`) changes which rows reach the heap, and so the boundary, but its contents are not
-    /// part of the query condition cache key.
+    /// An expression deterministic only within one query (`__applyFilter`, `now`, `joinGet`, also as a column default or a virtual column
+    /// like `_disk_name`) changes the boundary, as a filter or a grouping key, through data the query condition cache key does not include.
     bool has_non_deterministic_expression = false;
     /// The expressions between the read and the aggregation, for the query condition cache salt below.
     VectorWithMemoryTracking<const ActionsDAG *> path_expressions;
@@ -355,16 +276,6 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
             read_step = read;
             break;
         }
-        else if (dynamic_cast<SourceStepWithFilterBase *>(node->step.get()))
-        {
-            UInt64 plan_hash = groupByTopKPlanHash(
-                key_name,
-                aggregating_step.getInputHeaders().front()->getByName(aggregating_step.getParams().keys.front()).type,
-                num_key_columns, limit, aggregating_step, path_expressions, directions, nulls_directions);
-            return tryAttachFormatDynamicFilter(
-                *node->step, key_name, direction, nulls_direction, plan_hash, columns_deciding_threshold,
-                has_non_deterministic_expression, settings, log);
-        }
         else
         {
             LOG_TRACE(log, "No dynamic filter: step {} between the aggregation and the reading step", node->step->getName());
@@ -409,6 +320,36 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     {
         LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column.type->getName());
         return nullptr;
+    }
+
+    std::optional<ActionsDAG> missing_defaults;
+    try
+    {
+        missing_defaults = buildMissingDefaults(*read_step);
+    }
+    catch (const Exception &)
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read does not resolve");
+        return nullptr;
+    }
+
+    /// The reader evaluates the defaults on the block the filter shrank, like the steps above.
+    if (missing_defaults && dependsOnItsBlock(*missing_defaults))
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read depends on its block");
+        return nullptr;
+    }
+
+    if (missing_defaults && hasNonDeterministicOutput(*missing_defaults))
+        has_non_deterministic_expression = true;
+
+    const auto & virtuals = read_step->getStorageMetadata()->virtuals;
+    for (const auto & name : read_columns)
+    {
+        const auto * virtual_column
+            = virtuals.tryGetDescription(name, VirtualsKind::All, VirtualsMaterializationPlace::All);
+        if (virtual_column && !virtual_column->deterministic)
+            has_non_deterministic_expression = true;
     }
 
     SortColumnDescription key_sort_description(key_name, direction, nulls_direction);
@@ -459,20 +400,47 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     /// key has to be passed through unchanged, the others may be computed between the read and the aggregation
     /// (`GROUP BY a, g` over `SELECT a, b % 100 AS g`), and the name of a computed key does not always identify its
     /// expression (a column of a subquery), so the salt also includes every expression between the read and the aggregation.
-    info.condition_hash = groupByTopKPlanHash(
-        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions, directions, nulls_directions);
+    SipHash hash;
+    hash.update(std::string_view("group_by_top_k"));
+    hash.update(info.column_name);
+    const String type_name = info.data_type->getName();
+    hash.update(type_name);
+    hash.update(info.num_sort_columns);
+    hash.update(info.limit_n);
+
+    const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
+    hash.update(aggregation_keys.size());
+    for (const auto & aggregation_key : aggregation_keys)
+    {
+        hash.update(aggregation_key);
+        hash.update(aggregation_input_header.getByName(aggregation_key).type->getName());
+    }
+
+    hash.update(path_expressions.size());
+    for (const auto * expression : path_expressions)
+        expression->updateHash(hash);
+    if (missing_defaults)
+        missing_defaults->updateHash(hash);
+
+    hash.update(directions.size());
+    for (size_t i = 0; i < directions.size(); ++i)
+    {
+        hash.update(directions[i]);
+        hash.update(nulls_directions[i]);
+    }
+    info.condition_hash = hash.get64();
 
     read_step->setTopKColumn(info);
 
     /// This pass runs after `disableTopKQueryConditionCacheUnderNonDeterministicFilters`, so it applies the same
-    /// protection itself: under such a filter the boundary-dependent PREWHERE entries must be neither reused nor written.
+    /// protection itself: under such an expression the boundary-dependent PREWHERE entries must be neither reused nor written.
     if (has_non_deterministic_expression)
         read_step->disableTopKPrewhereQueryConditionCache();
 
     /// `updateQueryConditionCache` tagged the WHERE filter with the hash of the plain predicate. Under the running
     /// filter the granules it sees are only those the boundary let through, so the entry must be salted with the
     /// top-K parameters (the same way `updateQueryConditionCache` salts a read stamped by `tryOptimizeTopK`), or
-    /// dropped when the cache is not to be used for top-K reads at all or a filter above the read is not deterministic.
+    /// dropped when the cache is not to be used for top-K reads at all or an expression above the read is not deterministic.
     if (closest_filter_step && closest_filter_step->hasConditionForQueryConditionCache())
     {
         if (settings.use_query_condition_cache_for_top_k && !has_non_deterministic_expression)

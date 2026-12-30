@@ -67,10 +67,10 @@ ColumnsDescription StorageSystemDictionaries::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database", make_intrusive<DataTypeString>(), "Name of the database containing the dictionary created by DDL query. Empty string for other dictionaries."},
-        {"name", make_intrusive<DataTypeString>(), "Dictionary name."},
-        {"uuid", make_intrusive<DataTypeUUID>(), "Dictionary UUID."},
-        {"status", make_intrusive<DataTypeEnum8>(getExternalLoaderStatusEnumAllPossibleValues()),
+        {"database", std::make_shared<DataTypeString>(), "Name of the database containing the dictionary created by DDL query. Empty string for other dictionaries."},
+        {"name", std::make_shared<DataTypeString>(), "Dictionary name."},
+        {"uuid", std::make_shared<DataTypeUUID>(), "Dictionary UUID."},
+        {"status", std::make_shared<DataTypeEnum8>(getExternalLoaderStatusEnumAllPossibleValues()),
             "Dictionary status. Possible values: "
             "NOT_LOADED — Dictionary not currently loaded in memory, "
             "LOADED — Dictionary loaded successfully, "
@@ -83,37 +83,37 @@ ColumnsDescription StorageSystemDictionaries::getColumnsDescription()
             "Whether the dictionary is loaded on first use rather than eagerly. "
             "Reflects the `dictionary_lazy_load` setting of the dictionary, or the `dictionaries_lazy_load` server setting if it is `auto`. "
             "A lazy dictionary stays in the NOT_LOADED status until it is used for the first time."},
-        {"origin", make_intrusive<DataTypeString>(), "Path to the configuration file that describes the dictionary."},
-        {"type", make_intrusive<DataTypeString>(), "Type of a dictionary allocation. Storing Dictionaries in Memory."},
-        {"key.names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of key names provided by the dictionary."},
-        {"key.types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Corresponding array of key types provided by the dictionary."},
-        {"attribute.names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of attribute names provided by the dictionary."},
-        {"attribute.types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Corresponding array of attribute types provided by the dictionary."},
-        {"bytes_allocated", make_intrusive<DataTypeUInt64>(), "Amount of RAM allocated for the dictionary."},
-        {"hierarchical_index_bytes_allocated", make_intrusive<DataTypeUInt64>(), "Amount of RAM allocated for hierarchical index."},
-        {"query_count", make_intrusive<DataTypeUInt64>(), "Number of queries since the dictionary was loaded or since the last successful reboot."},
-        {"hit_rate", make_intrusive<DataTypeFloat64>(), "For cache dictionaries, the percentage of uses for which the value was in the cache."},
-        {"found_rate", make_intrusive<DataTypeFloat64>(), "The percentage of uses for which the value was found."},
-        {"element_count", make_intrusive<DataTypeUInt64>(), "Number of items stored in the dictionary."},
-        {"load_factor", make_intrusive<DataTypeFloat64>(), "Percentage filled in the dictionary (for a hashed dictionary, the percentage filled in the hash table)."},
-        {"source", make_intrusive<DataTypeString>(), "Text describing the data source for the dictionary."},
-        {"lifetime_min", make_intrusive<DataTypeUInt64>(), "Minimum lifetime of the dictionary in memory, after which ClickHouse tries to reload the dictionary (if invalidate_query is set, then only if it has changed). Set in seconds."},
-        {"lifetime_max", make_intrusive<DataTypeUInt64>(), "Maximum lifetime of the dictionary in memory, after which ClickHouse tries to reload the dictionary (if invalidate_query is set, then only if it has changed). Set in seconds."},
-        {"loading_start_time", make_intrusive<DataTypeDateTime>(), "Start time for loading the dictionary."},
-        {"last_successful_update_time", make_intrusive<DataTypeDateTime>(), "End time for loading or updating the dictionary. Helps to monitor some troubles with dictionary sources and investigate the causes."},
-        {"error_count", make_intrusive<DataTypeUInt64>(), "Number of errors since last successful loading. Helps to monitor some troubles with dictionary sources and investigate the causes."},
-        {"loading_duration", make_intrusive<DataTypeFloat32>(), "Duration of a dictionary loading."},
-        {"last_exception", make_intrusive<DataTypeString>(), "Text of the error that occurs when creating or reloading the dictionary if the dictionary couldn't be created."},
-        {"comment", make_intrusive<DataTypeString>(), "Text of the comment to dictionary."}
+        {"origin", std::make_shared<DataTypeString>(), "Path to the configuration file that describes the dictionary."},
+        {"type", std::make_shared<DataTypeString>(), "Type of a dictionary allocation. Storing Dictionaries in Memory."},
+        {"key.names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of key names provided by the dictionary."},
+        {"key.types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Corresponding array of key types provided by the dictionary."},
+        {"attribute.names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of attribute names provided by the dictionary."},
+        {"attribute.types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Corresponding array of attribute types provided by the dictionary."},
+        {"bytes_allocated", std::make_shared<DataTypeUInt64>(), "Amount of RAM allocated for the dictionary."},
+        {"hierarchical_index_bytes_allocated", std::make_shared<DataTypeUInt64>(), "Amount of RAM allocated for hierarchical index."},
+        {"query_count", std::make_shared<DataTypeUInt64>(), "Number of queries since the dictionary was loaded or since the last successful reboot."},
+        {"hit_rate", std::make_shared<DataTypeFloat64>(), "For cache dictionaries, the percentage of uses for which the value was in the cache."},
+        {"found_rate", std::make_shared<DataTypeFloat64>(), "The percentage of uses for which the value was found."},
+        {"element_count", std::make_shared<DataTypeUInt64>(), "Number of items stored in the dictionary."},
+        {"load_factor", std::make_shared<DataTypeFloat64>(), "Percentage filled in the dictionary (for a hashed dictionary, the percentage filled in the hash table)."},
+        {"source", std::make_shared<DataTypeString>(), "Text describing the data source for the dictionary."},
+        {"lifetime_min", std::make_shared<DataTypeUInt64>(), "Minimum lifetime of the dictionary in memory, after which ClickHouse tries to reload the dictionary (if invalidate_query is set, then only if it has changed). Set in seconds."},
+        {"lifetime_max", std::make_shared<DataTypeUInt64>(), "Maximum lifetime of the dictionary in memory, after which ClickHouse tries to reload the dictionary (if invalidate_query is set, then only if it has changed). Set in seconds."},
+        {"loading_start_time", std::make_shared<DataTypeDateTime>(), "Start time for loading the dictionary."},
+        {"last_successful_update_time", std::make_shared<DataTypeDateTime>(), "End time for loading or updating the dictionary. Helps to monitor some troubles with dictionary sources and investigate the causes."},
+        {"error_count", std::make_shared<DataTypeUInt64>(), "Number of errors since last successful loading. Helps to monitor some troubles with dictionary sources and investigate the causes."},
+        {"loading_duration", std::make_shared<DataTypeFloat32>(), "Duration of a dictionary loading."},
+        {"last_exception", std::make_shared<DataTypeString>(), "Text of the error that occurs when creating or reloading the dictionary if the dictionary couldn't be created."},
+        {"comment", std::make_shared<DataTypeString>(), "Text of the comment to dictionary."}
     };
 }
 
 VirtualColumnsDescription StorageSystemDictionaries::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("key", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("key", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 

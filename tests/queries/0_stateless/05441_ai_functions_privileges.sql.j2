@@ -51,14 +51,6 @@ CREATE FUNCTION udf_05441 AS x -> aiGenerate(x, map('credentials', 'nc_05441', '
 SELECT '--- no grant';
 {{ check(fns | map(attribute=0) | list, true) }}
 
-SELECT '--- a lambda or a lambda argument named like the function, no grant';
-{% for f, args in fns %}
-EXECUTE AS u_05441 WITH (x -> x + 1) AS {{ f }} SELECT arrayMap({{ f }}, [1]);
-EXECUTE AS u_05441 SELECT 'p' AS prefix, arrayMap({{ f }} -> concat(prefix, {{ f }}), ['a']);
-EXECUTE AS u_05441 SELECT arrayMap({{ f }}, [x]) FROM (SELECT '' AS x WHERE 0); -- { serverError ACCESS_DENIED }
-
-{% endfor %}
-
 SELECT '--- GRANT aiGenerate';
 GRANT aiGenerate ON *.* TO u_05441;
 {{ check(fns | map(attribute=0) | reject('equalto', 'aiGenerate') | list, false) }}

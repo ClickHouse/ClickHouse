@@ -1,8 +1,0 @@
-[(0,0),(0,1),(1,0),(0,0)]
-[(0,0),(0,1),(1,0),(0,0)]
-[(0,0),(0,6),(4,6),(4,0),(0,0)]
-AggregateFunction(groupConvexHull(3), Tuple(Float64, Float64))
-AggregateFunction(groupConvexHull, Tuple(Float64, Float64))
-[(0,0),(0,4),(4,4),(4,0),(0,0)]
-[(0,0),(0,2),(2,2),(2,0),(0,0)]
-[(0,0),(0,2),(2,0),(0,0)]

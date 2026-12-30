@@ -11,7 +11,7 @@ doc_type: 'reference'
 Crée une [politique de ligne](/fr/concepts/features/security/access-rights#row-policy-management), c’est-à-dire un filtre servant à déterminer quelles lignes un utilisateur peut lire dans une table.
 
 <Tip>
-  Il ne faut s’appuyer sur les politiques de ligne que pour les utilisateurs disposant d’un accès en lecture seule sur l’ensemble du serveur. Des privilèges d’écriture ou DDL, même sur d’autres tables, peuvent permettre de contourner les politiques de ligne.
+  Les politiques de ligne n’ont de sens que pour les utilisateurs disposant d’un accès readonly. Si un utilisateur peut modifier une table ou copier des partitions d’une table à une autre, cela contourne les restrictions des politiques de ligne.
 </Tip>
 
 Syntaxe :

@@ -4,7 +4,6 @@
 
 #include <Common/CurrentMetrics.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
 #include <Common/memory.h>
@@ -49,15 +48,13 @@ String getColumnsCachePartName(const String & part_name, const String & parent_p
     return parent_part_name + ":" + part_name;
 }
 
-UInt128 getColumnsCacheColumnIdentity(
-    const UUID & table_uuid, const String & part_name, const String & column_name, UInt64 schema_identity, const String & name_in_part)
+UInt128 getColumnsCacheColumnIdentity(const UUID & table_uuid, const String & part_name, const String & column_name, UInt64 schema_identity)
 {
     SipHash hash;
     hash.update(table_uuid);
     hash.update(part_name);
     hash.update(column_name);
     hash.update(schema_identity);
-    hash.update(name_in_part);
     return hash.get128();
 }
 
@@ -127,8 +124,7 @@ size_t chargedBytesOfColumn(const IColumn & column)
 
 std::shared_ptr<ColumnsCacheEntry> makeColumnsCacheEntry()
 {
-    /// Storage only: the destructor decides whether the column is the server's or the query's.
-    return std::allocate_shared<ColumnsCacheEntry>(ServerOwnedAllocator<ColumnsCacheEntry>{});
+    return std::allocate_shared<ColumnsCacheEntry>(ServerOwnedCacheEntryAllocator<ColumnsCacheEntry>{});
 }
 
 /// Only the root is checked for other holders: a subcolumn a query keeps past the eviction (e.g. from `assumeNotNull`)
@@ -136,7 +132,7 @@ std::shared_ptr<ColumnsCacheEntry> makeColumnsCacheEntry()
 /// would never release entries that share a dictionary.
 ColumnsCacheEntry::~ColumnsCacheEntry()
 {
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
     String().swap(part_name);
     String().swap(column_name);
     source.reset();
@@ -254,29 +250,21 @@ bool ColumnsCache::shouldAdmit()
     return (thread_local_rng() & ((UInt64(1) << log2) - 1)) == 0;
 }
 
-void ColumnsCache::accountAdmitted(size_t entries, size_t bytes)
+void ColumnsCache::accountAdmitted(size_t admitted)
 {
-    const size_t total_entries = recent_admitted.fetch_add(entries, std::memory_order_relaxed) + entries
-        + recent_evicted_unused.load(std::memory_order_relaxed);
-    const size_t total_bytes = recent_admitted_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes
-        + recent_evicted_unused_bytes.load(std::memory_order_relaxed);
-
-    /// See `ADMISSION_WINDOW`.
-    const bool window_is_over = total_entries >= ADMISSION_WINDOW
-        || (total_entries >= ADMISSION_WINDOW_MIN_ENTRIES && total_bytes >= effective_max_size_in_bytes.load(std::memory_order_relaxed));
-    if (!window_is_over)
+    const size_t total_admitted = recent_admitted.fetch_add(admitted, std::memory_order_relaxed) + admitted;
+    const size_t total_evicted_unused = recent_evicted_unused.load(std::memory_order_relaxed);
+    if (total_admitted + total_evicted_unused < ADMISSION_WINDOW)
         return;
 
     /// Several threads can get here at once; each of them adjusts by what it takes out of the
     /// counters, which is a fair enough approximation.
-    recent_admitted.store(0, std::memory_order_relaxed);
-    recent_evicted_unused.store(0, std::memory_order_relaxed);
-    const size_t window_admitted_bytes = recent_admitted_bytes.exchange(0, std::memory_order_relaxed);
-    const size_t window_evicted_unused_bytes = recent_evicted_unused_bytes.exchange(0, std::memory_order_relaxed);
-    if (window_admitted_bytes == 0)
+    const size_t window_admitted = recent_admitted.exchange(0, std::memory_order_relaxed);
+    const size_t window_evicted_unused = recent_evicted_unused.exchange(0, std::memory_order_relaxed);
+    if (window_admitted == 0)
         return;
 
-    const double unused_ratio = static_cast<double>(window_evicted_unused_bytes) / static_cast<double>(window_admitted_bytes);
+    const double unused_ratio = static_cast<double>(window_evicted_unused) / static_cast<double>(window_admitted);
     UInt64 log2 = admission_log2.load(std::memory_order_relaxed);
     if (unused_ratio > 0.75 && log2 < MAX_ADMISSION_LOG2)
         admission_log2.store(log2 + 1, std::memory_order_relaxed);
@@ -360,7 +348,7 @@ size_t ColumnsCache::setMany(const std::vector<MappedPtr> & entries, UInt64 expe
     size_t bytes_to_hand_over = 0;
     size_t bytes_admitted = 0;
     {
-        ServerOwnedMemoryScope not_charged_to_query_or_user;
+        MemoryTrackerBlockerInThread not_charged_to_query_or_user;
         bytes_admitted = setManyImpl(entries, expected_table_generation, bytes_to_hand_over, entries_resident);
     }
     if (bytes_to_hand_over)
@@ -543,7 +531,7 @@ size_t ColumnsCache::setManyImpl(
             ++entries_admitted;
         }
     }
-    accountAdmitted(entries_admitted, bytes_admitted);
+    accountAdmitted(entries_admitted);
 
     if (entries_resident)
         for (size_t entry_idx = 0; entry_idx < entries.size(); ++entry_idx)
@@ -561,10 +549,7 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
         return;
 
     if (!mapped->used.load(std::memory_order_relaxed))
-    {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
-        parent.recent_evicted_unused_bytes.fetch_add(weight_loss, std::memory_order_relaxed);
-    }
 
     /// Runs under the mutex of the shard; `index_mutex` is taken second, see `part_index`.
     std::lock_guard lock(parent.index_mutex);
@@ -627,7 +612,7 @@ void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::
 void ColumnsCache::removeEntries(const std::vector<MappedPtr> & entries)
 {
     /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
 
     std::vector<Key> keys;
     keys.reserve(entries.size());
@@ -646,7 +631,7 @@ bool ColumnsCache::containsAll(const std::vector<Key> & keys) const
 void ColumnsCache::removeTable(const UUID & table_uuid)
 {
     /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
 
     /// Not under `index_mutex`: `maxSizeInBytes` of a shard takes the mutex of the shard.
     const bool disabled = shards.front()->maxSizeInBytes() == 0;
@@ -700,9 +685,10 @@ void ColumnsCache::removeTable(const UUID & table_uuid)
 void ColumnsCache::removePart(const UUID & table_uuid, const String & part_name)
 {
     /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
 
-    /// No invalidation stamp is advanced here, see the declaration.
+    /// No invalidation stamp is advanced here, see the declaration: the part is removed from
+    /// the cache only once no reader can hold it, so there is no deferred write to reject.
     std::vector<Key> keys_to_remove;
     {
         std::lock_guard lock(index_mutex);
@@ -729,7 +715,7 @@ bool ColumnsCache::containsPart(const UUID & table_uuid, const String & part_nam
 void ColumnsCache::clearAll()
 {
     /// The memory of the cache is the server's, see `setMany`.
-    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
 
     {
         std::lock_guard lock(index_mutex);
@@ -742,8 +728,6 @@ void ColumnsCache::clearAll()
 
     recent_admitted.store(0, std::memory_order_relaxed);
     recent_evicted_unused.store(0, std::memory_order_relaxed);
-    recent_admitted_bytes.store(0, std::memory_order_relaxed);
-    recent_evicted_unused_bytes.store(0, std::memory_order_relaxed);
     admission_log2.store(0, std::memory_order_relaxed);
 
     /// A write that started before the stamp was advanced cannot land after this point:

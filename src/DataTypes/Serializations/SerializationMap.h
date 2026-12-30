@@ -3,8 +3,6 @@
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <Columns/ColumnMap.h>
 
-#include <absl/functional/function_ref.h>
-
 namespace DB
 {
 
@@ -115,7 +113,7 @@ public:
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsCache * cache) const override;
 
-    static void readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func);
+    static void readMapSafe(DB::IColumn & column, std::function<void()> && read_func);
 
     SerializationPtr getNestedSerialization() const { return nested_serialization; }
     SerializationPtr getValueSerialization() const { return value_serialization; }
@@ -150,7 +148,6 @@ private:
     };
 
     static DeserializeBinaryBulkStatePtr deserializeBucketsInfoStatePrefix(DeserializeBinaryBulkSettings & settings, SubstreamsDeserializeStatesCache * cache);
-    static void checkBucketsHaveSameNumberOfRows(const VectorWithMemoryTracking<ColumnPtr> & buckets);
 
     template <typename KeyWriter, typename ValueWriter>
     void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, KeyWriter && key_writer, ValueWriter && value_writer) const;

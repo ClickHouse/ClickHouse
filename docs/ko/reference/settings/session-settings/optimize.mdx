@@ -49,14 +49,6 @@ SELECT 절에서 GROUP BY 키의 min/max/any/anyLast 집계 함수를 제거합�
 * 0 — 항상,
 * 음의 정수 - 절대 사용 안 함.
 
-## optimize_constant_columns_after_filter {#optimize_constant_columns_after_filter}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "동등 프레디케이트를 통해 필터를 통과한 모든 값이 상수와 같다는 것이 보장되면, 필터링된 컬럼을 `ColumnConst`로 대체하는 새로운 설정입니다."}]}]} />
-
-동등 프레디케이트를 통해 필터를 통과한 모든 값이 상수와 같다는 것이 보장되면, 필터링된 컬럼을 `ColumnConst`로 대체합니다.
-
 ## optimize_count_from_files {#optimize_count_from_files}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,7 +72,7 @@ SELECT 절에서 GROUP BY 키의 min/max/any/anyLast 집계 함수를 제거합�
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-DISTINCT에 포함된 일부 컬럼이 정렬의 접두사를 이루는 경우 DISTINCT 최적화를 활성화합니다. 예를 들어 MergeTree의 정렬 키(sorting key) 접두사나 ORDER BY 문의 접두사가 이에 해당합니다. 수직 `FINAL`(`enable_vertical_final` 참조)을 사용하는 `FINAL` 읽기에는 적용되지 않습니다. 단, `LIMIT`으로 인해 `DISTINCT`가 읽기를 조기에 중단할 수 있거나 `ORDER BY` 등 다른 이유로 이미 순서대로 읽고 있는 경우에는 적용됩니다.
+DISTINCT에 포함된 일부 컬럼이 정렬의 접두사를 이루는 경우 DISTINCT 최적화를 활성화합니다. 예를 들어 MergeTree의 정렬 키(sorting key) 접두사나 ORDER BY 문의 접두사가 이에 해당합니다.
 
 ## optimize_distributed_group_by_sharding_key {#optimize_distributed_group_by_sharding_key}
 
@@ -274,18 +266,6 @@ SELECT * FROM test2;
 
 후속 쿼리 계획 최적화로 `MergeTree` 읽기 단계 위에 추가 필터가 배치될 수 있는 경우(예: `JOIN`을 통한 프레디케이트 pushdown, projection 재작성), 그 이후 두 번째 `PREWHERE` 승격 패스를 실행합니다. 기존 `PREWHERE`가 이미 있으면 새 필터는 별도의 필터 단계로 남지 않고 여기에 `AND`로 병합됩니다.
 
-## optimize_projection_skip_index_ratio {#optimize_projection_skip_index_ratio}
-
-<SettingsInfoBlock type="Float" default_value="0.5" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0.5"},{"label": "프로젝션(projection) 선택 시 비용을 비교하기 전에 기반 테이블의 지연 적용 스킵 인덱스를 언제 적용할지 제어하는 새로운 설정입니다. 가장 적합한 프로젝션(projection) 후보가 상위 테이블의 프라이머리 키 기준 마크 추정치에서 이 비율을 초과하여 읽는 경우에만 추가 패스가 실행됩니다. 이전 값인 1.0으로 설정하면 기존 동작으로 돌아갑니다. ratio = 1이면 이 보정 과정은 실행되지 않습니다. 이 과정은 어차피 프라이머리 키 기준 비교에서 제외되는 후보에만 영향을 줄 수 있기 때문입니다."}]}]} />
-
-`use_skip_indexes_on_data_read`가 활성화되어 있으면 기반 테이블의 스킵 인덱스가 데이터 읽기 시점에 적용되므로, 일반 프로젝션(projection)(Normal Projection) 후보와 비교하는 마크 수는 프라이머리 키만으로 추정됩니다. 가장 적합한 일반 프로젝션(projection) 후보가 이 추정치에서 이 비율을 초과하여 읽고, 기반 테이블에 해당 쿼리에 사용할 수 있는 스킵 인덱스가 있으면, 계획 단계에서 기반 테이블에 스킵 인덱스를 적용하고 보정된 마크 수를 비교에 사용합니다. `0`이면 항상 스킵 인덱스를 적용하고, `1`이면 프라이머리 키 기준 비교를 그대로 유지합니다. 집계 프로젝션(projection)에는 영향을 주지 않습니다.
-
-가능한 값:
-
-* `[0, 1]` 범위의 부동소수점 값
-
 ## optimize_qbit_distance_function_reads {#optimize_qbit_distance_function_reads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -332,9 +312,7 @@ true로 설정하면 WHERE/GROUP BY/ORDER BY에서 별칭을 반영하므로, �
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-`ORDER BY`에 입력되는 데이터가 이미 정렬 키의 접두사 기준으로 정렬되어 있으면(예: `ORDER BY`가 포함된 서브쿼리 또는 정렬 병합 조인(sort-merge JOIN) 이후), 전체 데이터를 정렬하지 않고 해당 접두사 값이 같은 행끼리만 정렬합니다. 또한 정렬 병합 조인 결과(result)의 순서는 이후 조인을 위한 정렬에서도 재사용됩니다.
-
-`query_plan_enable_optimizations`가 활성화된 경우에만 적용됩니다.
+입력 스트림의 정렬 속성을 기준으로 정렬을 최적화합니다
 
 ## optimize_substitute_columns {#optimize_substitute_columns}
 

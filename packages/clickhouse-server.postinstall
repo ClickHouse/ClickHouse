@@ -36,12 +36,7 @@ if [ "$1" = configure ] || [ -n "$not_deb_os" ]; then
         fi
 
         /bin/systemctl daemon-reload
-        # Debian passes the previously configured version as $2 on upgrades and
-        # reinstalls. Only enable on a fresh install, preserving the administrator's
-        # service state on upgrades. Other package formats keep their existing behavior.
-        if [ "$1" != configure ] || [ -z "${2:-}" ]; then
-            /bin/systemctl enable clickhouse-server
-        fi
+        /bin/systemctl enable clickhouse-server
     else
         # If you downgrading to version older than 1.1.54336 run: systemctl disable clickhouse-server
         if [ -x "/etc/init.d/clickhouse-server" ]; then

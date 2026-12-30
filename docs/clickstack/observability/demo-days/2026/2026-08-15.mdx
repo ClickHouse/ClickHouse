@@ -51,11 +51,7 @@ You can also edit or delete an alert directly from the detail page. There's no n
 
 The page remains behind `NEXT_PUBLIC_ENABLE_ALERT_DETAILS`.
 
-<Note>
-Evaluation history is available in the alert detail page. The `GET /alerts/:id/evaluations` endpoint is internal to the UI; it is not part of the public ClickStack API (`/api/v2`) and is not exposed through the ClickHouse Cloud API. You cannot use an API key to retrieve evaluation history through this endpoint.
-</Note>
-
-**Related PRs:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) alert evaluations read model and internal UI endpoint, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persist alert evaluation errors and analytics in AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) alert detail page with evaluation history, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) align alert chart markers with the evaluated bucket start, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) allow editing and deleting alerts from the alert details page
+**Related PRs:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) alert evaluations read model and `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persist alert evaluation errors and analytics in AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) alert detail page with evaluation history, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) align alert chart markers with the evaluated bucket start, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) allow editing and deleting alerts from the alert details page
 
 ## Investigating alerts, and MCP tool annotations {#investigating-alerts-and-mcp-tool-annotations}
 

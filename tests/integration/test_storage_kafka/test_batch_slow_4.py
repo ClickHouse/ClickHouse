@@ -2,6 +2,7 @@
 
 import json
 
+from kafka import KafkaProducer
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -104,9 +105,9 @@ def test_kafka_consumer_failover(kafka_cluster, create_query_generator):
             """
         )
 
-        producer = k.get_kafka_producer(
-            cluster.kafka_port,
-            k.producer_serializer,
+        producer = KafkaProducer(
+            bootstrap_servers="localhost:{}".format(cluster.kafka_port),
+            value_serializer=k.producer_serializer,
             key_serializer=k.producer_serializer,
         )
 

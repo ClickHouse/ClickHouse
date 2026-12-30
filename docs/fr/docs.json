@@ -4,7 +4,7 @@
       "pages": [
         "fr/index"
       ],
-      "tab": "Home"
+      "tab": "Accueil"
     },
     {
       "menu": [
@@ -29,28 +29,22 @@
           "$ref": "./products/managed-postgres/navigation.json"
         }
       ],
-      "tab": "Databases"
+      "tab": "Bases de données"
     },
     {
       "menu": [
         {
           "href": "#",
           "icon": "/images/icons/section-header.svg",
-          "item": "Deployments"
+          "item": "Déploiements"
         },
         {
-          "$ref": "./products/cloud/navigation.json"
+        "$ref": "./products/cloud/navigation.json"
         },
         {
           "item": "BYOC",
           "pages": [
             "fr/products/cloud/guides/infrastructure/deployment-options/byoc/overview"
-          ]
-        },
-        {
-          "item": "Private",
-          "pages": [
-            "fr/products/cloud/guides/infrastructure/deployment-options/clickhouse-private"
           ]
         },
         {
@@ -67,12 +61,12 @@
         {
           "href": "https://langfuse.com/docs",
           "icon": "/images/icons/logo-langfuse.svg",
-          "item": "AI Engineering"
+          "item": "Ingénierie IA"
         },
         {
           "href": "https://docs.runreveal.com/",
           "icon": "/images/integrations/logos/runreveal.webp",
-          "item": "Security"
+          "item": "Sécurité"
         },
         {
           "href": "#",
@@ -82,7 +76,7 @@
         {
           "item": "ClickStack",
           "pages": [
-            "fr/clickstack"
+            "fr/clickstack/index"
           ]
         },
         {
@@ -96,12 +90,12 @@
           "item": "LibreChat"
         }
       ],
-      "tab": "Products"
+      "tab": "Produits"
     },
     {
       "menu": [
         {
-          "item": "Ecosystem",
+          "item": "Écosystème",
           "pages": [
             "fr/integrations/home",
             "fr/integrations/data-catalogs"
@@ -117,7 +111,7 @@
           "$ref": "./integrations/connectors/navigation.json"
         }
       ],
-      "tab": "Integrations"
+      "tab": "Intégrations"
     },
     {
       "menu": [
@@ -134,7 +128,7 @@
           "$ref": "./resources/about/navigation.json"
         }
       ],
-      "tab": "Resources"
+      "tab": "Ressources"
     }
   ]
 }

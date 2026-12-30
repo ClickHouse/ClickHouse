@@ -9,8 +9,6 @@
 #include <Disks/IO/CachedOnDiskReadBufferFromFile.h>
 #include <Disks/IO/getThreadPoolReader.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <Disks/DiskFromAST.h>
-#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -21,8 +19,6 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
-#include <Common/ObjectStorageKey.h>
-#include <base/pathToString.h>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -173,31 +169,18 @@ std::string joinPathUnderPrefix(const std::string & prefix, const std::string & 
     if (prefix.empty())
         return path;
 
-    std::string key = path;
+    std::string_view key = path;
     if (key.starts_with("/"))
-        key.erase(0, 1);
-    /// The values are object storage keys, not filesystem paths: join them in string space, so
-    /// the separator stays a forward slash and the bytes stay UTF-8 on every host.
-    return appendObjectStorageKeySegment(prefix, key);
+        key.remove_prefix(1);
+    return fs::path(prefix) / key;
 }
 
-std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
+std::string relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
 {
     if (prefix.empty())
         return path;
 
-    /// The inverse of `appendObjectStorageKeySegment`, in string space for the same reason as
-    /// `joinPathUnderPrefix`: `std::filesystem` would treat `\` in a key as a separator on Windows.
-    if (!path.starts_with(prefix))
-        return std::nullopt;
-
-    if (prefix.ends_with('/'))
-        return path.substr(prefix.size());
-
-    if (path.size() > prefix.size() && path[prefix.size()] == '/')
-        return path.substr(prefix.size() + 1);
-
-    return std::nullopt;
+    return fs::relative(path, prefix).string();
 }
 
 std::string formatObjectPath(
@@ -220,11 +203,7 @@ std::string formatObjectPath(
 
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path)
 {
-    auto maybe_relative_path = relativizePathUnderPrefix(prefix, path);
-    if (!maybe_relative_path)
-        return {};
-
-    auto relative_path = std::move(*maybe_relative_path);
+    auto relative_path = relativizePathUnderPrefix(prefix, path);
     if (prefix.empty() || relative_path.empty() || relative_path.starts_with("/"))
         return {std::move(relative_path)};
 
@@ -406,7 +385,7 @@ void expandPaimonKeeperMacrosIfNeeded(
     /// unique keeper paths — especially after DROP + re-CREATE of the same table name.
     const auto allow_uuid_macro = args.table_id.hasUUID();
 
-    if (!expectsExistingState(args.mode))
+    if (args.mode < LoadingStrictnessLevel::ATTACH)
     {
         Macros::MacroExpansionInfo info;
         info.expand_special_macros_only = true;
@@ -464,30 +443,6 @@ void checkSessionMayUseServerIdentity([[maybe_unused]] const IObjectStorage & ob
     if (const auto * s3_object_storage = dynamic_cast<const S3ObjectStorage *>(&object_storage))
         s3_object_storage->checkSessionMayUseServerCredentials(context);
 #endif
-}
-
-void checkSessionMayUseServerIdentityIgnoringSharedFlag(
-    [[maybe_unused]] const IObjectStorage & object_storage, [[maybe_unused]] const ContextPtr & context)
-{
-#if USE_AZURE_BLOB_STORAGE
-    if (object_storage.getType() == ObjectStorageType::Azure)
-        object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentityIgnoringSharedFlag(
-            context->shouldRestrictUserQueryS3Credentials());
-#endif
-}
-
-
-DiskPtr getDiskForDataLake(const String & disk_name, const ContextPtr & context, bool is_replayed_definition)
-{
-    if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
-            "`allowed_disks_for_table_engines`", disk_name);
-
-    auto disk = context->getDisk(disk_name);
-    if (!is_replayed_definition)
-        DiskFromAST::ensureDiskIsAllowed(disk, context, /* check_remote_hosts */ true);
-    return disk;
 }
 
 }

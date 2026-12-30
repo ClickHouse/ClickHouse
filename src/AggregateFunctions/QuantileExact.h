@@ -9,12 +9,12 @@
 #include <base/sort.h>
 #include <base/types.h>
 
+#define QUANTILE_EXACT_MAX_ARRAY_SIZE 1'000'000'000
+
+
 namespace DB
 {
 struct Settings;
-
-/// The maximum number of values in a serialized state.
-inline constexpr size_t QUANTILE_EXACT_MAX_ARRAY_SIZE = 1'000'000'000;
 
 namespace ErrorCodes
 {
@@ -209,7 +209,7 @@ struct QuantileExact : QuantileExactBase<Value, QuantileExact<Value>>
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };
@@ -422,7 +422,7 @@ struct QuantileExactLow : public QuantileExactBase<Value, QuantileExactLow<Value
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };
@@ -489,7 +489,7 @@ struct QuantileExactHigh : public QuantileExactBase<Value, QuantileExactHigh<Val
         else
         {
             for (size_t i = 0; i < size; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
         }
     }
 };

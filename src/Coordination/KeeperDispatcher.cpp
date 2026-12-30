@@ -281,9 +281,15 @@ void KeeperDispatcher::shutdownBeforeConnectionsFinish()
         if (dispatcher)
             dispatcher->shutdownRequests();
 
+        if (server)
+            server->shutdown();
+
+        /// Only now is nuraft's commit thread joined, so no thread can produce responses anymore.
+        /// TCP handlers can still own responses until they finish.
         ready_to_finish_shutdown.store(true, std::memory_order_release);
 
-        /// Complete the waiters before the TCP handlers are waited for; a late commit then finds none.
+        /// On the normal path, run here rather than leaving it to the guard: until the commit
+        /// thread is joined a late commit can still complete a waiter itself.
         fail_session_id_waiters.reset();
     }
     catch (...)
@@ -299,22 +305,8 @@ void KeeperDispatcher::shutdownAfterConnectionsFinish(bool closed_all_connection
 
     try
     {
-        if (ready_to_finish_shutdown.load(std::memory_order_acquire))
-        {
-            try
-            {
-                if (server)
-                    server->shutdown();
-
-                /// Only now is nuraft's commit thread joined, so no thread can produce responses anymore.
-                if (dispatcher)
-                    dispatcher->drainAndCheckQueues(closed_all_connections);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(__PRETTY_FUNCTION__);
-            }
-        }
+        if (ready_to_finish_shutdown.load(std::memory_order_acquire) && dispatcher)
+            dispatcher->drainAndCheckQueues(closed_all_connections);
 
         snapshot_s3.shutdown();
 
@@ -514,15 +506,6 @@ bool KeeperDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & requ
         return dispatcher_old->putRequest(request, session_id, use_xid_64);
     else
         return dispatcher->putRequest(request, session_id, use_xid_64);
-}
-
-PutRequestResult KeeperDispatcher::tryPutRequest(
-    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
-{
-    if (dispatcher_old)
-        return dispatcher_old->putRequest(request, session_id, use_xid_64) ? PutRequestResult::Queued : PutRequestResult::ShuttingDown;
-    else
-        return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
 }
 
 void KeeperDispatcher::forceRecovery()
@@ -784,31 +767,22 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
-        try
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
         {
-            const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            LOG_DEBUG(log, "Processing config update {}: accepted", action);
+            if (update.accepted)
+                update.accepted->store(true);
+        }
+        else
+        {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
 
-            if (res == Accepted)
-            {
-                LOG_DEBUG(log, "Processing config update {}: accepted", action);
-                if (update.accepted)
-                    update.accepted->store(true);
-            }
-            else
-            {
-                (void)cluster_update_queue.pushFront(update);
-                LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            (void)cluster_update_queue.pushFront(update);
+            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
 
-                std::this_thread::sleep_for(last_command_was_leader_change
-                    ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                    : 50ms);
-            }
-        }
-        catch (...)
-        {
-            last_command_was_leader_change = false;
-            tryLogCurrentException(log, fmt::format("Dropping config update {}", action));
+            std::this_thread::sleep_for(last_command_was_leader_change
+                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
+                : 50ms);
         }
     }
 }

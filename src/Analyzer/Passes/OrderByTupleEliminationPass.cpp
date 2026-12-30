@@ -5,7 +5,6 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
-#include <Columns/IColumn.h>
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -14,13 +13,10 @@ namespace DB
 namespace
 {
 
-class OrderByTupleEliminationVisitor : public InDepthQueryTreeVisitorWithContext<OrderByTupleEliminationVisitor>
+class OrderByTupleEliminationVisitor : public InDepthQueryTreeVisitor<OrderByTupleEliminationVisitor>
 {
 public:
-    using Base = InDepthQueryTreeVisitorWithContext<OrderByTupleEliminationVisitor>;
-    using Base::Base;
-
-    void enterImpl(QueryTreeNodePtr & node)
+    static void visitImpl(QueryTreeNodePtr & node)
     {
         auto * query_node = node->as<QueryNode>();
         if (!query_node || !query_node->hasOrderBy())
@@ -35,12 +31,8 @@ public:
             auto & sort_node_typed = sort_node->as<SortNode &>();
             auto * function_expression = sort_node_typed.getExpression()->as<FunctionNode>();
             /// Splitting a key would read its arguments, which do not exist after aggregation.
-            /// A tuple key applies its collator only to the elements that support collation, a split key would apply it to each.
             if (sort_node_typed.withFill() || !function_expression || function_expression->getFunctionName() != "tuple"
-                || isGroupByKeyAfterAggregation(sort_node_typed.getExpression(), group_by_keys)
-                || (sort_node_typed.getCollator()
-                    && !std::ranges::all_of(function_expression->getArguments().getNodes(), [](const QueryTreeNodePtr & argument)
-                        { return argument->getResultType()->createColumn()->isCollationSupported(); })))
+                || isGroupByKeyAfterAggregation(sort_node_typed.getExpression(), group_by_keys))
             {
                 result_nodes.push_back(sort_node);
                 continue;
@@ -63,9 +55,9 @@ public:
 
 }
 
-void OrderByTupleEliminationPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+void OrderByTupleEliminationPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr)
 {
-    OrderByTupleEliminationVisitor visitor(std::move(context));
+    OrderByTupleEliminationVisitor visitor;
     visitor.visit(query_tree_node);
 }
 

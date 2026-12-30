@@ -70,8 +70,7 @@ public:
         const std::string & source,
         const std::string & text,
         Priority prio,
-        const char * file,
-        const char * function,
+        std::string && file,
         int line,
         std::string_view fmt_str = {},
         const std::vector<std::string> & fmt_str_args = {});
@@ -79,8 +78,7 @@ public:
         std::string && source,
         std::string && text,
         Priority prio,
-        const char * file,
-        const char * function,
+        std::string && file,
         int line,
         std::string_view fmt_str,
         std::vector<std::string> && fmt_str_args);
@@ -104,10 +102,6 @@ public:
     Message(const Message & msg, const std::string & text);
     /// Creates a Message by copying all but the text from another message.
 
-    Message(const Message & msg, std::string && text, std::vector<std::string> && fmt_str_args);
-    /// Creates a Message by copying all but the text and the arguments of the format string from another message.
-    /// The text and the arguments are moved, so the ones of `msg` are not copied.
-
     ~Message();
     /// Destroys the Message.
 
@@ -125,9 +119,6 @@ public:
 
     void setText(const std::string & text);
     /// Sets the text of the message.
-
-    void setText(std::string && text);
-    /// Sets the text of the message, moving it.
 
     const std::string & getText() const;
     /// Returns the text of the message.
@@ -172,12 +163,8 @@ public:
     /// the __FILE__ macro. The string is not copied
     /// internally for performance reasons.
 
-    const char * getSourceFile() const;
+    const std::string & getSourceFile() const;
     /// Returns the source file path of the code creating
-    /// the message. May be "" if not set.
-
-    const char * getSourceFunction() const;
-    /// Returns the function name of the code creating
     /// the message. May be "" if not set.
 
     void setSourceLine(int line);
@@ -192,7 +179,6 @@ public:
 
     const std::vector<std::string> & getFormatStringArgs() const;
     void setFormatStringArgs(const std::vector<std::string> & fmt_str_args);
-    void setFormatStringArgs(std::vector<std::string> && fmt_str_args);
 
     int getSourceLine() const;
     /// Returns the source file line of the statement
@@ -210,8 +196,7 @@ private:
     long _tid;
     std::string _thread;
     mutable long _pid = -1;
-    const char * _file = "";
-    const char * _function = "";
+    std::string _file;
     int _line;
     std::string_view _fmt_str;
     std::vector<std::string> _fmt_str_args;
@@ -257,15 +242,9 @@ inline long Message::getTid() const
 }
 
 
-inline const char * Message::getSourceFile() const
+inline const std::string & Message::getSourceFile() const
 {
     return _file;
-}
-
-
-inline const char * Message::getSourceFunction() const
-{
-    return _function;
 }
 
 

@@ -75,7 +75,7 @@ private:
     /// empty buffer otherwise. Returns the null count.
     Int64 appendValidity(const IColumn * null_map_column, size_t begin, size_t end);
     /// Emits a `List`/`Map` offsets buffer, rebased so that the range's first row starts at 0.
-    void appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end);
+    void appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end);
 
     const FormatSettings & settings;
     VectorWithMemoryTracking<flatbuf::FieldNode> nodes;

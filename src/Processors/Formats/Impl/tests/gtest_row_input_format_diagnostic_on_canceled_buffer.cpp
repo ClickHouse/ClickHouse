@@ -60,8 +60,8 @@ private:
 TEST(RowInputFormatDiagnostics, CanceledBufferDoesNotAbort)
 {
     Block header;
-    header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "a"});
-    header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "b"});
+    header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "a"});
+    header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "b"});
     auto shared_header = std::make_shared<const Block>(header);
 
     /// One complete row, then a partial row so the parser calls next() mid-row.
@@ -92,8 +92,8 @@ TEST(RowInputFormatDiagnostics, CanceledBufferDoesNotAbort)
 TEST(RowInputFormatDiagnostics, CanceledBufferDoesNotAbortWithAllowErrors)
 {
     Block header;
-    header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "a"});
-    header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), "b"});
+    header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "a"});
+    header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "b"});
     auto shared_header = std::make_shared<const Block>(header);
 
     /// One complete row, then a partial row so the parser calls next() mid-row.

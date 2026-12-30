@@ -27,7 +27,6 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/ZooKeeper/KeeperException.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicated.h>
@@ -163,6 +162,21 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
     return res;
 }
 
+static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
+{
+    auto rows = table->totalRows(context);
+    if (rows > 0)
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_name));
+
+    /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
+    /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
+    /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
+    if (!rows && table->storesDataOnDisk())
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
+            "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
+            backQuoteIfNeed(table_name), table->getName());
+}
+
 BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
 {
     if (query.kind == ASTDropQuery::Kind::Detach && query.isTemporary())
@@ -173,7 +187,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     if (query.isTemporary() || table_id.database_name.empty())
     {
         if (context_->tryResolveStorageID(table_id, Context::ResolveExternal))
-            return executeToTemporaryTable(table_id.getTableName(), query.kind);
+            return executeToTemporaryTable(table_id.getTableName(), query);
         query.setDatabase(table_id.database_name = context_->getCurrentDatabase());
     }
 
@@ -194,10 +208,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     {
         const auto & settings = getContext()->getSettingsRef();
         if (query.if_empty)
-        {
-            if (auto rows = table->totalRows(getContext()); rows > 0)
-                throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
-        }
+            checkTableIsEmpty(table, table_id.table_name, getContext());
 
         AccessFlags drop_storage;
 
@@ -341,7 +352,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 check_ref_deps = getContext()->getSettingsRef()[Setting::check_referential_table_dependencies];
                 check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
                 DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-                StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
             }
 
             context_->onQueryExecutionStarted();
@@ -424,7 +434,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             bool check_ref_deps = getContext()->getSettingsRef()[Setting::check_referential_table_dependencies];
             bool check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
             context_->onQueryExecutionStarted();
             table->flushAndShutdown(true);
@@ -452,14 +461,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     return {};
 }
 
-BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind)
+BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, const ASTDropQuery & query)
 {
     /// The guard in `executeToTableImpl` only catches the explicit
     /// `DETACH TEMPORARY TABLE` form (`query.isTemporary()` is true). When a user
     /// writes `DETACH TABLE tmp` without the `TEMPORARY` keyword and `tmp`
     /// resolves to a temporary table via `Context::ResolveExternal`, we end up
     /// here and must reject the operation the same way. See issue #103475.
-    if (kind == ASTDropQuery::Kind::Detach)
+    if (query.kind == ASTDropQuery::Kind::Detach)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
 
     auto context_handle = getContext()->hasSessionContext() ? getContext()->getSessionContext() : getContext();
@@ -467,7 +476,7 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
-        if (kind == ASTDropQuery::Kind::Truncate)
+        if (query.kind == ASTDropQuery::Kind::Truncate)
         {
             auto table_lock
                 = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -475,8 +484,10 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
             auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
             table->truncate(current_query_ptr, metadata_snapshot, getContext(), table_lock);
         }
-        else if (kind == ASTDropQuery::Kind::Drop)
+        else if (query.kind == ASTDropQuery::Kind::Drop)
         {
+            if (query.if_empty)
+                checkTableIsEmpty(table, table_name, getContext());
             context_handle->removeExternalTable(table_name);
         }
     }
@@ -543,9 +554,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);
-    /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.
-    if (database && query.uuid != UUIDHelpers::Nil && database->getUUID() != query.uuid)
-        return {};
     if (!database)
         return {};
 
@@ -578,29 +586,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             tryLogCurrentException("InterpreterDropQuery", "Async loading failed", LogsLevel::warning);
     }
 
-    /// Check before `stopReplication` and `flushAndPrepareForShutdown`, so a rejected drop leaves the tables running.
-    if (database->shouldBeEmptyOnDetach() && (drop || (truncate && !query.has_tables)))
-        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
-
     getContext()->onQueryExecutionStarted();
     if (!truncate && database->hasReplicationThread())
-    {
-        try
-        {
-            database->stopReplication();
-        }
-        catch (Coordination::Exception & e)
-        {
-            /// A DROP does not need replication stopped cleanly: the database is going away, and the
-            /// ephemeral nodes it holds are released when the Keeper session expires. A DETACH keeps
-            /// the database on disk to be reattached, so there the error still matters.
-            if (!drop || !Coordination::isHardwareError(e.code))
-                throw;
-            tryLogCurrentException(
-                getLogger("InterpreterDropQuery"),
-                fmt::format("Failed to stop replication of database {} before dropping it", backQuoteIfNeed(database_name)));
-        }
-    }
+        database->stopReplication();
 
     if (database->shouldBeEmptyOnDetach())
     {
@@ -954,7 +942,7 @@ void InterpreterDropQuery::extendQueryLogElemImpl(DB::QueryLogElement & elem, co
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 
             String query_database = identifier->getDatabaseName();
-            String query_table = identifier->getTableName();
+            String query_table = identifier->shortName();
             if (!query_database.empty() && query_table.empty())
             {
                 elem.query_databases.insert(backQuoteIfNeed(query_database));
@@ -1007,8 +995,26 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
                                             const StorageID & target_table_id, bool sync, bool ignore_sync_setting, bool need_ddl_guard,
                                             bool propagate_metadata_transaction)
 {
-    auto ddl_guard = (need_ddl_guard ? DatabaseCatalog::instance().getDDLGuard(target_table_id.database_name, target_table_id.table_name, nullptr) : nullptr);
-    if (DatabaseCatalog::instance().tryGetTable(target_table_id, current_context))
+    auto & catalog = DatabaseCatalog::instance();
+    DDLGuardPtr ddl_guard;
+    if (need_ddl_guard)
+    {
+        /// The caller holds the guard of its own table, which can sort after this one, and `RENAME` takes guards in the
+        /// order of names: so the wait is bounded, unless lock timeouts are disabled. The table is dropped only if it
+        /// still has the name it is dropped by.
+        auto table = catalog.tryGetTable(target_table_id, current_context);
+        if (!table)
+            return;
+        const auto & lock_acquire_timeout = current_context->getSettingsRef()[Setting::lock_acquire_timeout];
+        if (lock_acquire_timeout.totalMilliseconds() == 0)
+            ddl_guard = catalog.getDDLGuard(target_table_id.database_name, target_table_id.table_name, nullptr);
+        else
+            ddl_guard = catalog.getDDLGuardForStorage(table, lock_acquire_timeout);
+        auto guarded_id = table->getStorageID();
+        if (guarded_id.database_name != target_table_id.database_name || guarded_id.table_name != target_table_id.table_name)
+            return;
+    }
+    if (catalog.tryGetTable(target_table_id, current_context))
     {
         /// We create and execute `drop` query for internal table.
         auto drop_query = make_intrusive<ASTDropQuery>();

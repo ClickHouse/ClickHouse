@@ -8,7 +8,6 @@
 
 namespace DB
 {
-class ASTFunction;
 class BackupEntriesCollector;
 class RestorerFromBackup;
 class IUserDefinedSQLObjectsStorage;
@@ -61,8 +60,5 @@ private:
 };
 
 ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context);
-
-/// A node written with operator syntax is never a call of a SQL user-defined function, even if one has its name.
-bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function);
 
 }

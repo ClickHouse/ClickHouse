@@ -6,8 +6,10 @@ keywords: ['cloud', 'sticky endpoints', 'sticky', 'endpoints', 'sticky routing',
 doc_type: 'guide'
 ---
 
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
+<BetaBadge/>
 <EnterprisePlanFeatureBadge feature="Replica-aware routing"/>
 
 Replica-aware routing (also known as sticky sessions, sticky routing, or session affinity) routes related requests to the same ClickHouse replica. Use it when you need [temporary tables](/reference/statements/create/table/temporary-table) or [named session state](/concepts/features/connect-to-clickhouse/protocols/http#using-clickhouse-sessions-in-the-http-protocol) to stay reachable across queries, when you want related queries to reuse the same replica's local caches, or when you need [read-after-write consistency](#read-after-write-consistency) across a write and its follow-up reads.
@@ -34,6 +36,8 @@ Enterprise customers enable replica-aware routing from the service settings page
 - A separate toggle enables native-protocol routing on the SNI override.
 
 Enable either or both. No restart is required, and it can take under a minute to take effect.
+
+The toggles are rolling out across Enterprise tier plans. If they aren't on your service yet, open a [support](https://clickhouse.com/support/program) ticket with your service ID to have the feature turned on earlier.
 
 ## HTTP-based routing {#http-based-routing}
 

@@ -14,7 +14,6 @@
 #include <Common/SipHash.h>
 #include <Common/HashTable/Hash.h>
 #include <Columns/MaskOperations.h>
-#include <Common/iota.h>
 
 
 namespace DB
@@ -39,34 +38,6 @@ static void checkDiscriminatorValue(ColumnVariant::Discriminator discr, size_t n
             allow_logical_error ? ErrorCodes::LOGICAL_ERROR : ErrorCodes::INCORRECT_DATA,
             "Invalid discriminator value {} (num_variants = {})",
             static_cast<UInt32>(discr), num_variants);
-}
-
-/// Adds the number of rows of every variant to `expected_variant_sizes` and returns the position of the first row
-/// that has an invalid discriminator or an offset outside of its variant, or `rows` if there is no such row.
-/// `ColumnVariant::validateState` runs it for every created column, so it is a function of its own that takes
-/// everything by value: the loop keeps the pointers and the sizes in registers instead of reading them
-/// from the stack for every row, and the code that throws stays out of it.
-static NO_INLINE size_t countRowsOfVariantsUntilInvalidRow(
-    const ColumnVariant::Discriminator * local_discriminators,
-    const IColumn::Offset * offsets,
-    size_t rows,
-    const size_t * actual_variant_sizes,
-    size_t * expected_variant_sizes,
-    size_t num_variants)
-{
-    for (size_t i = 0; i != rows; ++i)
-    {
-        size_t local_discr = local_discriminators[i];
-        if (local_discr == ColumnVariant::NULL_DISCRIMINATOR)
-            continue;
-
-        if (local_discr >= num_variants || offsets[i] >= actual_variant_sizes[local_discr])
-            return i;
-
-        ++expected_variant_sizes[local_discr];
-    }
-
-    return rows;
 }
 
 std::string ColumnVariant::getName() const
@@ -98,27 +69,22 @@ void ColumnVariant::initIdentityGlobalToLocalDiscriminatorsMapping()
 
 void ColumnVariant::constructOffsetsFromDiscriminators()
 {
-    /// `local_discriminators.get()` (non-const) would `chassert(use_count() == 1)` via
-    /// `assumeMutableRef`. We only need read access here, so go through the const overload.
-    /// `offsets.get()` is uniquely owned in the caller (just created via `ColumnOffsets::create`),
-    /// so the non-const access there is safe.
-    const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(std::as_const(local_discriminators).get());
+    const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(local_discriminators.get());
     Offsets & offsets_data = typeid_cast<ColumnOffsets *>(offsets.get())->getData();
-    const size_t num_rows = discriminators_concrete->size();
     offsets_data.clear();
-    offsets_data.reserve(num_rows);
+    offsets_data.reserve(discriminators_concrete->size());
     /// If we have only NULLs, offsets column will not contain any real offsets.
     if (hasOnlyNulls())
     {
         /// Offsets of NULL rows are never read for their value, but compression reads the whole buffer.
-        offsets_data.resize_fill(num_rows, 0);
+        offsets_data.resize_fill(discriminators_concrete->size(), 0);
     }
     /// If we have only one non empty variant and no NULLs,
     /// offsets column will contain just sequential offsets 0, 1, 2, ...
     else if (getLocalDiscriminatorOfOneNoneEmptyVariantNoNulls())
     {
-        offsets_data.resize(num_rows);
-        iota(offsets_data.data(), num_rows, Offset{0});
+        for (size_t i = 0; i != discriminators_concrete->size(); ++i)
+            offsets_data.push_back(i);
     }
     /// Otherwise we should iterate through discriminators and
     /// remember current offset for each variant column.
@@ -199,11 +165,7 @@ ColumnVariant::ColumnVariant(DB::MutableColumnPtr local_discriminators_, DB::Mut
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Variant type with more than {} nested types is not allowed", ColumnVariant::MAX_NESTED_COLUMNS);
 
     local_discriminators = std::move(local_discriminators_);
-    /// Use `std::as_const` for the read-only validation below: a non-const `WrappedPtr::get`
-    /// goes through `assumeMutableRef`, which now `chassert(use_count() == 1)`. This constructor
-    /// is reached from `ColumnVariant::create(const ColumnPtr &, ...)` with shared inputs, so
-    /// `use_count()` is `> 1` and the assertion would fire.
-    const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(std::as_const(local_discriminators).get());
+    const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(local_discriminators.get());
     if (!discriminators_concrete)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "discriminator column must be a ColumnUInt8");
 
@@ -220,9 +182,8 @@ ColumnVariant::ColumnVariant(DB::MutableColumnPtr local_discriminators_, DB::Mut
 
     /// We can have more discriminators than values in columns
     /// (because of NULL discriminators), but not less.
-    /// Use the const overload of `WrappedPtr::operator->` here for the same reason as above.
-    if (total_size > std::as_const(local_discriminators)->size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Nested columns sizes are inconsistent with local_discriminators column size. Total column sizes: {}, local_discriminators size: {}", total_size, std::as_const(local_discriminators)->size());
+    if (total_size > local_discriminators->size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Nested columns sizes are inconsistent with local_discriminators column size. Total column sizes: {}, local_discriminators size: {}", total_size, local_discriminators->size());
 
     if (offsets_)
     {
@@ -270,7 +231,7 @@ ColumnVariant::ColumnVariant(DB::MutableColumnPtr local_discriminators_, DB::Mut
 namespace
 {
 
-MutableColumns getVariantsForCreation(const Columns & variants)
+MutableColumns getVariantsAssumeMutable(const Columns & variants)
 {
     MutableColumns mutable_variants;
 
@@ -278,12 +239,7 @@ MutableColumns getVariantsForCreation(const Columns & variants)
     {
         if (isColumnConst(*variant))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnVariant cannot have ColumnConst as its element");
-        /// Per the doc comment on `ColumnVariant::create(const Columns &, ...)`, the underlying
-        /// variants may be shared. `assumeMutable` here would `chassert(use_count() == 1)`
-        /// and abort. Bypass via `const_cast` + `getPtr` — equivalent to the old `assumeMutable`
-        /// fast path. The result is returned as `Ptr` (immutable), and any mutation must go
-        /// through `IColumn::mutate`, which deep-clones shared sub-columns at the proper time.
-        mutable_variants.emplace_back(const_cast<IColumn *>(variant.get())->getPtr());
+        mutable_variants.emplace_back(variant->assumeMutable());
     }
 
     return mutable_variants;
@@ -293,27 +249,17 @@ MutableColumns getVariantsForCreation(const Columns & variants)
 
 ColumnVariant::Ptr ColumnVariant::create(const Columns & variants, const VectorWithMemoryTracking<Discriminator> & local_to_global_discriminators)
 {
-    return ColumnVariant::create(getVariantsForCreation(variants), local_to_global_discriminators);
+    return ColumnVariant::create(getVariantsAssumeMutable(variants), local_to_global_discriminators);
 }
 
 ColumnVariant::Ptr ColumnVariant::create(const DB::ColumnPtr & local_discriminators, const DB::Columns & variants, const VectorWithMemoryTracking<Discriminator> & local_to_global_discriminators)
 {
-    /// Bypass `assumeMutable` via `const_cast` + `getPtr` for the same reason as in
-    /// `getVariantsForCreation`: the caller may keep its own immutable reference to
-    /// `local_discriminators`, so `use_count()` is `> 1` and the assertion would fire.
-    return ColumnVariant::create(
-        const_cast<IColumn *>(local_discriminators.get())->getPtr(),
-        getVariantsForCreation(variants),
-        local_to_global_discriminators);
+    return ColumnVariant::create(local_discriminators->assumeMutable(), getVariantsAssumeMutable(variants), local_to_global_discriminators);
 }
 
 ColumnVariant::Ptr ColumnVariant::create(const DB::ColumnPtr & local_discriminators, const DB::ColumnPtr & offsets, const DB::Columns & variants, const VectorWithMemoryTracking<Discriminator> & local_to_global_discriminators)
 {
-    return ColumnVariant::create(
-        const_cast<IColumn *>(local_discriminators.get())->getPtr(),
-        const_cast<IColumn *>(offsets.get())->getPtr(),
-        getVariantsForCreation(variants),
-        local_to_global_discriminators);
+    return ColumnVariant::create(local_discriminators->assumeMutable(), offsets->assumeMutable(), getVariantsAssumeMutable(variants), local_to_global_discriminators);
 }
 
 
@@ -406,7 +352,7 @@ MutableColumnPtr ColumnVariant::cloneResized(size_t new_size) const
     /// [0, new_size)
     if (2 * new_size <= size)
     {
-        for (ssize_t i = static_cast<ssize_t>(new_size) - 1; i > -1; --i)
+        for (ssize_t i = new_size - 1; i > -1; --i)
         {
             Discriminator discr = local_discriminators_data[i];
             if (discr != NULL_DISCRIMINATOR)
@@ -1062,7 +1008,7 @@ void ColumnVariant::updateHashFast(SipHash & hash) const
         variant->updateHashFast(hash);
 }
 
-ColumnPtr ColumnVariant::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnVariant::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1138,7 +1084,7 @@ ColumnPtr ColumnVariant::filter(FilterView filt, ssize_t result_size_hint) const
     return ColumnVariant::create(local_discriminators->filter(filt, result_size_hint), new_variants, local_to_global_discriminators);
 }
 
-void ColumnVariant::filter(FilterView filt)
+void ColumnVariant::filter(const Filter & filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1202,14 +1148,14 @@ void ColumnVariant::filter(FilterView filt)
     constructOffsetsFromDiscriminators();
 }
 
-void ColumnVariant::expand(FilterView mask, bool inverted)
+void ColumnVariant::expand(const Filter & mask, bool inverted)
 {
     /// Expand local_discriminators using NULL_DISCRIMINATOR for 0-rows.
     expandDataByMask(getLocalDiscriminators(), mask, inverted, NULL_DISCRIMINATOR);
     expandDataByMask(getOffsets(), mask, inverted);
 }
 
-ColumnPtr ColumnVariant::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnVariant::permute(const Permutation & perm, size_t limit) const
 {
     /// If we have only NULLs, permutation will take no effect, just return resized column.
     if (hasOnlyNulls())
@@ -1286,7 +1232,7 @@ ColumnPtr ColumnVariant::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnVariant::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
+ColumnPtr ColumnVariant::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -1326,7 +1272,7 @@ ColumnPtr ColumnVariant::indexImpl(PaddedSpan<const Type> indexes, size_t limit)
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-ColumnPtr ColumnVariant::replicate(OffsetsView replicate_offsets) const
+ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
 {
     if (size() != replicate_offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets {} doesn't match size of column {}", replicate_offsets.size(), size());
@@ -1390,7 +1336,7 @@ ColumnPtr ColumnVariant::replicate(OffsetsView replicate_offsets) const
         Discriminator discr = local_discriminators_data[i];
         if (discr != NULL_DISCRIMINATOR)
         {
-            size_t repeat_count = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
+            size_t repeat_count = replicate_offsets[i] - replicate_offsets[i - 1];
             nested_replicated_offsets[discr].push_back(nested_replicated_offsets[discr].back() + repeat_count);
         }
     }
@@ -1405,7 +1351,7 @@ ColumnPtr ColumnVariant::replicate(OffsetsView replicate_offsets) const
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, SelectorView selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, const Selector & selector) const
 {
     const size_t num_variants = variants.size();
 
@@ -1841,12 +1787,12 @@ std::optional<ColumnVariant::Discriminator> ColumnVariant::getGlobalDiscriminato
     return discr;
 }
 
-void ColumnVariant::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
+void ColumnVariant::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
 {
     applyNullMapImpl<false>(null_map);
 }
 
-void ColumnVariant::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
+void ColumnVariant::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
 {
     applyNullMapImpl<true>(null_map, offset);
 }
@@ -1862,7 +1808,7 @@ ColumnPtr ColumnVariant::createNullMap() const
 }
 
 template <bool inverted>
-void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
+void ColumnVariant::applyNullMapImpl(const ColumnVector<UInt8>::Container & null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(
@@ -2050,14 +1996,16 @@ void ColumnVariant::validateState(bool allow_logical_error) const
         actual_variant_sizes[i] = variants[i]->size();
 
     VectorWithMemoryTracking<size_t> expected_variant_sizes(variants.size(), 0);
-    size_t rows = local_discriminators_data.size();
-    size_t invalid_row = countRowsOfVariantsUntilInvalidRow(
-        local_discriminators_data.data(), offsets_data.data(), rows, actual_variant_sizes.data(), expected_variant_sizes.data(), variants.size());
-    if (invalid_row != rows)
+    for (size_t i = 0; i != local_discriminators_data.size(); ++i)
     {
-        auto local_discr = local_discriminators_data[invalid_row];
-        checkDiscriminatorValue(local_discr, variants.size(), allow_logical_error);
-        throw Exception(allow_logical_error ? ErrorCodes::LOGICAL_ERROR : ErrorCodes::INCORRECT_DATA, "Offset at position {} is {}, but variant {} ({}) has size {}", invalid_row, offsets_data[invalid_row], static_cast<UInt32>(local_discr), variants[local_discr]->getName(), variants[local_discr]->size());
+        auto local_discr = local_discriminators_data[i];
+        if (local_discr != NULL_DISCRIMINATOR)
+        {
+            checkDiscriminatorValue(local_discr, variants.size(), allow_logical_error);
+            ++expected_variant_sizes[local_discr];
+            if (offsets_data[i] >= actual_variant_sizes[local_discr])
+                throw Exception(allow_logical_error ? ErrorCodes::LOGICAL_ERROR : ErrorCodes::INCORRECT_DATA, "Offset at position {} is {}, but variant {} ({}) has size {}", i, offsets_data[i], static_cast<UInt32>(local_discr), variants[local_discr]->getName(), variants[local_discr]->size());
+        }
     }
 
     for (size_t i = 0; i != variants.size(); ++i)

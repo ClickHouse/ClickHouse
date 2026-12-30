@@ -13,7 +13,7 @@ Signed fixed-point numbers that keep precision during add, subtract and multiply
 
 ## Parameters {#parameters}
 
-- P - precision. Valid range: \[ 1 : 153 \]. Determines how many decimal digits number can have (including fraction). By default, the precision is 10.
+- P - precision. Valid range: \[ 1 : 76 \]. Determines how many decimal digits number can have (including fraction). By default, the precision is 10.
 - S - scale. Valid range: \[ 0 : P \]. Determines how many decimal digits fraction can have.
 
 Decimal(P) is equivalent to Decimal(P, 0). Similarly, the syntax Decimal is equivalent to Decimal(10, 0).
@@ -23,7 +23,6 @@ Depending on P parameter value Decimal(P, S) is a synonym for:
 - P from \[ 10 : 18 \] - for Decimal64(S)
 - P from \[ 19 : 38 \] - for Decimal128(S)
 - P from \[ 39 : 76 \] - for Decimal256(S)
-- P from \[ 77 : 153 \] - for Decimal512(S)
 
 ## Decimal Value Ranges {#decimal-value-ranges}
 
@@ -32,7 +31,6 @@ Depending on P parameter value Decimal(P, S) is a synonym for:
 - Decimal64(S) - (-1 \* 10^(18 - S), 1 \* 10^(18 - S))
 - Decimal128(S) - (-1 \* 10^(38 - S), 1 \* 10^(38 - S))
 - Decimal256(S) - (-1 \* 10^(76 - S), 1 \* 10^(76 - S))
-- Decimal512(S) - (-1 \* 10^(153 - S), 1 \* 10^(153 - S))
 
 For example, Decimal32(4) can contain numbers from -99999.9999 to 99999.9999 with 0.0001 step.
 
@@ -40,7 +38,7 @@ For example, Decimal32(4) can contain numbers from -99999.9999 to 99999.9999 wit
 
 Internally data is represented as normal signed integers with respective bit width. Real value ranges that can be stored in memory are a bit larger than specified above, which are checked only on conversion from a string.
 
-Modern CPUs have no arithmetic on 256-bit and 512-bit integers, so the operations on `Decimal256` and `Decimal512` are emulated, and these types work significantly slower than `Decimal32` and `Decimal64`. 128-bit arithmetic is often supported in part (addition with carry, multiplication of 64-bit numbers with a 128-bit result), so `Decimal128` is slower than `Decimal64`, but not by as much.
+Because modern CPUs do not support 128-bit and 256-bit integers natively, operations on Decimal128 and Decimal256 are emulated. Thus, Decimal128 and Decimal256 work significantly slower than Decimal32/Decimal64.
 
 ## Operations and Result Type {#operations-and-result-type}
 
@@ -50,7 +48,6 @@ Binary operations on Decimal result in wider result type (with any order of argu
 - `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
 - `Decimal128(S1) <op> Decimal64(S2) -> Decimal128(S)`
 - `Decimal256(S1) <op> Decimal<32|64|128>(S2) -> Decimal256(S)`
-- `Decimal512(S1) <op> Decimal<32|64|128|256>(S2) -> Decimal512(S)`
 
 Rules for scale:
 
@@ -60,7 +57,7 @@ Rules for scale:
 
 For similar operations between Decimal and integers, the result is Decimal of the same size as an argument.
 
-Operations between Decimal and Float32/Float64 are not defined. If you need them, you can explicitly cast one of argument using toDecimal32, toDecimal64, toDecimal128, toDecimal256, toDecimal512 or toFloat32, toFloat64 builtins. Keep in mind that the result will lose precision and type conversion is a computationally expensive operation.
+Operations between Decimal and Float32/Float64 are not defined. If you need them, you can explicitly cast one of argument using toDecimal32, toDecimal64, toDecimal128 or toFloat32, toFloat64 builtins. Keep in mind that the result will lose precision and type conversion is a computationally expensive operation.
 
 Some functions on Decimal return result as Float64 (for example, var or stddev). Intermediate calculations might still be performed in Decimal, which might lead to different results between Float64 and Decimal inputs with the same values.
 
@@ -69,7 +66,7 @@ Some functions on Decimal return result as Float64 (for example, var or stddev).
 During calculations on Decimal, integer overflows might happen. Excessive digits in a fraction are discarded (not rounded). Excessive digits in integer part will lead to an exception.
 
 <Warning>
-For Decimal128, Decimal256 and Decimal512, the overflow is not checked in multiplication and division, and in the multiplication that brings the operands of an addition or a subtraction to a common scale: an incorrect result is returned, and no exception is thrown. The addition and the subtraction of operands of the same scale are checked.
+Overflow check is not implemented for Decimal128 and Decimal256. In case of overflow incorrect result is returned, no exception is thrown.
 </Warning>
 
 ```sql

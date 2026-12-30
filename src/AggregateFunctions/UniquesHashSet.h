@@ -200,18 +200,11 @@ private:
     /// Delete all values whose hashes do not divide by 2 ^ skip_degree
     void rehash()
     {
-        eraseIf([this](HashValue x) { return !good(x); });
-    }
-
-    /// Delete all values (except the zero, which is not kept in the buffer) for which `pred` returns true.
-    template <typename Pred>
-    void eraseIf(Pred && pred)
-    {
         for (size_t i = 0; i < buf_size(); ++i)
         {
             if (buf[i])
             {
-                if (pred(buf[i]))
+                if (!good(buf[i]))
                 {
                     buf[i] = 0;
                     --m_size;
@@ -433,18 +426,11 @@ private:
     /// Delete all values of the wide set whose hashes do not divide by 2 ^ skip_degree.
     static void wideRehash(WideSet & set)
     {
-        wideEraseIf(set, [&set](UInt64 x) { return !set.good(x); });
-    }
-
-    /// Delete all values of the wide set (except the zero, which is not kept in the buffer) for which `pred` returns true.
-    template <typename Pred>
-    static void wideEraseIf(WideSet & set, Pred && pred)
-    {
         for (size_t i = 0; i < set.bufSize(); ++i)
         {
             if (set.buf[i])
             {
-                if (pred(set.buf[i]))
+                if (!set.good(set.buf[i]))
                 {
                     set.buf[i] = 0;
                     --set.m_size;
@@ -467,28 +453,6 @@ private:
                 wideReinsertImpl(set, x);
             }
         }
-    }
-
-    [[nodiscard]] bool containsHash(HashValue x) const
-    {
-        if (x == 0)
-            return has_zero;
-
-        for (size_t place_value = place(x); buf[place_value]; place_value = (place_value + 1) & mask())
-            if (buf[place_value] == x)
-                return true;
-        return false;
-    }
-
-    [[nodiscard]] static bool wideContains(const WideSet & set, UInt64 x)
-    {
-        if (x == 0)
-            return set.has_zero;
-
-        for (size_t place_value = set.place(x); set.buf[place_value]; place_value = (place_value + 1) & set.mask())
-            if (set.buf[place_value] == x)
-                return true;
-        return false;
     }
 
     /// Insert a value of the wide set, i.e. a full hash already passed through `wideHash`.
@@ -998,83 +962,6 @@ public:
                 if (x && (x & ((1ULL << wideSkipDegree()) - 1)) == 0)
                     wideInsert(x);
             }
-        }
-    }
-
-    /** Leave only the elements that `rhs` has too, so that the set becomes a sample of the intersection
-      * of the two sets of elements. Both sets are deterministic samples (all the hashes with skip_degree zero
-      * low-order bits), so the sample of the intersection is taken with the larger of the two skip degrees:
-      * a hash passing it is in `rhs` if and only if an element with this hash was inserted into `rhs`.
-      * The result is a valid state of the intersection, but it may be thinned out more than a state
-      * built from the intersection directly, so its estimate is less precise for a small intersection.
-      *
-      * The membership is known for hashes, not for elements: different elements with the same 32-bit hash
-      * are indistinguishable, so the main sample of two sets without common elements can be non-empty.
-      * The expected number of such false matches before thinning is about n1 * n2 / 2^32 for sets
-      * of n1 and n2 elements, so the estimate is unreliable for an intersection that is small
-      * relative to the sets.
-      *
-      * The same is done with the wide set, where collisions of 64-bit hashes are negligible.
-      */
-    void intersect(const UniquesHashSet & rhs)
-    {
-        if (rhs.skip_degree > skip_degree)
-        {
-            skip_degree = rhs.skip_degree;
-            rehash();
-        }
-
-        eraseIf([&rhs](HashValue x) { return !rhs.containsHash(x); });
-
-        if (has_zero && !rhs.has_zero)
-        {
-            has_zero = false;
-            --m_size;
-        }
-
-        /** An empty sample means that the estimate of the intersection is zero. Make it an ordinary
-          * empty state: a state that keeps a positive skip degree with no hashes is not neutral under `merge`
-          * (it would thin out the other state) and its estimate is not zero (see the remainder in `size`).
-          * The wide set is a subset of the main sample (see `widePrefilterMask`), so it is empty too.
-          */
-        if (m_size == 0)
-        {
-            skip_degree = 0;
-            wide_incomplete = false;
-            freeWide();
-            return;
-        }
-
-        if (rhs.wide_incomplete)
-        {
-            markWideIncomplete();
-            return;
-        }
-
-        /// No wide set in a complete state means that none of its elements passed the wide thinning,
-        /// so none of the elements of the intersection did either.
-        if (wide_incomplete || !wide)
-            return;
-
-        if (!rhs.wide)
-        {
-            freeWide();
-            return;
-        }
-
-        if (rhs.wide->skip_degree > wide->skip_degree)
-        {
-            wide->skip_degree = rhs.wide->skip_degree;
-            wideRehash(*wide);
-        }
-
-        const WideSet & rhs_wide = *rhs.wide;
-        wideEraseIf(*wide, [&rhs_wide](UInt64 x) { return !wideContains(rhs_wide, x); });
-
-        if (wide->has_zero && !rhs_wide.has_zero)
-        {
-            wide->has_zero = false;
-            --wide->m_size;
         }
     }
 

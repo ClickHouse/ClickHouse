@@ -284,16 +284,7 @@ ColumnUInt8::Ptr DirectDictionary<dictionary_key_type>::hasKeys(
                 auto block_key = block_keys_extractor.extractCurrentKey();
 
                 const auto * it = requested_key_to_index.find(block_key);
-
-                /// Never trust the answer of the source: it is an independent party, and it can be buggy or malicious.
-                /// It can return a key that was not requested at all, e.g. the whole table instead of the requested keys,
-                /// or a key that is not byte-identical to the requested one, e.g. `0` for `-0.0` or the canonical NaN
-                /// for another NaN. Such keys are ignored, as in `getColumns`.
-                if (!it)
-                {
-                    block_keys_extractor.rollbackCurrentKey();
-                    continue;
-                }
+                chassert(it);
 
                 auto & result_data_found_indexes = it->getMapped();
                 for (size_t result_data_found_index : result_data_found_indexes)
@@ -424,7 +415,7 @@ Pipe getSourcePipe(QueryPipeline & pipeline, const bool use_async_executor)
 }
 
 template <DictionaryKeyType dictionary_key_type>
-BlockIO DirectDictionary<dictionary_key_type>::loadKeys(PaddedSpan<const KeyType> requested_keys, const Columns & key_columns) const
+BlockIO DirectDictionary<dictionary_key_type>::loadKeys(const PaddedPODArray<KeyType> & requested_keys, const Columns & key_columns) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {

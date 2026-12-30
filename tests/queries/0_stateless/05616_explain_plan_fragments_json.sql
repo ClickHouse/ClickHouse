@@ -82,7 +82,7 @@ FROM (
 SELECT '-- flat steps: the root is the first step, and every other step is the input of exactly one step of its fragment';
 SELECT
     fragment_id,
-    length(step_ids) > 0,
+    length(step_ids),
     root = step_ids[1],
     arraySort(arrayFlatten(children)) = arraySort(arrayPopFront(step_ids))
 FROM

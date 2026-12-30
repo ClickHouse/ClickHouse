@@ -2,9 +2,9 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/iota.h>
 #include <fmt/ranges.h>
 #include <algorithm>
+#include <numeric>
 
 namespace DB
 {
@@ -25,7 +25,7 @@ void ExpressionProperties::setDisjointStreams(DistributionColumns columns)
         std::sort(sort_keys[i].begin(), sort_keys[i].end());
     }
     VectorWithMemoryTracking<size_t> order(columns.size());
-    iota(order.data(), order.size(), size_t{0});
+    std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(),
         [&](size_t left, size_t right) { return sort_keys[left] < sort_keys[right]; });
 

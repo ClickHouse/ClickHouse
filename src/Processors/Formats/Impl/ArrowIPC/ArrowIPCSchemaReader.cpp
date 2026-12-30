@@ -51,9 +51,9 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
     if (type->hasCustomName())
         return type;
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return make_intrusive<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
+        return std::make_shared<DataTypeArray>(wrapNothingInNullable(array->getNestedType()));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return make_intrusive<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
+        return std::make_shared<DataTypeMap>(map->getKeyType(), wrapNothingInNullable(map->getValueType()));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements;
@@ -61,8 +61,8 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         for (const auto & element : tuple->getElements())
             elements.push_back(wrapNothingInNullable(element));
         if (tuple->hasExplicitNames())
-            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
-        return make_intrusive<DataTypeTuple>(elements);
+            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
+        return std::make_shared<DataTypeTuple>(elements);
     }
     if (const auto * variant = typeid_cast<const DataTypeVariant *>(type.get()))
     {
@@ -71,7 +71,7 @@ DataTypePtr wrapNothingInNullable(const DataTypePtr & type)
         alternatives.reserve(variant->getVariants().size());
         for (const auto & alternative : variant->getVariants())
             alternatives.push_back(removeNullable(wrapNothingInNullable(alternative)));
-        return make_intrusive<DataTypeVariant>(alternatives);
+        return std::make_shared<DataTypeVariant>(alternatives);
     }
     return type;
 }
@@ -95,7 +95,7 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
     {
         /// The file format keeps its schema in the footer, which needs random access. Use the input
         /// directly only when it is genuinely seekable, the size is known, and `input_format_allow_seeks`
-        /// is not disabled; otherwise load it into memory.
+        /// is not disabled (mirroring `asArrowFile` in the library reader); otherwise load it into memory.
         SeekableReadBuffer * seekable = format_settings.seekable_read ? dynamic_cast<SeekableReadBuffer *>(&in) : nullptr;
         std::unique_ptr<ArrowIPC::InMemoryFile> file_data;
         std::unique_ptr<SeekableReadBuffer> memory_buffer;
@@ -156,16 +156,6 @@ NamesAndTypesList ArrowIPCSchemaReader::readSchema()
         num_rows_in_file = total_rows;
     }
 
-    return ArrowIPC::inferColumns(schema, format_settings);
-}
-
-DataTypePtr ArrowIPC::removeNullableForInference(const DataTypePtr & type, const FormatSettings & format_settings)
-{
-    return wrapNothingInNullable(removeNullableRecursively(type, format_settings));
-}
-
-NamesAndTypesList ArrowIPC::inferColumns(const ArrowSchema & schema, const FormatSettings & format_settings)
-{
     /// GeoParquet geometry columns are inferred as their geo type (when the parser is enabled).
     UnorderedMapWithMemoryTracking<String, GeoColumnMetadata> geo_columns;
     if (format_settings.parquet.allow_geoparquet_parser)
@@ -214,13 +204,13 @@ NamesAndTypesList ArrowIPC::inferColumns(const ArrowSchema & schema, const Forma
 
         /// A dictionary-encoded Arrow column is inferred as LowCardinality of its value type.
         if (field.dictionary && type->canBeInsideLowCardinality())
-            type = make_intrusive<DataTypeLowCardinality>(type);
+            type = std::make_shared<DataTypeLowCardinality>(type);
 
         /// `fieldToCHType` only applies the nullability mode to the top-level field; for `0`/`1` apply it
         /// recursively to nested types too, mirroring the library reader (which would otherwise infer a
         /// different nested schema for the same file and cache it under the same key).
         if (make_columns_nullable == 0)
-            type = ArrowIPC::removeNullableForInference(type, format_settings);
+            type = wrapNothingInNullable(removeNullableRecursively(type, format_settings));
         else if (make_columns_nullable == 1)
             type = makeNullableRecursively(type, format_settings);
 

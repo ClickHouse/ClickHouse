@@ -55,11 +55,6 @@ void validateTreeSize(const QueryTreeNodePtr & node,
     size_t max_size,
     std::unordered_map<QueryTreeNodePtr, size_t> & node_to_tree_size);
 
-/** Validate the number of nodes that a traversal of the tree visits. If it is greater than max size throws exception.
-  * Unlike validateTreeSize, it does not count the source expressions of constants: a traversal does not visit them.
-  */
-void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size);
-
 void validateSubqueryDepth(const QueryTreeNodePtr & node, size_t initial_subquery_depth, size_t max_subquery_depth);
 
 /**

@@ -1,5 +1,4 @@
 #include <Common/SSHAgent.h>
-#include <base/clickhouseGetEnv.h>
 
 #if USE_SSH
 
@@ -193,7 +192,7 @@ String SSHAgent::getKeyType(const String & key_blob)
 
 String SSHAgent::getSocketPath()
 {
-    const char * socket_path = clickhouseGetEnv("SSH_AUTH_SOCK");
+    const char * socket_path = std::getenv("SSH_AUTH_SOCK"); // NOLINT(concurrency-mt-unsafe)
     return socket_path ? socket_path : "";
 }
 

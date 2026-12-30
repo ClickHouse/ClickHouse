@@ -25,7 +25,7 @@ namespace DB
 
 ColumnsDescription StorageSystemInstrumentation::getColumnsDescription()
 {
-    auto entry_type_enum = make_intrusive<DataTypeEnum8> (
+    auto entry_type_enum = std::make_shared<DataTypeEnum8> (
         DataTypeEnum8::Values
         {
             {"Entry", static_cast<Int8>(Instrumentation::EntryType::ENTRY)},
@@ -35,13 +35,13 @@ ColumnsDescription StorageSystemInstrumentation::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"id", make_intrusive<DataTypeUInt32>(), "ID of the instrumentation point"},
-        {"function_id", make_intrusive<DataTypeInt32>(), "ID assigned to the function in xray_instr_map section of elf-binary."},
-        {"function_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Name used to instrument the function."},
-        {"handler", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Handler that was patched into instrumentation points of the function."},
+        {"id", std::make_shared<DataTypeUInt32>(), "ID of the instrumentation point"},
+        {"function_id", std::make_shared<DataTypeInt32>(), "ID assigned to the function in xray_instr_map section of elf-binary."},
+        {"function_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Name used to instrument the function."},
+        {"handler", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Handler that was patched into instrumentation points of the function."},
         {"entry_type", entry_type_enum, "Entry type for the patch."},
-        {"symbol", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Complete and demangled symbol name."},
-        {"arguments", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>()), "Arguments for the handler call."},
+        {"symbol", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Complete and demangled symbol name."},
+        {"arguments", std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>()), "Arguments for the handler call."},
     };
 }
 

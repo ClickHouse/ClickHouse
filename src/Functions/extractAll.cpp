@@ -16,7 +16,6 @@
 #include <Common/typeid_cast.h>
 
 #include <limits>
-#include <optional>
 
 
 namespace DB
@@ -50,7 +49,6 @@ private:
     /// Optional JIT-compiled matcher for simple patterns (see `CompileRegexp.h`).
     /// The capture arrays are sized once in `init` and reused for every row.
     RegexpJITMatcher matcher;
-    std::optional<RegexpJITSearcher> jit_searcher;
     VectorWithMemoryTracking<const uint8_t *> capture_starts;
     VectorWithMemoryTracking<const uint8_t *> capture_ends;
 
@@ -70,7 +68,7 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"haystack", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"}
+            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"}
         };
 
         validateFunctionArguments(func, arguments, mandatory_args);
@@ -101,11 +99,6 @@ public:
         {
             capture_starts.resize(matcher.num_captures);
             capture_ends.resize(matcher.num_captures);
-            /// `FunctionTokens` passes the strings of a `ColumnString` in its buffer, and a constant string in a copy.
-            if (const auto * strings = checkAndGetColumn<ColumnString>(arguments[strings_argument_position].column.get()))
-                jit_searcher.emplace(matcher, strings->getChars().data(), strings->getChars().size());
-            else
-                jit_searcher.emplace(matcher, nullptr, 0);
         }
     }
 
@@ -132,7 +125,7 @@ public:
             const auto * subject_begin = reinterpret_cast<const uint8_t *>(begin);
             const auto * subject_end = reinterpret_cast<const uint8_t *>(end);
             const auto * search_from = reinterpret_cast<const uint8_t *>(pos);
-            if (!jit_searcher->search(subject_begin, subject_end, search_from, capture_starts.data(), capture_ends.data()))
+            if (callJITFunction(matcher.func, subject_begin, subject_end, search_from, capture_starts.data(), capture_ends.data()) != 1)
                 return false;
             if (capture_ends[0] == capture_starts[0]) /// empty whole match - stop, like the RE2 path
                 return false;

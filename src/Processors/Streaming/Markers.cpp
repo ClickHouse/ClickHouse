@@ -20,10 +20,4 @@ Chunk WatermarkMarker::create(const Block & header, Field watermark_)
     return chunk;
 }
 
-bool isMarker(const Chunk & chunk)
-{
-    return chunk.getChunkInfos().has<WatermarkMarker>()
-        || chunk.getChunkInfos().has<IdleMarker>();
-}
-
 }

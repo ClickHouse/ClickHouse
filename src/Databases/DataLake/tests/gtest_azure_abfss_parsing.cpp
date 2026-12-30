@@ -126,19 +126,6 @@ TEST_F(AzureAbfssParsingTest, TableMetadataSetLocationS3)
     EXPECT_EQ(location, "s3://mybucket/path/to/table");
 }
 
-TEST_F(AzureAbfssParsingTest, TableMetadataSetLocationFile)
-{
-    TableMetadata metadata;
-    metadata.withLocation();
-    metadata.setLocation("file:///var/lib/clickhouse/user_files/table/");
-
-    EXPECT_EQ(metadata.getStorageType(), StorageType::Local);
-    EXPECT_EQ(metadata.getLocation(), "file:///var/lib/clickhouse/user_files/table/");
-    EXPECT_EQ(
-        metadata.getMetadataLocation("file:///var/lib/clickhouse/user_files/table/metadata/v1.metadata.json"),
-        "metadata/v1.metadata.json");
-}
-
 TEST_F(AzureAbfssParsingTest, TableMetadataGetLocationWithEndpointPathStyle)
 {
     TableMetadata metadata;

@@ -25,7 +25,7 @@ namespace DB
 
 ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
 {
-    auto span_kind_type = make_intrusive<DataTypeEnum8>(
+    auto span_kind_type = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"INTERNAL",    static_cast<Int8>(OpenTelemetry::SpanKind::INTERNAL)},
@@ -36,7 +36,7 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         }
     );
 
-    auto status_code_type = make_intrusive<DataTypeEnum8>(
+    auto status_code_type = std::make_shared<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"UNSET",   static_cast<Int8>(OpenTelemetry::SpanStatus::UNSET)},
@@ -45,16 +45,16 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         }
     );
 
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 
     return ColumnsDescription
     {
         {"hostname", low_cardinality_string, "The hostname where this span was captured."},
         {"clickhouse_version", low_cardinality_string, "Version of the ClickHouse server that produced the row."},
         {"system_processor", low_cardinality_string, "CPU architecture of the ClickHouse server that produced the row."},
-        {"trace_id", make_intrusive<DataTypeUUID>(), "ID of the trace for executed query."},
-        {"span_id", make_intrusive<DataTypeUInt64>(), "ID of the trace span."},
-        {"parent_span_id", make_intrusive<DataTypeUInt64>(), "ID of the parent trace span."},
+        {"trace_id", std::make_shared<DataTypeUUID>(), "ID of the trace for executed query."},
+        {"span_id", std::make_shared<DataTypeUInt64>(), "ID of the trace span."},
+        {"parent_span_id", std::make_shared<DataTypeUInt64>(), "ID of the parent trace span."},
         {"operation_name", low_cardinality_string, "The name of the operation."},
         {"kind", std::move(span_kind_type), "The SpanKind of the span. "
             "INTERNAL — Indicates that the span represents an internal operation within an application. "
@@ -72,24 +72,24 @@ ColumnsDescription OpenTelemetrySpanLogElement::getColumnsDescription()
         // Also subtraction of two DateTime64 points doesn't work, so you can't
         // get duration.
         // It is much less hassle to just use UInt64 of microseconds.
-        {"start_time_us", make_intrusive<DataTypeUInt64>(), "The start time of the trace span (in microseconds)."},
-        {"finish_time_us", make_intrusive<DataTypeUInt64>(), "The finish time of the trace span (in microseconds)."},
-        {"event_date", make_intrusive<DataTypeDate>(), "The finish date of the trace span."},
+        {"start_time_us", std::make_shared<DataTypeUInt64>(), "The start time of the trace span (in microseconds)."},
+        {"finish_time_us", std::make_shared<DataTypeUInt64>(), "The finish time of the trace span (in microseconds)."},
+        {"event_date", std::make_shared<DataTypeDate>(), "The finish date of the trace span."},
         {"status_code", std::move(status_code_type), "The status code of the span."},
         {"status_message", low_cardinality_string, "Error message."},
-        {"attribute", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeString>()), "Attribute depending on the trace span. They are filled in according to the recommendations in the OpenTelemetry standard."},
+        {"attribute", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeString>()), "Attribute depending on the trace span. They are filled in according to the recommendations in the OpenTelemetry standard."},
     };
 }
 
 NamesAndAliases OpenTelemetrySpanLogElement::getNamesAndAliases()
 {
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 
     return
     {
-        {"attribute.names", make_intrusive<DataTypeArray>(low_cardinality_string), "mapKeys(attribute)"},
-        {"attribute.values", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "mapValues(attribute)"},
-        {"finish_date", make_intrusive<DataTypeDate>(), "event_date"},
+        {"attribute.names", std::make_shared<DataTypeArray>(low_cardinality_string), "mapKeys(attribute)"},
+        {"attribute.values", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "mapValues(attribute)"},
+        {"finish_date", std::make_shared<DataTypeDate>(), "event_date"},
     };
 }
 

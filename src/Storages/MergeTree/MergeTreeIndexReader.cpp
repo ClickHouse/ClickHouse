@@ -120,7 +120,6 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     , vector_similarity_index_cache(vector_similarity_index_cache_)
     , settings(std::move(settings_))
     , interruptible_marks_read(interruptible_marks_read_)
-    , is_vector_similarity_index(index->isVectorSimilarityIndex())
 {
 }
 
@@ -164,14 +163,9 @@ void MergeTreeIndexReader::initStreamIfNeeded()
     version = index_format.version;
 }
 
-void MergeTreeIndexReader::read(
-    size_t mark,
-    const IMergeTreeIndexCondition * condition,
-    MergeTreeIndexGranulePtr & granule,
-    const MarkRanges * readable_ranges,
-    const IndexReadTask * index_read_task)
+void MergeTreeIndexReader::read(size_t mark, const IMergeTreeIndexCondition * condition, MergeTreeIndexGranulePtr & granule, const MarkRanges * readable_ranges)
 {
-    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
+    auto load_func = [this, mark, condition, readable_ranges](auto & res)
     {
         initStreamIfNeeded();
 
@@ -192,7 +186,6 @@ void MergeTreeIndexReader::read(
             .index = *index,
             .readable_ranges = readable_ranges,
             .text_index_read_postings = true,
-            .index_read_task = index_read_task,
             .reader_settings = settings,
         };
 
@@ -211,9 +204,10 @@ void MergeTreeIndexReader::read(
     /// Also note that the cache key must use `getPathForCacheKey` (not `getFullPath`) to match the key used during eviction in
     /// `IMergeTreeDataPart::removeFromVectorIndexCache` and `MergeTreeData::clearVectorSimilarityIndexCache`.
     /// The cache key needs the part itself; without one the granule is loaded directly.
-    if (is_vector_similarity_index)
+    auto concrete_part = data_part_info->getDataPart();
+
+    if (index->isVectorSimilarityIndex())
     {
-        auto concrete_part = data_part_info->getDataPart();
         if (concrete_part && concrete_part->getState() == MergeTreeDataPartState::Active)
         {
             VectorSimilarityIndexCacheKey key{concrete_part->getPathForCacheKey(), index->getFileName(), mark};

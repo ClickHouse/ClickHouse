@@ -645,9 +645,6 @@ def test_caches_with_the_same_configuration(cluster, node_name):
             """
         )
 
-    for table in ["test", "test2"]:
-        node.query(f"SYSTEM WAIT BLOBS CLEANUP '{table}'")
-
     size = int(
         node.query(
             "SELECT value FROM system.metrics WHERE name = 'FilesystemCacheSize'"
@@ -1086,58 +1083,6 @@ INSERT INTO test SELECT randomString(200);
     assert elements <= expected
 
 
-def test_keep_up_size_ratio_unlimited_elements(cluster):
-    node = cluster.instances["node"]
-    cache_name = "keep_up_size_ratio_unlimited_elements"
-    max_size = 100 * 1024
-    node.query(
-        f"""
-DROP TABLE IF EXISTS test_unlimited_elements;
-
-CREATE TABLE test_unlimited_elements (a String)
-ENGINE = MergeTree() ORDER BY tuple()
-SETTINGS disk = disk(type = cache,
-            name = {cache_name},
-            max_size = {max_size},
-            max_elements = 0,
-            cache_policy = 'lru',
-            max_file_segment_size = 1000,
-            boundary_alignment = 1000,
-            path = "test_keep_up_size_ratio_unlimited_elements",
-            keep_free_space_size_ratio = 0.5,
-            disk = hdd_blob),
-        min_bytes_for_wide_part = 10485760;
-    """
-    )
-
-    wait_for_cache_initialized(node, "test_keep_up_size_ratio_unlimited_elements")
-
-    node.query(
-        "INSERT INTO test_unlimited_elements SELECT randomString(1000) FROM numbers(80)"
-    )
-    node.query("SELECT * FROM test_unlimited_elements FORMAT Null")
-
-    def size_and_elements():
-        return tuple(
-            int(x)
-            for x in node.query(
-                f"SELECT sum(downloaded_size), count() FROM system.filesystem_cache WHERE cache_name = '{cache_name}'"
-            ).split()
-        )
-
-    # The size must go down to its target, but `max_elements = 0` means unlimited:
-    # it gives no target for the elements, so the cache must not be emptied.
-    for _ in range(100):
-        size, elements = size_and_elements()
-        if size <= max_size // 2:
-            break
-        time.sleep(0.2)
-    assert size <= max_size // 2
-    assert elements > 0
-
-    node.query("DROP TABLE test_unlimited_elements SYNC")
-
-
 def test_keep_up_size_ratio_parallel_eviction(cluster):
     # Regression test for the parallel background eviction path:
     # a small remove batch with several remover threads forces the single collector
@@ -1356,33 +1301,21 @@ SETTINGS disk = disk(type = cache,
         node.query(
             "SYSTEM ENABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
-        node.query(
-            "SYSTEM ENABLE FAILPOINT file_cache_background_eviction_pause_after_push"
-        )
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
         )
 
     try:
-        # The job stops after it hands the first batch to the remover, and the remover stops while it
-        # holds the lock of the only key: so the next collection skips every entry and finds nothing.
-        node.query(
-            "SYSTEM WAIT FAILPOINT file_cache_background_eviction_pause_after_push PAUSE"
-        )
+        # The remover of the first batch stops while it holds the lock of the only key,
+        # so the next collection skips every entry and finds nothing.
         node.query("SYSTEM WAIT FAILPOINT file_cache_pause_eviction_with_locked_key PAUSE")
-        node.query(
-            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
-        )
         for _ in range(60):
             if event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before:
                 break
             time.sleep(1)
         assert event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before
     finally:
-        node.query(
-            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
-        )
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
@@ -1416,9 +1349,8 @@ def test_proactive_invalidated_entries_cleanup(cluster):
     cache_name = "proactive_invalidated_cleanup"
     # keep_free_space_*_ratio are left at their defaults (disabled), so the only
     # thing that purges invalidated (lazily-removed) priority queue entries is the
-    # background maintenance task. max_size/max_elements are large enough to
+    # dedicated background cleanup task. max_size/max_elements are large enough to
     # hold everything, so no eviction happens (eviction would purge them itself).
-    # The interval is an hour, so only reaching the threshold can wake the task in time.
     node.query(
         f"""
 DROP TABLE IF EXISTS test_proactive_cleanup;
@@ -1433,7 +1365,7 @@ SETTINGS disk = disk(type = cache,
             boundary_alignment = 10,
             path = "test_proactive_invalidated_cleanup",
             invalidated_entries_cleanup_threshold = 5,
-            invalidated_entries_cleanup_interval_ms = 3600000,
+            invalidated_entries_cleanup_interval_ms = 500,
             disk = hdd_blob),
         min_bytes_for_wide_part = 10485760;
     """
@@ -1443,8 +1375,6 @@ SETTINGS disk = disk(type = cache,
 
     node.query("INSERT INTO test_proactive_cleanup SELECT randomString(2000);")
     node.query("SELECT * FROM test_proactive_cleanup FORMAT Null")
-    # The disk's access check file is removed in the background, and its cache entry with it.
-    node.query(f"SYSTEM WAIT BLOBS CLEANUP '{cache_name}'")
 
     cached = int(
         node.query(
@@ -1454,13 +1384,13 @@ SETTINGS disk = disk(type = cache,
     # We need clearly more than the cleanup threshold of invalidated entries.
     assert cached > 5
 
-    def event_value(event):
-        return int(
-            node.query(f"SELECT sum(value) FROM system.events WHERE event = '{event}'")
-        )
-
     def removed_count():
-        return event_value("FilesystemCacheBackgroundRemovedInvalidatedEntries")
+        return int(
+            node.query(
+                "SELECT sum(value) FROM system.events "
+                "WHERE event = 'FilesystemCacheBackgroundRemovedInvalidatedEntries'"
+            )
+        )
 
     before = removed_count()
 
@@ -1468,17 +1398,14 @@ SETTINGS disk = disk(type = cache,
     # (without taking the priority write lock), leaving them in the queue.
     node.query(f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}'")
 
-    # The drop invalidates entries while the cleanup runs, so fewer than the threshold of them may come after the
-    # last cleanup and stay until the interval passes.
-    expected = cached - 4
     removed = 0
     for _ in range(120):
         removed = removed_count() - before
-        if removed >= expected:
+        if removed >= cached:
             break
         time.sleep(0.5)
 
-    assert removed >= expected
+    assert removed >= cached
 
 
 cache_dynamic_resize_config = """
@@ -1488,7 +1415,6 @@ cache_dynamic_resize_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -1870,7 +1796,6 @@ cache_dynamic_resize_slru_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize_slru>
                 <type>cache</type>
@@ -1892,6 +1817,14 @@ cache_dynamic_resize_slru_config = """
 def slru_config(max_size=100, max_elements=10):
     return cache_dynamic_resize_slru_config.format(
         max_size=max_size, max_elements=max_elements
+    )
+
+
+def get_cache_size_limit_metric(node):
+    return int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheSizeLimit'"
+        )
     )
 
 
@@ -1975,6 +1908,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 10
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 10
         # Total cached bytes must not exceed the new limit
         assert get_downloaded_size() <= 10
 
@@ -1988,6 +1922,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 100
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 100
 
         # Re-read to populate the cache again
         node.query("SELECT * FROM test_slru1 FORMAT Null")
@@ -2137,6 +2072,8 @@ SYSTEM CLEAR FILESYSTEM CACHE;
             f"max_size should have reverted to 100 after failed resize, got {get_max_size()}"
         )
 
+        assert get_cache_size_limit_metric(node) == 100
+
         # Entries should have been restored -- count and size should be
         # the same as before the failed resize attempt
         assert get_downloaded_count() == initial_count, (
@@ -2235,8 +2172,6 @@ def test_reserve_granularity_reclaims_surplus_after_read(cluster):
         "SELECT value FROM test_reserve_granularity WHERE key = 0 SETTINGS max_read_buffer_size = 65536"
     )
 
-    node.query("SYSTEM WAIT BLOBS CLEANUP 'reserve_granularity_cache'")
-
     # The read buffer is destroyed and no background download is configured, so the touched
     # segment is completed and shrunk. `size` is the (boundary-aligned) segment range, while
     # `downloaded_size` is what was actually written; the segment must be partially downloaded
@@ -2272,8 +2207,8 @@ def test_reserve_granularity_reclaims_surplus_after_read(cluster):
 
 
 # Every setting that `FileCache::applySettingsIfPossible` can adopt without a restart, apart from
-# `max_size`/`max_elements` which `test_dynamic_resize` above already covers. Each one is applied
-# separately in that function, so a reload that changes them all at once walks every branch, and a
+# `max_size`/`max_elements` which `test_dynamic_resize` above already covers. Each one is applied by
+# its own `if` in that function, so a reload that changes them all at once walks every branch, and a
 # reload back to the baseline walks them a second time in the opposite direction. The thread count
 # matters in both directions in particular: `CacheMetadata::setBackgroundDownloadThreads` starts
 # threads when the number grows and joins them when it shrinks.
@@ -2284,7 +2219,6 @@ cache_dynamic_settings_config = """
             <hdd_blob>
                 <type>local_blob_storage</type>
                 <path>/</path>
-                <persistent_removal_log>true</persistent_removal_log>
             </hdd_blob>
             <cache_dynamic_resize>
                 <type>cache</type>
@@ -2299,16 +2233,8 @@ cache_dynamic_settings_config = """
                 <background_download_max_file_segment_size>{background_download_max_file_segment_size}</background_download_max_file_segment_size>
                 <idle_client_ttl_sec>{idle_client_ttl_sec}</idle_client_ttl_sec>
                 <idle_client_check_interval_sec>{idle_client_check_interval_sec}</idle_client_check_interval_sec>
-                <keep_free_space_state_lock_timeout_ms>{keep_free_space_state_lock_timeout_ms}</keep_free_space_state_lock_timeout_ms>
-                <keep_free_space_size_ratio>{keep_free_space_size_ratio}</keep_free_space_size_ratio>
-                <keep_free_space_elements_ratio>{keep_free_space_elements_ratio}</keep_free_space_elements_ratio>
-                <keep_free_space_remove_batch>{keep_free_space_remove_batch}</keep_free_space_remove_batch>
-                <keep_free_space_eviction_threads>{keep_free_space_eviction_threads}</keep_free_space_eviction_threads>
                 <expose_prometheus_eviction_metrics>{expose_prometheus_eviction_metrics}</expose_prometheus_eviction_metrics>
                 <expose_prometheus_eviction_metrics_per_user>{expose_prometheus_eviction_metrics_per_user}</expose_prometheus_eviction_metrics_per_user>
-                <invalidated_entries_cleanup_threshold>{invalidated_entries_cleanup_threshold}</invalidated_entries_cleanup_threshold>
-                <invalidated_entries_cleanup_interval_ms>{invalidated_entries_cleanup_interval_ms}</invalidated_entries_cleanup_interval_ms>
-                <invalidated_entries_cleanup_remove_batch>{invalidated_entries_cleanup_remove_batch}</invalidated_entries_cleanup_remove_batch>
                 <path>./cache_dynamic_reload/</path>
             </cache_dynamic_resize>
             <cache_dynamic_resize_disabled>
@@ -2338,16 +2264,8 @@ DYNAMIC_SETTINGS_BASELINE = {
     "background_download_max_file_segment_size": 4194304,
     "idle_client_ttl_sec": 604800,
     "idle_client_check_interval_sec": 0,
-    "keep_free_space_state_lock_timeout_ms": 1000,
-    "keep_free_space_size_ratio": 0,
-    "keep_free_space_elements_ratio": 0,
-    "keep_free_space_remove_batch": 250,
-    "keep_free_space_eviction_threads": 1,
     "expose_prometheus_eviction_metrics": 0,
     "expose_prometheus_eviction_metrics_per_user": 0,
-    "invalidated_entries_cleanup_threshold": 1000,
-    "invalidated_entries_cleanup_interval_ms": 10000,
-    "invalidated_entries_cleanup_remove_batch": 250,
 }
 
 DYNAMIC_SETTINGS_CHANGED = {
@@ -2358,25 +2276,9 @@ DYNAMIC_SETTINGS_CHANGED = {
     "background_download_max_file_segment_size": 1048576,
     "idle_client_ttl_sec": 120,
     "idle_client_check_interval_sec": 7,
-    "keep_free_space_state_lock_timeout_ms": 250,
-    "keep_free_space_size_ratio": 0.1,
-    "keep_free_space_elements_ratio": 0.2,
-    "keep_free_space_remove_batch": 100,
-    "keep_free_space_eviction_threads": 4,
     "expose_prometheus_eviction_metrics": 1,
     "expose_prometheus_eviction_metrics_per_user": 1,
-    "invalidated_entries_cleanup_threshold": 500,
-    "invalidated_entries_cleanup_interval_ms": 20000,
-    "invalidated_entries_cleanup_remove_batch": 7,
 }
-
-
-def reload_dynamic_settings(node, settings):
-    node.replace_config(
-        "/etc/clickhouse-server/config.d/cache_dynamic_resize.xml",
-        cache_dynamic_settings_config.format(**settings),
-    )
-    node.query("SYSTEM RELOAD CONFIG")
 
 
 def test_dynamic_settings_apply(cluster):
@@ -2384,11 +2286,15 @@ def test_dynamic_settings_apply(cluster):
     cache_name = "cache_dynamic_resize"
 
     def reload(settings):
-        reload_dynamic_settings(node, settings)
+        node.replace_config(
+            "/etc/clickhouse-server/config.d/cache_dynamic_resize.xml",
+            cache_dynamic_settings_config.format(**settings),
+        )
+        node.query("SYSTEM RELOAD CONFIG")
 
     # `system.filesystem_cache_settings` reads the settings copy `FileCacheFactory` holds, so on its
     # own it would also be satisfied by a reload that refreshed that copy and applied nothing. Each
-    # of these log lines is written by the `FileCache` object itself, right after it applies
+    # of these log lines is written by the `FileCache` object itself, inside the `if` that performs
     # the change, so their presence is what says the live cache adopted the value: in particular
     # `background_download_threads` is logged only when `CacheMetadata::setBackgroundDownloadThreads`
     # reports that it really started or joined threads.
@@ -2399,17 +2305,18 @@ def test_dynamic_settings_apply(cluster):
         "background_download_max_file_segment_size",
         "idle_client_ttl_sec",
         "idle_client_check_interval_sec",
-        "keep_free_space_state_lock_timeout_ms",
-        "keep_free_space_size_ratio",
-        "keep_free_space_elements_ratio",
-        "keep_free_space_remove_batch",
-        "keep_free_space_eviction_threads",
     ]
 
     def assert_logged(before, after):
         for setting in LOGGED_SETTINGS:
+            # The queue size limit is logged under its shorter name.
+            logged_name = (
+                "background_download_queue_size"
+                if setting == "background_download_queue_size_limit"
+                else setting
+            )
             message = (
-                f"FileCache({cache_name}): Changed {setting}"
+                f"FileCache({cache_name}): Changed {logged_name}"
                 f" from {before[setting]} to {after[setting]}"
             )
             assert node.contains_in_log(message), message
@@ -2445,75 +2352,6 @@ def test_dynamic_settings_apply(cluster):
         assert_applied(DYNAMIC_SETTINGS_BASELINE)
         assert_logged(DYNAMIC_SETTINGS_CHANGED, DYNAMIC_SETTINGS_BASELINE)
     finally:
-        node.replace_config(
-            "/etc/clickhouse-server/config.d/cache_dynamic_resize.xml",
-            cache_dynamic_resize_config.format(100000, 100, 100000, 100),
-        )
-        node.query("SYSTEM RELOAD CONFIG")
-
-
-def test_dynamic_settings_start_background_eviction(cluster):
-    node = cluster.instances["cache_dynamic_resize"]
-    cache_name = "cache_dynamic_resize"
-
-    def elements():
-        return int(
-            node.query(
-                f"SELECT count() FROM system.filesystem_cache WHERE cache_name = '{cache_name}'"
-            )
-        )
-
-    try:
-        reload_dynamic_settings(node, DYNAMIC_SETTINGS_BASELINE)
-        node.query(
-            f"""
-DROP TABLE IF EXISTS test;
-SYSTEM CLEAR FILESYSTEM CACHE;
-CREATE TABLE test (a String)
-ENGINE = MergeTree() ORDER BY tuple()
-SETTINGS disk = '{cache_name}', min_bytes_for_wide_part = 10485760;
-INSERT INTO test SELECT randomString(200);
-SELECT * FROM test FORMAT Null;
-    """
-        )
-        assert elements() > 10
-
-        # Background eviction was disabled at startup; the reload must start it.
-        # `keep_free_space_elements_ratio = 0.9` over `max_elements = 100` gives a target of 10.
-        reload_dynamic_settings(
-            node,
-            {
-                **DYNAMIC_SETTINGS_BASELINE,
-                "keep_free_space_elements_ratio": 0.9,
-                "keep_free_space_eviction_threads": 4,
-            },
-        )
-        for _ in range(100):
-            if elements() <= 10:
-                break
-            time.sleep(0.2)
-        assert elements() <= 10
-
-        # The run above left the eviction pool with 4 threads. The pool is resized by the next
-        # run which has something to evict, so the cache is filled again after the reload.
-        resized = "Resized the eviction pool from 4 to 2 threads"
-        resized_before = int(node.count_in_log(resized))
-        reload_dynamic_settings(
-            node,
-            {
-                **DYNAMIC_SETTINGS_BASELINE,
-                "keep_free_space_elements_ratio": 0.9,
-                "keep_free_space_eviction_threads": 2,
-            },
-        )
-        node.query("SELECT * FROM test FORMAT Null")
-        for _ in range(100):
-            if int(node.count_in_log(resized)) > resized_before:
-                break
-            time.sleep(0.2)
-        assert int(node.count_in_log(resized)) > resized_before
-    finally:
-        node.query("DROP TABLE IF EXISTS test SYNC")
         node.replace_config(
             "/etc/clickhouse-server/config.d/cache_dynamic_resize.xml",
             cache_dynamic_resize_config.format(100000, 100, 100000, 100),

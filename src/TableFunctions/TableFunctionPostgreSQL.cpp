@@ -106,9 +106,7 @@ void TableFunctionPostgreSQL::parseArguments(const ASTPtr & ast_function, Contex
     PostgreSQLSettings postgresql_settings;
     postgresql_settings.loadFromQueryContext(*context);
 
-    /// A copy, since `CREATE TABLE ... AS postgresql(...)` stores this call as the definition of the table, which must keep the
-    /// SETTINGS argument removed below.
-    ASTs args = func_args.arguments->children;
+    auto & args = func_args.arguments->children;
     ASTPtr settings_ast;
     for (auto it = args.begin(); it != args.end(); ++it)
     {
@@ -121,8 +119,7 @@ void TableFunctionPostgreSQL::parseArguments(const ASTPtr & ast_function, Contex
     }
 
     configuration.emplace(StoragePostgreSQL::getConfiguration(
-        args, context, &postgresql_settings, globCaller(fmt::format("Table function '{}'", name)),
-        /*table_id=*/ nullptr, settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr));
+        args, context, &postgresql_settings, /*table_id=*/ nullptr, settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr));
 
     /// Applied after getConfiguration, so that the explicit SETTINGS clause wins over the values
     /// stored in a named collection. `getConfiguration` checks these overrides of the collection.
@@ -330,7 +327,7 @@ CREATE TABLE pg_table_schema_with_dots (a UInt32)
 ### Replicating or migrating Postgres data with PeerDB {#replicating-or-migrating-postgres-data-with-peerdb}
 
 > In addition to table functions, you can always use [PeerDB](https://docs.peerdb.io/introduction) by ClickHouse to set up a continuous data pipeline from Postgres to ClickHouse. PeerDB is a tool designed specifically to replicate data from Postgres to ClickHouse using change data capture (CDC).
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4));
 }
 
 }

@@ -21,8 +21,6 @@ These settings are available in [system.settings](/reference/system-tables/setti
 
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
-A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
-
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
@@ -31,8 +29,6 @@ A runtime filter that is not sent between servers rounds the size down to a mult
 
 Number of hash functions in a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
-It applies only to a runtime filter sent between servers (see `distributed_plan_join_runtime_filters`). Any other runtime filter sets one bit in each of the 8 words of a 32-byte block.
-
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
@@ -40,8 +36,6 @@ It applies only to a runtime filter sent between servers (see `distributed_plan_
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "The JOIN runtime filters became a Production tier feature."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "New setting"}]}]}/>
 
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
-
-A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

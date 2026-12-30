@@ -1,6 +1,5 @@
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/LZMADeflatingWriteBuffer.h>
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -11,56 +10,43 @@ namespace ErrorCodes
 
 void LZMADeflatingWriteBuffer::initialize(int compression_level)
 {
-    /// The options of the compression.
-    LZMA::Filter lzma2;
-    lzma2.id = LZMA::FilterID::LZMA2;
-    if (compression_level < 0 || !lzma2.lzma.setPreset(static_cast<UInt32>(compression_level)))
+
+    lstr = LZMA_STREAM_INIT;
+    lstr.allocator = nullptr;
+    lstr.next_in = nullptr;
+    lstr.avail_in = 0;
+    lstr.next_out = nullptr;
+    lstr.avail_out = 0;
+
+    // options for further compression
+    lzma_options_lzma opt_lzma2;
+    if (lzma_lzma_preset(&opt_lzma2, compression_level))
         throw Exception(ErrorCodes::LZMA_STREAM_ENCODER_FAILED, "Compression level {} is out of range for xz", compression_level);
 
-    /// The filter for x86 machine code goes first: it does not change other data,
-    /// and LZMA2 is the codec of the `.xz` format.
-    LZMA::Filter x86;
-    x86.id = LZMA::FilterID::X86;
 
-    LZMA::FilterChain filters;
-    filters.add(x86);
-    filters.add(lzma2);
+    // LZMA_FILTER_X86 -
+    // LZMA2 - codec for *.xz files compression; LZMA is not suitable for this purpose
+    // VLI - variable length integer (in *.xz most integers encoded as VLI)
+    // LZMA_VLI_UNKNOWN (UINT64_MAX) - VLI value to denote that the value is unknown
+    lzma_filter filters[] = {
+        {.id = LZMA_FILTER_X86, .options = nullptr},
+        {.id = LZMA_FILTER_LZMA2, .options = &opt_lzma2},
+        {.id = LZMA_VLI_UNKNOWN, .options = nullptr},
+    };
+    lzma_ret ret = lzma_stream_encoder(&lstr, filters, LZMA_CHECK_CRC64);
 
-    LZMA::Status status = LZMA::Status::Ok;
-    encoder = LZMA::createStreamEncoder(filters, LZMA::CheckType::CRC64, status);
-    if (!encoder)
+    if (ret != LZMA_OK)
         throw Exception(
             ErrorCodes::LZMA_STREAM_ENCODER_FAILED,
-            "lzma stream encoder init failed: {}",
-            lzmaErrorToString(status, /* is_encoder= */ true));
+            "lzma stream encoder init failed: {}; lzma version: {}",
+            lzmaErrorToString(ret, /* is_encoder= */ true),
+            LZMA_VERSION_STRING);
 }
 
-LZMADeflatingWriteBuffer::~LZMADeflatingWriteBuffer() = default;
-
-bool LZMADeflatingWriteBuffer::encode(const UInt8 *& input_pos, const UInt8 * input_end, LZMA::Action action)
+LZMADeflatingWriteBuffer::~LZMADeflatingWriteBuffer()
 {
-    out->nextIfAtEnd();
-
-    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(out->position());
-    UInt8 * const output_end = reinterpret_cast<UInt8 *>(out->buffer().end());
-    UInt8 * output_pos = output_begin;
-
-    LZMA::Status status = encoder->code(input_pos, input_end, output_pos, output_end, action);
-
-    out->position() = reinterpret_cast<char *>(output_pos);
-    has_output |= output_pos != output_begin;
-    output_is_full = output_pos == output_end;
-
-    if (status == LZMA::Status::StreamEnd)
-        return true;
-
-    if (status != LZMA::Status::Ok)
-        throw Exception(
-            ErrorCodes::LZMA_STREAM_ENCODER_FAILED,
-            "lzma stream encoding failed: {}",
-            lzmaErrorToString(status, /* is_encoder= */ true));
-
-    return false;
+    /// It is OK to call deflateEnd() twice (one from the finalFlushAfter())
+    lzma_end(&lstr);
 }
 
 void LZMADeflatingWriteBuffer::nextImpl()
@@ -68,16 +54,32 @@ void LZMADeflatingWriteBuffer::nextImpl()
     if (!offset())
         return;
 
-    const UInt8 * input_pos = reinterpret_cast<const UInt8 *>(working_buffer.begin());
-    const UInt8 * const input_end = input_pos + offset();
+    lstr.next_in = reinterpret_cast<unsigned char *>(working_buffer.begin());
+    lstr.avail_in = offset();
 
     try
     {
+        lzma_action action = LZMA_RUN;
         do
         {
-            if (encode(input_pos, input_end, LZMA::Action::Run))
+            out->nextIfAtEnd();
+            lstr.next_out = reinterpret_cast<unsigned char *>(out->position());
+            lstr.avail_out = out->buffer().end() - out->position();
+
+            lzma_ret ret = lzma_code(&lstr, action);
+            out->position() = out->buffer().end() - lstr.avail_out;
+
+            if (ret == LZMA_STREAM_END)
                 return;
-        } while (input_pos != input_end || output_is_full);
+
+            if (ret != LZMA_OK)
+                throw Exception(
+                    ErrorCodes::LZMA_STREAM_ENCODER_FAILED,
+                    "lzma stream encoding failed: {}; lzma version: {}",
+                    lzmaErrorToString(ret, /* is_encoder= */ true),
+                    LZMA_VERSION_STRING);
+
+        } while (lstr.avail_in > 0 || lstr.avail_out == 0);
     }
     catch (...)
     {
@@ -92,22 +94,37 @@ void LZMADeflatingWriteBuffer::finalFlushBefore()
     next();
 
     /// Don't write out if no data was ever compressed
-    if (!compress_empty && !has_output)
+    if (!compress_empty && lstr.total_out == 0)
         return;
 
-    /// There is no more input, but the pointer has to be valid.
-    static constexpr UInt8 no_input = 0;
-    const UInt8 * input_pos = &no_input;
     do
     {
-        if (encode(input_pos, input_pos, LZMA::Action::Finish))
+        out->nextIfAtEnd();
+        lstr.next_out = reinterpret_cast<unsigned char *>(out->position());
+        lstr.avail_out = out->buffer().end() - out->position();
+
+        lzma_ret ret = lzma_code(&lstr, LZMA_FINISH);
+        out->position() = out->buffer().end() - lstr.avail_out;
+
+        if (ret == LZMA_STREAM_END)
+        {
             return;
-    } while (output_is_full);
+        }
+
+        if (ret != LZMA_OK)
+            throw Exception(
+                ErrorCodes::LZMA_STREAM_ENCODER_FAILED,
+                "lzma stream encoding failed: {}; lzma version: {}",
+                lzmaErrorToString(ret, /* is_encoder= */ true),
+                LZMA_VERSION_STRING);
+
+    } while (lstr.avail_out == 0);
 }
 
 void LZMADeflatingWriteBuffer::finalFlushAfter()
 {
-    encoder.reset();
+    lzma_end(&lstr);
 }
 
 }
+

@@ -54,8 +54,8 @@
 0	4000
 --- explain: Top-K kept in the plan ---
 1
---- explain: read distributed ---
-1
+--- explain: read not distributed ---
+0
 --- explain: read distributed with use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0 ---
 1
 --- explain: read distributed when the PREWHERE cannot carry the filter ---

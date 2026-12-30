@@ -1,8 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Relate.h>
-
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <Common/logger_useful.h>
 
@@ -16,10 +16,15 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 namespace
 {
 
-template <typename CoordinateSystem>
+template <typename Point>
 class FunctionPolygonsWithin final : public IFunction
 {
 public:
@@ -54,11 +59,11 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeUInt8>();
+        return std::make_shared<DataTypeUInt8>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    [[nodiscard]] bool isSpatialPredicate() const override { return std::is_same_v<CoordinateSystem, Geo::Cartesian>; }
+    [[nodiscard]] bool isSpatialPredicate() const override { return std::is_same_v<Point, CartesianPoint>; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
@@ -66,16 +71,34 @@ public:
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
-        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
-        checkGeometryArgumentsAreAreal(left_kind, right_kind, getName());
+        callOnTwoGeometryDataTypes<Point>(arguments[0].type, arguments[1].type, [&](const auto & left_type, const auto & right_type)
+        {
+            using LeftConverterType = std::decay_t<decltype(left_type)>;
+            using RightConverterType = std::decay_t<decltype(right_type)>;
 
-        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
-        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
-        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
+            using LeftConverter = typename LeftConverterType::Type;
+            using RightConverter = typename RightConverterType::Type;
 
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data.push_back(Geo::within<CoordinateSystem>(first.get(i), second.get(i)));
+            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
+            else if constexpr (std::is_same_v<ColumnToLineStringsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToLineStringsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be LineString", getName());
+            else if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToMultiLineStringsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiLineString", getName());
+            else if constexpr (std::is_same_v<ColumnToMultiPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToMultiPointsConverter<Point>, RightConverter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiPoint", getName());
+            else
+            {
+                CorrectedGeometries<LeftConverter> first(arguments[0].column);
+                CorrectedGeometries<RightConverter> second(arguments[1].column);
+
+                /// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    res_data.emplace_back(boost::geometry::within(first.get(i), second.get(i)));
+                }
+            }
+        });
 
         return res_column;
     }
@@ -88,10 +111,10 @@ public:
 
 
 template <>
-const char * FunctionPolygonsWithin<Geo::Cartesian>::name = "polygonsWithinCartesian";
+const char * FunctionPolygonsWithin<CartesianPoint>::name = "polygonsWithinCartesian";
 
 template <>
-const char * FunctionPolygonsWithin<Geo::Spherical>::name = "polygonsWithinSpherical";
+const char * FunctionPolygonsWithin<SphericalPoint>::name = "polygonsWithinSpherical";
 
 }
 
@@ -122,10 +145,11 @@ SELECT polygonsWithinCartesian([[[(2., 2.), (2., 3.), (3., 3.), (3., 2.)]]], [[[
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonsWithin<Geo::Cartesian>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonsWithin<CartesianPoint>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(
 Returns true or false depending on whether or not one polygon lies completely inside another polygon.
+[Reference](https://www.boost.org/doc/libs/1_62_0/libs/geometry/doc/html/geometry/reference/algorithms/within/within_2.html)
     )";
     FunctionDocumentation::Syntax syntax_spherical = "polygonsWithinSpherical(polygon1, polygon2)";
     FunctionDocumentation::Arguments arguments_spherical = {
@@ -149,7 +173,7 @@ SELECT polygonsWithinSpherical([[[(4.3613577, 50.8651821), (4.349556, 50.8535879
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonsWithin<Geo::Spherical>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonsWithin<SphericalPoint>>(function_documentation_spherical);
 }
 
 }

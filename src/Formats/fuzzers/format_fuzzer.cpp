@@ -1,6 +1,3 @@
-#include "config.h"
-
-#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 
 #include <Core/Settings.h>
@@ -9,8 +6,6 @@
 #include <IO/ReadHelpers.h>
 
 #include <Formats/registerFormats.h>
-#include <Formats/FormatFactory.h>
-#include <Processors/Formats/ISchemaReader.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -30,7 +25,6 @@
 #include <Parsers/SecretArguments.h>
 
 #include <iostream>
-#include <Common/MapWithMemoryTracking.h>
 
 /// No engine is registered, so the secrets of their arguments are shown.
 [[maybe_unused]] static const bool secret_arguments_finder_installed
@@ -63,7 +57,7 @@ static bool isMerge(int argc, const char * const * argv)
 
 static std::string getFormatNameFromEnv()
 {
-    if (const char * name = clickhouseGetEnv("FORMAT_NAME"))
+    if (char * name = std::getenv("FORMAT_NAME"))
         return std::string(name);
 
     return "";
@@ -72,15 +66,10 @@ static std::string getFormatNameFromEnv()
 extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
-#if USE_VORTEX || USE_DWARF_PARSER
-/// Defined in the root package of the Rust workspace, `contrib/rust-contrib-workspace`.
-extern "C" void ch_rust_abort_on_panic();
-#endif
-
 // Helper function to parse settings from command line arguments
-static MapWithMemoryTracking<std::string, std::string> parseSettingsFromArgs(int argc, char ** argv)
+static std::map<std::string, std::string> parseSettingsFromArgs(int argc, char ** argv)
 {
-    MapWithMemoryTracking<std::string, std::string> settings;
+    std::map<std::string, std::string> settings;
     bool ignore_remaining = false;
 
     for (int i = 1; i < argc; ++i)
@@ -123,15 +112,7 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
     if (isMerge(*argc, *argv))
         return 0;
 
-#if USE_VORTEX || USE_DWARF_PARSER
-    /// The Rust readers turn a panic into an exception, and the fuzzer ignores exceptions. With the hook a panic aborts,
-    /// so the fuzzer reports it as a crash.
-    ch_rust_abort_on_panic();
-#endif
-
     getContext()->makeGlobalContext();
-    /// The fuzzer must reach the expressions of `Values`.
-    getContext()->allowExpressionsInInputData();
 
     Settings settings;
     for (const auto & [key, value] : parseSettingsFromArgs(*argc, *argv))
@@ -153,10 +134,6 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
 
     registerAggregateFunctions();
     registerFormats();
-
-    /// Without the format in the build every input throws `UNKNOWN_FORMAT`, which is swallowed below.
-    if (!env_format_name.empty())
-        FormatFactory::instance().checkFormatName(env_format_name);
 
     return 0;
 }
@@ -206,8 +183,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         ///   cd build_asan_fuzz
         ///   CC=clang CXX=clang++ cmake -D SANITIZE=address -D ENABLE_FUZZING=1 -D WITH_COVERAGE=1 ..
         ///
-        /// The corpus is in `s3://clickhouse-builds/fuzzer/corpus/`, and the seed sets imported into it
-        /// (including the old https://github.com/ClickHouse/fuzz-corpus) are built by `tests/fuzz/seeds/make_seeds.py`.
+        /// The corpus is located here:
+        /// https://github.com/ClickHouse/fuzz-corpus/tree/main/format_fuzzer
         ///
         /// The fuzzer can be run as follows:
         ///   ../../../build_asan_fuzz/src/Formats/fuzzers/format_fuzzer corpus -jobs=64 -rss_limit_mb=8192
@@ -221,31 +198,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             assertChar('\n', in);
         }
 
+        String structure;
+        readStringUntilNewlineInto(structure, in);
+        assertChar('\n', in);
+
+        ColumnsDescription description = parseColumnsListFromString(structure, getContext());
+        auto columns_info = description.getOrdinary();
+
         Block header;
-        if (format == "DWARF" && size >= 4 && memcmp(data, "\x7f""ELF", 4) == 0)
+        for (const auto & info : columns_info)
         {
-            auto schema_reader = FormatFactory::instance().getSchemaReader(format, in, getContext());
-            for (const auto & col : schema_reader->readSchema())
-                header.insert(ColumnWithTypeAndName(col.type->createColumn(), col.type, col.name));
+            ColumnWithTypeAndName column;
+            column.name = info.name;
+            column.type = info.type;
+            column.column = column.type->createColumn();
+            header.insert(std::move(column));
         }
-        else
-        {
-            String structure;
-            readStringUntilNewlineInto(structure, in);
-            assertChar('\n', in);
 
-            ColumnsDescription description = parseColumnsListFromString(structure, getContext());
-            auto columns_info = description.getOrdinary();
-
-            for (const auto & info : columns_info)
-            {
-                ColumnWithTypeAndName column;
-                column.name = info.name;
-                column.type = info.type;
-                column.column = column.type->createColumn();
-                header.insert(std::move(column));
-            }
-        }
         InputFormatPtr input_format = getContext()->getInputFormat(format, in, header, 13 /* small block size */);
 
         QueryPipeline pipeline(Pipe(std::move(input_format)));

@@ -1,6 +1,6 @@
 ---
 description: 'ClickHouse 설치'
-keywords: ['ClickHouse', '설치', '시작하기', '빠른 시작', 'kubernetes']
+keywords: ['ClickHouse', '설치', '시작하기', '빠른 시작']
 sidebarTitle: '설치'
 slug: /install
 title: '설치 안내'
@@ -32,8 +32,7 @@ doc_type: 'guide'
 
 직접 관리하는 방식을 선호한다면 아래의 오픈소스 ClickHouse 옵션 중 하나를 선택하십시오.
 로컬 환경에서는 빠른 설치 스크립트 또는 `clickhousectl` CLI를 사용하고, 프로덕션 배포에는
-패키지 또는 바이너리로 ClickHouse 서버를 설치하거나, 공식 ClickHouse Operator를 사용하여
-Kubernetes에서 실행하십시오.
+패키지 또는 바이너리로 ClickHouse 서버를 설치하십시오.
 
 <h3 className="install-group-heading">로컬 개발</h3>
 
@@ -68,21 +67,4 @@ Kubernetes에서 실행하십시오.
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/ko/get-started/setup/self-managed/nixos" />
 
   <Card title="기타 Linux" icon="/images/install/linux.svg" href="/ko/get-started/setup/self-managed/other-linux" />
-</Columns>
-
-<h3 className="install-group-heading">Kubernetes</h3>
-
-<p className="install-group-description">
-  공식 ClickHouse Operator를 사용하여 Kubernetes에서 ClickHouse 및 ClickHouse Keeper 클러스터를
-  실행하십시오.
-</p>
-
-<Columns cols={4}>
-  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/ko/products/kubernetes-operator/overview" />
-
-  <Card title="Helm" icon="box-archive" href="/ko/products/kubernetes-operator/install/helm" />
-
-  <Card title="kubectl" icon="terminal" href="/ko/products/kubernetes-operator/install/kubectl" />
-
-  <Card title="OLM" icon="layer-group" href="/ko/products/kubernetes-operator/install/olm" />
 </Columns>
