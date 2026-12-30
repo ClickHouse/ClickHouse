@@ -1878,6 +1878,10 @@ size_t MultiwayMergeJoinAlgorithm::alignedUniqueRun(size_t limit) const
         return false;
     };
 
+    /// Repeated keys often start at the current row, no other input has to be compared then.
+    if (limit > 1 && !differs_from_previous(1))
+        return 1;
+
     /// One input can be aligned to the end of the block while another one ends the run after a few rows, so all inputs
     /// are compared in windows, and the next, larger window is compared only when the whole previous one matches.
     static constexpr size_t first_window = 64;
