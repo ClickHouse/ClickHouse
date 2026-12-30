@@ -3051,7 +3051,6 @@ const ActionsDAG::Node & ActionsDAG::materializeNode(const Node & node, bool mat
 
 void ActionsDAG::removeTrivialWrappers(bool keep_materialized_constants)
 {
-    /// A constant can have no `column`, e.g. `identity(0)` is not folded.
     auto is_constant = [](const Node * node)
     {
         return node->column || !anyReachableNode({node}, [](const Node * arg) { return arg->type == ActionType::INPUT; });

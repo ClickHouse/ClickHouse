@@ -383,8 +383,7 @@ void appendLambdaColumnName(
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
 
-    /// An unnamed input stands for a part of the body that index analysis does not know, so different bodies would get one name.
-    /// No key or index expression has this prefix, so such a lambda of a filter matches none of them.
+    /// An unnamed input is an unknown value, so lambdas with different bodies would get the same name.
     if (!constants_by_value
         && std::ranges::any_of(inverted_capture_dag.dag->getInputs(), [](const auto * input) { return input->result_name.empty(); }))
         writeString(depends_on_argument_names_prefix, out);

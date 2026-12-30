@@ -104,7 +104,6 @@ ActionsDAG substituteConstantInputs(
     fillVirtualConstantsSubstitution(substitutions, dag, metadata_snapshot, partition_id, partition);
 
     dag.substitute(substitutions);
-    /// `cloneDAGWithInversionPushDown` folds this filter afterwards, and it does not use a value read from under a constant NULL.
     const bool fold = !QueryPlanOptimizations::nodeReadsUnspecifiedValueUnderNull(predicate_node);
     dag.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/fold, /*evaluate_constants=*/fold);
 
