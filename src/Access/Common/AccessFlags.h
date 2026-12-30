@@ -169,7 +169,8 @@ public:
     /// The same as allColumnFlags().
     static AccessFlags allFlagsGrantableOnColumnLevel();
 
-    static constexpr size_t SIZE = 256;
+    /// At least the number of access types without children: each of them is a bit.
+    static constexpr size_t SIZE = 512;
 private:
     using Flags = std::bitset<SIZE>;
     Flags flags;

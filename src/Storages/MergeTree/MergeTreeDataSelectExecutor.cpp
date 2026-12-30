@@ -1784,6 +1784,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     params.mark_cache,
                     params.uncompressed_cache,
                     params.vector_similarity_index_cache,
+                    params.skipping_index_cache,
                     params.use_skip_indexes_for_disjunctions,
                     partial_eval_results,
                     params.query_status,
@@ -1963,6 +1964,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
         auto mark_cache = context->getIndexMarkCache();
         auto uncompressed_cache = context->getIndexUncompressedCache();
         auto vector_similarity_index_cache = context->getVectorSimilarityIndexCache();
+        auto skipping_index_cache = context->getSkippingIndexCache();
 
         auto query_status = context->getProcessListElement();
 
@@ -2004,6 +2006,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .mark_cache = mark_cache.get(),
             .uncompressed_cache = uncompressed_cache.get(),
             .vector_similarity_index_cache = vector_similarity_index_cache.get(),
+            .skipping_index_cache = skipping_index_cache.get(),
             .query_status = query_status,
         };
         const size_t num_indexes = skip_indexes.useful_indices.size();
@@ -2054,7 +2057,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                                             reader_settings,
                                             mark_cache.get(),
                                             uncompressed_cache.get(),
-                                            vector_similarity_index_cache.get());
+                                            vector_similarity_index_cache.get(),
+                                            skipping_index_cache.get());
 
                 if (min_max_granules) /// minmax index may have not been materialized for this part, not a fatal error
                 {
@@ -3738,6 +3742,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     MarkCache * mark_cache,
     UncompressedCache * uncompressed_cache,
     VectorSimilarityIndexCache * vector_similarity_index_cache,
+    SkippingIndexCache * skipping_index_cache,
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
@@ -3800,6 +3805,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
             mark_cache,
             uncompressed_cache,
             vector_similarity_index_cache,
+            skipping_index_cache,
             reader_settings,
             /*interruptible_marks_read=*/ true);
     else
@@ -4209,7 +4215,8 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
     const MergeTreeReaderSettings & reader_settings,
     MarkCache * mark_cache,
     UncompressedCache * uncompressed_cache,
-    VectorSimilarityIndexCache * vector_similarity_index_cache)
+    VectorSimilarityIndexCache * vector_similarity_index_cache,
+    SkippingIndexCache * skipping_index_cache)
 {
     if (!skip_index_minmax->getDeserializedFormat(*part_info, skip_index_minmax->getFileName()))
     {
@@ -4238,6 +4245,7 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
             mark_cache,
             uncompressed_cache,
             vector_similarity_index_cache,
+            skipping_index_cache,
             reader_settings,
             /*interruptible_marks_read=*/ true);
 
