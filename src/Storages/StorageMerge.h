@@ -22,7 +22,6 @@ struct QueryPlanResourceHolder;
 struct DistributedPlanLocalObject;
 
 class ReadFromMergeTree;
-class SortingStep;
 
 struct RowPolicyFilter;
 using RowPolicyFilterPtr = std::shared_ptr<const RowPolicyFilter>;
@@ -276,13 +275,10 @@ public:
     /// all before anything is rewritten. The answer is computed once and lives as long as this step.
     const std::vector<StorageID> & getExpandableReads(const std::function<bool(const ReadFromMergeTree &)> & can_ship_read);
 
-    /// Replace this opaque `Merge` read with a plan-level `UnionStep` over the per-table child plans, so
-    /// that the parallel-replicas plan transformation can coordinate the underlying `MergeTree` reads and
-    /// distribute the steps above them. Only call it when `getExpandableReads` returned a value; the child
-    /// plans are moved out of this step, which the caller then replaces.
-    QueryPlan expandForParallelReplicas();
+    /// Move the child plans and table locks into a union. The caller must replace this step immediately.
+    QueryPlan expandToUnion();
 
-    /// Whether the plan-based parallel replicas may expand this read (see `expandForParallelReplicas`): the
+    /// Whether the plan-based parallel replicas may expand this read (see `expandToUnion`): the
     /// settings allow it and `getExpandableReads` would say yes, without caching its answer. `false` means this
     /// step is still in the plan when the second optimization pass runs; `true` only means it might not be,
     /// because whether anything is distributed also depends on the rest of the plan. Creates the child plans.
@@ -290,11 +286,8 @@ public:
 
     void addFilter(FilterDAGInfo filter);
 
-    /// Makes the tables that read faster with a top-n return only their first `max_rows` rows in the order of `sort`. The outputs
-    /// of `keys` compute its columns, in their order, from the columns of this step. The caller sorts the rows of all tables
-    /// again. Does nothing if all tables together could return more than `max_rows_of_all_tables` rows (0 - no limit).
-    /// Returns whether a table got a top-n.
-    bool pushTopK(const ActionsDAG & keys, const SortingStep & sort, size_t max_rows, size_t max_rows_of_all_tables);
+    /// Only plain local reads can be united without the extra processing in `initializePipeline`.
+    bool canExpandToUnion();
 
 private:
     const size_t required_max_block_size;
@@ -399,9 +392,6 @@ private:
     /// Store read plan for each child table.
     /// It's needed to guarantee lifetime for child steps to be the same as for this step (mainly for EXPLAIN PIPELINE).
     std::optional<std::vector<ChildPlan>> child_plans;
-
-    /// Whether a child plan returns only its top-n, see `pushTopK`.
-    bool has_pushed_top_k = false;
 
     /// Store filters pushed down from query plan optimization. Filters are added on top of child plans.
     std::vector<FilterDAGInfo> pushed_down_filters;

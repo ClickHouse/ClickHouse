@@ -1075,7 +1075,7 @@ static void expandMergeReadsForParallelReplicas(QueryPlan & query_plan)
     {
         auto & merge = typeid_cast<ReadFromMerge &>(*node->step);
         if (!merge.getExpandableReads(mergeTreeReadCanBeShipped).empty())
-            query_plan.replaceNodeWithPlan(node, merge.expandForParallelReplicas());
+            query_plan.replaceNodeWithPlan(node, merge.expandToUnion());
     }
 }
 

@@ -10,6 +10,7 @@
     <fill_query>OPTIMIZE TABLE top_k_merge_2 FINAL</fill_query>
 
     <query>SELECT k, s FROM top_k_merge ORDER BY k LIMIT 10 FORMAT Null</query>
+    <query>SELECT k, s FROM (SELECT * FROM top_k_merge_1 UNION ALL SELECT * FROM top_k_merge_2) ORDER BY k LIMIT 10 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS top_k_merge</drop_query>
     <drop_query>DROP TABLE IF EXISTS top_k_merge_1</drop_query>

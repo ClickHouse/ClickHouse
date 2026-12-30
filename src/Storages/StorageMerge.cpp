@@ -72,7 +72,6 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -1292,10 +1291,6 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             filter.column_name,
             filter.do_remove_column));
 
-    /// The filter must not be applied to the top-n of a table, so the plans are created again, without it.
-    if (has_pushed_top_k)
-        resetChildPlans();
-
     if (child_plans)
     {
         /// Propagate new filter to all child plans if they are already present
@@ -1665,7 +1660,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// `getChildPlanOptimizationSettings`.
             ///
             /// The exception is a plain `MergeTree` child of a `Merge` read which is going to be expanded
-            /// for the plan-based parallel replicas (see `expandForParallelReplicas`): its read becomes an
+            /// for the plan-based parallel replicas (see `expandToUnion`): its read becomes an
             /// ordinary read of the outer plan, which is distributed there, and that conversion needs the
             /// setting in the context this read captures. Such a child is read directly, without a nested
             /// interpreter, and its own plan is still never distributed - `getChildPlanOptimizationSettings`
@@ -3648,66 +3643,6 @@ const ReadFromMerge::StorageListWithLocks & ReadFromMerge::getSelectedTables()
     return selected_tables;
 }
 
-bool ReadFromMerge::pushTopK(const ActionsDAG & keys, const SortingStep & sort, size_t max_rows, size_t max_rows_of_all_tables)
-{
-    /// Above `FetchColumns` the tables process the query themselves, and their streams can be sorted already.
-    if (common_processed_stage != QueryProcessingStage::FetchColumns)
-        return false;
-
-    filterTablesAndCreateChildrenPlans();
-
-    /// Every table returns up to `max_rows` rows with all their columns.
-    if (max_rows_of_all_tables != 0 && child_plans->size() > max_rows_of_all_tables / max_rows)
-        return false;
-
-    for (auto & child : *child_plans)
-    {
-        if (!child.plan.isInitialized() || child.plan.staysDistributed())
-            continue;
-
-        const auto & child_header = *child.plan.getCurrentHeader();
-        /// The names of the types are compared, because `equals` ignores e.g. the time zone, on which a sort key can depend.
-        const bool has_key_inputs = std::ranges::all_of(
-            keys.getInputs(), [&](const auto * input)
-            {
-                const auto * column = child_header.findByName(input->result_name);
-                return column && column->type->getName() == input->result_type->getName();
-            });
-        if (!has_key_inputs)
-            continue;
-
-        auto * read_node = child.plan.getRootNode();
-        auto child_expressions = QueryPlanOptimizations::mergeExpressionsAboveLimit(read_node);
-        if (!child_expressions)
-            continue;
-
-        /// The outputs of the second DAG come first, so the keys keep their positions.
-        const auto child_keys = ActionsDAG::merge(std::move(*child_expressions), keys.clone());
-
-        if (auto * nested_merge = typeid_cast<ReadFromMerge *>(read_node->step.get()))
-        {
-            has_pushed_top_k |= nested_merge->pushTopK(child_keys, sort, max_rows, max_rows_of_all_tables / child_plans->size());
-            continue;
-        }
-
-        if (!QueryPlanOptimizations::addTopKToRead(child.plan, *read_node, child_keys, sort, max_rows))
-            continue;
-
-        has_pushed_top_k = true;
-
-        /// The projections were chosen when the plan was optimized before, and one may be in the plan already.
-        auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
-        optimization_settings.optimize_projection = false;
-        optimization_settings.force_use_projection = false;
-        optimization_settings.force_projection_name.clear();
-        child.plan.optimize(optimization_settings);
-    }
-
-    if (has_pushed_top_k)
-        expandable_reads.reset();
-    return has_pushed_top_k;
-}
-
 bool ReadFromMerge::canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key)
 {
     filterTablesAndCreateChildrenPlans();
@@ -3749,7 +3684,6 @@ void ReadFromMerge::resetChildPlans()
     child_plans.reset();
     selected_tables.clear();
     expandable_reads.reset();
-    has_pushed_top_k = false;
 }
 
 bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t query_limit)
@@ -3860,7 +3794,7 @@ std::vector<StorageID> ReadFromMerge::computeExpandableReads(
     /// The parallel-replicas plan transformation only understands `ReadFromMergeTree` reads and unions of
     /// them. This step is opaque to it: the per-table subplans are built lazily and their pipelines - not
     /// their plans - are united in `initializePipeline`, so the underlying reads are invisible while the
-    /// plan is transformed. `expandForParallelReplicas` unites the very same subplans at plan level instead,
+    /// plan is transformed. `expandToUnion` unites the very same subplans at plan level instead,
     /// turning the `Merge` into exactly the shape the transformation already distributes: a union of
     /// `MergeTree` reads. This tells the caller whether that is possible, and which tables the union would
     /// read, without touching the plan - so that the decision to distribute can be taken before anything is
@@ -3954,10 +3888,29 @@ bool ReadFromMerge::mayBeExpandedForParallelReplicas(const std::function<bool(co
         && !computeExpandableReads(can_ship_read).empty();
 }
 
-QueryPlan ReadFromMerge::expandForParallelReplicas()
+bool ReadFromMerge::canExpandToUnion()
 {
-    /// Precondition: `getExpandableReads` returned a value, so the child plans exist and every one of them
-    /// is a plain `MergeTree` read this union may distribute.
+    if (common_processed_stage != QueryProcessingStage::FetchColumns || query_info.input_order_info)
+        return false;
+
+    filterTablesAndCreateChildrenPlans();
+    return !child_plans->empty() && std::ranges::all_of(*child_plans, [this](const auto & child)
+    {
+        /// `initializePipeline` can reorder columns and remove extra outputs. `UnionStep` needs
+        /// matching names and types in the same order, but can reconcile constant columns.
+        if (!child.plan.isInitialized() || child.plan.staysDistributed() || !isCompatibleHeader(*child.plan.getCurrentHeader(), *output_header))
+            return false;
+
+        const auto * node = child.plan.getRootNode();
+        while (typeid_cast<const ExpressionStep *>(node->step.get()))
+            node = node->children.front();
+
+        return typeid_cast<const ReadFromMergeTree *>(node->step.get()) || typeid_cast<const ReadFromMerge *>(node->step.get());
+    });
+}
+
+QueryPlan ReadFromMerge::expandToUnion()
+{
     chassert(child_plans && !child_plans->empty());
 
     SharedHeaders input_headers;
@@ -3973,10 +3926,8 @@ QueryPlan ReadFromMerge::expandForParallelReplicas()
     /// Narrowing is allowed, as it is for the `UNION ALL` this union stands for. `initializePipeline` does
     /// the same thing by hand (`pipeline.narrow`) because it unites pipelines, where the step's own machinery
     /// is out of reach; here the union step caps the number of simultaneously reading children itself, by
-    /// `max_streams_for_union_step` and `max_streams_for_union_step_to_max_threads_ratio`. Of the three cases
-    /// in which `initializePipeline` skips narrowing, two cannot happen for an expanded `Merge` - every child
-    /// is a plain `MergeTree` read, so no child produces sorted streams or partial aggregation states - and
-    /// reading in order is handled generically: `optimizeReadInOrder` and `applyOrder` call `disableNarrowing`
+    /// `max_streams_for_union_step` and `max_streams_for_union_step_to_max_threads_ratio`. The callers exclude reads
+    /// that already produce sorted streams or partial aggregation states. Reading in order is handled generically: `optimizeReadInOrder` and `applyOrder` call `disableNarrowing`
     /// on a union whose streams have to stay individually sorted.
     QueryPlan union_plan;
     union_plan.unitePlans(

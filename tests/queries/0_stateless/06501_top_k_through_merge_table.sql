@@ -4,7 +4,7 @@
 -- `ORDER BY ... LIMIT n` over a `Merge` table goes to the read of each table for which the lazy read of the other columns pays off.
 
 SET enable_analyzer = 1;
-SET query_plan_top_k_through_merge_table = 1;
+SET query_plan_top_k_through_union = 1;
 SET query_plan_optimize_lazy_materialization = 1;
 SET query_plan_max_limit_for_lazy_materialization = 10000;
 SET optimize_read_in_order = 1;
@@ -27,13 +27,14 @@ CREATE TABLE m_name AS t_a ENGINE = Merge(currentDatabase(), '^t_[ab]$');
 CREATE TABLE m_type (id UInt64, k String, s String) ENGINE = Merge(currentDatabase(), '^t_[ac]$');
 
 SELECT '-- lazy reads in the plan';
-SELECT 'column', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k, id LIMIT 3);
+SELECT 'column', countIf(explain LIKE '%Union%'), countIf(explain LIKE '%LazilyReadFromMergeTree%')
+FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k, id LIMIT 3);
 SELECT 'expression', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k % 1000, id LIMIT 3);
 SELECT 'other type', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM m_type ORDER BY k, id LIMIT 3);
 SELECT 'constant key', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT _table, * FROM m_ab ORDER BY _table DESC, k, id LIMIT 3);
 SELECT 'nested', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM merge(currentDatabase(), '^m_ab$') ORDER BY k % 1000, id LIMIT 3);
 SELECT 'rows of all tables', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT id, k, s FROM merge(currentDatabase(), '^(m_ab|m_name)$') ORDER BY k LIMIT 3 SETTINGS query_plan_max_limit_for_lazy_materialization = 12);
-SELECT 'disabled', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k, id LIMIT 3 SETTINGS query_plan_top_k_through_merge_table = 0);
+SELECT 'disabled', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k, id LIMIT 3 SETTINGS query_plan_top_k_through_union = 0);
 
 SELECT '-- not pushed';
 SELECT 'narrow', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT id, k FROM m_ab ORDER BY k LIMIT 3);

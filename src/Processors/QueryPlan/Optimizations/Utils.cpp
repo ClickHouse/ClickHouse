@@ -34,7 +34,6 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
-#include <base/unit.h>
 
 #include <algorithm>
 #include <optional>
@@ -824,59 +823,6 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
         return false;
 
     return true;
-}
-
-bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows)
-{
-    /// A selective filter saves the same reads, and its selectivity is not known here.
-    if (reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.isQueryWithFinal())
-        return false;
-
-    size_t marks = 0;
-    for (const auto & part : reading.getParts())
-    {
-        /// A lazy read makes many small requests, which can be slower than one large request.
-        if (part.data_part->isStoredOnRemoteDisk())
-            return false;
-        marks += part.getMarksCount();
-    }
-
-    /// The rows can all be in different granules. Checked before the sizes of the columns, which a part can have to calculate first.
-    if (marks <= max_rows)
-        return false;
-
-    double lazy_bytes = 0;
-    for (const auto & part : reading.getParts())
-    {
-        size_t part_bytes = 0;
-        for (const auto & column : lazy_columns)
-            part_bytes += part.data_part->getColumnSize(column).data_uncompressed;
-        if (part_bytes)
-            lazy_bytes += static_cast<double>(part_bytes) * static_cast<double>(part.getMarksCount()) / static_cast<double>(part.data_part->getMarksCount());
-    }
-
-    /// Measured with 4 to 32 threads: reading a granule on its own costs up to as much as reading 1 MiB more, and the additional
-    /// steps of the plan cost up to as much as reading 64 MiB.
-    static constexpr double granule_overhead_bytes = 1_MiB;
-    static constexpr double plan_overhead_bytes = 64_MiB;
-    const double granule_bytes = lazy_bytes / static_cast<double>(marks) + granule_overhead_bytes;
-    return static_cast<double>(max_rows) * granule_bytes + plan_overhead_bytes < lazy_bytes;
-}
-
-std::optional<ActionsDAG> mergeExpressionsAboveLimit(QueryPlan::Node *& node)
-{
-    ActionsDAG result(node->step->getOutputHeader()->getColumnsWithTypeAndName());
-    while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
-    {
-        /// E.g. `rowNumberInAllBlocks` gives other values above a limit, where it gets fewer rows.
-        const auto & expression = expression_step->getExpression();
-        if (expression.hasArrayJoin() || isSensitiveToEvaluationCount(expression) || dagContainsNonReadySet(expression))
-            return {};
-
-        result = ActionsDAG::merge(expression.clone(), std::move(result));
-        node = node->children.front();
-    }
-    return result;
 }
 
 }

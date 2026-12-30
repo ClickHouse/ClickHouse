@@ -13,7 +13,7 @@ public:
     /// `allow_narrowing` opts this step into the `max_streams_for_union_step` cap from
     /// `BuildQueryPipelineSettings`. Set it for a step that unites the branches a query asks for -
     /// SQL `UNION ALL` / `UNION DISTINCT`, and a `Merge` table expanded into the reads of its
-    /// underlying tables (`ReadFromMerge::expandForParallelReplicas`), which is the same thing
+    /// underlying tables (`ReadFromMerge::expandToUnion`), which is the same thing
     /// written differently. Other call sites (for example, `ClusterProxy` for distributed queries,
     /// `StorageBuffer`, `MergeTask`, projection optimizations) reuse `UnionStep` for plumbing and
     /// must not be narrowed, because shuffling streams via `ConcatProcessor` would break ordering

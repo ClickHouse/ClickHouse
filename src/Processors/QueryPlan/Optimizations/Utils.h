@@ -184,13 +184,6 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 /// A rewrite that finds its columns by names cannot tell two columns of one name apart.
 bool hasDuplicatedNames(const Block & header);
 
-/// Whether it is faster to read `lazy_columns` in a second read, only for `max_rows` rows, than for all the rows of `reading`.
-bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows);
-
-/// Merges the chain of `ExpressionStep`s that starts at `node` into one DAG and moves `node` to the step below the chain.
-/// Returns nullopt if an expression cannot be evaluated both below and above a limit with the same result.
-std::optional<ActionsDAG> mergeExpressionsAboveLimit(QueryPlan::Node *& node);
-
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
 {

@@ -1,5 +1,5 @@
 -- lazy reads in the plan
-column	2
+column	1	2
 expression	2
 other type	2
 constant key	2
