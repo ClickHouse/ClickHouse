@@ -20,6 +20,8 @@ SET distributed_plan_force_exchange_kind = 'Streaming';
 SET enable_join_runtime_filters = 0;
 -- Otherwise the filter can be a part of the read.
 SET optimize_move_to_prewhere = 0;
+-- In ClickHouse Cloud a scan on shared storage is replaced by `ReadFromMergeTreeAtWorker`.
+SET distributed_plan_prefer_replicas_over_workers = 1;
 
 SELECT '-- fragments of a join with two shuffles';
 EXPLAIN fragments = 1, actions = 0, pretty = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
