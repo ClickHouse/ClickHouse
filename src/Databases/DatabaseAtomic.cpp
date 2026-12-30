@@ -87,8 +87,8 @@ struct ExchangeRecord
 /// `dir/a.sql` -> `dir/.a.sql.exchange`: listings of metadata directories skip names starting with a dot.
 String exchangeRecordPath(const String & metadata_file_path)
 {
-    fs::path path(metadata_file_path);
-    return (path.parent_path() / ("." + path.filename().string() + exchange_record_suffix)).string();
+    const fs::path path = pathFromString(metadata_file_path);
+    return pathToGenericString(path.parent_path() / pathFromString("." + pathToGenericString(path.filename()) + exchange_record_suffix));
 }
 
 String serializeExchangeRecord(const ExchangeRecord & record)
@@ -166,7 +166,7 @@ Strings writeExchangeRecords(const DiskPtr & disk, const String & old_path, cons
 
     /// A copy in the other database's directory, in case that database is loaded first.
     Strings record_paths{exchangeRecordPath(old_path)};
-    if (fs::path(old_path).parent_path() != fs::path(new_path).parent_path())
+    if (pathFromString(old_path).parent_path() != pathFromString(new_path).parent_path())
         record_paths.push_back(exchangeRecordPath(new_path));
     for (const auto & path : record_paths)
         writeMetadataFile(disk, path + ".tmp", record, fsync);
@@ -407,6 +407,7 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
     auto db_disk = getDisk();
     {
         std::lock_guard lock(mutex);
+        assertNoUnfinishedExchangeUnlocked();
         db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
         db_disk->replaceFile(table_metadata_path, table_metadata_path_drop); /// Mark table as dropped
         eraseAsyncLoadState(table_name);
@@ -434,6 +435,7 @@ void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const Str
         .is_permanently = false};
     {
         std::lock_guard lock(mutex);
+        assertNoUnfinishedExchangeUnlocked();
         snapshot_detached_tables.emplace(table_name, std::move(snapshot));
         eraseAsyncLoadState(table_name);
     }
@@ -876,9 +878,9 @@ void DatabaseAtomic::finishInterruptedExchanges() const
         if (!file_name.starts_with('.'))
             continue;
         if (file_name.ends_with(record_file_suffix))
-            record_files.push_back((fs::path(metadata_dir) / file_name).string());
+            record_files.push_back(pathToGenericString(pathFromString(metadata_dir) / pathFromString(file_name)));
         else if (file_name.ends_with(record_file_suffix + ".tmp"))
-            record_tmp_files.push_back((fs::path(metadata_dir) / file_name).string());
+            record_tmp_files.push_back(pathToGenericString(pathFromString(metadata_dir) / pathFromString(file_name)));
     }
 
     /// A record is complete before its exchange begins, so a leftover temporary one belongs to an exchange that did not begin.
