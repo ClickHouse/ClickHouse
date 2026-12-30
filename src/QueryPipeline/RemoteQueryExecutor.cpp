@@ -1719,10 +1719,16 @@ bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)
 {
     LockAndBlocker guard(was_cancelled_mutex);
-    progress_callback = std::move(callback);
 
     if (extension && extension->parallel_reading_coordinator)
-        extension->parallel_reading_coordinator->setProgressCallback(progress_callback);
+    {
+        if (!extension->replica_info)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Replica info is not initialized");
+
+        extension->parallel_reading_coordinator->setProgressCallback(extension->replica_info->number_of_current_replica, callback);
+    }
+
+    progress_callback = std::move(callback);
 }
 
 void RemoteQueryExecutor::setProfileInfoCallback(ProfileInfoCallback callback)
