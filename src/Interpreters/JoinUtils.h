@@ -9,6 +9,8 @@
 #include <Interpreters/IJoin.h>
 #include <base/FnTraits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -122,7 +124,6 @@ bool keyMatchesValuesEqualsRejects(const DataTypePtr & type);
 bool canBecomeNullable(const DataTypePtr & type);
 DataTypePtr convertTypeToNullable(const DataTypePtr & type);
 void convertColumnToNullable(ColumnWithTypeAndName & column);
-void convertColumnsToNullable(Block & block, size_t starting_pos = 0);
 void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_pos = 0);
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
@@ -145,13 +146,15 @@ Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, 
 DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
 
 void createMissedColumns(Block & block);
-/// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
-void joinTotals(
-    Block left_totals,
-    Block right_totals,
+/// Returns one row with the columns of `result_header`. `sources[i]` is the column of the left or of the right totals
+/// that column `i` holds. The totals have the columns of the headers of the join specification. An input without
+/// totals has no columns, and its columns of the result get default values.
+Columns joinTotals(
+    const Columns & left_totals,
+    const Columns & right_totals,
     const JoinParameters & parameters,
     const VectorWithMemoryTracking<JoinColumnSource> & sources,
-    Block & out_block);
+    const Block & result_header);
 
 /// The single row of a totals column: `arrayJoin` in the totals expression can leave more or fewer rows than one.
 /// An empty column that is not constant gets the default of `type` where it differs from the column zero (an `Enum`'s smallest value).
@@ -197,6 +200,9 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
 }
 
 Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t num_shards);
+
+/// The bucket among `std::bit_floor(max_buckets)` that every row of `block` hashes to, if all rows agree. `block` has rows.
+std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Block & block, size_t max_buckets);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {

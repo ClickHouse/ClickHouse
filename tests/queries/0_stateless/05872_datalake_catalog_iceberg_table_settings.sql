@@ -32,7 +32,7 @@ SETTINGS catalog_type = 'rest', warehouse = 'demo', iceberg_format_version = 1, 
     iceberg_compaction_delay_bias = 600;
 
 -- The REST catalog without authentication has no settings that `ALTER DATABASE` can change, but the table settings can change.
-ALTER DATABASE {CLICKHOUSE_DATABASE_1:Identifier} MODIFY SETTING iceberg_compaction_delay_bias = 1200, iceberg_max_number_datafiles_to_compact = 10;
+ALTER DATABASE {CLICKHOUSE_DATABASE_1:Identifier} MODIFY SETTING allow_iceberg_compaction = 0, iceberg_compaction_delay_bias = 1200, iceberg_max_number_datafiles_to_compact = 10;
 ALTER DATABASE {CLICKHOUSE_DATABASE_1:Identifier} MODIFY SETTING iceberg_metadata_file_path = 'metadata/v1.metadata.json'; -- { serverError BAD_ARGUMENTS }
 ALTER DATABASE {CLICKHOUSE_DATABASE_1:Identifier} MODIFY SETTING iceberg_format_version = 0; -- { serverError BAD_ARGUMENTS }
 -- Nothing changes when the catalog rejects its part of the changes.

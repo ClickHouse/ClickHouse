@@ -1,0 +1,7 @@
+-128	-32768	-0.5	Nullable(Int8)	Nullable(Int16)	Nullable(Float32)
+127	32767	0.5	Nullable(Int8)	Nullable(Int16)	Nullable(Float32)
+byte 'x': INCORRECT_DATA
+byte '128': INCORRECT_DATA
+byte '-129': INCORRECT_DATA
+date '2026-13-99': INCORRECT_DATA
+timestamp 'yesterday': INCORRECT_DATA

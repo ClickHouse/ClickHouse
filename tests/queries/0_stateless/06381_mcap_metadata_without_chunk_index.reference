@@ -1,0 +1,15 @@
+=== the index of the chunks is read only for the chunks column ===
+3
+=== the files whose other columns do not depend on the chunks column ===
+empty_groups.mcap
+long.mcap
+no_channel_counts.mcap
+no_chunk_index_offset.mcap
+no_messages.mcap
+no_summary.mcap
+no_summary_offsets.mcap
+padded_records.mcap
+private_record.mcap
+recording.mcap
+repeated_records.mcap
+unused_channel.mcap

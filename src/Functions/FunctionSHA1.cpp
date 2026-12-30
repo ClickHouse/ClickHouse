@@ -18,13 +18,9 @@
 
 #include <Common/TargetSpecific.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Common/Crypto/OpenSSLInitializer.h>
-#    include <Common/OpenSSLHelpers.h>
-#    include <openssl/evp.h>
-#endif
+#include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/evp.h>
 
 #if USE_X86_64_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
 #    include <immintrin.h>
@@ -471,8 +467,6 @@ DECLARE_X86_64_MULTITARGET_CODE(
 
 /// Default path: use OpenSSL for hardware-accelerated SHA-1
 /// (SHA-NI on x86, ARM Crypto Extensions on ARM, etc.)
-#if USE_SSL
-
 DECLARE_DEFAULT_CODE(
 
 class FunctionSHA1Impl : public FunctionSHA1Base
@@ -571,23 +565,6 @@ public:
 };
 
 ) // DECLARE_DEFAULT_CODE
-
-#else
-
-DECLARE_DEFAULT_CODE(
-
-class FunctionSHA1Impl : public FunctionSHA1Base
-{
-public:
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
-    {
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} requires OpenSSL", name);
-    }
-};
-
-) // DECLARE_DEFAULT_CODE
-
-#endif
 
 
 /// AVX-512 (16 lanes = 16 parallel digests)
@@ -781,10 +758,8 @@ class FunctionSHA1 : public TargetSpecific::Default::FunctionSHA1Impl
 public:
     explicit FunctionSHA1([[maybe_unused]] ContextPtr context)
     {
-#    if USE_SSL
         if (OpenSSLInitializer::instance().isFIPSEnabled())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Function {} is not available in FIPS mode", name);
-#    endif
 
 #    if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))

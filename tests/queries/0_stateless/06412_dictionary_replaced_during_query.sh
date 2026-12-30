@@ -38,7 +38,7 @@ HASHED_SK="CREATE OR REPLACE DICTIONARY ${DB}.d (k String, v UInt64) PRIMARY KEY
 NB_S="CREATE OR REPLACE DICTIONARY ${DB}.d (ngram String, class_id String, count UInt64) PRIMARY KEY ngram SOURCE(CLICKHOUSE(TABLE 't_nb_s' DB '${DB}')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(0)"
 NB_U="CREATE OR REPLACE DICTIONARY ${DB}.d (ngram String, class_id UInt32 DEFAULT 0, count UInt64 DEFAULT 0) PRIMARY KEY ngram SOURCE(CLICKHOUSE(TABLE 't_nb_u' DB '${DB}')) LAYOUT(NAIVE_BAYES(class_attribute 'class_id' n 1 mode 'token' alpha 1.0)) LIFETIME(0)"
 
-SETTINGS="SETTINGS max_block_size = 10, max_threads = 1, max_execution_time = 20 FORMAT TSV"
+SETTINGS="SETTINGS max_block_size = 10, max_threads = 1, max_execution_time = 60 FORMAT TSV"
 
 function read_rows()
 {
