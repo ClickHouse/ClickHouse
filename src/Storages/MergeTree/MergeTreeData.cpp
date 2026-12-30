@@ -8794,7 +8794,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
         else if (const auto mutation_stage = command.getMutationStageDecision(*storage_metadata_snapshot, local_context);
-                 mutation_stage.requires_mutation)
+                 mutation_stage.requires_mutation && !mutation_stage.keeps_stored_values)
         {
             /// This alter will override data on disk. Let's check that it doesn't
             /// modify immutable column.

@@ -1652,22 +1652,8 @@ bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, 
     if (reinterprets_values)
         *reinterprets_values = false;
 
-    auto is_compatible_enum_types_conversion = [](const IDataType * from_type, const IDataType * to_type)
-    {
-        if (const auto * from_enum8 = typeid_cast<const DataTypeEnum8 *>(from_type))
-        {
-            if (const auto * to_enum8 = typeid_cast<const DataTypeEnum8 *>(to_type))
-                return to_enum8->contains(*from_enum8);
-        }
-
-        if (const auto * from_enum16 = typeid_cast<const DataTypeEnum16 *>(from_type))
-        {
-            if (const auto * to_enum16 = typeid_cast<const DataTypeEnum16 *>(to_type))
-                return to_enum16->contains(*from_enum16);
-        }
-
-        return false;
-    };
+    const IDataType * column_from = from;
+    const IDataType * column_to = to;
 
     static const std::unordered_multimap<std::type_index, const std::type_info &> allowed_conversions =
         {
@@ -1693,11 +1679,11 @@ bool isTrueMetadataOnlyConversion(const IDataType * from, const IDataType * to, 
         }
 
         /// We just adding something to enum, nothing changed on disk
-        if (is_compatible_enum_types_conversion(from, to))
+        if (isEnumExtension(from, to))
         {
             /// The default of an Enum is its smallest value, so a new value below it changes what is read from a part that does
-            /// not store the column.
-            if (reinterprets_values && from->getDefault() != to->getDefault())
+            /// not store the column. The defaults of `Array` and `Nullable` do not depend on it.
+            if (reinterprets_values && column_from->getDefault() != column_to->getDefault())
                 *reinterprets_values = true;
             return true;
         }
@@ -1879,6 +1865,23 @@ std::set<std::string_view> getLazyMetadataConversionSettings(
 
 }
 
+bool isEnumExtension(const IDataType * from, const IDataType * to)
+{
+    if (const auto * from_enum8 = typeid_cast<const DataTypeEnum8 *>(from))
+    {
+        if (const auto * to_enum8 = typeid_cast<const DataTypeEnum8 *>(to))
+            return to_enum8->contains(*from_enum8);
+    }
+
+    if (const auto * from_enum16 = typeid_cast<const DataTypeEnum16 *>(from))
+    {
+        if (const auto * to_enum16 = typeid_cast<const DataTypeEnum16 *>(to))
+            return to_enum16->contains(*from_enum16);
+    }
+
+    return false;
+}
+
 bool AlterCommand::isSettingsAlter() const
 {
     return type == MODIFY_SETTING || type == RESET_SETTING;
@@ -1934,6 +1937,7 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
                         return MutationsInterpreter::projectionComputesFromColumn(
                             projection, column_name, metadata.columns, is_computed_for_part);
                     });
+                decision.keeps_stored_values = isEnumExtension(column.type.get(), data_type.get());
             }
             return decision;
         }

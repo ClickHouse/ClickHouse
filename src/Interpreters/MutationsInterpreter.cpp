@@ -19,6 +19,7 @@
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
@@ -2037,8 +2038,16 @@ void MutationsInterpreter::prepare(bool dry_run)
                         materialized_projections.insert(projection.name);
                     }
 
+                    /// An `Enum` with more values keeps the stored values, and so the indices computed from them.
+                    const bool extends_enum = isEnumExtension(old_type.get(), command.data_type.get());
+                    const bool keeps_indices = extends_enum
+                        && merge_tree_data_part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns());
+
                     for (const auto & index : metadata_snapshot->getSecondaryIndices())
                     {
+                        if (keeps_indices)
+                            break;
+
                         const auto & index_cols = index.expression->getRequiredColumns();
                         if (std::find(index_cols.begin(), index_cols.end(), command.column_name) != index_cols.end())
                         {
@@ -2046,7 +2055,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                             {
                                 case AlterColumnSecondaryIndexMode::THROW:
                                 case AlterColumnSecondaryIndexMode::COMPATIBILITY:
-                                    if (!index.isImplicitlyCreated())
+                                    if (!index.isImplicitlyCreated() && !extends_enum)
                                     {
                                         /// The only way to reach this would be if the ALTER was created and then the table setting changed
                                         throw Exception(

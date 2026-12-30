@@ -23,8 +23,14 @@ using DatabasePtr = std::shared_ptr<IDatabase>;
 struct MutationStageDecision
 {
     bool requires_mutation = false;
+    /// The mutation only rebuilds projections: the values that the parts store stay the same, as when an `Enum` gets more values,
+    /// so the keys and the indices computed from them stay valid.
+    bool keeps_stored_values = false;
     std::set<std::string_view> lazy_settings;
 };
+
+/// Whether @to is the `Enum` @from, possibly with more values. The stored values stay the same.
+bool isEnumExtension(const IDataType * from, const IDataType * to);
 
 /// Operation from the ALTER query (except for manipulation with PART/PARTITION).
 /// Adding Nested columns is not expanded to add individual columns.
