@@ -964,8 +964,8 @@ def test_table_function_engine_grant_does_not_regress_wrappers_pseudo_and_source
 
 
 def test_create_table_as_inherits_table_secrets():
-    """With `inherit_table_secrets_requires_grant`, `CREATE TABLE ... AS` needs `INHERIT TABLE SECRETS` on a source
-    with secrets in its definition, and nothing else."""
+    """By default (the config has no `inherit_table_secrets_requires_grant`), `CREATE TABLE ... AS` needs
+    `INHERIT TABLE SECRETS` on a source with secrets in its definition, and nothing else."""
     try:
         # The server does not contact the URL, it only copies the definition.
         instance.query("CREATE TABLE test.url_src (id UInt64) ENGINE = URL('http://user:password@127.0.0.1:1/', 'CSV')")

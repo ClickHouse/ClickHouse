@@ -18,6 +18,7 @@
 #include <Parsers/queryNormalization.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Compression/CompressionFactory.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -755,8 +756,8 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         return;
 
     std::vector<StorageID> to_drop = {getTargetTableId()};
-    if (!fixed_uuid)
-        to_drop.push_back(StorageID(to_drop[0].getDatabaseName(), ".tmp" + to_drop[0].getTableName()));
+    if (auto scratch_table_id = getRefreshScratchTableID())
+        to_drop.push_back(*scratch_table_id);
 
     for (const StorageID & inner_table_id : to_drop)
     {
@@ -772,11 +773,24 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         /// (I'm not the author of this code and don't know for sure, just commenting).
         /// (Why not reverse DDLGuard locking order everywhere? Because in another place we lock
         /// DDLGuard for table "<name><suffix>" while holding DDLGuard for table "<name>".)
-        auto table_exists = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext()) != nullptr;
-        if (table_exists)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
-                                                   sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
+        auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext());
+        if (!inner_table)
+            continue;
+
+        /// Do not hold the table while it is being dropped.
+        inner_table.reset();
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                                               sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
     }
+}
+
+std::optional<StorageID> StorageMaterializedView::getRefreshScratchTableID() const
+{
+    if (!has_inner_table || fixed_uuid)
+        return {};
+
+    auto target_id = getTargetTableId();
+    return StorageID(target_id.getDatabaseName(), ".tmp" + target_id.getTableName());
 }
 
 void StorageMaterializedView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
@@ -797,10 +811,9 @@ void StorageMaterializedView::checkTableSizeBelowDropLimit(ContextPtr query_cont
     /// table name. We must size-check every table that the implicit drop could delete,
     /// otherwise the zeroed `max_table_size_to_drop` context would silently bypass the
     /// guard for a non-empty `.tmp.inner...` produced by a previous refresh.
-    auto target_id = getTargetTableId();
-    std::vector<StorageID> to_check = {target_id};
-    if (!fixed_uuid)
-        to_check.push_back(StorageID(target_id.getDatabaseName(), ".tmp" + target_id.getTableName()));
+    std::vector<StorageID> to_check = {getTargetTableId()};
+    if (auto scratch_table_id = getRefreshScratchTableID())
+        to_check.push_back(*scratch_table_id);
 
     for (const StorageID & inner_id : to_check)
     {
@@ -867,6 +880,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
         ClientInfo refresh_client_info = refresh_context->getClientInfo();
         refresh_client_info.interface = ClientInfo::Interface::BACKGROUND;
         refresh_client_info.client_name = "refreshable materialized view";
+        /// A refresh does not go through `executeQuery`, which sets this flag for other internal queries.
+        refresh_client_info.is_internal = true;
         refresh_context->setClientInfo(refresh_client_info);
     }
     refresh_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
@@ -954,11 +969,25 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("allow_default_expressions_that_always_fail", Field(UInt64{1}));
         refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 
+        /// Its codecs were checked when the target was created. The settings that allow codecs also gate the query of the
+        /// view, so they are changed only for the CREATE.
+        Strings codec_setting_names = CompressionCodecFactory::instance().getGateSettingNames();
+        codec_setting_names.emplace_back("allow_suspicious_codecs");
+        SettingsChanges query_codec_settings;
+        for (const auto & name : codec_setting_names)
+        {
+            query_codec_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
+            refresh_context->setSetting(name, Field(UInt64{1}));
+        }
+
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
         /// Notice that we discard the BlockIO that execute() returns. This means that in case of DatabaseReplicated we don't wait
         /// for other replicas to execute the query, only the current replica. Same in exchangeTargetTable() and dropTempTable().
         create_interpreter.execute();
+
+        for (const auto & change : query_codec_settings)
+            refresh_context->setSetting(change.name, change.value);
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
         out_temp_table_id = target_table;
@@ -1466,7 +1495,7 @@ bool StorageMaterializedView::supportsQuantizedCodec() const
 void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     /// We backup the target table's data only if it's inner.
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
     {
         if (auto table = tryGetTargetTable())
             table->backupData(backup_entries_collector, data_path_in_backup, partitions);
@@ -1478,7 +1507,7 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
 
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         getTargetTable()->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
 }
 
@@ -1490,7 +1519,7 @@ void StorageMaterializedView::finalizeRestoreFromBackup()
 
 bool StorageMaterializedView::supportsBackupPartition() const
 {
-    if (hasInnerTable() && fixed_uuid)
+    if (isInnerTableDataInBackup())
         return getTargetTable()->supportsBackupPartition();
     return false;
 }
