@@ -470,8 +470,6 @@ public:
     bool isStreamStopped(size_t stream) const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
     bool stopStream(size_t stream);
-    /// Whether the maps hold no reference to a right row.
-    bool storesOnlyKeys() const { return use_set_maps; }
     /// Whether a block came with the limits of the join to check.
     bool checksJoinSizeLimits() const;
     /// The keys that the tables would hold after the next round: the keys of the tables, or the estimate of the last refresh if
@@ -1084,9 +1082,11 @@ private:
     /// Counts the rows whose key the first table lacks, and marks them in `new_key_rows` unless it is null. Rows that the
     /// inserts skip do not count. After a refused or interrupted round every row counts, and none is marked. Call while no insert runs.
     size_t findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter * new_key_rows) const;
+    /// Whether the query has memory for `findNewKeyRows`. Check it before each call.
     bool hasRoomToFindNewKeys(const JoinOnKeyColumns & keys) const;
     bool canFilterKnownKeys() const;
     /// Drops the rows whose keys the first table holds, when a probe is likely to pay. Returns false when no row remains.
+    /// Requests a round when it keeps a block only because there is no memory to filter it.
     bool dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys);
     void countRowsDroppedBeforeStore(size_t rows);
 

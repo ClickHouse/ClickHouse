@@ -23,8 +23,7 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', grace_hash_join_i
     enable_join_runtime_filters = 0, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 300000,
     max_memory_usage = 75000000;
 
--- This join needs only the keys, and a bucket keeps the first block that brings new ones. So a split puts the rest of the last block
--- first: it is the smallest one. With the largest block first, the buckets take more than `max_bytes_in_join`.
+-- This join needs only the keys. The blocks that its buckets keep after several splits must stay below `max_bytes_in_join`.
 SELECT count() FROM (SELECT toUInt128(number * 40) AS k FROM numbers(100)) AS l LEFT ANTI JOIN
 (
     SELECT toUInt128(number % 2000) AS k FROM numbers(200000)

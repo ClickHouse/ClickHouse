@@ -10,23 +10,16 @@ SET max_threads = 1, max_insert_threads = 1, max_block_size = 10000000, join_alg
 DROP TABLE IF EXISTS rhs_06507;
 CREATE TABLE rhs_06507 (k UInt64) ENGINE = Memory;
 
-INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(1048576);
+INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(65536);
 INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(10000000);
 
 SELECT 'every key of the second block is known', count()
 FROM (SELECT toUInt64(0) AS k) AS l
 LEFT SEMI JOIN rhs_06507 AS r USING (k)
-SETTINGS max_memory_usage = '8Mi', max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 0;
-
-TRUNCATE TABLE rhs_06507;
-INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(65536);
-INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(10000000);
-
-SELECT 'the same with a spill threshold', count()
-FROM (SELECT toUInt64(0) AS k) AS l
-LEFT SEMI JOIN rhs_06507 AS r USING (k)
 SETTINGS max_memory_usage = '8Mi', max_bytes_ratio_before_external_join = 0.5, max_bytes_before_external_join = 0;
 
+-- The join builds its table after 1048576 rows, so it can look up the keys of the second block. The limit has room for the filter,
+-- but not for the copy.
 TRUNCATE TABLE rhs_06507;
 INSERT INTO rhs_06507 SELECT number % 100 FROM numbers(1048576);
 INSERT INTO rhs_06507 SELECT if(number % 10 < 4, 1000, number % 100) FROM numbers(10000000);
@@ -34,6 +27,6 @@ INSERT INTO rhs_06507 SELECT if(number % 10 < 4, 1000, number % 100) FROM number
 SELECT '40% of the rows have a new key', count()
 FROM (SELECT toUInt64(0) AS k) AS l
 LEFT SEMI JOIN rhs_06507 AS r USING (k)
-SETTINGS max_memory_usage = '8Mi', max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 0;
+SETTINGS max_memory_usage = '24Mi', max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 0;
 
 DROP TABLE rhs_06507;

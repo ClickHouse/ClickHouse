@@ -1,7 +1,4 @@
-1	1
-1
-1	1
-1	1
-1	4000
-1	4000
-1	4000
+one key	1	1
+one key, memory	1
+four build streams	1	4000
+few repeated keys	1	4000

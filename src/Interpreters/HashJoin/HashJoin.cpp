@@ -465,11 +465,6 @@ struct HashJoin::DelayedBuild
         Done,
     };
 
-    /// The thresholds for an early round on repeated keys. A round forced by a size limit can run sooner.
-    /// When memory is low, `repeatedRoundDue` needs no minimum of rows and can accept fewer rows per key.
-    static constexpr size_t min_waiting_rows_for_round = 1 << 20;
-    static constexpr size_t min_rows_per_key_for_round = 4;
-
     explicit DelayedBuild(size_t num_streams) : sketches(num_streams), stopped_streams(num_streams) {}
 
     /// Stores, lookups and the workers of a round share this lock.
@@ -497,6 +492,7 @@ struct HashJoin::DelayedBuild
 
     /// The waiting counts include all streams until `openRound` finishes planning.
     std::atomic<size_t> waiting_rows = 0;
+    /// What the waiting blocks hold: their stored columns and the key columns beyond them.
     std::atomic<size_t> waiting_block_bytes = 0;
     std::atomic<size_t> rows_at_refresh = 0;
     /// Written by the refresher under `refresh_mutex`, read by `openRound` under the exclusive lock.
@@ -2816,29 +2812,26 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter *
         return rows;
 
     JoinProbe::DisjunctState disjunct{.columns = keys, .key_getter = {}, .skip = {}, .skip_buffer = {}, .ready_keys_buffer = {}};
-    const UInt8 * skip = keys.buildRowSkipData(disjunct.skip_buffer);
-    disjunct.skip = skip;
+    /// In batches, so that the match words stay in the cache until they are read.
+    constexpr size_t batch_rows = 8192;
+    PaddedPODArray<UInt64> words(std::min(rows, batch_rows));
+    JoinProbe::FindKeysArgs args{
+        .table = *data->tables.front(), .disjunct = disjunct, .rows = {}, .enable_prefetch = enable_prefetch, .words = words.data()};
+    const UInt8 * const skip = JoinProbe::skipBytesOf(args);
     const auto mode = JoinProbe::FindKeysMode::Words;
     const JoinProbe::FindKeysFn find_keys = use_set_maps
         ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
         : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
 
-    /// In batches, so that the match words stay in the cache until they are read.
-    constexpr size_t batch_rows = 8192;
-    PaddedPODArray<UInt64> words(std::min(rows, batch_rows));
     if (new_key_rows)
         new_key_rows->resize_exact(rows);
     size_t new_rows = 0;
     for (size_t first = 0; first < rows; first += batch_rows)
     {
         const size_t size = std::min(batch_rows, rows - first);
-        find_keys(
-            {.table = *data->tables.front(),
-             .disjunct = disjunct,
-             .rows = {.first = first, .size = size},
-             .enable_prefetch = enable_prefetch,
-             .base = first,
-             .words = words.data()});
+        args.rows = {.first = first, .size = size};
+        args.base = first;
+        find_keys(args);
         UInt8 * const marks = new_key_rows ? new_key_rows->data() + first : nullptr;
         for (size_t i = 0; i < size; ++i)
         {
@@ -2970,9 +2963,6 @@ bool HashJoin::canRunRepeatedRounds() const
 
 bool HashJoin::repeatedRoundDue() const
 {
-    /// A store can force a round for a limit or to free waiting columns. Otherwise only run
-    /// when the maps can drop blocks, and double the number of input rows between rounds, unless memory is low.
-    /// Compare the key estimate with the rows it was made from, as other streams store while one refreshes it.
     auto & state = *delayed;
     if (state.stopped())
         return false;
@@ -2980,6 +2970,7 @@ bool HashJoin::repeatedRoundDue() const
         return true;
     if (!canRunRepeatedRounds())
         return false;
+    /// Compare the key estimate with the rows it was made from, as other streams store while one refreshes it.
     const size_t taken = state.rows_taken.load(std::memory_order_relaxed);
     const size_t rows = taken + state.rows_at_refresh.load(std::memory_order_relaxed);
     const size_t keys = state.estimated_keys.load(std::memory_order_relaxed);
@@ -2988,12 +2979,14 @@ bool HashJoin::repeatedRoundDue() const
     /// The margin covers the error of the key estimate.
     if (waiting_bytes >= getQueryRoom())
         return rows > keys + keys / 16;
+    if (rows < 4 * keys)
+        return false;
     /// A `GraceHashJoin` bucket takes blocks past the spill threshold when no split can help, and right after a split. Then run
     /// the round as soon as the waiting blocks are half of the join.
-    const bool over_threshold = data->budget->exhausted() && waiting_bytes >= data->budget->getUsed() / 2;
-    return (over_threshold
-            || state.waiting_rows.load(std::memory_order_relaxed) >= std::max(DelayedBuild::min_waiting_rows_for_round, taken))
-        && rows >= DelayedBuild::min_rows_per_key_for_round * keys;
+    if (data->budget->exhausted() && waiting_bytes >= data->budget->getUsed() / 2)
+        return true;
+    /// Otherwise double the number of input rows between rounds.
+    return state.waiting_rows.load(std::memory_order_relaxed) >= std::max<size_t>(1 << 20, taken);
 }
 
 void HashJoin::maybeRunRepeatedRound(CheckBlock check_block, std::shared_lock<SharedMutex> & store_lock)

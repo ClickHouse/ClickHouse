@@ -1123,37 +1123,31 @@ bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext cont
     return refused;
 }
 
-/// A scattered `LowCardinality` column keeps the whole dictionary of its block, with the values of rows that went to other buckets.
-/// Without this a bucket would stay almost as large after a split, and the join would split it again and again.
+/// Rebuilds the shared dictionaries that the rows of `block` hardly use. A scattered `LowCardinality` column keeps the whole
+/// dictionary of its block, so without this a split would free little memory, and the join would split again and again.
 static void compactSharedDictionaries(Block & block)
 {
-    /// Worth it when less than half of the values are used: a compacted dictionary also has a lookup index.
-    const auto needs_compaction = [](const IColumn & column)
+    const auto compact = [](IColumn & column)
     {
-        const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column);
+        auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(&column);
         if (!low_cardinality || !low_cardinality->isSharedDictionary())
-            return false;
-        const size_t values = low_cardinality->getDictionary().size();
-        if (values > 2 * column.size())
-            return true;
-        const auto rows_of_value = low_cardinality->countKeys();
-        return static_cast<size_t>(std::ranges::count(assert_cast<const ColumnUInt64 &>(*rows_of_value).getData(), 0)) > values / 2;
+            return;
+        /// Worth it when less than half of the values are used: a compacted dictionary also has a lookup index.
+        const size_t values = std::as_const(*low_cardinality).getDictionary().size();
+        if (values <= 2 * column.size())
+        {
+            const auto rows_of_value = low_cardinality->countKeys();
+            const size_t unused = std::ranges::count(assert_cast<const ColumnUInt64 &>(*rows_of_value).getData(), 0);
+            if (unused <= values / 2)
+                return;
+        }
+        low_cardinality->compactDictionaryInplace();
     };
     for (auto & element : block)
     {
-        bool compact = needs_compaction(*element.column);
-        element.column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { compact = compact || needs_compaction(subcolumn); });
-        if (!compact)
-            continue;
-        const auto compact_dictionary = [](IColumn & column)
-        {
-            auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(&column);
-            if (low_cardinality && low_cardinality->isSharedDictionary())
-                low_cardinality->compactDictionaryInplace();
-        };
         auto column = IColumn::mutate(std::move(element.column));
-        compact_dictionary(*column);
-        column->forEachMutableSubcolumnRecursively(compact_dictionary);
+        compact(*column);
+        column->forEachMutableSubcolumnRecursively(compact);
         element.column = std::move(column);
     }
 }
@@ -1177,7 +1171,8 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             : context.callerChecksLimits();
         released_join->releaseJoinMaps();
 
-        /// The shares are concatenated until they reach the rows of the largest block split.
+        /// The shares are concatenated until they reach the rows of the largest block split, so that `LowCardinality` values that
+        /// repeat in several blocks stay in memory once per concatenated share.
         Blocks kept_shares;
         Blocks group;
         size_t group_rows = 0;
@@ -1212,20 +1207,10 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         };
 
         /// The rows keep their order: `ANY` takes the first or the last row of a key, and a `break` limit must cut the newest rows.
-        /// But a join of keys alone keeps the first block with new keys, so the leftover goes first there: it is smaller than a
-        /// concatenated share.
-        const bool leftover_first = released_join->storesOnlyKeys() && parameters->getSizeLimits().overflow_mode != OverflowMode::BREAK;
-        auto scatter_stored = [&]
-        {
-            /// A block stays charged to the spill budget until it is scattered.
-            while (auto taken_block = released_join->takeStoredBlock())
-                scatter_share(std::move(taken_block.block));
-        };
-        if (!leftover_first)
-            scatter_stored();
+        /// A block stays charged to the spill budget until it is scattered.
+        while (auto taken_block = released_join->takeStoredBlock())
+            scatter_share(std::move(taken_block.block));
         const bool kept_leftover = scatter_share(std::move(leftover));
-        if (leftover_first)
-            scatter_stored();
         /// Freed before `startInMemoryJoin` makes the tables of the new join.
         released_join.reset();
         flush_group();
@@ -1234,7 +1219,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         for (auto & share : kept_shares)
         {
             /// After its one split a block goes in whatever its size.
-            const bool has_leftover = kept_leftover && &share == &(leftover_first ? kept_shares.front() : kept_shares.back());
+            const bool has_leftover = kept_leftover && &share == &kept_shares.back();
             const Block kept = std::move(share);
             noteBucketBlock(kept);
             addToInMemoryJoin(kept, has_leftover && context.joinChecksLimits() ? context : stored_context, HashJoin::countOnly);
