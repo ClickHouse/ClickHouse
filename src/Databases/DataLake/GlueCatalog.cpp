@@ -98,6 +98,10 @@ namespace DB::ServerSetting
 namespace DataLake
 {
 
+/// Glue requires database and table names to have 1 to 255 characters:
+/// https://docs.aws.amazon.com/glue/latest/webapi/API_GetTable.html
+static constexpr size_t MAX_GLUE_NAME_LENGTH = 255;
+
 namespace
 {
 
@@ -426,11 +430,25 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
     if (dots.size() == 1)
         return split_at(dots[0]);
 
+    /// A split whose database or table part cannot be a valid Glue name cannot name an existing
+    /// table, and probing it would make Glue reject the request, masking the valid
+    /// interpretations: the complete composite name can legitimately exceed the per-name limit.
+    const auto is_possible = [](const std::pair<std::string, std::string> & candidate)
+    {
+        const auto fits = [](const std::string & part) { return !part.empty() && part.size() <= MAX_GLUE_NAME_LENGTH; };
+        return fits(candidate.first) && fits(candidate.second);
+    };
+
+    std::optional<std::pair<std::string, std::string>> first_possible;
     std::vector<std::pair<std::string, std::string>> existing;
     std::vector<std::pair<std::string, std::string>> denied;
     for (const auto pos : dots)
     {
         auto candidate = split_at(pos);
+        if (!is_possible(candidate))
+            continue;
+        if (!first_possible)
+            first_possible = candidate;
         switch (probeTable(candidate.first, candidate.second))
         {
             case TableProbeResult::EXISTS:
@@ -466,25 +484,33 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
             name, describe(existing));
 
     /// No interpretation is visible. A denial must not be reported as absence, so the name
-    /// resolves only when every candidate is known to not exist; then it splits at the first dot
-    /// (the convention of dotted table names) and the caller reports or creates that table.
+    /// resolves only when every candidate is known to not exist; then it splits at the first
+    /// possible dot (the convention of dotted table names) and the caller reports or creates
+    /// that table.
     if (!denied.empty())
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
             "Cannot resolve table name `{}` in the Glue catalog: access denied for {}",
             name, describe(denied));
 
+    if (first_possible)
+        return first_possible;
     return split_at(dots[0]);
 }
 
 ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::string & name) const
 {
-    /// Every dot-separated prefix can be the database of a Glue composite name (see
-    /// tryParseTableName); listing a nonexistent database yields no tables, so the superset
-    /// costs no extra catalog calls.
+    /// Every dot-separated prefix that can be a valid Glue database name can be the database of a
+    /// Glue composite name (see tryParseTableName); listing a nonexistent database yields no
+    /// tables, so the superset costs no extra catalog calls. An out-of-bounds prefix would make
+    /// Glue reject the listing instead.
     Namespaces result;
     for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
+    {
+        if (pos == 0 || pos > MAX_GLUE_NAME_LENGTH)
+            continue;
         result.push_back(name.substr(0, pos));
+    }
     return result;
 }
 

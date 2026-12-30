@@ -95,6 +95,15 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         target = self.headers.get("X-Amz-Target")
         if target in ("AWSGlue.GetTable", "AWSGlue.GetTables", "AWSGlue.GetDatabase", "AWSGlue.UpdateTable"):
             request = json.loads(body) if body else {}
+            # Real Glue requires database and table names to have 1 to 255 characters; moto does
+            # not check, so enforce it here to catch requests built from impossible name splits.
+            names = [value for key, value in request.items() if key in ("DatabaseName", "Name")]
+            if any(not 1 <= len(value) <= 255 for value in names):
+                payload = json.dumps(
+                    {"__type": "InvalidInputException", "message": "Names must contain 1 to 255 characters"}
+                ).encode()
+                self.reply(400, payload, [("Content-Type", "application/x-amz-json-1.1")])
+                return
             database = request.get("Name", "") if target == "AWSGlue.GetDatabase" else request.get("DatabaseName", "")
             if database.startswith(SCOPED_DENIED_PREFIX) and "." not in database:
                 count_fault(database)

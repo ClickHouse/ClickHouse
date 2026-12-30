@@ -3093,3 +3093,44 @@ def test_dotted_database_scoped_role(started_cluster):
         assert "access denied" in error, error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+
+
+def test_long_dotted_database_name(started_cluster):
+    # The composite name of a table in a long dotted database legitimately exceeds Glue's
+    # 255-character per-name limit, so a speculative split whose part is out of bounds must be
+    # excluded locally instead of being sent to Glue, whose validation error would mask the valid
+    # interpretation. The proxy enforces the real Glue name lengths, which moto does not check.
+    node = started_cluster.instances["node1"]
+    test_ref = uuid.uuid4().hex
+    # A valid 252-character database name whose first-dot split leaves a 257-character table part.
+    dotted_db = f"a.{'b' * (250 - len(test_ref))}{test_ref}"
+    assert len(dotted_db) == 252
+    db_name = f"glue_long_{test_ref}"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace((dotted_db,))
+    table = catalog.create_table(
+        identifier=(dotted_db, "orders"),
+        schema=DEFAULT_SCHEMA,
+        location="s3://warehouse-glue/data",
+        partition_spec=DEFAULT_PARTITION_SPEC,
+        sort_order=DEFAULT_SORT_ORDER,
+    )
+    table.append(generate_arrow_data(10))
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    try:
+        full_name = f"{dotted_db}.orders"
+        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{full_name}`"))
+        assert (
+            node.query(
+                f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
+                f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
+            ).strip()
+            == full_name
+        )
+
+        # An empty speculative component (the leading dot) is excluded the same way.
+        assert "0\n" == node.query(f"EXISTS TABLE {db_name}.`.{test_ref}.absent`")
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
