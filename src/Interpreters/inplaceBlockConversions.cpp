@@ -501,62 +501,27 @@ struct MissingColumnsDefaults
 
     const ColumnsDescription & columns;
     NameSet added_columns;
-    /// The functions called by the expressions added here rather than by the default expressions of the table.
-    NameSet added_functions;
-    /// The `_CAST` of each default expression of the table in the list, with the expression as its first argument.
-    std::vector<ASTPtr> table_defaults;
-    /// The names that a fresh alias must not collide with, see `makeFreshAlias`.
-    std::optional<NameSet> used_names;
 
-    /// The default expressions are evaluated in one expression list, so a top-level alias of one of them is visible in
-    /// the others, and so is a fresh name of such an alias. The list holds only the default expressions of the table and
-    /// the expressions added here, so the fresh name avoids all the names of the defaults of the table.
-    String makeFreshAlias(const String & old_name)
+    /// The default expressions are evaluated in one expression list, so a top-level callable alias of one of them
+    /// (`(x -> 42) AS defaultValueOfTypeName`) is visible in the others, and a call of a function with its name that is
+    /// added here would be resolved to it. Such a call is not added then. The aliases are not renamed instead: a rename
+    /// would have to respect every binding of the name in all the default expressions, such as the parameters of nested
+    /// lambdas and the columns preferred to aliases by `prefer_column_name_to_alias`.
+    bool isCallableAliasOfDefaults(const String & function_name)
     {
-        if (!used_names)
+        if (!callable_aliases_of_defaults)
         {
-            used_names.emplace();
+            callable_aliases_of_defaults.emplace();
             for (const auto & [_, column_default] : columns.getDefaults())
-                collectIdentifierNames(column_default.expression, *used_names);
+                if (column_default.expression)
+                    collectLambdaBodyLambdaAliases(column_default.expression, *callable_aliases_of_defaults);
         }
-
-        String new_name = "__alias_" + old_name;
-        while (used_names->contains(new_name))
-            new_name += "_";
-        used_names->insert(new_name);
-        return new_name;
+        return callable_aliases_of_defaults->contains(function_name);
     }
+
+private:
+    std::optional<NameSet> callable_aliases_of_defaults;
 };
-
-/// Give another name to the callable alias `old_name` at the top level of `ast` and rename the calls that refer to it.
-void renameTopLevelCallableAlias(ASTPtr & ast, const String & old_name, NameSet & callable_aliases, MissingColumnsDefaults & state)
-{
-    String new_name = state.makeFreshAlias(old_name);
-    renameLambdaParameterReferences(ast, old_name, new_name, {}, /*rename_calls=*/ true, callable_aliases);
-    renameLambdaBodyAliases(ast, old_name, new_name);
-    callable_aliases.erase(old_name);
-    callable_aliases.insert(new_name);
-}
-
-/// A call `f(...)` of a function added to the list would be resolved to a callable alias `f` of a default expression
-/// of the table (`(x -> 42) AS defaultValueOfTypeName`), because they share the scope of the aliases. Give such aliases
-/// other names. Only the functions that were actually added are considered, so a default expression is not rewritten
-/// when no function could be captured.
-void renameCallableAliasesOfAddedFunctions(MissingColumnsDefaults & state)
-{
-    if (state.added_functions.empty())
-        return;
-
-    for (auto & cast : state.table_defaults)
-    {
-        auto & expression = cast->as<ASTFunction &>().arguments->children.at(0);
-        NameSet callable_aliases;
-        collectLambdaBodyLambdaAliases(expression, callable_aliases);
-        for (const auto & function_name : state.added_functions)
-            if (callable_aliases.contains(function_name))
-                renameTopLevelCallableAlias(expression, function_name, callable_aliases, state);
-    }
-}
 
 ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
 {
@@ -630,9 +595,15 @@ void addDefaultRequiredExpressionsRecursively(
                 NameSet callable_aliases;
                 collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
                 if (callable_aliases.contains("getSubcolumn"))
-                    renameTopLevelCallableAlias(column_default_expr, "getSubcolumn", callable_aliases, state);
-                /// The replacement may be captured by a callable alias of another default expression as well.
-                state.added_functions.insert("getSubcolumn");
+                {
+                    NameSet used_names;
+                    collectIdentifierNames(column_default_expr, used_names);
+                    String new_name = "__alias_getSubcolumn";
+                    while (used_names.contains(new_name))
+                        new_name += "_";
+                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
+                }
             }
 
             NameSet callable_names;
@@ -645,7 +616,6 @@ void addDefaultRequiredExpressionsRecursively(
         auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
 
         auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
-        state.table_defaults.push_back(expr);
 
         if (is_column_in_query && convert_null_to_default)
         {
@@ -684,7 +654,6 @@ void addDefaultRequiredExpressionsRecursively(
         {
             const auto & sizes_source = sizes_source_it->second;
             auto expr = makeNestedMemberDefault(*array_type, sizes_source);
-            state.added_functions.insert({"defaultValueOfTypeName", "replicate"});
             default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
             state.added_columns.emplace(required_column_name);
 
@@ -701,23 +670,35 @@ void addDefaultRequiredExpressionsRecursively(
         /// `QBit` cannot even be cast back from its literal. So build the default from the declared type itself, otherwise
         /// the default expressions that depend on this column are evaluated over a different type, and the result of `ifNull`
         /// below can be of a different type too.
-        ASTPtr expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
-        state.added_functions.insert("defaultValueOfTypeName");
+        ASTPtr expr;
+        if (!state.isCallableAliasOfDefaults("defaultValueOfTypeName"))
+        {
+            expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
+        }
+        else
+        {
+            /// A call of `defaultValueOfTypeName` would be resolved to a callable alias, see `isCallableAliasOfDefaults`.
+            expr = make_intrusive<ASTLiteral>(column.type->getDefault());
+            if (is_column_in_query && convert_null_to_default)
+                expr = makeASTFunction("_CAST", std::move(expr), make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName()));
+        }
         if (is_column_in_query && convert_null_to_default)
             expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
         state.added_columns.emplace(required_column_name);
     }
-    else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name))
+    else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name);
+             subcolumn && !state.isCallableAliasOfDefaults("getSubcolumn"))
     {
         /// A subcolumn (e.g. `payload.note`) of a column missing in the part: take it from the default of that column, which
         /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
+        /// When a call of `getSubcolumn` would be resolved to a callable alias (see `isCallableAliasOfDefaults`), the
+        /// subcolumn is left to the reader, which fills it with the default of its own type.
         addDefaultRequiredExpressionsRecursively(block,
             subcolumn->column_name, subcolumn->column_type,
             columns, default_expr_list_accum, state,
             /* null_as_default */ false, nested_sizes_sources);
 
-        state.added_functions.insert("getSubcolumn");
         ASTPtr expr = makeASTFunction("getSubcolumn",
             make_intrusive<ASTIdentifier>(subcolumn->column_name), make_intrusive<ASTLiteral>(subcolumn->subcolumn_name));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
@@ -735,7 +716,6 @@ ASTPtr defaultRequiredExpressions(
     MissingColumnsDefaults state(columns);
     for (const auto & column : required_columns)
         addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, state, null_as_default, nested_sizes_sources);
-    renameCallableAliasesOfAddedFunctions(state);
 
     if (default_expr_list->children.empty())
         return nullptr;
