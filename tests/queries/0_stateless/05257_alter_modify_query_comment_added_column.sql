@@ -67,6 +67,12 @@ CREATE MATERIALIZED VIEW mv_nested_if_exists TO target_sub AS SELECT id, n.a FRO
 ALTER TABLE mv_nested_if_exists (MODIFY QUERY SELECT id, n.a AS n FROM src_sub), (COMMENT COLUMN IF EXISTS n 'c');
 SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_nested_if_exists' ORDER BY name;
 
+-- When the new query still outputs the tuple `x`, `x.b` is a real subcolumn, which cannot have a comment: a user error.
+CREATE MATERIALIZED VIEW mv_real_subcolumn TO target_sub AS SELECT id, x FROM src_sub;
+ALTER TABLE mv_real_subcolumn (MODIFY QUERY SELECT id, x FROM src_sub), (MODIFY COLUMN `x.b` COMMENT 'c'); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE mv_real_subcolumn (MODIFY QUERY SELECT id, x FROM src_sub), (MODIFY COLUMN IF EXISTS `x.b` COMMENT 'c'); -- { serverError BAD_ARGUMENTS }
+DROP TABLE mv_real_subcolumn;
+
 DROP TABLE mv_nested_if_exists;
 DROP TABLE mv_nested;
 DROP TABLE mv_subcolumn_if_exists;

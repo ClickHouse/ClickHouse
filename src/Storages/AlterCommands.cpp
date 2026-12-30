@@ -977,7 +977,9 @@ void AlterCommand::apply(
                 else if (to_remove == RemoveProperty::NO_PROPERTY && codec)
                     column.subcolumn_codecs.set(target_subcolumn, codec);
                 else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Only CODEC can be modified or removed for subcolumn {} of column {}",
+                    /// Reachable from user input: `validate` and `prepare` defer a comment command after `MODIFY QUERY`
+                    /// to this point, because only here the name is resolved against the columns of the new query.
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only CODEC can be modified or removed for subcolumn {} of column {}",
                         backQuote(target_subcolumn), backQuote(target_column));
                 return;
             }
