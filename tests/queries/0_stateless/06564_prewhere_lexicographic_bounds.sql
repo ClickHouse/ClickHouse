@@ -45,6 +45,14 @@ SET log_queries = 1, log_profile_events = 1, log_queries_probability = 1, log_qu
 SELECT count(), sum(id) FROM lexicographic
 PREWHERE b < 3 AND (a < toUInt64(512) OR (a = toUInt64(512) AND c > 'a'))
 SETTINGS max_block_size = 128, log_comment = 'prewhere_lexicographic_bounds';
+
+-- The dynamic top-K filter already reads a. Values increase in scan order, so
+-- only the implied upper bound can avoid reading c for the last granules.
+SELECT a FROM lexicographic
+PREWHERE a < toUInt64(512) OR (a = toUInt64(512) AND c > 'a')
+ORDER BY a DESC, c LIMIT 3
+SETTINGS max_block_size = 128, use_top_k_dynamic_filtering = 1, use_skip_indexes_for_top_k = 0,
+    query_plan_max_limit_for_top_k_optimization = 1000, log_comment = 'prewhere_lexicographic_top_k';
 SYSTEM FLUSH LOGS query_log;
 
 -- The first five granules have matches. Even though every granule is scanned,
@@ -54,6 +62,13 @@ SELECT read_rows = 8192, read_bytes < 8192 * 256 / 2, ProfileEvents['PrewhereImp
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
     AND log_comment = 'prewhere_lexicographic_bounds'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
+-- Read the key once and only a fraction of the string column.
+SELECT read_bytes < 8192 * 256 / 2, ProfileEvents['RowsReadByPrewhereReaders'] BETWEEN 8193 AND 16383
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+    AND log_comment = 'prewhere_lexicographic_top_k'
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE lexicographic;
