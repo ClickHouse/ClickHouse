@@ -673,8 +673,10 @@ void StorageNATS::readStream(
     ContextPtr local_context)
 {
     const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
-    if (stream_settings.watermark)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine NATS");
+    if (stream_settings.time)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK and PROCTIME are not supported for STREAM from a table with engine NATS");
+    if (stream_settings.window)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TUMBLE and HOP are not supported for STREAM from a table with engine NATS");
 
     /// A read with an empty block would never fetch a message and never finish.
     const size_t max_block_size = getMaxBlockSize();
