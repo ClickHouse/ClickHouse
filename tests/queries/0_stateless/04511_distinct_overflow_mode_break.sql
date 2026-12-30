@@ -6,6 +6,9 @@ SET max_threads = 1;
 SET max_block_size = 10;
 SET distinct_overflow_mode = 'break';
 SET max_rows_in_distinct = 25;
+-- CI may inject a spill threshold: the final step is then `ExternalDistinctTransform`, which collects its input before
+-- the row limit is checked and never stops on `system.numbers`.
+SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0;
 
 SELECT '-- DistinctTransform: the chunk that crosses the limit is returned, not dropped';
 SELECT count() FROM (SELECT DISTINCT number FROM numbers(1000));

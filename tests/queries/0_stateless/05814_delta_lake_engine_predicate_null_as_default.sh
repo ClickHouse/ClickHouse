@@ -98,7 +98,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_bool (b Bool) ENGINE = DeltaLakeLocal('${ROOT}/bool', Parquet);
     CREATE TABLE t_notnull (s String) ENGINE = DeltaLakeLocal('${ROOT}/notnull', Parquet);
 
-    SET delta_lake_throw_on_engine_predicate_error = 1, optimize_move_to_prewhere = 0, convert_query_to_cnf = 0, log_queries = 1;
+    SET delta_lake_enable_engine_predicate = 1, delta_lake_throw_on_engine_predicate_error = 1, optimize_move_to_prewhere = 0, convert_query_to_cnf = 0, log_queries = 1;
 
     $(check t_str "s != 'x'")
     $(check t_str "s < 'x'")

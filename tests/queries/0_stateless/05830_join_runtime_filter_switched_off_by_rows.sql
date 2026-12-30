@@ -4,6 +4,8 @@
 
 SET enable_analyzer = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_runtime_filter_exact_values_limit = 100;
+-- The keys of an exact set must fit into the size of the bloom filter, else the filter is left to the join.
+SET join_runtime_bloom_filter_bytes = 524288;
 SET join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
 SET join_runtime_filter_from_fixed_hash_table = 0, enable_join_runtime_filters_index_analysis = 0;
 SET join_runtime_filter_pass_ratio_threshold_for_disabling = 0.7, join_runtime_filter_blocks_to_skip_before_reenabling = 30;

@@ -7,6 +7,8 @@
 -- Every query is run with the rewrite and without it: the results are the same.
 
 SET enable_analyzer = 1;
+-- These change the printed conditions and are randomized by the test runner.
+SET optimize_redundant_comparisons = 1, optimize_and_compare_chain_max_hash_work = 5000000;
 
 DROP TABLE IF EXISTS t_filled_in_keys;
 CREATE TABLE t_filled_in_keys (id UInt32, x Int32, y Int32) ENGINE = MergeTree ORDER BY id;

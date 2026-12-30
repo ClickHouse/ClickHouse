@@ -6,6 +6,9 @@ SET max_bytes_before_external_sort = 0;
 SET max_bytes_ratio_before_external_sort = 0;
 SET group_by_two_level_threshold = 1;
 SET optimize_aggregation_in_order = 0;
+-- Pin to default: a small `max_external_merge_fan_in` merges the sorted files in several passes, which write
+-- the data again and count it as spilled too.
+SET max_external_merge_fan_in = 64;
 
 -- Single-threaded input and fixed blocks keep spill boundaries deterministic.
 SELECT 'sort', extract(explain, 'Spill: spilled .*')

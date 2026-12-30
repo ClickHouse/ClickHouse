@@ -6,6 +6,8 @@ SET max_rows_in_distinct = 0;
 SET max_bytes_in_distinct = 0;
 SET optimize_distinct_in_order = 1;
 SET max_execution_time = 10;
+-- A spilled DISTINCT is not bounded by max_bytes_in_distinct.
+SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0.5;
 
 -- Each preliminary set holds one key below its limit, then suppresses every remaining chunk.
 SELECT count() BETWEEN 1 AND 2

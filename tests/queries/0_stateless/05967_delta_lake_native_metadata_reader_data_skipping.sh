@@ -36,7 +36,7 @@ check()
     local query="SELECT count(), sum(cityHash64(*)) FROM deltaLakeLocal('$BASE/$table') WHERE $condition"
     local output result expected
     output=$(${CLICKHOUSE_CLIENT} --session_timezone UTC --use_query_condition_cache 0 \
-        --enable_delta_lake_native_metadata_reader 1 --query "
+        --enable_delta_lake_native_metadata_reader 1 --delta_lake_enable_engine_predicate 1 --query "
         $query SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_${n}';
         $query SETTINGS delta_lake_enable_engine_predicate = 0;")
     result=$(head -n1 <<< "$output")

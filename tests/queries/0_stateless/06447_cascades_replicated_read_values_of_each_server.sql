@@ -16,6 +16,8 @@ INSERT INTO server_values_right SELECT number FROM numbers(1024);
 
 SET make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_fallback_to_local_execution = 0;
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_randomize = 0;
+-- CI may inject other values, which change the join order and the names of the steps in `EXPLAIN`.
+SET query_plan_optimize_join_order_algorithm = 'dpsub,greedy', query_plan_merge_expression_into_join = 1;
 SET param__internal_join_table_stat_hints = '{"server_values_left": {"cardinality": 100000000}, "server_values_right": {"cardinality": 1024}}';
 
 -- Each row of the right table that passes the filter has 20 rows in the left table.

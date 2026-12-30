@@ -9,7 +9,7 @@ SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0
 SET min_joined_block_size_rows = 65409, min_joined_block_size_bytes = 524288;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET query_plan_join_swap_table = 0, query_plan_join_shard_by_pk_ranges = 0, query_plan_read_in_order_through_join = 0;
-SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0;
+SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, query_plan_optimize_join_order_algorithm = 'dpsub,greedy';
 SET use_hash_table_stats_for_join_reordering = 0, collect_hash_table_stats_during_joins = 0;
 
 SELECT 'inner';

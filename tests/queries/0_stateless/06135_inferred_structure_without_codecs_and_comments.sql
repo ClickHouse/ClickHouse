@@ -9,8 +9,9 @@ CREATE TABLE r ENGINE = Remote('127.0.0.1', currentDatabase(), src);
 
 SELECT 'before', table, name, compression_codec, comment FROM system.columns
 WHERE database = currentDatabase() AND table IN ('src', 'm', 'd', 'b', 'r') AND name = 's' ORDER BY table;
+-- `CODEC(`: CI may randomize a table setting such as `marks_compression_codec = 'ZSTD'` into the copy.
 CREATE TABLE copy_before AS m ENGINE = MergeTree ORDER BY id;
-SELECT 'copy before', create_table_query LIKE '%ZSTD%' FROM system.tables WHERE database = currentDatabase() AND name = 'copy_before';
+SELECT 'copy before', create_table_query LIKE '%CODEC(ZSTD%' FROM system.tables WHERE database = currentDatabase() AND name = 'copy_before';
 
 DETACH TABLE m;
 ATTACH TABLE m;
@@ -24,4 +25,4 @@ ATTACH TABLE r;
 SELECT 'after', table, name, compression_codec, comment FROM system.columns
 WHERE database = currentDatabase() AND table IN ('src', 'm', 'd', 'b', 'r') AND name = 's' ORDER BY table;
 CREATE TABLE copy_after AS m ENGINE = MergeTree ORDER BY id;
-SELECT 'copy after', create_table_query LIKE '%ZSTD%' FROM system.tables WHERE database = currentDatabase() AND name = 'copy_after';
+SELECT 'copy after', create_table_query LIKE '%CODEC(ZSTD%' FROM system.tables WHERE database = currentDatabase() AND name = 'copy_after';

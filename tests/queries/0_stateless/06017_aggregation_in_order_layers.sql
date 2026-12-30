@@ -10,6 +10,8 @@ SET merge_tree_min_rows_for_concurrent_read = 1000, merge_tree_min_bytes_for_con
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 1000, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 1;
 -- The read is not split with `max_rows_to_group_by`, which the stateless test profile sets.
 SET max_rows_to_group_by = 0;
+-- CI may inject `optimize_aggregation_in_order_limit = 0`, which splits the read of a `LIMIT` of one block into layers too.
+SET optimize_aggregation_in_order_limit = 1;
 
 DROP TABLE IF EXISTS t_one_part;
 DROP TABLE IF EXISTS t_overlapping;

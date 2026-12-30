@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: long
+# - long: takes about 3 minutes under sanitizers in the flaky check.
+# Random settings limits: enable_robin_hood_hash_under_memory_pressure=(1, 1)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -55,7 +58,9 @@ result=$($CLICKHOUSE_CLIENT --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_threshold
     max_bytes_before_external_join = $THRESHOLD")
 echo "enable_robin_hood_hash_under_memory_pressure = 0: $([ "$result" = "$EXPECTED" ] && echo 'the same result' || echo "$result")"
 echo "enable_robin_hood_hash_under_memory_pressure = 0: $(events threshold_off)"
-$CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"
+# The setting is reset first: CI passes it explicitly, and an explicit value is not changed by `compatibility`.
+$CLICKHOUSE_CLIENT --compatibility 26.11 --query "SET enable_robin_hood_hash_under_memory_pressure = DEFAULT;
+    SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"
 
 echo "--- the last block takes the join over the spill threshold"
 # The right table has two blocks: 1.5 million keys, then the same keys with long strings. The hash tables stop growing in

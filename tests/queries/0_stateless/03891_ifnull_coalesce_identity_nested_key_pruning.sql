@@ -1,6 +1,9 @@
 -- Index analysis reads `ifNull(x, ...)` and `coalesce(x, ...)` over a non-Nullable `x` as `x`, also inside a key
 -- expression such as `sipHash64(...)`. See ClickHouse/ClickHouse#110117.
 
+-- Pin (randomized in CI): the rewrite this test checks; the statements about the setting being off set it explicitly.
+SET allow_key_condition_coalesce_rewrite = 1;
+
 DROP TABLE IF EXISTS t_nested_ident;
 
 CREATE TABLE t_nested_ident (p UInt8, k UInt32)
