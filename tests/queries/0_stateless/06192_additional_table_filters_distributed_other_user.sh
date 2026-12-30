@@ -120,5 +120,6 @@ run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM d AS l CROSS JOIN d AS r
 
 $CLICKHOUSE_CLIENT -n -q "
 DROP DATABASE IF EXISTS $REMOTE_DB;
+DROP TABLE a, xr, r, ds, d2, d, t;
 DROP USER IF EXISTS $u;
 "
