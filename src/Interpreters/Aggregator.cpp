@@ -2947,6 +2947,30 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
     }
 }
 
+/// Adds the rows [begin, end) in parts and stops once the query is cancelled. The parts get longer until the clock advances, so
+/// cheap rows keep the speed of the batch methods and rows that merge large states are added one by one.
+template <typename AddRows>
+static void addRowsUntilCancelled(size_t begin, size_t end, const std::atomic<bool> & is_cancelled, const AddRows & add_rows)
+{
+    /// Limits the delay if large states follow many small ones.
+    static constexpr size_t max_rows = 128;
+
+    size_t rows = 1;
+    UInt64 last_time = 0;
+    while (!is_cancelled.load(std::memory_order_relaxed))
+    {
+        const size_t part_end = std::min(begin + rows, end);
+        add_rows(begin, part_end);
+        if (part_end == end)
+            return;
+
+        begin = part_end;
+        const UInt64 time = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        rows = time == last_time ? std::min(rows * 2, max_rows) : 1;
+        last_time = time;
+    }
+}
+
 void Aggregator::addBatch(
     size_t row_begin, size_t row_end,
     const AggregateFunctionInstruction * inst,
@@ -2957,14 +2981,21 @@ void Aggregator::addBatch(
     if (inst->is_cancelled)
     {
         chassert(!inst->has_sparse_arguments);
-        for (size_t row = row_begin; row < row_end && !inst->is_cancelled->load(std::memory_order_relaxed); ++row)
+        if (inst->offsets)
         {
-            if (!places[row])
-                continue;
-            if (inst->offsets)
-                addBatchSinglePlace(row, row + 1, inst, places[row] + inst->state_offset, arena);
-            else
-                inst->batch_that->add(places[row] + inst->state_offset, inst->batch_arguments, row, arena);
+            for (size_t row = row_begin; row < row_end && !inst->is_cancelled->load(std::memory_order_relaxed); ++row)
+                if (places[row])
+                    addBatchSinglePlace(row, row + 1, inst, places[row] + inst->state_offset, arena);
+        }
+        else
+        {
+            addRowsUntilCancelled(row_begin, row_end, *inst->is_cancelled, [&](size_t begin, size_t end)
+            {
+                if (all_places_are_non_null)
+                    inst->batch_that->addBatchWithNonNullPlaces(begin, end, places, inst->state_offset, inst->batch_arguments, arena);
+                else
+                    inst->batch_that->addBatch(begin, end, places, inst->state_offset, inst->batch_arguments, arena);
+            });
         }
         return;
     }
@@ -3006,10 +3037,11 @@ void Aggregator::addBatchSinglePlace(
     if (inst->is_cancelled)
     {
         chassert(!inst->has_sparse_arguments);
-        const size_t begin = inst->offsets ? inst->offsets[static_cast<ssize_t>(row_begin) - 1] : row_begin;
-        const size_t end = inst->offsets ? inst->offsets[static_cast<ssize_t>(row_end) - 1] : row_end;
-        for (size_t row = begin; row < end && !inst->is_cancelled->load(std::memory_order_relaxed); ++row)
-            inst->batch_that->add(place, inst->batch_arguments, row, arena);
+        addRowsUntilCancelled(
+            inst->offsets ? inst->offsets[static_cast<ssize_t>(row_begin) - 1] : row_begin,
+            inst->offsets ? inst->offsets[static_cast<ssize_t>(row_end) - 1] : row_end,
+            *inst->is_cancelled,
+            [&](size_t begin, size_t end) { inst->batch_that->addBatchSinglePlace(begin, end, place, inst->batch_arguments, arena); });
         return;
     }
 

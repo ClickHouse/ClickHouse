@@ -640,7 +640,7 @@ public:
         bool has_replicated_argument = false;
         /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
         size_t constant_argument_rows = 0;
-        /// Set if a row can merge a large state: the rows are then added one by one until the query is cancelled.
+        /// Set if a row can merge a large state: the rows are then added in parts until the query is cancelled.
         const std::atomic<bool> * is_cancelled = nullptr;
     };
 
