@@ -15,9 +15,7 @@
 #include <memory>
 #include <vector>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 namespace silk
 {
@@ -40,12 +38,8 @@ class Router;
 class HealthMonitor
 {
 public:
-#if USE_SSL
     /// @p client_tls_context is used to check and poll secure backends; may be null if there are none.
     HealthMonitor(const ProxyConfiguration & config_, Router & router_, Poco::Net::Context::Ptr client_tls_context_);
-#else
-    HealthMonitor(const ProxyConfiguration & config_, Router & router_);
-#endif
     ~HealthMonitor();
 
     /// Spawn the supervisor fiber. Returns immediately. Throws if the fiber cannot be started.
@@ -68,9 +62,7 @@ public:
 private:
     const ProxyConfiguration & config;
     Router & router;
-#if USE_SSL
     Poco::Net::Context::Ptr client_tls_context;
-#endif
     LoggerPtr log;
     std::atomic<bool> stopped {false};
 

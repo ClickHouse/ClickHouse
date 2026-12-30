@@ -27,9 +27,7 @@
 #include <sched.h>
 #include <sys/socket.h>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 
 namespace DB
@@ -89,22 +87,10 @@ int connectionFiber(HandlerParams * params) noexcept
             return 0;
         }
 
-#if !USE_SSL
-        if (ctx.listener.secure)
-        {
-            [[maybe_unused]] int err = ::close(params->fd);
-            return 0;
-        }
-#endif
-
         /// Nothing is allocated before the descriptor is adopted: the adoption closes it if it fails.
-#if USE_SSL
         FiberSocket client = ctx.listener.secure
             ? FiberSocket::adoptTLS(params->fd, ctx.server_tls_context)
             : FiberSocket::adopt(params->fd);
-#else
-        FiberSocket client = FiberSocket::adopt(params->fd);
-#endif
         /// Bounds everything up to `runRelay`, including the TLS handshake of a secure listener.
         client.armHandshakeDeadline(ctx.config.handshake_timeout_ms);
 
@@ -345,7 +331,6 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
             "ACME certificate provisioning is not supported by clickhouse-proxy; remove the 'acme' section "
             "and provide the certificates in the 'openSSL.server' section");
 
-#if USE_SSL
     /// A `mysql` listener switches to TLS in-band when the proxy terminates the handshake,
     /// and offers it to the clients if a server certificate is configured.
     bool in_band_tls = false;
@@ -356,10 +341,6 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
         server_tls_context = makeServerTLSContext(abstract_config);
     if (anyBackendSecure())
         client_tls_context = makeClientTLSContext(abstract_config);
-#else
-    if (anySecureListener() || anyBackendSecure())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS features require a build with SSL support");
-#endif
 
     /// A broken SSH credential must fail startup, not every accepted connection.
     for (const auto & listener : config.listeners)
@@ -376,16 +357,11 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
     bindAndListen();
 
     router = std::make_unique<Router>(config, config.health_check.enabled);
-#if USE_SSL
     health = std::make_unique<HealthMonitor>(config, *router, client_tls_context);
-#else
-    health = std::make_unique<HealthMonitor>(config, *router);
-#endif
 
     /// One shared, read-only handler context per listener.
     for (const auto & listener : config.listeners)
     {
-#if USE_SSL
         auto ctx = std::make_unique<FrontendContext>(FrontendContext{
             .config = config,
             .listener = listener,
@@ -394,14 +370,6 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
             .client_tls_context = client_tls_context,
             .log = log,
         });
-#else
-        auto ctx = std::make_unique<FrontendContext>(FrontendContext{
-            .config = config,
-            .listener = listener,
-            .router = *router,
-            .log = log,
-        });
-#endif
         frontend_contexts.push_back(std::move(ctx));
     }
 

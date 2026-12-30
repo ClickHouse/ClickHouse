@@ -10,9 +10,7 @@
 
 #include <optional>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 namespace Poco::Util
 {
@@ -22,7 +20,6 @@ class AbstractConfiguration;
 namespace DB::Proxy
 {
 
-#if USE_SSL
 
 /// Build a server-side TLS context from the `openSSL.server.*` config section (certificate,
 /// key, verification mode, ciphers, protocols). The certificate is loaded once, at startup.
@@ -32,7 +29,6 @@ Poco::Net::Context::Ptr makeServerTLSContext(const Poco::Util::AbstractConfigura
 /// proxy-to-backend leg (re-encrypt mode).
 Poco::Net::Context::Ptr makeClientTLSContext(const Poco::Util::AbstractConfiguration & config);
 
-#endif
 
 /// Read the leading TLS record from the connection (recording it for forwarding) and extract the
 /// server name from the ClientHello SNI extension. Returns nothing if the bytes are not a TLS

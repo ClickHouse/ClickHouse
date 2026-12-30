@@ -23,9 +23,7 @@
 #include <cctype>
 #include <chrono>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 
 namespace DB
@@ -219,7 +217,6 @@ FiberSocket connectToBackend(const FrontendContext & ctx, Backend & backend, boo
         FiberSocket socket;
         if (encrypt)
         {
-#if USE_SSL
             /// The backend leg is a connection to the backend, so it announces - and, when
             /// `openSSL.client.extendedVerification` is not disabled, is verified against - the backend's own name.
             /// Reusing the name the client asked for (an HTTP `Host` header, a client SNI) would verify
@@ -229,9 +226,6 @@ FiberSocket connectToBackend(const FrontendContext & ctx, Backend & backend, boo
             /// to any user (`ssl_certificates`) on the backends.
             socket = FiberSocket::connectTLS(
                 address, ctx.config.connect_timeout_ms, ctx.client_tls_context, backend.config().host);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot connect to a secure backend: built without SSL support");
-#endif
         }
         else
         {

@@ -60,12 +60,10 @@ void handleNative(FiberSocket & client, const FrontendContext & ctx)
         return;
     }
 
-#if USE_SSL
     /// On a TLS-terminating listener the handshake has completed by now (the Hello was read through
     /// it), so the server name the client asked for is known: route `host` rules by it.
     if (ctx.listener.secure)
         attributes.host = Poco::toLower(client.tlsServerName());   /// DNS hostnames are case-insensitive.
-#endif
 
     RouteResult route = routeConnection(ctx, attributes);
     if (!route.backend)

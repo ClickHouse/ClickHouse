@@ -19,10 +19,8 @@ struct FrontendContext
     const ProxyConfiguration & config;
     const ListenerConfig & listener;
     Router & router;
-#if USE_SSL
     Poco::Net::Context::Ptr server_tls_context;  /// For terminating TLS on secure listeners.
     Poco::Net::Context::Ptr client_tls_context;  /// For the proxy-to-backend TLS leg.
-#endif
     LoggerPtr log;
 };
 

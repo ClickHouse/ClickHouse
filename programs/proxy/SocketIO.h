@@ -14,9 +14,7 @@
 
 #include <memory>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 namespace DB::Proxy
 {
@@ -70,7 +68,6 @@ public:
     /// Connect to an address (plaintext). Throws on failure.
     static FiberSocket connect(const Poco::Net::SocketAddress & address, UInt64 timeout_ms);
 
-#if USE_SSL
     /// Connect to an address and perform a client-side TLS handshake, sending @p sni as the server name.
     static FiberSocket connectTLS(
         const Poco::Net::SocketAddress & address, UInt64 timeout_ms,
@@ -88,7 +85,6 @@ public:
     /// The server name (SNI) the client sent in the TLS handshake of a TLS-terminated socket,
     /// or an empty string. Only meaningful after the handshake, i.e. after the first read.
     String tlsServerName();
-#endif
 
     /// Finish the server-side TLS handshake of a TLS-terminated socket, which otherwise runs on the first I/O.
     /// A no-op on a plaintext socket or once the handshake is done. Throws if the handshake fails.

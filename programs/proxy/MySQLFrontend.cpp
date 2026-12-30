@@ -162,11 +162,7 @@ void terminateAndRoute(FiberSocket & client, const FrontendContext & ctx)
     /// TLS is negotiated in-band: the client answers the greeting with an `SSLRequest` and switches to TLS
     /// before it sends the `HandshakeResponse` with the user and the database. The proxy terminates it,
     /// so it offers TLS when it has a server certificate. The backend leg stays in plaintext.
-#if USE_SSL
     const bool offer_tls = !ctx.server_tls_context.isNull();
-#else
-    const bool offer_tls = false;
-#endif
 
     uint8_t client_seq = 0;
     {
@@ -187,10 +183,8 @@ void terminateAndRoute(FiberSocket & client, const FrontendContext & ctx)
         if (!offer_tls || static_cast<UInt8>(first_packet[3]) != client_seq)
             throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Unexpected MySQL `SSLRequest` of the client");
         ++client_seq;
-#if USE_SSL
         client.startServerTLS(ctx.server_tls_context);
         client.setTimeouts(ctx.config.handshake_timeout_ms, ctx.config.send_timeout_ms);
-#endif
     }
 
     /// Created only now: the buffers read and write through the TLS session, if the client asked for one.

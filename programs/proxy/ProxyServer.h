@@ -70,10 +70,8 @@ private:
     std::unique_ptr<Router> router;
     std::unique_ptr<HealthMonitor> health;
 
-#if USE_SSL
     Poco::Net::Context::Ptr server_tls_context;
     Poco::Net::Context::Ptr client_tls_context;
-#endif
 
     std::vector<std::unique_ptr<FrontendContext>> frontend_contexts;
     std::vector<std::unique_ptr<Poco::Net::ServerSocket>> listen_sockets;

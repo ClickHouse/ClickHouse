@@ -31,7 +31,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_SCHEDULE_TASK;
-    extern const int SUPPORT_IS_DISABLED;
 }
 }
 
@@ -71,7 +70,6 @@ int runCheck(CheckTask * task) noexcept
 
 }
 
-#if USE_SSL
 HealthMonitor::HealthMonitor(const ProxyConfiguration & config_, Router & router_, Poco::Net::Context::Ptr client_tls_context_)
     : config(config_)
     , router(router_)
@@ -79,14 +77,6 @@ HealthMonitor::HealthMonitor(const ProxyConfiguration & config_, Router & router
     , log(getLogger("ProxyHealth"))
 {
 }
-#else
-HealthMonitor::HealthMonitor(const ProxyConfiguration & config_, Router & router_)
-    : config(config_)
-    , router(router_)
-    , log(getLogger("ProxyHealth"))
-{
-}
-#endif
 
 HealthMonitor::~HealthMonitor() = default;
 
@@ -133,15 +123,11 @@ void HealthMonitor::probePort(Backend & backend, UInt16 health_key, UInt16 port)
         FiberSocket socket;
         if (backend.config().secure)
         {
-#if USE_SSL
             /// Every port of a secure backend is reached over TLS (see `connectToBackend`), so the probe has to
             /// complete the same handshake: a TCP connect alone would keep a backend with a broken certificate
             /// in rotation, while every client connection to it fails.
             chassert(client_tls_context);   /// Created at startup whenever any backend is secure.
             socket = FiberSocket::connectTLS(address, config.health_check.timeout_ms, client_tls_context, backend.config().host);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot check a secure backend: built without SSL support");
-#endif
         }
         else
         {
@@ -181,13 +167,9 @@ void HealthMonitor::pollResources(Backend & backend)
         FiberSocket socket;
         if (backend.config().secure)
         {
-#if USE_SSL
             /// A secure backend serves HTTPS only; poll it over TLS like the frontends connect to it.
             chassert(client_tls_context);   /// Created at startup whenever any backend is secure.
             socket = FiberSocket::connectTLS(address, config.health_check.timeout_ms, client_tls_context, backend.config().host);
-#else
-            return;
-#endif
         }
         else
         {

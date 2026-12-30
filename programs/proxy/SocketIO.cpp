@@ -14,13 +14,11 @@
 #include <cerrno>
 #include <sys/socket.h>
 
-#if USE_SSL
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
-#endif
 
 namespace DB
 {
@@ -139,7 +137,6 @@ FiberSocket FiberSocket::connect(const Poco::Net::SocketAddress & address, UInt6
     return result;
 }
 
-#if USE_SSL
 FiberSocket FiberSocket::connectTLS(
     const Poco::Net::SocketAddress & address, UInt64 timeout_ms,
     Poco::Net::Context::Ptr context, const String & sni)
@@ -181,9 +178,7 @@ FiberSocket FiberSocket::adoptTLS(int fd, Poco::Net::Context::Ptr context)
     result.is_plaintext = false;
     return result;
 }
-#endif
 
-#if USE_SSL
 void FiberSocket::startServerTLS(Poco::Net::Context::Ptr context)
 {
     chassert(is_plaintext && adopted_fd >= 0);
@@ -196,11 +191,9 @@ void FiberSocket::startServerTLS(Poco::Net::Context::Ptr context)
     is_plaintext = false;
     completeTLSHandshake();
 }
-#endif
 
 void FiberSocket::completeTLSHandshake()
 {
-#if USE_SSL
     if (is_plaintext)
         return;
     auto * impl = dynamic_cast<Poco::Net::SecureStreamSocketImpl *>(socket.impl());
@@ -234,7 +227,6 @@ void FiberSocket::completeTLSHandshake()
     {
         throw Exception(ErrorCodes::NETWORK_ERROR, "TLS peer certificate verification failed: {}", e.displayText());
     }
-#endif
 }
 
 int FiberSocket::receive(char * buffer, int length)
@@ -285,13 +277,11 @@ void FiberSocket::setTimeouts(UInt64 receive_ms, UInt64 send_ms)
 
 void FiberSocket::enableFullDuplex()
 {
-#if USE_SSL
     if (is_plaintext)
         return;
     auto * impl = dynamic_cast<Poco::Net::SecureStreamSocketImpl *>(socket.impl());
     chassert(impl);
     impl->setIndependentReadWrite(true);
-#endif
 }
 
 void FiberSocket::close()

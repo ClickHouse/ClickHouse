@@ -7,14 +7,12 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 
-#if USE_SSL
 #include <Server/CertificateReloader.h>
 
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SSLManager.h>
 #include <Poco/Net/Utility.h>
 #include <Poco/StringTokenizer.h>
-#endif
 
 
 namespace DB
@@ -28,7 +26,6 @@ namespace ErrorCodes
 namespace DB::Proxy
 {
 
-#if USE_SSL
 
 using Poco::Net::Context;
 using SSLManager = Poco::Net::SSLManager;
@@ -160,7 +157,6 @@ Poco::Net::Context::Ptr makeClientTLSContext(const Poco::Util::AbstractConfigura
     return ctx;
 }
 
-#endif
 
 namespace
 {
