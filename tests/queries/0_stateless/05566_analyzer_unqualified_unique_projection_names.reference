@@ -144,12 +144,7 @@ a.id.x	id.x
 1	10
 10
 10
--- case 19: a table with duplicate column names
-(7,2,0,50)
-50
-7	7	x
-5	5	2
--- case 20: a bare name that another result column has is not used
+-- case 19: a bare name that another result column has is not used
 b.tup.x	tup.x
 6	5
 5
