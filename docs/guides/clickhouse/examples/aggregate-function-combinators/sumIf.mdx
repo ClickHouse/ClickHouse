@@ -49,8 +49,8 @@ In this case, it will sum: 100.50 + 200.75 + 300.00 + 175.25.
 
 ### Calculate trading volume by price direction {#calculate-trading-vol-price-direction}
 
-In this example we'll use the `stock` table available at [ClickHouse playground](https://sql.clickhouse.com/)
-to calculate trading volume by price direction in the first half of the year 2002.
+This example uses `datasets.stocks_daily` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets)
+to calculate trading volume by price direction in 2002.
 
 ```sql title="Query"
 SELECT 
@@ -59,7 +59,7 @@ SELECT
     formatReadableQuantity(sumIf(volume, price < open)) AS volume_on_down_days,
     formatReadableQuantity(sumIf(volume, price = open)) AS volume_on_neutral_days,
     formatReadableQuantity(sum(volume)) AS total_volume
-FROM stock.stock
+FROM datasets.stocks_daily
 WHERE date BETWEEN '2002-01-01' AND '2002-12-31'
 GROUP BY month
 ORDER BY month;
@@ -84,7 +84,7 @@ ORDER BY month;
 
 ### Calculate trading volume by stock symbol {#calculate-trading-volume}
 
-In this example we'll use the `stock` table available at [ClickHouse playground](https://sql.clickhouse.com/)
+This example uses `datasets.stocks_daily` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets)
 to calculate trading volume by stock symbol in 2006 for three of the largest tech
 companies at the time.
 
@@ -96,7 +96,7 @@ SELECT
     formatReadableQuantity(sumIf(volume, symbol = 'GOOG')) AS google_volume,
     sum(volume) AS total_volume,
     round(sumIf(volume, symbol IN ('AAPL', 'MSFT', 'GOOG')) / sum(volume) * 100, 2) AS major_tech_percentage
-FROM stock.stock
+FROM datasets.stocks_daily
 WHERE date BETWEEN '2006-01-01' AND '2006-12-31'
 GROUP BY month
 ORDER BY month;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <IO/Operators.h>
-#include <Core/Names.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
 #include <DataTypes/NestedUtils.h>
@@ -55,15 +54,6 @@ struct AnalysisTableExpressionData
     mutable bool column_membership_sets_populated = false;
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
-
-    /// Generated internal names of disambiguated duplicate subquery columns (e.g. `7_1`): in the column-node
-    /// map so the planner addresses each duplicate distinctly, but not user-addressable.
-    NameSet hidden_column_names;
-
-    bool isHiddenColumnName(std::string_view name) const
-    {
-        return !hidden_column_names.empty() && hidden_column_names.contains(std::string(name));
-    }
 
     void ensureColumnMembershipSetsArePopulated() const;
 
