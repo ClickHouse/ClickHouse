@@ -48,6 +48,7 @@ public:
         /// But it can be enabled in query sent via http interface.
         format_settings.json.valid_output_on_exception = false;
         format_settings.xml.valid_output_on_exception = false;
+        format_settings.write_utf8_bom = false;
     }
 
     [[nodiscard]] String getName() const override { return function_name; }

@@ -17,13 +17,12 @@ public:
         SharedHeader header,
         size_t num_inputs,
         AggregatingTransformParamsPtr params,
-        const SortDescription & description,
+        const PositionalSortDescription & description,
         size_t max_block_size_rows,
         size_t max_block_size_bytes,
         size_t limit_hint_ = 0)
         : IMergingTransform(
             num_inputs, header, std::make_shared<Block>(Block{}), /*have_all_inputs_=*/ true, /*limit_hint_=*/ 0, /*always_read_till_end_=*/ false,
-            header,
             num_inputs,
             params,
             description,
