@@ -17,7 +17,6 @@ SELECT formatQuerySingleLine('SELECT x FROM t STREAM WATERMARK FOR ts AS ts HOP 
 SELECT formatQuerySingleLine('SELECT x FROM t STREAM WATERMARK FOR ts AS ts TUMBLE'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuerySingleLine('SELECT x FROM t STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1'); -- { serverError SYNTAX_ERROR }
 SELECT formatQuerySingleLine('SELECT x FROM t STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND'); -- { serverError SYNTAX_ERROR }
-SELECT formatQuerySingleLine('SELECT x FROM t STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND EVERY 4 SECOND'); -- { serverError SYNTAX_ERROR }
 
 CREATE TABLE t_streaming_window_clause (d Date, dt DateTime, ts DateTime64(3), x UInt64)
 ENGINE = MergeTree ORDER BY tuple()

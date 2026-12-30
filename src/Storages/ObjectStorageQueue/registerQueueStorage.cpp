@@ -104,7 +104,14 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
-    StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
+    StorageObjectStorageConfiguration::initialize(
+        *configuration,
+        args.engine_args,
+        args.getLocalContext(),
+        false,
+        &args.table_id,
+        args.mode,
+        args.is_restore_from_backup);
 
     // Use format settings from global server context + settings from
     // the SETTINGS clause of the create query. Settings from current
@@ -548,6 +555,7 @@ Default value: Number of CPUs or 16.
 
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
+In `ordered` mode with `buckets = 1` all files share one processed position, so the files are inserted by one `INSERT`.
 
 <Note>
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.
