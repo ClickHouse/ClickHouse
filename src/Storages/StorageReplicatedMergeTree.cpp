@@ -2717,6 +2717,15 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
             if (isRetryableException(std::current_exception()))
             {
+                if (keeps_registered_identity)
+                {
+                    /// The candidate is the very part registered in Keeper and does not look broken:
+                    /// move it back and fail the entry, so it is retried later instead of replacing
+                    /// the local copy by a fetch of the whole part from another replica.
+                    LOG_INFO(log, "Unable to load part {} because of a transient error, will retry the entry later", detached_part_info.dir_name);
+                    rename_parts.rollBackAll();
+                    throw;
+                }
                 tryLogCurrentException(log, fmt::format("unable to load part {}, however it does not look as broken, ignore it", detached_part_info.dir_name));
             }
             else

@@ -281,3 +281,43 @@ def test_unreadable_seed_falls_back_to_fetch(started_cluster):
 
     for node in (source, destination):
         node.query(f"DROP TABLE {table} SYNC")
+
+
+def test_transient_seed_error_retries_instead_of_fetch(started_cluster):
+    # A transient error while checking a healthy seed retries the entry instead of fetching the part.
+    table = "seed_transient_error"
+    zk_path = "/clickhouse/tables/reuse_detached_seed_transient_error"
+    settings = "min_bytes_for_wide_part = 0"
+    source, destination = create_seed_pair(table, zk_path, settings)
+    source.query(f"INSERT INTO {table} VALUES (1, 10); SYSTEM STOP REPLICATED SENDS {table}")
+    parts = active_parts(source, table)
+    backup = backup_parts(source, table, parts)
+
+    create_seeded_destination(destination, table, zk_path, settings, parts, backup)
+    fetches = successful_fetches(destination)
+    destination.query("SYSTEM ENABLE FAILPOINT check_data_part_retryable_error")
+    try:
+        source.query(f"SYSTEM START REPLICATED SENDS {table}")
+        destination.query(f"SYSTEM START FETCHES {table}")
+        assert_eq_with_retry(
+            destination,
+            "SELECT num_tries > 1 AND last_exception LIKE '%Injected transient error%' "
+            f"FROM system.replication_queue WHERE database = 'default' AND table = '{table}'",
+            "1",
+            retry_count=120,
+        )
+        assert active_parts(destination, table) == []
+        assert successful_fetches(destination) == fetches
+        assert destination.query(
+            f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{table}'"
+        ).splitlines() == parts
+    finally:
+        destination.query("SYSTEM DISABLE FAILPOINT check_data_part_retryable_error")
+
+    destination.query(f"SYSTEM SYNC REPLICA {table}")
+    assert active_parts(destination, table) == parts
+    assert successful_fetches(destination) == fetches
+    assert destination.query(f"SELECT k, v FROM {table}") == "1\t10\n"
+
+    for node in (source, destination):
+        node.query(f"DROP TABLE {table} SYNC")

@@ -14403,7 +14403,7 @@ DetachedPartsInfo MergeTreeData::getDetachedParts(const std::optional<String> & 
         /// Note: we don't care about TOCTOU issue here.
         if (exact_part_name)
         {
-            if (disk->existsDirectory(fs::path(detached_path) / *exact_part_name))
+            if (disk->existsDirectory(pathToGenericString(fs::path(detached_path) / *exact_part_name)))
                 res.push_back(DetachedPartInfo::parseDetachedPartName(disk, *exact_part_name, format_version));
         }
         else if (disk->existsDirectory(detached_path))
