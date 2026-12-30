@@ -93,10 +93,14 @@ SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
 
 -- The ordering is structural: the CTE gate stays at the plan root, matched without a leading
 -- wildcard because only the root step is unindented, and the set gate sits under it.
-SELECT countIf(explain LIKE 'MaterializingCTEs%') AS cte_gate_at_root, countIf(explain LIKE '%CreatingSets (Create sets before main query execution)%') AS set_gates
+-- `body_is_shared` tells the plan with the buffer from the one with a duplicated body.
+SELECT countIf(explain LIKE 'MaterializingCTEs%') AS cte_gate_at_root, countIf(explain LIKE '%CreatingSets (Create sets before main query execution)%') AS set_gates, countIf(explain LIKE '%ReadFromCommonBuffer%') > 0 AS body_is_shared
 FROM (EXPLAIN PLAN WITH mat AS MATERIALIZED (SELECT 2 AS y) SELECT * FROM (SELECT (SELECT x) AS s, m FROM (SELECT arrayJoin([1, 2, 3]) AS x, x IN (SELECT y FROM mat) AS m GROUP BY x, m)) SETTINGS correlated_subqueries_use_in_memory_buffer = 0);
 
-SELECT countIf(explain LIKE 'MaterializingCTEs%') AS cte_gate_at_root, countIf(explain LIKE '%CreatingSets (Create sets before main query execution)%') AS set_gates
+SELECT countIf(explain LIKE 'MaterializingCTEs%') AS cte_gate_at_root, countIf(explain LIKE '%CreatingSets (Create sets before main query execution)%') AS set_gates, countIf(explain LIKE '%ReadFromCommonBuffer%') > 0 AS body_is_shared
+FROM (EXPLAIN PLAN WITH mat AS MATERIALIZED (SELECT 2 AS y) SELECT * FROM (SELECT (SELECT x) AS s, m FROM (SELECT arrayJoin([1, 2, 3]) AS x, x IN (SELECT y FROM mat) AS m GROUP BY x, m)) SETTINGS correlated_subqueries_default_join_kind = 'left');
+
+SELECT countIf(explain LIKE 'MaterializingCTEs%') AS cte_gate_at_root, countIf(explain LIKE '%CreatingSets (Create sets before main query execution)%') AS set_gates, countIf(explain LIKE '%ReadFromCommonBuffer%') > 0 AS body_is_shared
 FROM (EXPLAIN PLAN WITH mat AS MATERIALIZED (SELECT 2 AS y) SELECT * FROM (SELECT (SELECT x) AS s, m FROM (SELECT arrayJoin([1, 2, 3]) AS x, x IN (SELECT y FROM mat) AS m GROUP BY x, m)) SETTINGS correlated_subqueries_use_in_memory_buffer = 1);
 
 -- { echoOff }
