@@ -1,13 +1,5 @@
-buf_exchange old rows
-mv_exchange old rows
-rmv_exchange old rows
-buf_mv_exchange old rows
-buf_replace old rows
-mv_replace old rows
-buf_merge old rows
-mv_merge old rows
-buf_grant old rows
-mv_grant old rows
-mv_replicas new rows
-rmv_refresh old rows
+Buffer: the rows of one table
+refreshable view: the rows of one table
+view with parallel replicas: the rows of one table
+view: the rows of one table
 3
