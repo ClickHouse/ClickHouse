@@ -9,8 +9,6 @@
 #include <base/unit.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
 
-#include <Poco/JSON/Stringifier.h>
-
 #include <algorithm>
 
 namespace DB
@@ -76,7 +74,7 @@ String propertiesToJSON(const std::map<String, String> & properties)
     Poco::JSON::Object json;
     for (const auto & [key, value] : properties)
         json.set(key, value);
-    return Poco::JSON::Stringifier::stringify(json);
+    return IcebergRESTCatalog::toJSONString(json);
 }
 
 std::map<String, String> propertiesFromJSON(const String & data, const String & path)
@@ -106,7 +104,7 @@ String tableNodeToJSON(const TableNode & node)
     Poco::JSON::Object json;
     json.set("uuid", node.uuid);
     json.set("location", node.location);
-    return Poco::JSON::Stringifier::stringify(json);
+    return IcebergRESTCatalog::toJSONString(json);
 }
 
 TableNode tableNodeFromJSON(const String & data, const String & path)

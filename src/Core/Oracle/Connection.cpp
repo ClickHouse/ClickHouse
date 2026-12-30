@@ -28,6 +28,7 @@
 
 #include <fmt/ranges.h>
 
+#if USE_SSL
 #include <Common/OpenSSLHelpers.h>
 #include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SecureStreamSocket.h>
@@ -35,13 +36,13 @@
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
+#endif
 
 #if defined(OS_WINDOWS)
 /// Declares `WSAPOLLFD`, the `POLL*` flags and `WSAPoll`. There is no <poll.h>.
 #include <Poco/UnWindows.h>
 #include <winsock2.h>
 #else
-#include <fcntl.h>
 #include <poll.h>
 #endif
 #include <unistd.h>
@@ -63,6 +64,7 @@ namespace ErrorCodes
     extern const int ORACLE_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int SOCKET_TIMEOUT;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
@@ -219,6 +221,7 @@ String getTypeName(UInt8 type)
 }
 
 
+#if USE_SSL
 namespace
 {
 
@@ -244,12 +247,14 @@ int verifyCertificate(int ok, X509_STORE_CTX * store)
 }
 
 }
+#endif
 
 void prepareTLSContext(ConnectionSettings & settings)
 {
     if (!settings.secure)
         return;
 
+#if USE_SSL
     /// The strict mode has no exemption from the check of the host name for the servers on the loopback interface.
     Poco::Net::Context::Params params;
     params.verificationMode = settings.verify_certificate ? Poco::Net::Context::VERIFY_STRICT : Poco::Net::Context::VERIFY_NONE;
@@ -285,6 +290,10 @@ void prepareTLSContext(ConnectionSettings & settings)
     }
 
     settings.tls_context = context;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "TLS connections to Oracle are disabled, because ClickHouse was built without SSL support");
+#endif
 }
 
 
@@ -444,6 +453,7 @@ void Transport::connect(const String & host, UInt16 port)
 
 void Transport::startTLS()
 {
+#if USE_SSL
     if (!settings.tls_context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The TLS context of a connection to Oracle is not prepared");
 
@@ -459,17 +469,21 @@ void Transport::startTLS()
             "Cannot establish a TLS connection to the Oracle server {}: {}", peer_description, e.displayText());
     }
     secure = true;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "TLS connections to Oracle are disabled, because ClickHouse was built without SSL support");
+#endif
 }
 
 void Transport::renegotiateTLS()
 {
-#if defined(OS_WINDOWS)
+#if USE_SSL && defined(OS_WINDOWS)
     /// The new TLS session needs a copy of the descriptor of the socket (see below),
     /// and the way to copy a socket on Windows is not implemented here.
     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
         "The Oracle server {} asked for a TLS handshake on an established connection, which is not supported on Windows",
         peer_description);
-#else
+#elif USE_SSL
     if (!secure)
         throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
             "The Oracle server {} asked for a TLS handshake on a connection without TLS", peer_description);
@@ -481,7 +495,7 @@ void Transport::renegotiateTLS()
     if (!old_impl)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of a TLS socket");
 
-    const int new_fd = ::fcntl(old_impl->sockfd(), F_DUPFD_CLOEXEC, 0);
+    const int new_fd = ::dup(old_impl->sockfd());
     if (new_fd < 0)
         throw ErrnoException(ErrorCodes::NETWORK_ERROR, "Cannot duplicate a socket");
 
@@ -511,6 +525,9 @@ void Transport::renegotiateTLS()
     setSocketTimeouts();
     startTLS();
     createBuffers();
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "TLS connections to Oracle are disabled, because ClickHouse was built without SSL support");
 #endif
 }
 
@@ -612,9 +629,11 @@ void Transport::waitForData()
                 "Timeout exceeded while waiting for a response of the Oracle server {} ({} seconds)",
                 peer_description, timeout.totalSeconds());
 
+#if USE_SSL
         /// Decrypted data may wait inside the TLS layer, where `poll` does not see it.
         if (secure && socket->available() > 0)
             return;
+#endif
 
         const int timeout_ms = static_cast<int>(std::min<Int64>(remaining_ms, std::numeric_limits<int>::max()));
 
@@ -946,11 +965,8 @@ private:
         /// The banner of the server, terminated with zero.
         size_t banner_size = 0;
         while (readUInt8(in) != 0)
-        {
-            ++banner_size;
-            if (banner_size > MAX_NAME_SIZE)
+            if (++banner_size > MAX_NAME_SIZE)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too long banner of the Oracle server");
-        }
 
         connection.server_charset = readUInt16LE(in);
         readUInt8(in); /// The flags of the server.
@@ -1668,8 +1684,7 @@ void Connection::connect()
 
         if (packet.type == PacketType::REDIRECT)
         {
-            ++num_redirects;
-            if (num_redirects > MAX_REDIRECTS)
+            if (++num_redirects > MAX_REDIRECTS)
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Too many redirects from the Oracle server {}", transport.getPeerDescription());
             if (packet.payload.size() < 2)
                 throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Too short redirect packet from the Oracle server");
@@ -1722,8 +1737,7 @@ void Connection::connect()
 
         if (packet.type == PacketType::RESEND)
         {
-            ++num_resends;
-            if (num_resends > MAX_RESENDS)
+            if (++num_resends > MAX_RESENDS)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
                     "Too many requests to repeat the connect packet from the Oracle server {}", transport.getPeerDescription());
             if (packet.flags & PacketFlags::TLS_RENEGOTIATE)
@@ -1784,8 +1798,7 @@ void Connection::writeFunctionHeader(UInt8 function_code)
     {
         writeUInt8(out, message_type);
         writeUInt8(out, code);
-        ++sequence_number;
-        if (sequence_number == 0)
+        if (++sequence_number == 0)
             sequence_number = 1;
         writeUInt8(out, sequence_number);
         if (field_version >= FieldVersion::V23_1_EXT_1)
@@ -1808,6 +1821,7 @@ void Connection::writeFunctionHeader(UInt8 function_code)
 
 void Connection::authenticate()
 {
+#if USE_SSL
     const auto write_parameter = [&](std::string_view name, std::string_view value, UInt32 flags = 0)
     {
         writeBytesWithTwoLengths(out, name);
@@ -1941,6 +1955,10 @@ void Connection::authenticate()
     }
 
     LOG_TRACE(log, "Connected to the Oracle server {} version {} as `{}`", transport.getPeerDescription(), server_version, settings.user);
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "Connections to Oracle are disabled, because ClickHouse was built without SSL support, which the authentication needs");
+#endif
 }
 
 void Connection::initializeSession()

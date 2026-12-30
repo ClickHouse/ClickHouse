@@ -21,10 +21,10 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/castColumn.h>
-#include <base/sort.h>
 #include <base/unaligned.h>
 
 #include <theta_sketch.hpp>
+#include <theta_union.hpp>
 #endif
 
 namespace DB
@@ -44,7 +44,6 @@ namespace
 #if USE_DATASKETCHES
 
 constexpr UInt32 ICEBERG_TIMESTAMP_SCALE = 6;
-constexpr size_t NOMINAL_SIZE = size_t{1} << datasketches::theta_constants::DEFAULT_LG_K;
 
 std::optional<DataTypePtr> getCastType(const DataTypePtr & type)
 {
@@ -145,6 +144,7 @@ struct PuffinColumnThetaSketch::Impl
     Impl(DataTypePtr type_, DataTypePtr cast_to_)
         : type(std::move(type_))
         , cast_to(std::move(cast_to_))
+        , sketch(datasketches::update_theta_sketch::builder().build())
     {
     }
 
@@ -166,91 +166,26 @@ struct PuffinColumnThetaSketch::Impl
     void update(const ColumnPtr & column, std::optional<NullMapView> null_map)
     {
         const auto encoded = encode(column);
-        chassert(!isColumnConst(*encoded));
-        if (encoded->isFixedAndContiguous())
-        {
-            const char * data = encoded->getRawData().data();
-            const size_t width = encoded->sizeOfValueIfFixed();
-            /// With a constant width, the hash of a value compiles without its loop over blocks and its tail.
-            switch (width)
-            {
-                case 4: updateFixed(data, encoded->size(), 4, null_map); break;
-                case 8: updateFixed(data, encoded->size(), 8, null_map); break;
-                case 16: updateFixed(data, encoded->size(), 16, null_map); break;
-                default: updateFixed(data, encoded->size(), width, null_map); break;
-            }
-            return;
-        }
         for (size_t i = 0; i < encoded->size(); ++i)
         {
             if (null_map && (*null_map)[i])
                 continue;
             const auto value = encoded->getDataAt(i);
-            updateValue(value.data(), value.size());
+            if (!value.empty())
+                sketch.update(value.data(), value.size());
         }
     }
 
-    /// Row `i` is the `width` bytes at `data + i * width`.
-    ALWAYS_INLINE void updateFixed(const char * data, size_t rows, size_t width, const std::optional<NullMapView> & null_map)
+    [[nodiscard]] datasketches::compact_theta_sketch compact() const
     {
-        for (size_t i = 0; i < rows; ++i)
-            if (!null_map || !(*null_map)[i])
-                updateValue(data + i * width, width);
+        auto sketch_union = datasketches::theta_union::builder().build();
+        sketch_union.update(sketch);
+        return sketch_union.get_result();
     }
-
-    ALWAYS_INLINE void updateValue(const char * data, size_t size)
-    {
-        empty = false;
-        const uint64_t hash = datasketches::compute_hash(data, size, datasketches::DEFAULT_SEED);
-        if (hash == 0 || hash >= theta)
-            return;
-        uint64_t * slot = recent_hashes.empty() ? nullptr : &recent_hashes[hash % RECENT_HASHES_SIZE];
-        if (slot && *slot == hash)
-            return;
-        hashes.push_back(hash);
-        if (slot)
-            *slot = hash;
-        if (hashes.size() == 2 * NOMINAL_SIZE)
-        {
-            trim(hashes, theta);
-            recent_hashes.resize(RECENT_HASHES_SIZE);
-        }
-    }
-
-    static void trim(VectorWithMemoryTracking<uint64_t> & hashes, uint64_t & theta)
-    {
-        ::sort(hashes.begin(), hashes.end());
-        hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
-        if (hashes.size() > NOMINAL_SIZE)
-        {
-            theta = hashes[NOMINAL_SIZE];
-            hashes.resize(NOMINAL_SIZE);
-        }
-    }
-
-    [[nodiscard]] datasketches::compact_theta_sketch compact() const;
-
-    void reset()
-    {
-        empty = true;
-        theta = datasketches::theta_constants::MAX_THETA;
-        hashes.clear();
-        recent_hashes = VectorWithMemoryTracking<uint64_t>{};
-    }
-
-    static constexpr size_t RECENT_HASHES_SIZE = 4096;
 
     DataTypePtr type;
     DataTypePtr cast_to;
-    bool empty = true;
-    /// After `trim`, `hashes` are the k = `NOMINAL_SIZE` smallest distinct hashes seen, and `theta` is the (k + 1)-th once more than k were seen.
-    /// `theta_union` of an `update_theta_sketch` fed the same values keeps the same, as that sketch holds every distinct hash below its theta.
-    uint64_t theta = datasketches::theta_constants::MAX_THETA;
-    VectorWithMemoryTracking<uint64_t> hashes;
-    /// Direct-mapped by the hash, so a repeated value is not appended again; allocated at the first trim, so that small inserts into
-    /// wide tables do not hold it. A hash in its slot is in `hashes`: a trim drops only hashes not below the new theta, which
-    /// `updateValue` rejects first. 0 marks an empty slot.
-    VectorWithMemoryTracking<uint64_t> recent_hashes;
+    datasketches::update_theta_sketch sketch;
 };
 
 bool PuffinColumnThetaSketch::isSupportedType(const DataTypePtr & type)
@@ -270,17 +205,25 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr & type_)
 
 void PuffinColumnThetaSketch::update(const IColumn & column)
 {
-    const PuffinSketchInput input(column);
-    impl->update(input.nested, input.null_map);
+    const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    ColumnPtr nested = full_column;
+    std::optional<NullMapView> null_map;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
+    {
+        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
+        null_map = nullable->tryGetNullMapData();
+        nested = nullable->getNestedColumnPtr();
+    }
+    impl->update(nested, null_map);
 }
 
 namespace
 {
 
-PuffinSerializedSketch serializeCompact(const datasketches::compact_theta_sketch & compact)
+PuffinColumnThetaSketch::Serialized serializeCompact(const datasketches::compact_theta_sketch & compact)
 {
     const auto bytes = compact.serialize();
-    PuffinSerializedSketch result{
+    PuffinColumnThetaSketch::Serialized result{
         .bytes = String(reinterpret_cast<const char *>(bytes.data()), bytes.size()), .ndv = static_cast<UInt64>(compact.get_estimate())};
     if (static_cast<UInt8>(result.bytes[0]) >= 2)
         unalignedStoreLittleEndian<Float32>(result.bytes.data() + 12, 1.0f);
@@ -306,77 +249,27 @@ datasketches::compact_theta_sketch deserializeThetaSketch(std::string_view bytes
     }
 }
 
-/// Adapter for the public converting constructor of `compact_theta_sketch`; its constructor from raw fields is private.
-struct MergedThetaSketch
-{
-    bool empty = true;
-    uint64_t theta = datasketches::theta_constants::MAX_THETA;
-    VectorWithMemoryTracking<uint64_t> hashes;
-
-    [[nodiscard]] bool is_empty() const { return empty; }
-    [[nodiscard]] bool is_ordered() const { return true; }
-    [[nodiscard]] uint16_t get_seed_hash() const { return compute_seed_hash(datasketches::DEFAULT_SEED); }
-    [[nodiscard]] uint64_t get_theta64() const { return theta; }
-    [[nodiscard]] uint32_t get_num_retained() const { return static_cast<uint32_t>(hashes.size()); }
-    [[nodiscard]] std::allocator<uint64_t> get_allocator() const { return {}; }
-    [[nodiscard]] auto begin() const { return hashes.begin(); }
-    [[nodiscard]] auto end() const { return hashes.end(); }
-};
-
-/// The sketch of `theta_union` with `get_result(true)`, bit for bit, by merging in each input's sorted hashes, without its hash table and final sort.
-datasketches::compact_theta_sketch mergeThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
-{
-    MergedThetaSketch result;
-    auto & hashes = result.hashes;
-    for (const auto bytes : sketches)
-    {
-        const auto sketch = deserializeThetaSketch(bytes);
-        if (sketch.is_empty())
-            continue;
-        result.empty = false;
-        result.theta = std::min(result.theta, sketch.get_theta64());
-        const auto middle = static_cast<ptrdiff_t>(hashes.size());
-        hashes.insert(hashes.end(), sketch.begin(), sketch.end());
-        ::sort(hashes.begin() + middle, hashes.end());
-        std::inplace_merge(hashes.begin(), hashes.begin() + middle, hashes.end());
-        hashes.erase(std::unique(hashes.begin(), hashes.end()), hashes.end());
-        hashes.erase(std::lower_bound(hashes.begin(), hashes.end(), result.theta), hashes.end());
-        if (hashes.size() > NOMINAL_SIZE + 1)
-            hashes.resize(NOMINAL_SIZE + 1);
-    }
-    if (hashes.size() > NOMINAL_SIZE)
-    {
-        result.theta = hashes[NOMINAL_SIZE];
-        hashes.resize(NOMINAL_SIZE);
-    }
-    return datasketches::compact_theta_sketch(result, /*ordered=*/ true);
 }
 
-}
-
-datasketches::compact_theta_sketch PuffinColumnThetaSketch::Impl::compact() const
-{
-    MergedThetaSketch result{.empty = empty, .theta = theta, .hashes = hashes};
-    trim(result.hashes, result.theta);
-    return datasketches::compact_theta_sketch(result, /*ordered=*/ true);
-}
-
-PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
+PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
 {
     return serializeCompact(impl->compact());
 }
 
-PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
+PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
 {
     /// A union keeps at most the default number of hashes, which would drop precision from a single larger sketch.
     if (sketches.size() == 1)
         return serializeCompact(deserializeThetaSketch(sketches.front()));
-    return serializeCompact(mergeThetaSketches(sketches));
+    auto sketch_union = datasketches::theta_union::builder().build();
+    for (const auto bytes : sketches)
+        sketch_union.update(deserializeThetaSketch(bytes));
+    return serializeCompact(sketch_union.get_result());
 }
 
 void PuffinColumnThetaSketch::reset()
 {
-    impl->reset();
+    impl->sketch.reset();
 }
 
 #else
@@ -399,12 +292,12 @@ void PuffinColumnThetaSketch::update(const IColumn &)
 {
 }
 
-PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
+PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
 {
     return {};
 }
 
-PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
+PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Theta sketches are disabled, ClickHouse was built without DataSketches");
 }
@@ -421,7 +314,13 @@ PuffinColumnThetaSketch::~PuffinColumnThetaSketch() = default;
 
 PuffinBlob makeThetaSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv)
 {
-    return makeSketchBlobMetadata(PUFFIN_DATASKETCHES_THETA_BLOB_TYPE, field_id, snapshot_id, sequence_number, ndv);
+    PuffinBlob blob;
+    blob.type = PUFFIN_DATASKETCHES_THETA_BLOB_TYPE;
+    blob.fields = {field_id};
+    blob.snapshot_id = snapshot_id;
+    blob.sequence_number = sequence_number;
+    blob.properties.emplace("ndv", toString(ndv));
+    return blob;
 }
 
 #if USE_DATASKETCHES

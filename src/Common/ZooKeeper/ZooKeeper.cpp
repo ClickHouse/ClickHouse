@@ -22,7 +22,7 @@
 #include <Core/ServerUUID.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <base/sort.h>
 
 #include <Poco/Net/NetException.h>
@@ -554,29 +554,6 @@ Coordination::Error ZooKeeper::tryCreate(const std::string & path, const std::st
 {
     std::string path_created;
     return tryCreate(path, data, mode, path_created);
-}
-
-Int64 ZooKeeper::increment(const std::string & path, Int64 delta)
-{
-    Int64 value = 0;
-    const auto code = tryIncrement(path, delta, value);
-    if (code != Coordination::Error::ZOK)
-        throw KeeperException::fromPath(code, path);
-    return value;
-}
-
-Coordination::Error ZooKeeper::tryIncrement(const std::string & path, Int64 delta, Int64 & value)
-{
-    if (!isFeatureEnabled(DB::KeeperFeatureFlag::INCREMENT))
-        throw KeeperException::fromMessage(
-            Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
-
-    const Coordination::Requests requests{makeIncrementRequest(path, {}, delta)};
-    Coordination::Responses responses;
-    const auto code = tryMultiNoThrow(requests, responses);
-    if (code == Coordination::Error::ZOK)
-        value = dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
-    return code;
 }
 
 void ZooKeeper::createIfNotExists(const std::string & path, const std::string & data)
@@ -1142,8 +1119,7 @@ void ZooKeeper::removeChildrenRecursive(const std::string & path, RemoveExceptio
     }
 }
 
-bool ZooKeeper::tryRemoveChildrenRecursive(
-    const std::string & path, bool probably_flat, RemoveException keep_child, const std::function<void()> & throw_if_cancelled)
+bool ZooKeeper::tryRemoveChildrenRecursive(const std::string & path, bool probably_flat, RemoveException keep_child)
 {
     Strings children;
     if (tryGetChildren(path, children) != Coordination::Error::ZOK)
@@ -1152,9 +1128,6 @@ bool ZooKeeper::tryRemoveChildrenRecursive(
     bool removed_as_expected = true;
     while (!children.empty())
     {
-        if (throw_if_cancelled)
-            throw_if_cancelled();
-
         Coordination::Requests ops;
         Strings batch;
         ops.reserve(MULTI_BATCH_SIZE);
@@ -1168,14 +1141,14 @@ bool ZooKeeper::tryRemoveChildrenRecursive(
                 /// Will try to avoid recursive getChildren calls if child_path probably has no children.
                 /// It may be extremely slow when path contain a lot of leaf children.
                 if (!probably_flat)
-                    tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                    tryRemoveChildrenRecursive(child_path);
 
                 batch.push_back(child_path);
                 ops.emplace_back(zkutil::makeRemoveRequest(child_path, -1));
             }
             else if (keep_child.remove_subtree && !probably_flat)
             {
-                tryRemoveChildrenRecursive(child_path, /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                tryRemoveChildrenRecursive(child_path);
             }
 
             children.pop_back();
@@ -1208,7 +1181,7 @@ bool ZooKeeper::tryRemoveChildrenRecursive(
                 if (probably_flat)
                 {
                     /// It actually has children, let's remove them
-                    tryRemoveChildrenRecursive(batch[i], /*probably_flat=*/ false, RemoveException{}, throw_if_cancelled);
+                    tryRemoveChildrenRecursive(batch[i]);
                     tryRemove(batch[i]);
                 }
                 continue;
@@ -2194,26 +2167,6 @@ Coordination::RequestPtr makeSetRequest(const std::string & path, const std::str
     request->path = path;
     request->data = data;
     request->version = version;
-    return request;
-}
-
-Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder, Int64 delta)
-{
-    if (!placeholder.empty()
-        && (placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
-            || placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
-        throw Coordination::Exception(
-            Coordination::Error::ZBADARGUMENTS,
-            "The placeholder of an Increment request must be from {} to {} bytes long, got {} bytes",
-            Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE, placeholder.size());
-
-    if (delta < 1)
-        throw Coordination::Exception(Coordination::Error::ZBADARGUMENTS, "The delta of an Increment request must be at least 1, got {}", delta);
-
-    auto request = std::make_shared<Coordination::ZooKeeperIncrementRequest>();
-    request->path = path;
-    request->delta = delta;
-    request->placeholder = placeholder;
     return request;
 }
 

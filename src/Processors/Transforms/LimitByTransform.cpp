@@ -23,10 +23,10 @@ LimitByTransform::LimitByTransform(
     SharedHeader header,
     UInt64 group_length_,
     UInt64 group_offset_,
-    const ColumnNumbers & columns,
+    const Names & column_names,
     bool always_read_till_end_)
     : ISimpleTransform(header, header, true)
-    , filter(*header, columns, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this)
+    , filter(*header, column_names, group_offset_, computeGroupLimitEnd(group_length_, group_offset_), *this)
     , always_read_till_end(always_read_till_end_)
 {
 }
@@ -69,7 +69,7 @@ LimitBySortedStreamTransform::LimitBySortedStreamTransform(
     SharedHeader header,
     UInt64 group_length_,
     UInt64 group_offset_,
-    const PositionalSortDescription & sorted_columns_descr,
+    const SortDescription & sorted_columns_descr,
     bool always_read_till_end_,
     UInt64 outer_limit_,
     UInt64 final_limit_by_offset_)
@@ -82,13 +82,11 @@ LimitBySortedStreamTransform::LimitBySortedStreamTransform(
 {
     chassert(!outer_limit || !always_read_till_end);
 
-    for (const auto & key : sorted_columns_descr)
-    {
-        /// A constant key has the same value in every row, so it does not tell the groups apart.
-        const auto & column = header->getByPosition(key.column_number).column;
-        if (!column || !isColumnConst(*column))
-            grouping_key_positions.push_back(key.column_number);
-    }
+    Names key_names;
+    key_names.reserve(sorted_columns_descr.size());
+    for (const auto & column_description : sorted_columns_descr)
+        key_names.push_back(column_description.column_name);
+    grouping_key_positions = calculateLimitByKeyColumnsPositions(*header, key_names);
 
     previous_chunk_last_grouping_key_columns.reserve(grouping_key_positions.size());
     for (size_t position : grouping_key_positions)
@@ -110,7 +108,8 @@ void LimitBySortedStreamTransform::rememberLastGroupingKey(const Columns & chunk
     for (size_t key_idx = 0; key_idx < chunk_columns.size(); ++key_idx)
     {
         auto & previous_chunk_last_grouping_key_column = previous_chunk_last_grouping_key_columns[key_idx];
-        previous_chunk_last_grouping_key_column = previous_chunk_last_grouping_key_column->cloneEmpty();
+        if (!previous_chunk_last_grouping_key_column->empty())
+            previous_chunk_last_grouping_key_column->popBack(1);
         previous_chunk_last_grouping_key_column->insertFrom(*chunk_columns[key_idx], row_idx);
     }
 }

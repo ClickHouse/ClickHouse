@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn.h>
-#include <Core/ColumnNumbers.h>
+#include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>
@@ -36,7 +36,7 @@ public:
         SharedHeader header,
         UInt64 group_length_,
         UInt64 group_offset_,
-        const ColumnNumbers & columns,
+        const Names & column_names,
         bool always_read_till_end_ = false);
 
     String getName() const override { return "LimitByTransform"; }
@@ -78,7 +78,7 @@ public:
         SharedHeader header,
         UInt64 group_length_,
         UInt64 group_offset_,
-        const PositionalSortDescription & sorted_columns_descr,
+        const SortDescription & sorted_columns_descr,
         bool always_read_till_end_ = false,
         UInt64 outer_limit_ = 0,
         UInt64 final_limit_by_offset_ = 0);

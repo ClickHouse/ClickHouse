@@ -13,8 +13,7 @@
 
 #include <DataTypes/DataTypesNumber.h>
 
-#include <IO/WriteHelpers.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/TableJoin.h>
 
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -58,14 +57,17 @@ QueryPipeline buildJoinPipeline(
         }
     }
 
-    JoinClauseSpec clause;
+    TableJoin::JoinOnClause on_clause;
     for (size_t i = 0; i < key_length; ++i)
-        clause.keys.push_back({.left = i, .right = i, .null_safe = false});
+    {
+        on_clause.key_names_left.emplace_back(inputs[0]->getByPosition(i).name);
+        on_clause.key_names_right.emplace_back(inputs[1]->getByPosition(i).name);
+    }
 
     auto joining = std::make_shared<MergeJoinTransform>(
         kind,
         strictness,
-        clause,
+        on_clause,
         inputs, std::make_shared<const Block>(out_header), /* max_block_size = */ 0);
 
     if (asof_inequality != ASOFJoinInequality::None)
@@ -288,7 +290,7 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
         if (const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             Poco::Logger::root().setLevel(test_log_level);

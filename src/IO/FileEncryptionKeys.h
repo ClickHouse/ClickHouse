@@ -1,5 +1,8 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SSL
 #include <IO/FileEncryptionCommon.h>
 #include <Common/SecretString.h>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -35,3 +38,5 @@ struct Keys
 Keys parseKeysFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
 
 }
+
+#endif

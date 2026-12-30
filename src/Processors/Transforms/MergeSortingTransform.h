@@ -33,7 +33,7 @@ public:
     /// `external_merge_event_` counts the final merges of spilled runs for the operator that the sort serves.
     MergeSortingTransform(
         SharedHeader header,
-        const PositionalSortDescription & description_,
+        const SortDescription & description_,
         size_t max_merged_block_size_,
         size_t max_block_bytes,
         UInt64 limit_,
@@ -42,7 +42,6 @@ public:
         double remerge_lowered_memory_bytes_ratio_,
         size_t max_bytes_in_block_before_external_sort_,
         size_t max_bytes_in_query_before_external_sort_,
-        size_t min_bytes_in_block_before_external_sort_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         size_t min_free_disk_space_,
         size_t max_external_merge_fan_in_,
@@ -72,7 +71,6 @@ private:
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
-    size_t min_bytes_in_block_before_external_sort;
     TemporaryDataOnDiskScopePtr tmp_data;
     size_t min_free_disk_space;
     size_t max_block_bytes;

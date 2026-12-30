@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include "config.h"
+
 #include <IO/SocketPeerClosed.h>
 
 #include <netinet/in.h>
@@ -7,12 +9,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#if USE_SSL
 #include <Common/tests/gtest_ephemeral_certificate.h>
 
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 
 #include <fcntl.h>
+#endif
 
 using DB::Socket;
 using DB::SocketState;
@@ -135,6 +139,8 @@ TEST(SocketPeerClosed, InvalidFd)
     EXPECT_FALSE(Socket{}.isValid());
 }
 
+
+#if USE_SSL
 
 using DB::getSSLSocketState;
 using DB::isSSLPeerClosed;
@@ -340,3 +346,5 @@ TEST(SocketPeerClosed, SecureAbruptCloseIsClosed)
     EXPECT_EQ(SocketState::Closed, getSSLSocketState(p.client));
     EXPECT_TRUE(isSSLPeerClosed(p.client));
 }
+
+#endif

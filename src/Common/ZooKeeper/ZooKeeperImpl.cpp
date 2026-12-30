@@ -58,7 +58,9 @@
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include "config.h"
 
-#include <Poco/Net/SecureStreamSocket.h>
+#if USE_SSL
+#    include <Poco/Net/SecureStreamSocket.h>
+#endif
 
 #include <array>
 
@@ -380,6 +382,7 @@ void triggerWatchCallback(
     }
 }
 
+#if USE_SSL
 /// The host part of "<host>:<port>", split lexically at the same character Poco::Net::SocketAddress
 /// splits it at, so that a port spelled as a service name still resolves. The result is matched
 /// against a certificate, so an IPv6 literal loses its brackets; a shape naming no host is empty.
@@ -396,6 +399,7 @@ std::string peerHostName(const std::string & host_and_port)
 
     return host_and_port.substr(0, host_and_port.find(':'));
 }
+#endif
 
 }
 
@@ -522,20 +526,7 @@ ZooKeeper::ZooKeeper(
     }
 
     if (!args.auth_scheme.empty())
-    {
-        try
-        {
-            sendAuth(args.auth_scheme, String(args.identity));
-        }
-        catch (const Exception &)
-        {
-            throw;
-        }
-        catch (...)
-        {
-            throw Exception(Error::ZCONNECTIONLOSS, "Cannot authenticate to ZooKeeper: {}", DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
-        }
-    }
+        sendAuth(args.auth_scheme, String(args.identity));
 
     /// From now on, one thread writes to the socket and another one reads from it.
     if (socket.secure())
@@ -667,6 +658,7 @@ void ZooKeeper::connect(
                 /// Reset the state of previous attempt.
                 if (node.secure)
                 {
+#if USE_SSL
                     auto secure_socket = Poco::Net::SecureStreamSocket();
                     /// The certificate names the configured host while the socket connects to the
                     /// address it resolved to, so the name has to be carried explicitly. This is
@@ -674,6 +666,10 @@ void ZooKeeper::connect(
                     if (const auto peer_host_name = peerHostName(node.host); !peer_host_name.empty())
                         secure_socket.setPeerHostName(peer_host_name);
                     socket = secure_socket;
+#else
+                    throw Poco::Exception(
+                        "Communication with ZooKeeper over SSL is disabled because poco library was built without NetSSL support.");
+#endif
                 }
                 else
                 {
@@ -960,7 +956,7 @@ void ZooKeeper::sendThread()
 
     try
     {
-        while (!requests_queue.isFinishedAndEmpty())
+        while (!requests_queue.isFinished())
         {
             auto prev_bytes_sent = out->count();
 
@@ -1100,9 +1096,10 @@ void ZooKeeper::sendThread()
                     /// with no callback): receiveEvent() or finalize() will satisfy it. Disarm the guard.
                     callback_registered = true;
 
-                    /// keeper could apply it after we reconnect, so only close still goes out
-                    if (isExpired() && info.request->xid != close_xid)
-                        continue;
+                    if (requests_queue.isFinished() && info.request->xid != close_xid)
+                    {
+                        break;
+                    }
 
                     info.request->probably_sent = true;
                     info.request->write(getWriteBuffer(), use_xid_64, pass_opentelemetry_tracing_context);
@@ -1656,13 +1653,19 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
             }
         }
 
-        /// notify before the join, the send thread can hang in a socket write for minutes, see #96601
+        /// Mark session expired before joining send thread.
+        /// This is critical: isExpired() (which checks requests_queue.isFinished()) must return true
+        /// as soon as possible so that other threads calling getZooKeeper() can establish a new session
+        /// immediately, rather than waiting for the send thread to exit. The send thread may be blocked
+        /// in a socket write for minutes (e.g. if the Keeper server closed the connection but
+        /// SO_SNDTIMEO is ineffective due to signal interruptions resetting the timer — see #96601).
+        /// Without this, all Keeper-dependent operations hang until the send thread happens to unblock.
         expire_session_if_not_expired();
 
         if (!error_send)
         {
             /// Send thread will exit because:
-            /// 1. requests_queue is now finished and gets drained (checked in sendThread's while loop), or
+            /// 1. requests_queue is now finished (checked in sendThread's while loop), or
             /// 2. The close request was sent and close_xid breaks the loop, or
             /// 3. The socket write fails with an error
             send_thread.join();
@@ -1691,34 +1694,6 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
         if (!error_receive)
             receive_thread.join();
-
-        /// a watch gets registered on the response, so nobody else fires it for an unanswered request
-        auto expire_watches_of_request = [this](const RequestInfo & request_info)
-        {
-            auto expire_watch = [this](const WatchCallbackPtrOrEventPtr & watch)
-            {
-                if (!watch)
-                    return;
-
-                WatchResponse response;
-                response.type = SESSION;
-                response.state = EXPIRED_SESSION;
-                response.error = Error::ZSESSIONEXPIRED;
-                try
-                {
-                    triggerWatchCallback(watch, response);
-                }
-                catch (...)
-                {
-                    deferException(std::current_exception(), "Exception in unanswered ZooKeeper watch callback during session finalization");
-                }
-            };
-
-            expire_watch(request_info.watch);
-            if (const auto * multi_request = dynamic_cast<const ZooKeeperMultiRequest *>(request_info.request.get()))
-                for (const auto & subrequest : multi_request->requests)
-                    expire_watch(subrequest->watch_callback);
-        };
 
         {
             std::lock_guard lock(operations_mutex);
@@ -1763,8 +1738,6 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     /// We must continue to all other callbacks, because the user is waiting for them.
                     deferException(std::current_exception(), "Exception while preparing ZooKeeper operation callback during session finalization");
                 }
-
-                expire_watches_of_request(request_info);
             }
 
             CurrentMetrics::sub(CurrentMetrics::ZooKeeperRequest, operations.size());
@@ -1839,7 +1812,21 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
                     }
                 }
             }
-            expire_watches_of_request(info);
+            if (info.watch)
+            {
+                WatchResponse response;
+                response.type = SESSION;
+                response.state = EXPIRED_SESSION;
+                response.error = Error::ZSESSIONEXPIRED;
+                try
+                {
+                    triggerWatchCallback(info.watch, response);
+                }
+                catch (...)
+                {
+                    deferException(std::current_exception(), "Exception in queued ZooKeeper watch callback during session finalization");
+                }
+            }
         }
     }
     catch (...)
@@ -1853,10 +1840,6 @@ void ZooKeeper::finalize(bool error_send, bool error_receive, const String & rea
 
 void ZooKeeper::pushRequest(RequestInfo && info)
 {
-    /// the queue itself stays open until close gets a place in it
-    if (isExpired())
-        throw Exception::fromMessage(Error::ZSESSIONEXPIRED, "Session expired");
-
     /// Lower-bound pre-check (chroot/tracing added later, exact check in `sendThread`); outside the try below so an oversize fails alone, not the session.
     if (const size_t request_size = info.request->requestSize(use_xid_64); !checkRequestSize(request_size))
     {

@@ -1,6 +1,5 @@
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 
-#include <Databases/LoadingStrictnessLevel.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
@@ -19,13 +18,10 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <Poco/URI.h>
 
 #include <algorithm>
-
-#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -105,7 +101,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
         /// overrides into the table's long-lived copy of the disk's object storage, and they would stick,
         /// because a later query with default settings does not mark them as changed and cannot revert them.
         auto global_context = context->getGlobalContext();
-        const auto & config = global_context->getConfigRefSlow();
+        const auto & config = global_context->getConfigRef();
         const auto disk_config_prefix = tryGetDiskConfigurationPrefix(config, *source_disk_name);
         if (!disk_config_prefix)
             return;
@@ -120,7 +116,7 @@ void StorageObjectStorageConfiguration::update( ///NOLINT
     }
 
     options.explicit_request_settings = getExplicitRequestSettings();
-    object_storage_ptr->applyNewSettings(context->getConfigRefSlow(), getTypeName() + ".", context, options);
+    object_storage_ptr->applyNewSettings(context->getConfigRef(), getTypeName() + ".", context, options);
 }
 
 void StorageObjectStorageConfiguration::lazyInitializeIfNeeded(
@@ -181,9 +177,7 @@ void StorageObjectStorageConfiguration::initialize(
     ASTs & engine_args,
     ContextPtr local_context,
     bool with_table_structure,
-    const StorageID * table_id,
-    LoadingStrictnessLevel mode,
-    bool is_restore_from_backup)
+    const StorageID * table_id)
 {
     std::string disk_name;
     if (configuration_to_initialize.isDataLakeConfiguration())
@@ -219,7 +213,6 @@ void StorageObjectStorageConfiguration::initialize(
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
         configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
-        configuration_to_initialize.named_collection = std::move(named_collection);
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`
@@ -247,81 +240,6 @@ void StorageObjectStorageConfiguration::initialize(
         if (configuration_to_initialize.partition_strategy_type != PartitionStrategyFactory::StrategyType::NONE)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `partition_strategy` argument is incompatible with data lakes");
-        }
-
-        /// Reject only a fresh user-supplied definition: `CREATE TABLE` (also `... AS f(...)`) or a
-        /// table function in a query. Every other mode replays metadata that was
-        /// already accepted when the table was originally created, and is deliberately exempt
-        /// as a compatibility path so pre-fix tables still load after an upgrade:
-        ///  - every `ATTACH` form (`ATTACH`/`FORCE_ATTACH`/`FORCE_RESTORE`), including a
-        ///    user-supplied full-definition `ATTACH TABLE ... ENGINE = ...`, which can therefore
-        ///    still persist a definition carrying `compression_method`; per review the gate is
-        ///    intentionally kept simple rather than special-casing the `ATTACH` shapes;
-        ///  - `SECONDARY_CREATE`, which covers both `RESTORE TABLE` and the replay of stored
-        ///    `CREATE TABLE` text by `DatabaseReplicated::recoverLostReplica`. A fresh
-        ///    `CREATE` in a `Replicated` database is still rejected, because the initiator runs
-        ///    it as an initial query and therefore with `mode == CREATE`.
-        /// The tables of a catalog-backed database (`DataLakeCatalog`) derive their engine arguments
-        /// from the `CREATE DATABASE` query, so the database passes `CREATE` while it is the one
-        /// created in this server run and `ATTACH` once its definition is replayed from persisted
-        /// metadata (see `DatabaseDataLake::table_definition_mode`).
-        /// The `is_restore_from_backup` guard is kept so that a restore is never rejected even
-        /// if it is ever executed with another mode.
-        /// An explicit `auto` (in any case) or an empty string is the same as omitting the argument
-        /// (see `chooseCompressionMethod`), so it is accepted: users pass it explicitly, and
-        /// `addStructureAndFormatToArgsIfNeededAzure` inserts an `auto` placeholder before the
-        /// structure argument when a `*AzureCluster` table function forwards the query to the
-        /// other nodes of the cluster.
-        /// An explicit `none` (in any case) is accepted as well: it applies no outer codec, so the
-        /// data files are read and written exactly as the lake format defines them. Rejecting it
-        /// would break views and materialized views created before this check, whose stored
-        /// queries call a data lake table function with `'none'`: their table functions are parsed
-        /// again as fresh ones (with `CREATE`) every time they are used.
-        const auto is_codec = [](const String & method)
-        {
-            return !method.empty() && !boost::iequals(method, "auto") && !boost::iequals(method, "none");
-        };
-        /// On a disk, the engine arguments are the only source of `compression_method`.
-        const bool explicit_compression_method = configuration_to_initialize.compression_method_user_provided || !disk_name.empty();
-        if (mode == LoadingStrictnessLevel::CREATE
-            && !is_restore_from_backup
-            && ((explicit_compression_method && is_codec(configuration_to_initialize.compression_method))
-                || is_codec(configuration_to_initialize.ignored_compression_argument)))
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The `compression_method` argument is not supported by data lake engines. "
-                "Data lake formats use their own internal compression codec; set it via the "
-                "format-specific setting (for example, `output_format_parquet_compression_method`) instead.");
-        }
-
-        /// Same reasoning for an explicit `format` that the lake cannot store its data files in.
-        /// A `DeltaLake` table written with, say, `format = 'RowBinary'` is corrupted for good:
-        /// the file is committed into the Delta log as an ordinary data file, and every reader -
-        /// including ClickHouse itself - parses it as `Parquet`, because the log records no
-        /// per-file format. Reading with such a format is worse still: it silently returns
-        /// garbage rows instead of throwing.
-        /// `auto` is left alone here - it is resolved to the lake's default below.
-        if (mode == LoadingStrictnessLevel::CREATE
-            && !is_restore_from_backup
-            && configuration_to_initialize.format != "auto")
-        {
-            const auto supported_formats = configuration_to_initialize.getSupportedDataLakeFormats();
-            const auto is_supported = std::any_of(
-                supported_formats.begin(),
-                supported_formats.end(),
-                [&](const auto & supported) { return boost::iequals(supported, configuration_to_initialize.format); });
-
-            if (!supported_formats.empty() && !is_supported)
-            {
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "The `{}` format is not supported by the {} data lake engine, which stores its data files as {}. "
-                    "Accepting it would write data files that no reader of this table format can parse.",
-                    configuration_to_initialize.format,
-                    configuration_to_initialize.getEngineName(),
-                    fmt::join(supported_formats, ", "));
-            }
         }
     }
     else if (!configuration_to_initialize.partition_strategy_was_set
@@ -580,8 +498,7 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
         getRawPath().hasGlobsIgnorePlaceholders(),
         getRawPath().hasPartitionWildcard(),
         partition_columns_in_data_file,
-        compression_method,
-        /* format_may_be_unresolved */ may_keep_format_unresolved && !columns.empty());
+        compression_method);
 
     if (partition_strategy)
     {
@@ -767,8 +684,6 @@ void StorageObjectStorageConfiguration::initializeFromParsedArguments(const Stor
 {
     format = parsed_arguments.format;
     compression_method = parsed_arguments.compression_method;
-    compression_method_user_provided = parsed_arguments.compression_method_user_provided;
-    ignored_compression_argument = parsed_arguments.ignored_compression_argument;
     structure = parsed_arguments.structure;
     partition_strategy_type = parsed_arguments.partition_strategy_type;
     partition_strategy_was_set = parsed_arguments.partition_strategy_was_set;

@@ -94,11 +94,9 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
     switch (part_type->getValue())
     {
         case PartType::Wide:
-            return std::make_shared<MergeTreeDataPartWide>(
-                data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
+            return std::make_shared<MergeTreeDataPartWide>(data, *data_settings, name, *part_info, part_storage, parent_part, intent);
         case PartType::Compact:
-            return std::make_shared<MergeTreeDataPartCompact>(
-                data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
+            return std::make_shared<MergeTreeDataPartCompact>(data, *data_settings, name, *part_info, part_storage, parent_part, intent);
         default:
             throw Exception(ErrorCodes::UNKNOWN_PART_TYPE,
                 "Unknown type of part {}", part_storage->getRelativePath());
@@ -111,7 +109,7 @@ MutableDataPartStoragePtr MergeTreeDataPartBuilder::getPartStorageByType(
     const String & root_path_,
     const String & part_dir_,
     bool initialize,
-    const ReadSettings & read_settings)
+    [[maybe_unused]] const ReadSettings & read_settings)
 {
     if (!volume_)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create part storage, because volume is not specified");
@@ -266,12 +264,6 @@ MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withPartFormatFromStorage()
 MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withBytesAndRows(size_t bytes_uncompressed, size_t rows_count, UInt32 part_level)
 {
     return withPartFormat(data.choosePartFormat(bytes_uncompressed, rows_count, part_level, projection));
-}
-
-MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withoutPersistedVersionMetadata()
-{
-    persist_version_metadata = false;
-    return *this;
 }
 
 }

@@ -26,8 +26,9 @@ void registerTableFunctionFilesystem(TableFunctionFactory & factory);
 #if USE_MONGODB
 void registerTableFunctionMongoDB(TableFunctionFactory & factory);
 #endif
-
+#if USE_YTSAURUS
 void registerTableFunctionYTsaurus(TableFunctionFactory & factory);
+#endif
 void registerTableFunctionRedis(TableFunctionFactory & factory);
 void registerTableFunctionBigQuery(TableFunctionFactory & factory);
 void registerTableFunctionElasticsearch(TableFunctionFactory & factory);

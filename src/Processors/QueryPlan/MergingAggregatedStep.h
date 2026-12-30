@@ -34,7 +34,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     void applyOrder(SortDescription input_sort_description);
-    [[nodiscard]] SortDescription getSortDescription() const override;
+    [[nodiscard]] const SortDescription & getSortDescription() const override;
     [[nodiscard]] const SortDescription & getGroupBySortDescription() const { return group_by_sort_description; }
 
     [[nodiscard]] bool memoryBoundMergingWillBeUsed() const;

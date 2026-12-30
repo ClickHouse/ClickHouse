@@ -4,8 +4,7 @@
 
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/JoinSpec.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
@@ -33,9 +32,15 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-bool JoiningTransform::readsProbeRowFirst(const IJoin & join)
+Block JoiningTransform::transformHeader(Block header, const JoinPtr & join)
 {
-    return join.getJoinSpec().set_operation != JoinSetOperation::None && !isRight(join.getJoinSpec().kind);
+    LOG_TEST(getLogger("JoiningTransform"), "Before join block: '{}'", header.dumpStructure());
+    join->checkTypesOfKeys(header);
+    join->initialize(header);
+    header = join->joinBlock(std::move(header))->next().block;
+    materializeBlockInplace(header);
+    LOG_TEST(getLogger("JoiningTransform"), "After join block: '{}'", header.dumpStructure());
+    return header;
 }
 
 JoiningTransform::JoiningTransform(
@@ -48,7 +53,7 @@ JoiningTransform::JoiningTransform(
     FinishCounterPtr finish_counter_,
     RightRowsMatchCounterPtr match_counter_,
     bool emit_non_joined_)
-    : IProcessor({std::move(input_header)}, {std::move(output_header)})
+    : IProcessor({input_header}, {output_header})
     , join(std::move(join_))
     , on_totals(on_totals_)
     , emit_non_joined(emit_non_joined_)
@@ -57,11 +62,8 @@ JoiningTransform::JoiningTransform(
     , max_block_size(max_block_size_)
     , match_counter(std::move(match_counter_))
 {
-    if (const auto & mixed = join->getJoinSpec().mixed)
-        set_spillables.add(mixed->actions->getActionsDAG());
-
-    if (on_totals)
-        totals_sources = join->getResultSources();
+    if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
+        set_spillables.add(actions->getActionsDAG());
 
     if (!join->isFilled())
         build_finished_input = &inputs.emplace_back(Block(), this); // Wait for FillingRightJoinSideTransform
@@ -124,7 +126,8 @@ IProcessor::Status JoiningTransform::prepare()
         /// A set-operation join reads a row of its left side before it asks for the right side. INNER and LEFT output
         /// nothing for an empty left side, so then the right side, which may be unbounded, is not read. RIGHT ANTI
         /// outputs the right rows, so it always reads them.
-        const bool probe_first = readsProbeRowFirst(*join) && !on_totals;
+        const bool probe_first = join->getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join->getTableJoin().kind())
+            && !on_totals;
         if (probe_first && !has_input)
         {
             auto & probe = inputs.front();
@@ -225,15 +228,6 @@ IProcessor::Status JoiningTransform::prepare()
 
     has_virtual_row = isVirtualRow(input_chunk);
     has_input = input_chunk.hasRows() || on_totals || has_virtual_row;
-
-    /// A chunk without rows is not the end of the left side, but `work` without input takes it as the end and clears
-    /// `process_non_joined`, so the next chunk is asked for.
-    if (!has_input)
-    {
-        input.setNeeded();
-        return Status::NeedData;
-    }
-
     return Status::Ready;
 }
 
@@ -247,7 +241,7 @@ void JoiningTransform::work()
     }
     else
     {
-        if (!non_joined_chunks)
+        if (!non_joined_blocks)
         {
             if (!emit_non_joined || !is_last_drained)
             {
@@ -255,26 +249,27 @@ void JoiningTransform::work()
                 return;
             }
 
-            non_joined_chunks = join->getNonJoinedChunks(max_block_size);
+            non_joined_blocks = join->getNonJoinedBlocks(
+                inputs.front().getHeader(), outputs.front().getHeader(), max_block_size);
 
-            if (!non_joined_chunks)
+            if (!non_joined_blocks)
             {
                 process_non_joined = false;
                 return;
             }
         }
 
-        auto chunk = non_joined_chunks->next();
-        if (!chunk)
+        Block block = non_joined_blocks->next();
+        if (block.empty())
         {
             process_non_joined = false;
             return;
         }
 
-        if (chunk->hasRows())
+        if (block.rows())
         {
-            ProfileEvents::increment(ProfileEvents::JoinResultRowCount, chunk->getNumRows());
-            output_chunk = std::move(chunk);
+            ProfileEvents::increment(ProfileEvents::JoinResultRowCount, block.rows());
+            output_chunk = Chunk(block.getColumns(), block.rows());
         }
     }
 }
@@ -295,62 +290,66 @@ void JoiningTransform::transform(Chunk & chunk)
         }
     }
 
+    Block res;
     if (on_totals)
     {
-        const Columns left_totals = chunk.detachColumns();
-        const auto & join_totals = join->getTotals();
-        const Columns right_totals = join_totals ? join_totals->getColumns() : Columns{};
+        const auto & left_totals = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
+        const auto & right_totals = join->getTotals();
 
         /// Drop totals if both out stream and joined stream doesn't have ones.
         /// See comment in ExpressionTransform.h
         if (default_totals && right_totals.empty())
             return;
 
-        Columns res = JoinCommon::joinTotals(
-            left_totals, right_totals, join->getParameters(), totals_sources, outputs.front().getHeader());
-
-        if (!res.empty())
-        {
-            ProfileEvents::increment(ProfileEvents::JoinResultRowCount);
-            output_chunk = Chunk(std::move(res), 1);
-        }
+        res = outputs.front().getHeader().cloneEmpty();
+        JoinCommon::joinTotals(left_totals, right_totals, join->getTableJoin(), res);
     }
     else if (has_virtual_row)
     {
-        Block res = outputs.front().getHeader().cloneEmpty();
+        res = outputs.front().getHeader().cloneEmpty();
         output_chunk = Chunk(res.getColumns(), res.rows());
         output_chunk->setChunkInfos(std::move(chunk.getChunkInfos()));
     }
-    else if (auto part = readExecute(chunk); part && part->hasRows())
+    else
     {
-        ProfileEvents::increment(ProfileEvents::JoinResultRowCount, part->getNumRows());
-        output_chunk = std::move(part);
+        res = readExecute(chunk);
+    }
+
+    if (res.rows())
+    {
+        ProfileEvents::increment(ProfileEvents::JoinResultRowCount, res.rows());
+        output_chunk = Chunk(res.getColumns(), res.rows());
     }
 }
 
-std::optional<Chunk> JoiningTransform::readExecute(Chunk & chunk)
+Block JoiningTransform::readExecute(Chunk & chunk)
 {
     if (!join_result)
     {
         const size_t num_rows = chunk.getNumRows();
-        ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, num_rows);
-        join_result = join->joinChunk(Chunk(chunk.detachColumns(), num_rows));
+        Block block = inputs.front().getHeader().cloneWithColumns(chunk.detachColumns());
+        /// A block takes its number of rows from its columns, so without them it has to be told.
+        if (block.columns() == 0)
+            block.setRowsWithoutColumns(num_rows);
+        ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, block.rows());
+        join_result = join->joinBlock(std::move(block));
     }
 
-    auto part = join_result->next();
+    auto data = join_result->next();
+    chassert(!data.next_block);
 
-    if (!part)
+    if (data.is_last)
     {
         addMatchedRightRows(matched_right_rows, join_result->getMatchedRightRows());
         join_result.reset();
     }
 
-    return part;
+    return std::move(data.block);
 }
 
 FillingRightJoinSideTransform::FillingRightJoinSideTransform(
     SharedHeader input_header, JoinPtr join_, FinishCounterPtr finish_counter_, JoinBuildContext build_context_)
-    : IProcessor({std::move(input_header)}, {Block()})
+    : IProcessor({input_header}, {Block()})
     , join(std::move(join_))
     , finish_counter(std::move(finish_counter_))
     , build_context(build_context_)
@@ -491,15 +490,16 @@ void FillingRightJoinSideTransform::work()
         return;
     }
 
-    const size_t num_rows = chunk.getNumRows();
-    Chunk right_chunk(chunk.detachColumns(), num_rows);
+    auto & input = inputs.front();
+    auto num_rows = chunk.getNumRows();
+    auto block = input.getHeader().cloneWithColumns(chunk.detachColumns());
 
     if (for_totals)
-        join->setTotals(std::move(right_chunk));
+        join->setTotals(block);
     else
     {
         ProfileEvents::increment(ProfileEvents::JoinBuildTableRowCount, num_rows);
-        stop_reading = !join->addChunk(std::move(right_chunk), build_context);
+        stop_reading = !join->addBlockToJoin(block, num_rows, build_context);
     }
 
     set_totals = for_totals;
@@ -509,7 +509,7 @@ DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
     NonJoinedStreamBuilder non_joined_stream_builder_,
     size_t stream_)
-    : IProcessor(InputPorts{Block()}, OutputPorts{std::move(output_header_)})
+    : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
     , stream(stream_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {
@@ -582,8 +582,8 @@ IProcessor::Status DelayedJoinedBlocksWorkerTransform::prepare()
     if (task->build)
         return Status::Ready;
 
-    // When delayed_chunks is nullptr, it means that all buckets have been joined.
-    if (!task->delayed_chunks)
+    // When delayed_blocks is nullptr, it means that all buckets have been joined.
+    if (!task->delayed_blocks)
     {
         input.close();
         output.finish();
@@ -608,24 +608,31 @@ void DelayedJoinedBlocksWorkerTransform::work()
         return;
     }
 
-    std::optional<Chunk> chunk;
-    if (!task->delayed_chunks->isFinished())
-        chunk = task->delayed_chunks->next();
+    Block block;
     /// All joined and non-joined rows from left stream are emitted, only right non-joined rows are left
-    if (!chunk)
-        chunk = nextNonJoinedChunk();
-    if (!chunk)
+    if (!task->delayed_blocks->isFinished())
+    {
+        block = task->delayed_blocks->next();
+        if (block.empty())
+            block = nextNonJoinedBlock();
+    }
+    else
+    {
+        block = nextNonJoinedBlock();
+    }
+    if (block.empty())
     {
         resetTask();
         return;
     }
 
-    const auto rows = chunk->getNumRows();
+    // Add block to the output
+    const auto rows = block.rows();
     /// This port is a first-class member of the join result stream, so these rows belong to the total.
     ProfileEvents::increment(ProfileEvents::JoinResultRowCount, rows);
     ProfileEvents::increment(ProfileEvents::JoinDelayedJoinedTransformBlockCount);
     ProfileEvents::increment(ProfileEvents::JoinDelayedJoinedTransformRowCount, rows);
-    output_chunk = std::move(*chunk);
+    output_chunk.setColumns(block.getColumns(), rows);
 }
 
 void DelayedJoinedBlocksWorkerTransform::resetTask()
@@ -634,7 +641,7 @@ void DelayedJoinedBlocksWorkerTransform::resetTask()
     non_joined_delayed_stream = nullptr;
 }
 
-std::optional<Chunk> DelayedJoinedBlocksWorkerTransform::nextNonJoinedChunk()
+Block DelayedJoinedBlocksWorkerTransform::nextNonJoinedBlock()
 {
     // Before read from non-joined stream, all blocks in left file reader must have been joined.
     // For example, in HashJoin, it may return invalid mismatch rows from non-joined stream before
@@ -656,8 +663,8 @@ DelayedJoinedBlocksTransform::DelayedJoinedBlocksTransform(size_t num_streams, J
     : IProcessor(InputPorts{}, OutputPorts(num_streams, Block()))
     , join(std::move(join_))
 {
-    if (const auto & mixed = join->getJoinSpec().mixed)
-        set_spillables.add(mixed->actions->getActionsDAG());
+    if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
+        set_spillables.add(actions->getActionsDAG());
 }
 
 void DelayedJoinedBlocksTransform::work()
@@ -674,8 +681,8 @@ void DelayedJoinedBlocksTransform::work()
     }
 
     build_done = false;
-    delayed_chunks = join->getDelayedChunks();
-    finished = finished || delayed_chunks == nullptr;
+    delayed_blocks = join->getDelayedBlocks();
+    finished = finished || delayed_blocks == nullptr;
 }
 
 IProcessor::Status DelayedJoinedBlocksTransform::prepare()
@@ -727,7 +734,7 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
         return Status::PortFull;
     }
 
-    if (delayed_chunks)
+    if (delayed_blocks)
     {
         // This counter is used to ensure that only the last DelayedJoinedBlocksWorkerTransform
         // could read right non-joined blocks from the join.
@@ -735,11 +742,11 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
         for (auto & output : outputs)
         {
             Chunk chunk;
-            auto task = std::make_shared<DelayedBlocksTask>(delayed_chunks, left_delayed_stream_finished_counter);
+            auto task = std::make_shared<DelayedBlocksTask>(delayed_blocks, left_delayed_stream_finished_counter);
             chunk.getChunkInfos().add(std::move(task));
             output.push(std::move(chunk));
         }
-        delayed_chunks = nullptr;
+        delayed_blocks = nullptr;
         return Status::PortFull;
     }
 
@@ -749,39 +756,43 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
 NonJoinedBlocksTransform::NonJoinedBlocksTransform(
     SharedHeader output_header,
     JoinPtr join_,
+    Block left_sample_block_,
     UInt64 max_block_size_,
     size_t stream_index_,
     size_t num_streams_)
     : ISource(output_header)
     , join(std::move(join_))
+    , left_sample_block(std::move(left_sample_block_))
+    , result_sample_block(*output_header)
     , max_block_size(max_block_size_)
     , stream_index(stream_index_)
     , num_streams(num_streams_)
 {
 }
 
-std::optional<Chunk> NonJoinedBlocksTransform::tryGenerate()
+Chunk NonJoinedBlocksTransform::generate()
 {
     if (!join->isParallelNonJoinedProcessingEnabled())
         return {};
 
-    if (!non_joined_chunks)
+    if (!non_joined_blocks)
     {
-        non_joined_chunks = join->getNonJoinedChunks(max_block_size, stream_index, num_streams);
+        non_joined_blocks = join->getNonJoinedBlocks(
+            left_sample_block, result_sample_block, max_block_size, stream_index, num_streams);
 
-        if (!non_joined_chunks)
+        if (!non_joined_blocks)
             return {};
     }
 
-    auto chunk = non_joined_chunks->next();
-    if (!chunk)
+    Block block = non_joined_blocks->next();
+    if (block.empty())
         return {};
 
-    const auto rows = chunk->getNumRows();
+    const auto rows = block.rows();
     ProfileEvents::increment(ProfileEvents::JoinResultRowCount, rows);
     ProfileEvents::increment(ProfileEvents::JoinNonJoinedTransformBlockCount);
     ProfileEvents::increment(ProfileEvents::JoinNonJoinedTransformRowCount, rows);
-    return chunk;
+    return Chunk(block.getColumns(), rows);
 }
 
 }

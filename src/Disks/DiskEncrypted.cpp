@@ -1,5 +1,6 @@
 #include <Disks/DiskEncrypted.h>
 
+#if USE_SSL
 #include <Disks/DiskFactory.h>
 #include <Disks/loadLocalDiskConfig.h>
 #include <IO/ReadPipeline.h>
@@ -478,3 +479,6 @@ void registerDiskEncrypted(DiskFactory & factory, bool global_skip_access_check)
 }
 
 }
+
+
+#endif

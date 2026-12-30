@@ -19,7 +19,6 @@
 
 #include <Core/Settings.h>
 #include <Columns/ColumnNullable.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -252,10 +251,10 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 /// Here we wrap type to nullable if we can.
                 /// It is needed cause if subquery return no rows, it's result will be Null.
                 /// In case of many columns, do not check it cause tuple can't be nullable.
-                if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
+                if (!column.type->isNullable() && column.type->canBeInsideNullable())
                 {
-                    column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
-                    column.column = makeNullableOrLowCardinalityNullable(column.column);
+                    column.type = makeNullable(column.type);
+                    column.column = makeNullable(column.column);
                 }
             } else
             {
@@ -368,14 +367,14 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                         types = {make_intrusive<DataTypeTuple>(types)};
 
                     type = types[0];
-                    if (!canContainNull(*type))
+                    if (!type->isNullable())
                     {
-                        if (!removeLowCardinality(type)->canBeInsideNullable())
+                        if (!type->canBeInsideNullable())
                             throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                 "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                 type->getName());
 
-                        type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
+                        type = makeNullable(type);
                     }
                 }
 

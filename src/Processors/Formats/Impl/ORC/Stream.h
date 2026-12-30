@@ -60,9 +60,7 @@ public:
     {
         if (pos == end && !nextChunk())
             throwUnexpectedEnd();
-        const UInt8 byte = static_cast<UInt8>(*pos);
-        ++pos;
-        return byte;
+        return static_cast<UInt8>(*pos++);
     }
 
     void readBytes(char * to, size_t n);

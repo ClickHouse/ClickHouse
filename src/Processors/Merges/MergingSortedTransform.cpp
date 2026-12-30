@@ -16,7 +16,7 @@ namespace DB
 MergingSortedTransform::MergingSortedTransform(
     SharedHeader header,
     size_t num_inputs,
-    const PositionalSortDescription & description_,
+    const SortDescription & description_,
     size_t max_block_size_rows,
     size_t max_block_size_bytes,
     std::optional<size_t> max_dynamic_subcolumns_,
@@ -50,11 +50,11 @@ MergingSortedTransform::MergingSortedTransform(
 {
 }
 
-void MergingSortedTransform::setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_, size_t sort_column_position, UInt64 limit_)
+void MergingSortedTransform::setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_, const String & sort_column_name, UInt64 limit_)
 {
     threshold_tracker = std::move(threshold_tracker_);
     threshold_limit = limit_;
-    threshold_sort_column_position = sort_column_position;
+    threshold_sort_column_position = getOutputPort().getHeader().getPositionByName(sort_column_name);
 }
 
 void MergingSortedTransform::onOutputChunk(const Chunk & chunk)

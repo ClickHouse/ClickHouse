@@ -99,42 +99,6 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
     return res;
 }
 
-PositionalSortDescription bindSortDescription(const SortDescription & description, const Block & header)
-{
-    PositionalSortDescription result;
-    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
-    result.compile_sort_description = description.compile_sort_description;
-    result.reserve(description.size());
-    for (const auto & column : description)
-        result.emplace_back(column, header.getPositionByName(column.column_name));
-    return result;
-}
-
-SortDescription getNamedSortDescription(const PositionalSortDescription & description, const Block & header)
-{
-    SortDescription result;
-    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
-    result.compile_sort_description = description.compile_sort_description;
-    result.reserve(description.size());
-    for (const auto & column : description)
-        result.emplace_back(column, header.getByPosition(column.column_number).name);
-    return result;
-}
-
-PositionalSortDescription
-rebindSortDescription(const PositionalSortDescription & description, const Block & old_header, const Block & new_header)
-{
-    return bindSortDescription(getNamedSortDescription(description, old_header), new_header);
-}
-
-NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header)
-{
-    NameSet names;
-    for (const auto & column : description)
-        names.insert(header.getByPosition(column.column_number).name);
-    return names;
-}
-
 bool comparisonCanMergeDistinctValues(const IDataType & type)
 {
     auto is_ambiguous = [](const IDataType & subtype)
@@ -177,12 +141,12 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
     return prefix;
 }
 
-bool sortDescriptionIsAllConstant(const PositionalSortDescription & description, const Block & header)
+bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
 {
     for (const auto & column_description : description)
     {
-        const auto & column = header.getByPosition(column_description.column_number);
-        if (!column.column || !isColumnConst(*column.column))
+        const auto * column = header.findByName(column_description.column_name);
+        if (!column || !column->column || !isColumnConst(*column->column))
             return false;
     }
 
@@ -217,7 +181,7 @@ class CompiledSortDescriptionFunctionHolder final : public CompiledExpressionCac
 public:
     explicit CompiledSortDescriptionFunctionHolder(CompiledSortDescriptionFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
-        , compiled_sort_description_function(std::move(compiled_function_))
+        , compiled_sort_description_function(compiled_function_)
         , jit_owner(std::move(jit_owner_))
     {}
 
@@ -240,7 +204,7 @@ private:
     std::shared_ptr<CHJIT> jit_owner;
 };
 
-static std::string getSortDescriptionDump(const PositionalSortDescription & description, const DataTypes & header_types)
+static std::string getSortDescriptionDump(const SortDescription & description, const DataTypes & header_types)
 {
     WriteBufferFromOwnString buffer;
 
@@ -263,7 +227,7 @@ static LoggerPtr getLogger()
     return ::getLogger("SortDescription");
 }
 
-void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     static UnorderedMapWithMemoryTracking<UInt128, UInt64, UInt128Hash> counter;
     static std::mutex mutex;
@@ -331,7 +295,7 @@ void compileSortDescriptionIfNeeded(PositionalSortDescription & description, con
 
 #else
 
-void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     (void)(description);
     (void)(sort_description_types);
@@ -586,10 +550,9 @@ void deserializeSortDescription(
 {
     size_t size = 0;
     readVarUInt(size, in);
-    sort_description.clear();
-    for (size_t i = 0; i < size; ++i)
+    sort_description.resize(size);
+    for (auto & desc : sort_description)
     {
-        auto & desc = sort_description.emplace_back();
         readStringBinary(desc.column_name, in);
         UInt8 flags = 0;
         readIntBinary(flags, in);

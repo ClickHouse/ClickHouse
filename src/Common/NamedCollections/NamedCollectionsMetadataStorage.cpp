@@ -30,8 +30,10 @@
 #if CLICKHOUSE_CLOUD
 #include <Core/KMS.h>
 #endif
+#if USE_SSL
 #include <Common/OpenSSLHelpers.h>
 #include <openssl/crypto.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -51,6 +53,7 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int DATA_ENCRYPTION_ERROR;
 }
 
@@ -93,7 +96,7 @@ public:
 
     [[nodiscard]] virtual bool isEncrypted() const { return false; }
 
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
     [[nodiscard]] virtual std::optional<NamedCollectionsEncryptionKeyInfo> getEncryptionKeyInfo() const { return {}; }
 #endif
 
@@ -444,13 +447,15 @@ private:
     }
 };
 
+#if USE_SSL
+
 template <typename BaseMetadataStorage>
 class NamedCollectionsMetadataStorageEncrypted : public BaseMetadataStorage
 {
 public:
     NamedCollectionsMetadataStorageEncrypted(ContextPtr context_, const std::string & path_)
         : BaseMetadataStorage(context_, path_)
-        , keys(FileEncryption::parseKeysFromConfig(BaseMetadataStorage::getContext()->getConfigRefSlow(), named_collections_storage_config_path))
+        , keys(FileEncryption::parseKeysFromConfig(BaseMetadataStorage::getContext()->getConfigRef(), named_collections_storage_config_path))
     {
     }
 
@@ -596,6 +601,8 @@ class NamedCollectionsMetadataStorage::ZooKeeperStorageEncrypted : public NamedC
 {
     using NamedCollectionsMetadataStorageEncrypted<NamedCollectionsMetadataStorage::ZooKeeperStorage>::NamedCollectionsMetadataStorageEncrypted;
 };
+
+#endif
 
 NamedCollectionsMetadataStorage::NamedCollectionsMetadataStorage(
     std::shared_ptr<INamedCollectionsStorage> storage_,
@@ -797,7 +804,7 @@ bool NamedCollectionsMetadataStorage::isEncrypted() const
     return storage->isEncrypted();
 }
 
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
 std::optional<NamedCollectionsEncryptionKeyInfo> NamedCollectionsMetadataStorage::getEncryptionKeyInfo() const
 {
     return storage->getEncryptionKeyInfo();
@@ -819,7 +826,7 @@ bool NamedCollectionsMetadataStorage::waitUpdate()
     if (!storage->isReplicated())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported");
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
     const size_t timeout = config.getUInt(named_collections_storage_config_path + ".update_timeout_ms", 5000);
 
     return storage->waitUpdate(timeout);
@@ -827,7 +834,7 @@ bool NamedCollectionsMetadataStorage::waitUpdate()
 
 std::unique_ptr<NamedCollectionsMetadataStorage> NamedCollectionsMetadataStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRefSlow();
+    const auto & config = context_->getConfigRef();
     const auto storage_type = config.getString(named_collections_storage_config_path + ".type", "local");
 
     if (storage_type == "local" || storage_type == "local_encrypted")
@@ -843,7 +850,13 @@ std::unique_ptr<NamedCollectionsMetadataStorage> NamedCollectionsMetadataStorage
         if (storage_type == "local")
             local_storage = std::make_unique<NamedCollectionsMetadataStorage::LocalStorage>(context_, path);
         else if (storage_type == "local_encrypted")
+        {
+#if USE_SSL
             local_storage = std::make_unique<NamedCollectionsMetadataStorage::LocalStorageEncrypted>(context_, path);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Named collections encryption requires building with SSL support");
+#endif
+        }
 
         return std::unique_ptr<NamedCollectionsMetadataStorage>(
             new NamedCollectionsMetadataStorage(std::move(local_storage), context_));
@@ -856,7 +869,13 @@ std::unique_ptr<NamedCollectionsMetadataStorage> NamedCollectionsMetadataStorage
         if (!storage_type.ends_with("_encrypted"))
             zk_storage = std::make_unique<NamedCollectionsMetadataStorage::ZooKeeperStorage>(context_, path);
         else
+        {
+#if USE_SSL
             zk_storage = std::make_unique<NamedCollectionsMetadataStorage::ZooKeeperStorageEncrypted>(context_, path);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Named collections encryption requires building with SSL support");
+#endif
+        }
 
         LOG_TRACE(getLogger("NamedCollectionsMetadataStorage"),
                   "Using zookeeper storage for named collections at path: {}", path);

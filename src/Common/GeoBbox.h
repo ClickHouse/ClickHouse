@@ -270,7 +270,7 @@ static bool extractBboxFromFieldValue(const Field & field, BboxAccumulator & acc
         try
         {
             auto geo = parseWKBFormat(buf);
-            auto add_geometry = [&]<typename T>(const T & g)
+            std::visit([&]<typename T>(const T & g)
             {
                 if constexpr (std::is_same_v<T, Geo::Point>)
                     acc.add(g.x, g.y);
@@ -288,15 +288,6 @@ static bool extractBboxFromFieldValue(const Field & field, BboxAccumulator & acc
                         acc.addAll(poly.outer);
                 else
                     static_assert(!sizeof(T), "Unhandled geometry type — add a case here");
-            };
-            std::visit([&]<typename T>(const T & g)
-            {
-                /// The box of a collection is the box of all its members (a collection has no nested collections).
-                if constexpr (std::is_same_v<T, Geo::GeometryCollection>)
-                    for (const auto & member : g)
-                        std::visit(add_geometry, member);
-                else
-                    add_geometry(g);
             }, geo);
         }
         catch (...)

@@ -1,5 +1,4 @@
 #pragma once
-#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
@@ -13,7 +12,7 @@ class NegativeLimitByStep : public ITransformingStep
 public:
     explicit NegativeLimitByStep(
             const SharedHeader & input_header_,
-            size_t group_length_, size_t group_offset_, const Names & columns_);
+            size_t group_length_, size_t group_offset_, Names columns_);
 
     [[nodiscard]] String getName() const override { return "NegativeLimitBy"; }
 
@@ -29,21 +28,22 @@ public:
 
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
 
-    /// Positions of the `LIMIT BY` columns in the input header, and their names there.
-    [[nodiscard]] const ColumnNumbers & getColumnPositions() const { return columns; }
-    [[nodiscard]] Names getColumns() const;
+    [[nodiscard]] const Names & getColumns() const { return columns; }
 
     void applyOrder(const SortDescription & sort_description);
 
 private:
-    void updateOutputHeader() override;
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
 
     size_t group_length;
     size_t group_offset;
 
-    ColumnNumbers columns;
+    Names columns;
 
-    PositionalSortDescription sorted_columns_descr;
+    SortDescription sorted_columns_descr;
 };
 
 }

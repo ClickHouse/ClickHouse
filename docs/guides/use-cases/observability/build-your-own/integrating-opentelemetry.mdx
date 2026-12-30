@@ -1,25 +1,17 @@
 ---
 title: 'Integrating OpenTelemetry for data collection'
-description: 'Integrating OpenTelemetry and ClickHouse for observability, using the ClickStack distribution of the OpenTelemetry collector'
-keywords: ['Observability', 'OpenTelemetry', 'ClickStack', 'OTel collector', 'schema']
+description: 'Integrating OpenTelemetry and ClickHouse for observability'
+slug: /observability/integrating-opentelemetry
+keywords: ['Observability', 'OpenTelemetry']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import OtelLogsSchema from '/snippets/clickstack/_schema_otel_logs.mdx';
-import OtelTracesSchema from '/snippets/clickstack/_schema_otel_traces.mdx';
-
-Any Observability solution requires a means of collecting and exporting logs, traces, and metrics. For this purpose, ClickHouse recommends [the OpenTelemetry (OTel) project](https://opentelemetry.io/), and the [ClickStack distribution of the OpenTelemetry collector](#clickstack-distribution) for collectors that write to ClickHouse.
+Any Observability solution requires a means of collecting and exporting logs and traces. For this purpose, ClickHouse recommends [the OpenTelemetry (OTel) project](https://opentelemetry.io/).
 
 "OpenTelemetry is an Observability framework and toolkit designed to create and manage telemetry data such as traces, metrics, and logs."
 
 Unlike ClickHouse or Prometheus, OpenTelemetry isn't an observability backend and rather focuses on the generation, collection, management, and export of telemetry data. While the initial goal of OpenTelemetry was to allow you to instrument your applications or systems using language-specific SDKs easily, it has expanded to include the collection of logs through the OpenTelemetry collector - an agent or proxy that receives, processes, and exports telemetry data.
-
-<Tip>
-**Using ClickStack**
-
-If you use ClickStack, see [Ingesting data into ClickStack](/clickstack/ingesting-data/overview) and [Deploying the collector](/clickstack/ingesting-data/collector) for the ClickStack-specific steps. For simplicity, most examples on this page use the OpenTelemetry Collector Contrib distribution (`otelcol-contrib`): it's easier to experiment with, each step is visible, and most users already have it. The concepts apply equally to the ClickStack collector, and the ClickStack UI detects the schema that either collector creates.
-</Tip>
 
 ## ClickHouse relevant components {#clickhouse-relevant-components}
 
@@ -32,26 +24,7 @@ A ClickHouse-powered Observability solution exploits both of these tools.
 
 ## Distributions {#distributions}
 
-The OpenTelemetry collector has a [number of distributions](https://github.com/open-telemetry/opentelemetry-collector-releases?tab=readme-ov-file). For collectors that write to ClickHouse, we recommend the ClickStack distribution.
-
-### ClickStack distribution {#clickstack-distribution}
-
-The ClickStack distribution of the OpenTelemetry collector (`clickhouse/clickstack-otel-collector`) is optimized for ClickHouse and preconfigured for observability data. It runs in the [gateway role](#collector-deployment-roles), receiving data from agents and SDKs over OTLP, and provides:
-
-- **The recommended schema** - by default, the collector creates the [ClickStack default schema](#out-of-the-box-schema) for logs, traces, metrics, and sessions when it starts. The schema uses text indexes, materialized columns, and an ordering key chosen for common observability access patterns.
-- **Compatibility with the ClickStack UI** - the ClickStack UI detects sources that use the default schema and preconfigures their column mappings automatically. The UI doesn't require the ClickStack collector: it also detects the schema created by the [contrib ClickHouse exporter](#out-of-the-box-schema-contrib-exporter).
-- **Additional processing** - the collector parses JSON log bodies into log attributes and, when a log has no severity set, derives one from fields such as `level` or from the log body.
-- **Batching tuned for ClickHouse** - by default, the collector sends a batch every 10,000 rows or every 5 seconds, whichever comes first. See [Optimizing inserts](#optimizing-inserts).
-- **Secured ingestion** - when connected to the ClickStack UI over OpAMP, the collector requires an ingestion API key for all telemetry sent to its OTLP endpoint. See [Securing the collector](/clickstack/ingesting-data/collector#securing-the-collector).
-- **Retention by default** - tables are created with a TTL of 30 days, configurable per data type. See [Data management with TTL](/guides/use-cases/observability/build-your-own/managing-data#data-management-with-ttl-time-to-live).
-
-You can add receivers, processors, and pipelines by mounting a custom configuration file and setting `CUSTOM_OTELCOL_CONFIG_FILE`, which the collector merges with its default configuration. For all collector settings, see [OpenTelemetry collector configuration](/clickstack/managing/config#otel-collector).
-
-### Contrib and custom distributions {#contrib-and-custom-distributions}
-
-The filelog receiver, which collects logs from files, is part of the [OpenTelemetry Collector Contrib Distro](https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol-contrib), along with the [ClickHouse exporter](#exporting-to-clickhouse). Collectors deployed in the agent role typically use this distribution, rather than the ClickStack distribution, and forward their data over OTLP to a ClickStack collector in the gateway role. Other OTLP-compatible tools, such as [Fluentd](https://www.fluentd.org/) and [Vector](https://vector.dev/), can also be used as agents.
-
-You can also write to ClickHouse directly from a contrib or custom collector with the ClickHouse exporter. The ClickStack UI detects the schema that the exporter creates, as well as the ClickStack default schema. See [Using the contrib ClickHouse exporter](#out-of-the-box-schema-contrib-exporter).
+The OpenTelemetry collector has a [number of distributions](https://github.com/open-telemetry/opentelemetry-collector-releases?tab=readme-ov-file). The filelog receiver along with the ClickHouse exporter, required for a ClickHouse solution, is only present in the [OpenTelemetry Collector Contrib Distro](https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol-contrib).
 
 This distribution contains many components and allows you to experiment with various configurations. However, when running in production, it is recommended to limit the collector to contain only the components necessary for an environment. Some reasons to do this:
 
@@ -68,8 +41,6 @@ In order to collect logs and insert them into ClickHouse, we recommend using the
 
 - **Agent** - Agent instances collect data at the edge e.g. on servers or on Kubernetes nodes, or receive events directly from applications - instrumented with an OpenTelemetry SDK. In the latter case, the agent instance runs with the application or on the same host as the application (such as a sidecar or a DaemonSet). Agents can either send their data directly to ClickHouse or to a gateway instance. In the former case, this is referred to as [Agent deployment pattern](https://opentelemetry.io/docs/collector/deployment/agent/).
 - **Gateway**  - Gateway instances provide a standalone service (for example, a deployment in Kubernetes), typically per cluster, per data center, or per region. These receive events from applications (or other collectors as agents) via a single OTLP endpoint. Typically, a set of gateway instances are deployed, with an out-of-the-box load balancer used to distribute the load amongst them. If all agents and applications send their signals to this single endpoint, it is often referred to as a [Gateway deployment pattern](https://opentelemetry.io/docs/collector/deployment/gateway/).
-
-The ClickStack distribution of the collector runs in the gateway role. For further details on collector roles in ClickStack, see [Collector roles](/clickstack/ingesting-data/collector#collector-roles).
 
 Below we assume a simple agent collector, sending its events directly to ClickHouse. See [Scaling with Gateways](#scaling-with-gateways) for further details on using gateways and when they're applicable.
 
@@ -93,7 +64,7 @@ We recommend users familiarize themselves with the full set of receivers, proces
 
 The collector provides two principal receivers for collecting logs:
 
-**Via OTLP** - In this case, logs are sent (pushed) directly to the collector from OpenTelemetry SDKs via the OTLP protocol. The [OpenTelemetry demo](https://opentelemetry.io/docs/demo/) employs this approach, with the OTLP exporters in each language assuming a local collector endpoint. The collector must be configured with the OTLP receiver in this case —see the above [demo for a configuration](https://github.com/ClickHouse/opentelemetry-demo/blob/main/src/otel-collector/otelcol-config.yml#L4-L14). The advantage of this approach is that log data will automatically contain Trace Ids, allowing users to later identify the traces for a specific log and vice versa.
+**Via OTLP** - In this case, logs are sent (pushed) directly to the collector from OpenTelemetry SDKs via the OTLP protocol. The [OpenTelemetry demo](https://opentelemetry.io/docs/demo/) employs this approach, with the OTLP exporters in each language assuming a local collector endpoint. The collector must be configured with the OTLP receiver in this case —see the above [demo for a configuration](https://github.com/ClickHouse/opentelemetry-demo/blob/main/src/otelcollector/otelcol-config.yml#L5-L12). The advantage of this approach is that log data will automatically contain Trace Ids, allowing users to later identify the traces for a specific log and vice versa.
 
 <div className="ch-image-md">
 
@@ -252,7 +223,7 @@ For users needing to collect local or Kubernetes log files, we recommend users b
 
 ## Collecting Kubernetes logs {#collecting-kubernetes-logs}
 
-For the collection of Kubernetes logs, we recommend the [OpenTelemetry documentation guide](https://opentelemetry.io/docs/kubernetes/). The [Kubernetes Attributes Processor](https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor) is recommended for enriching logs and metrics with pod metadata. This can potentially produce dynamic metadata e.g. labels, stored in the column `ResourceAttributes`. The ClickStack default schema uses the type `Map(LowCardinality(String), String)` for this column, and materializes common Kubernetes attributes, such as `k8s.pod.name` and `k8s.namespace.name`, into dedicated columns (see [Out of the box schema](#out-of-the-box-schema)). See [Using Maps](/guides/use-cases/observability/build-your-own/schema-design#using-maps) and [Extracting from maps](/guides/use-cases/observability/build-your-own/schema-design#extracting-from-maps) for further details on handling and optimizing this type. For an end-to-end example of collecting Kubernetes logs and metrics with ClickStack, see [Monitoring Kubernetes](/clickstack/example-datasets/kubernetes).
+For the collection of Kubernetes logs, we recommend the [OpenTelemetry documentation guide](https://opentelemetry.io/docs/kubernetes/). The [Kubernetes Attributes Processor](https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor) is recommended for enriching logs and metrics with pod metadata. This can potentially produce dynamic metadata e.g. labels, stored in the column `ResourceAttributes`. ClickHouse currently uses the type `Map(String, String)` for this column. See [Using Maps](/guides/use-cases/observability/build-your-own/schema-design#using-maps) and [Extracting from maps](/guides/use-cases/observability/build-your-own/schema-design#extracting-from-maps) for further details on handling and optimizing this type.
 
 ## Collecting traces {#collecting-traces}
 
@@ -338,8 +309,6 @@ As demonstrated in the earlier example of setting the timestamp for a log event,
 
 We recommend users avoid doing excessive event processing using operators or [transform processors](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/processor/transformprocessor/README.md). These can incur considerable memory and CPU overhead, especially JSON parsing.  It is possible to do all processing in ClickHouse at insert time with materialized views and columns with some exceptions - specifically, context-aware enrichment e.g. adding of k8s metadata. For more details see [Extracting structure with SQL](/guides/use-cases/observability/build-your-own/schema-design#extracting-structure-with-sql).
 
-The ClickStack collector already includes a `memory_limiter` processor, a `batch` processor, and processing that parses JSON log bodies and sets severity. To add your own processing, extend the ClickStack collector with a custom configuration, or run your own collector that processes events and forwards them to the ClickStack collector over OTLP. See [Processing - filtering, transforming, and enriching](/clickstack/ingesting-data/collector#processing-filtering-transforming-enriching).
-
 If processing is done using the OTel collector, we recommend doing transformations at gateway instances and minimizing any work done at agent instances. This will ensure the resources required by agents at the edge, running on servers, are as minimal as possible. Typically, we see users only performing filtering (to minimize unnecessary network usage), timestamp setting (via operators), and enrichment, which requires context in agents. For example, if gateway instances reside in a different Kubernetes cluster, k8s enrichment will need to occur in the agent.
 
 ### Example {#example-2}
@@ -389,12 +358,12 @@ service:
 Exporters send data to one or more backends or destinations. Exporters can be pull or push-based. In order to send events to ClickHouse, you will need to use the push-based [ClickHouse exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/clickhouseexporter/README.md).
 
 <Info>
-**Use OpenTelemetry Collector Contrib or the ClickStack distribution**
+**Use OpenTelemetry Collector Contrib**
 
-The ClickHouse exporter is part of the [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main), not the core distribution. You can use the contrib distribution or [build your own collector](https://opentelemetry.io/docs/collector/custom-collector/). The [ClickStack distribution](#clickstack-distribution) also uses the ClickHouse exporter and configures it for you.
+The ClickHouse exporter is part of the [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main), not the core distribution. You can either use the contrib distribution or [build their own collector](https://opentelemetry.io/docs/collector/custom-collector/).
 </Info>
 
-A full configuration file for the contrib distribution is shown below.
+A full configuration file is shown below.
 
 [clickhouse-config.yaml](https://www.otelbin.io/#config=receivers%3A*N_filelog%3A*N___include%3A*N_____-_%2Fopt%2Fdata%2Flogs%2Faccess-structured.log*N___start*_at%3A_beginning*N___operators%3A*N_____-_type%3A_json*_parser*N_______timestamp%3A*N_________parse*_from%3A_attributes.time*_local*N_________layout%3A_*%22*.Y-*.m-*.d_*.H%3A*.M%3A*.S*%22*N_otlp%3A*N____protocols%3A*N______grpc%3A*N________endpoint%3A_0.0.0.0%3A4317*N*Nprocessors%3A*N_batch%3A*N___timeout%3A_5s*N___send*_batch*_size%3A_10000*N*Nexporters%3A*N_clickhouse%3A*N___endpoint%3A_tcp%3A%2F%2Flocalhost%3A9000*Qdial*_timeout*E10s*Acompress*Elz4*Aasync*_insert*E1*N___*H_ttl%3A_72h*N___traces*_table*_name%3A_otel*_traces*N___logs*_table*_name%3A_otel*_logs*N___create*_schema%3A_true*N___timeout%3A_5s*N___database%3A_default*N___sending*_queue%3A*N_____queue*_size%3A_1000*N___retry*_on*_failure%3A*N_____enabled%3A_true*N_____initial*_interval%3A_5s*N_____max*_interval%3A_30s*N_____max*_elapsed*_time%3A_300s*N*Nservice%3A*N_pipelines%3A*N___logs%3A*N_____receivers%3A_%5Bfilelog%5D*N_____processors%3A_%5Bbatch%5D*N_____exporters%3A_%5Bclickhouse%5D*N___traces%3A*N____receivers%3A_%5Botlp%5D*N____processors%3A_%5Bbatch%5D*N____exporters%3A_%5Bclickhouse%5D%7E&distro=otelcol-contrib%7E&distroVersion=v0.103.1%7E)
 
@@ -453,9 +422,9 @@ Note the following key settings:
 
 **Important:** Note the above connection string enables both compression (lz4) as well as asynchronous inserts. We recommend both are always enabled. See [Batching](#batching) for further details on asynchronous inserts. Compression should always be specified and won't by default be enabled by default on older versions of the exporter.
 
-- **ttl** - the value here determines how long data is retained. Further details in [Managing data](/guides/use-cases/observability/build-your-own/managing-data#data-management-with-ttl-time-to-live). This should be specified as a time unit in hours e.g. 72h. We disable TTL in the example above since our data is from 2019 and will be removed by ClickHouse immediately if inserted. The ClickStack collector applies a 30-day TTL by default.
+- **ttl** - the value here determines how long data is retained. Further details in "Managing data". This should be specified as a time unit in hours e.g. 72h. We disable TTL in the example below since our data is from 2019 and will be removed by ClickHouse immediately if inserted.
 - **traces_table_name** and **logs_table_name** - determines the name of the logs and traces table.
-- **create_schema** - determines if the exporter creates tables with its own default schema on startup. Defaults to true for getting started. This schema differs from the [ClickStack default schema](#out-of-the-box-schema), although the ClickStack UI detects both. For production, set it to false and create your tables in advance, using the ClickStack schema as a starting point.
+- **create_schema** - determines if tables are created with the default schemas on startup. Defaults to true for getting started. You should set it to false and define their own schema.
 - **database** - target database.
 - **retry_on_failure** - settings to determine whether failed batches should be tried.
 - **batch** - a batch processor ensures events are sent as batches. We recommend a value of at least 10,000 with a timeout of 5s (values up to 100,000 can be used if memory allows). Whichever of these is reached first will initiate a batch to be flushed to the exporter. Lowering these values will mean a lower latency pipeline with data available for querying sooner, at the expense of more connections and batches sent to ClickHouse. This isn't recommended if you're not using [asynchronous inserts](https://clickhouse.com/blog/asynchronous-data-inserts-in-clickhouse) as it may cause issues with [too many parts](https://clickhouse.com/blog/common-getting-started-issues-with-clickhouse#1-too-many-parts) in ClickHouse. Conversely, if you're using asynchronous inserts these availability data for querying will also be dependent on asynchronous insert settings - although data will still be flushed from the connector sooner. See [Batching](#batching) for more details.
@@ -503,18 +472,14 @@ LogAttributes:          {'referer':'https://www.zanbil.ir/filter/p3%2Cb2','log.f
 
 1 row in set. Elapsed: 0.012 sec. Processed 5.04 thousand rows, 4.62 MB (414.14 thousand rows/s., 379.48 MB/s.)
 Peak memory usage: 5.41 MiB.
-```
 
 Likewise, for trace events, you can check the `otel_traces` table:
 
-```sql
 SELECT *
 FROM otel_traces
 LIMIT 1
 FORMAT Vertical
-```
 
-```response
 Row 1:
 ──────
 Timestamp:              2024-06-20 11:36:41.181398000
@@ -543,54 +508,112 @@ Links.Attributes:   []
 
 ## Out of the box schema {#out-of-the-box-schema}
 
-We recommend the ClickStack default schema for logs, traces, and metrics. By default, the [ClickStack collector](#clickstack-distribution) creates these tables when it starts, using schema migrations. The collector can instead use legacy, exporter-managed schema creation - see [Schema and retention](/clickstack/managing/config#collector-schema-and-retention). The schema incorporates recent ClickHouse features, such as text indexes for full-text and map-key search, materialized columns, and `ALIAS` arrays for direct-read filtering. It has been benchmarked to deliver strong out-of-the-box performance for logging and trace workloads, and the ClickStack UI uses it without further configuration. For recipes to optimize it further, see [ClickStack performance tuning](/clickstack/managing/performance-tuning).
+<Tip>
+**ClickStack ships an optimized default schema**
 
-The DDL below is the canonical ClickStack schema, also listed in [Tables and schemas used by ClickStack](/clickstack/ingesting-data/schemas). The collector replaces the placeholders when it creates the tables:
+**ClickStack provides out-of-the-box schemas for logs, traces, and metrics** that incorporate the latest ClickHouse features (text indexes for full-text and map-key search, materialized columns and ALIAS arrays for direct-read filtering, block-number row lookups) and have been benchmarked to deliver strong out-of-the-box performance for logging and trace workloads. Use them as a reference point for your own design.
 
-- `${DATABASE}` - the target database, `default` unless set with `HYPERDX_OTEL_EXPORTER_CLICKHOUSE_DATABASE`.
-- `${LOGS_TTL}` and `${TRACES_TTL}` - the retention period for each data type, 30 days by default. See [Data management with TTL](/guides/use-cases/observability/build-your-own/managing-data#data-management-with-ttl-time-to-live).
+- Canonical DDL: [Tables and schemas used by ClickStack](/clickstack/ingesting-data/schemas).
+- Optimization recipes: [ClickStack performance tuning](/clickstack/managing/performance-tuning). Many of the recommendations on that page (materialized columns, skip indexes, primary key choice, projections, materialized views) apply directly to a build-your-own setup.
+</Tip>
 
-### Logs {#out-of-the-box-schema-logs}
+By default, the ClickHouse exporter creates a target log table for both logs and traces. This can be disabled via the setting `create_schema`. Furthermore, the names for both the logs and traces table can be modified from their defaults of `otel_logs` and `otel_traces` via the settings noted above.
 
-The ClickStack schema for logs is shown below:
+<Note>
+In the schemas below we assume TTL has been enabled as 72h.
+</Note>
 
-<OtelLogsSchema />
+The default schema for logs is shown below (`otelcol-contrib v0.102.1`):
+
+```sql
+CREATE TABLE default.otel_logs
+(
+    `Timestamp` DateTime64(9) CODEC(Delta(8), ZSTD(1)),
+    `TraceId` String CODEC(ZSTD(1)),
+    `SpanId` String CODEC(ZSTD(1)),
+    `TraceFlags` UInt32 CODEC(ZSTD(1)),
+    `SeverityText` LowCardinality(String) CODEC(ZSTD(1)),
+    `SeverityNumber` Int32 CODEC(ZSTD(1)),
+    `ServiceName` LowCardinality(String) CODEC(ZSTD(1)),
+    `Body` String CODEC(ZSTD(1)),
+    `ResourceSchemaUrl` String CODEC(ZSTD(1)),
+    `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    `ScopeSchemaUrl` String CODEC(ZSTD(1)),
+    `ScopeName` String CODEC(ZSTD(1)),
+    `ScopeVersion` String CODEC(ZSTD(1)),
+    `ScopeAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    `LogAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    INDEX idx_trace_id TraceId TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX idx_res_attr_key mapKeys(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_res_attr_value mapValues(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_scope_attr_key mapKeys(ScopeAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_scope_attr_value mapValues(ScopeAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_log_attr_key mapKeys(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_log_attr_value mapValues(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_body Body TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY toDate(Timestamp)
+ORDER BY (ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId)
+TTL toDateTime(Timestamp) + toIntervalDay(3)
+SETTINGS ttl_only_drop_parts = 1
+```
 
 The columns here correlate with the OTel official specification for logs documented [here](https://opentelemetry.io/docs/specs/otel/logs/data-model/).
 
 A few important notes on this schema:
 
-- The table is partitioned by date via `PARTITION BY toDate(Timestamp)`. This makes it efficient to drop data that expires.
-- The TTL is set via `TTL toDateTime(Timestamp) + ${LOGS_TTL}` and corresponds to the retention configured in the collector. [`ttl_only_drop_parts=1`](/reference/settings/merge-tree-settings/other#ttl_only_drop_parts) means only whole parts are dropped when all the contained rows have expired. This is more efficient than dropping rows within parts, which incurs an expensive delete. We recommend this always be set. See [Data management with TTL](/guides/use-cases/observability/build-your-own/managing-data#data-management-with-ttl-time-to-live) for more details.
+- By default, the table is partitioned by date via `PARTITION BY toDate(Timestamp)`. This makes it efficient to drop data that expires.
+- The TTL is set via `TTL toDateTime(Timestamp) + toIntervalDay(3)` and corresponds to the value set in the collector configuration. [`ttl_only_drop_parts=1`](/reference/settings/merge-tree-settings/other#ttl_only_drop_parts) means only whole parts are dropped when all the contained rows have expired. This is more efficient than dropping rows within parts, which incurs an expensive delete. We recommend this always be set. See [Data management with TTL](/guides/use-cases/observability/build-your-own/managing-data#data-management-with-ttl-time-to-live) for more details.
 - The table uses the classic [`MergeTree` engine](/reference/engines/table-engines/mergetree-family/mergetree). This is recommended for logs and traces and shouldn't need to be changed.
-- The table is ordered by `ORDER BY (toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)`. Leading with a five-minute time bucket means time-range filters use the primary index first, before narrowing by `ServiceName` within each bucket. This suits the common "what happened in the last N minutes for service X" workflow. Change this ordering only if your access patterns differ substantially - see [Choosing a primary key](/guides/use-cases/observability/build-your-own/schema-design#choosing-a-primary-ordering-key).
-- The schema applies `ZSTD(3)` to most columns, with additional [delta encoding](/reference/statements/create/table/codec#delta) on `Timestamp` to reduce its size on disk. Increasing the ZSTD compression level incurs greater CPU overhead at insert time (during compression), although decompression (and thus queries) should remain comparable. See [here](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema) for further details.
+- The table is ordered by `ORDER BY (ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId)`. This means queries will be optimized for filters on `ServiceName`, `SeverityText`, `Timestamp` and `TraceId` - earlier columns in the list will filter faster than later ones e.g. filtering by `ServiceName` will be significantly faster than filtering by `TraceId`. You should modify this ordering according to their expected access patterns - see [Choosing a primary key](/guides/use-cases/observability/build-your-own/schema-design#choosing-a-primary-ordering-key).
+- The above schema applies `ZSTD(1)` to columns. This offers the best compression for logs. You can increase the ZSTD compression level (above the default of 1) for better compression, although this is rarely beneficial.  Increasing this value will incur greater CPU overhead at insert time (during compression), although decompression (and thus queries) should remain comparable. See [here](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema) for further details. Additional [delta encoding](/reference/statements/create/table/codec#delta) is applied to the Timestamp with the aim of reducing its size on disk.
 - Note how [`ResourceAttributes`](https://opentelemetry.io/docs/specs/otel/resource/sdk/), [`LogAttributes`](https://opentelemetry.io/docs/specs/otel/logs/data-model/#field-attributes) and [`ScopeAttributes`](https://opentelemetry.io/docs/specs/otel/logs/data-model/#field-instrumentationscope) are maps. It's important to understand the differences between them. See ["Using maps"](/guides/use-cases/observability/build-your-own/schema-design#using-maps) for how to access these maps and optimize accessing keys within them.
-- Columns prefixed with `__hdx_materialized_` are [materialized columns](/guides/use-cases/observability/build-your-own/schema-design#materialized-columns), extracted at insert time from commonly queried attributes: Kubernetes metadata (such as `k8s.pod.name` and `k8s.namespace.name`) and `deployment.environment.name` from `ResourceAttributes`, and `session.id` from `LogAttributes`. ClickStack detects these columns and uses them automatically, even when you query the original attribute path, such as `ResourceAttributes['k8s.pod.name']`. See [Materialize frequently queried attributes](/clickstack/managing/performance-tuning#materialize-frequently-queried-attributes).
-- The `ResourceAttributeItems`, `ScopeAttributeItems`, and `LogAttributeItems` `ALIAS` columns expose each map as an array of `key=value` strings. They aren't stored, but are indexed with text indexes. ClickStack automatically rewrites filters such as `LogAttributes['k8s.pod.name'] = 'checkout'` to use these indexes, without reading the map. See [Map direct read](/clickstack/managing/performance-tuning#map-direct-read-optimization).
-- [Text indexes](/reference/engines/table-engines/mergetree-family/textindexes) are applied to `TraceId`, the session ID, the map keys, and the `*AttributeItems` arrays using the `array` tokenizer, and to `lower(Body)` using the `splitByNonAlpha` tokenizer. ClickStack uses the `lower(Body)` index for case-insensitive full-text search. See [Text indexes](/clickstack/managing/performance-tuning#text-indexes).
-- Most other types here e.g. `ServiceName` as LowCardinality, are optimized. Note that `Body`, which is JSON in our example logs, is stored as a String.
-- The `enable_block_number_column` and `enable_block_offset_column` settings speed up row-detail lookups in the ClickStack UI. See [Row lookup acceleration with block columns](/clickstack/managing/performance-tuning#row-lookup-block-columns).
+- Most other types here e.g. `ServiceName` as LowCardinality, are optimized.  Note that `Body`, which is JSON in our example logs, is stored as a String.
+- Bloom filters are applied to map keys and values, as well as the `Body` column. These aim to improve query times for queries accessing these columns but are typically not required. See [Secondary/Data skipping indices](/guides/use-cases/observability/build-your-own/schema-design#secondarydata-skipping-indices).
 
-### Traces {#out-of-the-box-schema-traces}
+```sql
+CREATE TABLE default.otel_traces
+(
+        `Timestamp` DateTime64(9) CODEC(Delta(8), ZSTD(1)),
+        `TraceId` String CODEC(ZSTD(1)),
+        `SpanId` String CODEC(ZSTD(1)),
+        `ParentSpanId` String CODEC(ZSTD(1)),
+        `TraceState` String CODEC(ZSTD(1)),
+        `SpanName` LowCardinality(String) CODEC(ZSTD(1)),
+        `SpanKind` LowCardinality(String) CODEC(ZSTD(1)),
+        `ServiceName` LowCardinality(String) CODEC(ZSTD(1)),
+        `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+        `ScopeName` String CODEC(ZSTD(1)),
+        `ScopeVersion` String CODEC(ZSTD(1)),
+        `SpanAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+        `Duration` Int64 CODEC(ZSTD(1)),
+        `StatusCode` LowCardinality(String) CODEC(ZSTD(1)),
+        `StatusMessage` String CODEC(ZSTD(1)),
+        `Events.Timestamp` Array(DateTime64(9)) CODEC(ZSTD(1)),
+        `Events.Name` Array(LowCardinality(String)) CODEC(ZSTD(1)),
+        `Events.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)),
+        `Links.TraceId` Array(String) CODEC(ZSTD(1)),
+        `Links.SpanId` Array(String) CODEC(ZSTD(1)),
+        `Links.TraceState` Array(String) CODEC(ZSTD(1)),
+        `Links.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)),
+        INDEX idx_trace_id TraceId TYPE bloom_filter(0.001) GRANULARITY 1,
+        INDEX idx_res_attr_key mapKeys(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_res_attr_value mapValues(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_span_attr_key mapKeys(SpanAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_span_attr_value mapValues(SpanAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_duration Duration TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY toDate(Timestamp)
+ORDER BY (ServiceName, SpanName, toUnixTimestamp(Timestamp), TraceId)
+TTL toDateTime(Timestamp) + toIntervalDay(3)
+SETTINGS ttl_only_drop_parts = 1
+```
 
-The ClickStack schema for traces is shown below:
+Again, this will correlate with the columns corresponding to OTel official specification for traces documented [here](https://opentelemetry.io/docs/specs/otel/trace/api/). The schema here employs many of the same settings as the above logs schema with additional Link columns specific to spans.
 
-<OtelTracesSchema />
-
-Again, this will correlate with the columns corresponding to OTel official specification for traces documented [here](https://opentelemetry.io/docs/specs/otel/trace/api/). The schema here employs many of the same settings as the above logs schema, with additional `Events` and `Links` columns specific to spans. Note the following differences:
-
-- The table is ordered by `ORDER BY (ServiceName, SpanName, toDateTime(Timestamp))`, optimizing for filters by service name and span name, followed by time.
-- `__hdx_materialized_rum.sessionId` is materialized from the `rum.sessionId` resource attribute, and `SampleRate` from the `SampleRate` span attribute, defaulting to 1. ClickStack can use `SampleRate` to [weight aggregations over sampled traces](/clickstack/ingesting-data/trace-sampling).
-- A `minmax` skip index on `Duration` accelerates filters on span duration, and a text index on `SpanName`, with a `lower` preprocessor, supports case-insensitive search on span names.
-
-### Metrics and sessions {#out-of-the-box-schema-metrics-and-sessions}
-
-The ClickStack collector also creates a table for each OpenTelemetry metric type (`otel_metrics_gauge`, `otel_metrics_sum`, `otel_metrics_histogram`, `otel_metrics_exponentialhistogram`, and `otel_metrics_summary`), and the `hyperdx_sessions` table for session replays. See [Metrics](/clickstack/ingesting-data/schemas#metrics) and [Sessions](/clickstack/ingesting-data/schemas#sessions) for their DDL.
-
-### Using the contrib ClickHouse exporter {#out-of-the-box-schema-contrib-exporter}
-
-If you use the ClickHouse exporter from the contrib distribution, the exporter creates its own default schema when `create_schema` is enabled. This schema differs from the ClickStack schema, although the ClickStack UI detects it too, so you can use the ClickStack UI with data written by the contrib exporter. For example, version `v0.102.1` of the exporter uses Bloom filter skip indexes in place of text indexes, and the ordering key `(ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId)` for logs. We recommend you disable `create_schema`, and create your tables in advance using the ClickStack DDL above as a starting point. This allows modification of the primary and secondary keys, as well as the opportunity to introduce additional columns for optimizing query performance. For further details see [Schema design](/guides/use-cases/observability/build-your-own/schema-design).
+We recommend users disable auto schema creation and create their tables manually. This allows modification of the primary and secondary keys, as well as the opportunity to introduce additional columns for optimizing query performance. For further details see [Schema design](/guides/use-cases/observability/build-your-own/schema-design).
 
 ## Optimizing inserts {#optimizing-inserts}
 
@@ -607,7 +630,7 @@ By default, inserts into ClickHouse are synchronous and idempotent if identical.
 
 From the collector's perspective, (1) and (2) can be hard to distinguish. However, in both cases, the unacknowledged insert can just immediately be retried. As long as the retried insert query contains the same data in the same order, ClickHouse will automatically ignore the retried insert if the (unacknowledged) original insert succeeded.
 
-We recommend users use the [batch processor](https://github.com/open-telemetry/opentelemetry-collector/blob/main/processor/batchprocessor/README.md) shown in earlier configurations to satisfy the above. The ClickStack collector configures this processor by default, sending a batch every 10,000 rows or 5 seconds, adjustable with `HYPERDX_OTEL_BATCH_SEND_BATCH_SIZE` and `HYPERDX_OTEL_BATCH_TIMEOUT` (see [Export, batching, and custom configuration](/clickstack/managing/config#collector-export-and-batching)). This ensures inserts are sent as consistent batches of rows satisfying the above requirements. If a collector is expected to have high throughput (events per second), and at least 10,000 events can be sent in each insert, this is usually the only batching required in the pipeline. Values up to 100,000 can be used if memory allows. In this case the collector will flush batches before the batch processor's `timeout` is reached, ensuring the end-to-end latency of the pipeline remains low and batches are of a consistent size.
+We recommend users use the [batch processor](https://github.com/open-telemetry/opentelemetry-collector/blob/main/processor/batchprocessor/README.md) shown in earlier configurations to satisfy the above. This ensures inserts are sent as consistent batches of rows satisfying the above requirements. If a collector is expected to have high throughput (events per second), and at least 10,000 events can be sent in each insert, this is usually the only batching required in the pipeline. Values up to 100,000 can be used if memory allows. In this case the collector will flush batches before the batch processor's `timeout` is reached, ensuring the end-to-end latency of the pipeline remains low and batches are of a consistent size.
 
 ### Use asynchronous inserts {#use-asynchronous-inserts}
 
@@ -675,15 +698,13 @@ OTel collectors can be deployed as Gateway instances to address the above limita
 
 <Frame>
 
-![Scaling with gateways: agents and SDKs send data through a load balancer to a set of ClickStack OTel collectors, which insert into ClickHouse](/images/use-cases/observability/clickstack-with-gateways.webp)
+![Scaling with gateways](/images/use-cases/observability/observability-8.webp)
 
 </Frame>
 
 </div>
 
-The objective of this architecture is to offload computationally intensive processing from the agents, thereby minimizing their resource usage. These gateways can perform transformation tasks that would otherwise need to be done by agents. Furthermore, by aggregating events from many agents, the gateways can ensure large batches are sent to ClickHouse - allowing efficient insertion. These gateway collectors can easily be scaled as more agents are added and event throughput increases. We recommend the [ClickStack distribution](#clickstack-distribution) for gateway instances. See [Scaling](/clickstack/ingesting-data/collector#scaling) for how to scale ClickStack collectors.
-
-An example gateway configuration using the contrib distribution, with an associated agent config consuming the example structured log file, is shown below. Note the use of OTLP for communication between the agent and gateway.
+The objective of this architecture is to offload computationally intensive processing from the agents, thereby minimizing their resource usage. These gateways can perform transformation tasks that would otherwise need to be done by agents. Furthermore, by aggregating events from many agents, the gateways can ensure large batches are sent to ClickHouse - allowing efficient insertion. These gateway collectors can easily be scaled as more agents are added and event throughput increases. An example gateway configuration, with an associated agent config consuming the example structured log file, is shown below. Note the use of OTLP for communication between the agent and gateway.
 
 [clickhouse-agent-config.yaml](https://www.otelbin.io/#config=receivers%3A*N_filelog%3A*N___include%3A*N_____-_%2Fopt%2Fdata%2Flogs%2Faccess-structured.log*N___start*_at%3A_beginning*N___operators%3A*N_____-_type%3A_json*_parser*N_______timestamp%3A*N_________parse*_from%3A_attributes.time*_local*N_________layout%3A_*%22*.Y-*.m-*.d_*.H%3A*.M%3A*.S*%22*N*Nprocessors%3A*N_batch%3A*N___timeout%3A_5s*N___send*_batch*_size%3A_10000*N*Nexporters%3A*N_otlp%3A*N___endpoint%3A_localhost%3A4317*N___tls%3A*N_____insecure%3A_true_*H_Set_to_false_if_you_are_using_a_secure_connection*N*Nservice%3A*N_telemetry%3A*N___metrics%3A*N_____address%3A_0.0.0.0%3A9888_*H_Modified_as_2_collectors_running_on_same_host*N_pipelines%3A*N___logs%3A*N_____receivers%3A_%5Bfilelog%5D*N_____processors%3A_%5Bbatch%5D*N_____exporters%3A_%5Botlp%5D%7E&distro=otelcol-contrib%7E&distroVersion=v0.103.1%7E)
 
@@ -718,14 +739,14 @@ service:
       exporters: [otlp]
 ```
 
-[clickhouse-gateway-config.yaml](https://www.otelbin.io/#config=receivers%3A*N__otlp%3A*N____protocols%3A*N______grpc%3A*N________endpoint%3A_0.0.0.0%3A4317*N*Nprocessors%3A*N__batch%3A*N____timeout%3A_5s*N____send*_batch*_size%3A_10000*N*Nexporters%3A*N__clickhouse%3A*N____endpoint%3A_tcp%3A%2F%2Flocalhost%3A9000*Qdial*_timeout*E10s*Acompress*Elz4*N____ttl%3A_96h*N____traces*_table*_name%3A_otel*_traces*N____logs*_table*_name%3A_otel*_logs*N____create*_schema%3A_true*N____timeout%3A_10s*N____database%3A_default*N____sending*_queue%3A*N______queue*_size%3A_10000*N____retry*_on*_failure%3A*N______enabled%3A_true*N______initial*_interval%3A_5s*N______max*_interval%3A_30s*N______max*_elapsed*_time%3A_300s*N*Nservice%3A*N__pipelines%3A*N____logs%3A*N______receivers%3A_%5Botlp%5D*N______processors%3A_%5Bbatch%5D*N______exporters%3A_%5Bclickhouse%5D%7E&distro=otelcol-contrib%7E&distroVersion=v0.103.1%7E)
+[clickhouse-gateway-config.yaml](https://www.otelbin.io/#config=receivers%3A*N__otlp%3A*N____protocols%3A*N____grpc%3A*N____endpoint%3A_0.0.0.0%3A4317*N*Nprocessors%3A*N__batch%3A*N____timeout%3A_5s*N____send*_batch*_size%3A_10000*N*Nexporters%3A*N__clickhouse%3A*N____endpoint%3A_tcp%3A%2F%2Flocalhost%3A9000*Qdial*_timeout*E10s*Acompress*Elz4*N____ttl%3A_96h*N____traces*_table*_name%3A_otel*_traces*N____logs*_table*_name%3A_otel*_logs*N____create*_schema%3A_true*N____timeout%3A_10s*N____database%3A_default*N____sending*_queue%3A*N____queue*_size%3A_10000*N____retry*_on*_failure%3A*N____enabled%3A_true*N____initial*_interval%3A_5s*N____max*_interval%3A_30s*N____max*_elapsed*_time%3A_300s*N*Nservice%3A*N__pipelines%3A*N____logs%3A*N______receivers%3A_%5Botlp%5D*N______processors%3A_%5Bbatch%5D*N______exporters%3A_%5Bclickhouse%5D%7E&distro=otelcol-contrib%7E&distroVersion=v0.103.1%7E)
 
 ```yaml
 receivers:
   otlp:
     protocols:
-      grpc:
-        endpoint: 0.0.0.0:4317
+    grpc:
+    endpoint: 0.0.0.0:4317
 processors:
   batch:
     timeout: 5s
@@ -779,17 +800,17 @@ However, if you require high delivery guarantees or the ability to replay data (
 
 <Frame>
 
-![Adding Kafka: agents export to Kafka, and ClickStack OTel collectors consume from Kafka and insert into ClickHouse](/images/use-cases/observability/clickstack-with-kafka.webp)
+![Adding kafka](/images/use-cases/observability/observability-9.webp)
 
 </Frame>
 
 </div>
 
-In this case, OTel agents can be configured to send data to Kafka via the [Kafka exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/kafkaexporter/README.md). Gateway instances, in turn, consume messages using the [Kafka receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/receiver/kafkareceiver/README.md). The ClickStack collector can be configured with the Kafka receiver using a custom configuration - see [Adding Kafka](/clickstack/ingesting-data/collector#adding-kafka). We recommend the Confluent and OTel documentation for further details.
+In this case, OTel agents can be configured to send data to Kafka via the [Kafka exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/kafkaexporter/README.md). Gateway instances, in turn, consume messages using the [Kafka receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/receiver/kafkareceiver/README.md). We recommend the Confluent and OTel documentation for further details.
 
 ### Estimating resources {#estimating-resources}
 
-Resource requirements for the OTel collector will depend on the event throughput, the size of messages and amount of processing performed. The OpenTelemetry project maintains [benchmarks users](https://opentelemetry.io/docs/collector/benchmarks/) can use to estimate resource requirements. For sizing the ClickHouse resources of a ClickStack deployment, see [Estimating resources](/clickstack/managing/estimating-resources).
+Resource requirements for the OTel collector will depend on the event throughput, the size of messages and amount of processing performed. The OpenTelemetry project maintains [benchmarks users](https://opentelemetry.io/docs/collector/benchmarks/) can use to estimate resource requirements.
 
 [In our experience](https://clickhouse.com/blog/building-a-logging-platform-with-clickhouse-and-saving-millions-over-datadog#architectural-overview), a gateway instance with 3 cores and 12GB of RAM can handle around 60k events per second. This assumes a minimal processing pipeline responsible for renaming fields and no regular expressions.
 

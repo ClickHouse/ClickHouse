@@ -46,9 +46,7 @@ namespace
     VectorWithMemoryTracking<UserDefinedExecutableFunctionParameter> extractParametersFromCommand(String & command_value)
     {
         VectorWithMemoryTracking<UserDefinedExecutableFunctionParameter> parameters;
-        /// The keys own the names: a view into `parameters` would dangle when the vector grows,
-        /// because moving a short string moves its characters out of the small-string buffer.
-        UnorderedMapWithMemoryTracking<std::string, DataTypePtr> parameter_name_to_type;
+        UnorderedMapWithMemoryTracking<std::string_view, DataTypePtr> parameter_name_to_type;
 
         size_t previous_parameter_match_position = 0;
         while (true)

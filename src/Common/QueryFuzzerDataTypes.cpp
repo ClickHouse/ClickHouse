@@ -366,7 +366,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     { \
         const UInt32 max_prec = DataTypeDecimal<DT>::maxPrecision(); \
         const UInt32 new_prec = (fuzz_rand() % 4 == 0) ? UInt32(fuzz_rand() % max_prec + 1) : dt_dec->getPrecision(); \
-        return createDecimal<DataTypeDecimal>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
+        return make_intrusive<DataTypeDecimal<DT>>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
     }
     FUZZ_DECIMAL(Decimal32)
     FUZZ_DECIMAL(Decimal64)
@@ -581,7 +581,7 @@ DataTypePtr QueryFuzzer::getRandomType()
     /// Geo types are custom-named Array aliases with no TypeIndex of their own,
     /// so they are appended after the TypeIndex vector in a unified selection.
     static constexpr const char * geo_type_names[]
-        = {"Point", "MultiPoint", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon", "GeometryCollection"};
+        = {"Point", "MultiPoint", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon"};
     static constexpr size_t n_geo = std::size(geo_type_names);
     const size_t pick = fuzz_rand() % (random_types.size() + n_geo);
     if (pick >= random_types.size())

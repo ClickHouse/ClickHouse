@@ -569,10 +569,8 @@ private:
         for (const auto & interval_with_value : intervals)
         {
             auto & interval = getInterval(interval_with_value);
-            *points = interval.left;
-            ++points;
-            *points = interval.right;
-            ++points;
+            *points++ = interval.left;
+            *points++ = interval.right;
         }
     }
 

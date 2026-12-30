@@ -15,9 +15,12 @@
 #include <Server/IServer.h>
 
 #include <base/types.h>
+#include "config.h"
 
-#include <Poco/Net/SecureStreamSocket.h>
-#include <Common/Crypto/KeyPair.h>
+#if USE_SSL
+#    include <Poco/Net/SecureStreamSocket.h>
+#    include <Common/Crypto/KeyPair.h>
+#endif
 
 #include <memory>
 #include <mutex>
@@ -91,8 +94,8 @@ protected:
     std::optional<ReadBufferFromString> getPreparedStatement(UInt32 statement_id);
     void erasePreparedStatement(UInt32 statement_id);
 
-    virtual void authPluginSSL() = 0;
-    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet) = 0;
+    virtual void authPluginSSL();
+    virtual void finishHandshakeSSL(size_t packet_size, char * buf, size_t pos, std::function<void(size_t)> read_bytes, MySQLProtocol::ConnectionPhase::HandshakeResponse & packet);
 
 
     IServer & server;
@@ -133,6 +136,7 @@ protected:
     ProfileEvents::Event write_event;
 };
 
+#if USE_SSL
 class MySQLKeyPairHolder;
 
 class MySQLHandlerSSL : public MySQLHandler
@@ -160,5 +164,6 @@ private:
     MySQLKeyPairHolder & private_key;
     std::shared_ptr<Poco::Net::SecureStreamSocket> ss;
 };
+#endif
 
 }

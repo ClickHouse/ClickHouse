@@ -30,8 +30,7 @@ public:
         MongoDB::FindOptions options_,
         SharedHeader sample_block_,
         UInt64 max_block_size_,
-        const RemoteHostFilter * remote_host_filter = nullptr,
-        FormatSettings format_settings_ = {});
+        const RemoteHostFilter * remote_host_filter = nullptr);
 
     ~MongoDBSource() override;
 
@@ -39,11 +38,7 @@ public:
 
 private:
     static void insertDefaultValue(IColumn & column, const IColumn & sample_column);
-    void insertValue(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
-    void insertArray(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
-    void insertTuple(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
-    void insertMap(IColumn & column, const DataTypePtr & type, const String & name, const BSON::Element & value);
-    void insertText(IColumn & column, const DataTypePtr & type, std::string_view text);
+    void insertValue(IColumn & column, size_t idx, const DataTypePtr & type, const String & name, const BSON::Element & value);
 
     Chunk generate() override;
 
@@ -61,15 +56,13 @@ private:
     UnorderedMapWithMemoryTracking<std::string_view, size_t> column_positions;
     /// Whether a column has got a value from the current document.
     VectorWithMemoryTracking<UInt8> filled;
-    /// Default serializations of the types that are parsed from text: a `JSON` type builds a new one on every call.
-    UnorderedMapWithMemoryTracking<DataTypePtr, SerializationPtr> serializations;
+    /// For the columns of arrays: the number of nested dimensions, the type and the default value of the elements.
+    UnorderedMapWithMemoryTracking<size_t, std::pair<size_t, std::pair<DataTypePtr, Field>>> arrays_info;
     const UInt64 max_block_size;
     bool all_read = false;
 
     const DB::FormatSettings db_json_format_settings;
     const JSONBuilder::FormatSettings json_format_settings;
-    /// For the types that are parsed from text.
-    FormatSettings format_settings;
 };
 
 }

@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <gtest/gtest.h>
 
 #include <Common/Exception.h>
@@ -5,6 +7,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
+#include <Poco/Net/HTTPBasicStreamBuf.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -17,12 +20,14 @@
 #include <Poco/Net/Throttler.h>
 #include <Poco/Timespan.h>
 
+#if USE_SSL
 #include <Common/tests/gtest_ephemeral_certificate.h>
 
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureServerSocket.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
+#endif
 
 #include <poll.h>
 
@@ -56,6 +61,7 @@ struct PlainPolicy
     }
 };
 
+#if USE_SSL
 /// A TLS connection on the loopback interface, with the handshake done on both sides, and with the
 /// records that the server sends after the handshake read by the client: an answer then arrives alone.
 struct SecurePolicy
@@ -100,6 +106,7 @@ struct SecurePolicy
         client = secure_client;
     }
 };
+#endif
 
 /// A server that answers a request as soon as it has read the request header, before the body.
 /// The client and the server run on one thread: the answer is in the receive buffer of the client
@@ -292,7 +299,11 @@ struct SpacesAfterEachRead : public Poco::Net::IHTTPSessionDataHooks
     bool stopped_by_limit = false;
 };
 
+#if USE_SSL
 using Policies = ::testing::Types<PlainPolicy, SecurePolicy>;
+#else
+using Policies = ::testing::Types<PlainPolicy>;
+#endif
 
 }
 

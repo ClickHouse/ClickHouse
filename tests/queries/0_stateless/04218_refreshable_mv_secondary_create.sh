@@ -41,10 +41,6 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none --database_replicated_al
 " 2>&1 | grep -q "BAD_ARGUMENTS" && echo 'attach_rejected'
 
 # Get the MV into the database with a replicated target, then replace the target with the non-replicated one.
-# The view is created with `EMPTY`, so that it does not refresh at creation. The timeslots of `EVERY 100 YEAR` are 1970, 2070, ...,
-# so with a clock after 2070 (the test job with the clock offset) the first refresh is already due. A refresh creates the new
-# target with the engine that the target has at that moment and exchanges it with the target when it ends, so a refresh that
-# starts before the replicated target is dropped and ends after the non-replicated one is renamed makes the target replicated again.
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none <<EOF
 RENAME TABLE ${db}.target_tbl TO ${db}.target_tbl_data;
 CREATE TABLE ${db}.target_tbl (id Int64, val Float64) ENGINE = ReplicatedMergeTree ORDER BY id;
@@ -52,7 +48,6 @@ CREATE MATERIALIZED VIEW ${db}.bad_mv
     REFRESH EVERY 100 YEAR
     TO ${db}.target_tbl
     (id Int64, val Float64)
-    EMPTY
     AS SELECT id, val FROM ${db}.target_tbl;
 DROP TABLE ${db}.target_tbl SYNC;
 RENAME TABLE ${db}.target_tbl_data TO ${db}.target_tbl;

@@ -14,7 +14,6 @@
 #include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
-#include <IO/WriteHelpers.h>
 #include <Interpreters/FilesystemReadPrefetchesLog.h>
 #include <Interpreters/Context.h>
 #include <base/getThreadId.h>
@@ -64,7 +63,7 @@ AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     bool enable_prefetches_log_,
     AsyncReadCountersPtr async_read_counters_,
     FilesystemReadPrefetchesLogPtr prefetches_log_)
-    : ReadBufferFromFileBase(0, nullptr, 0, impl_->tryGetFileSize())
+    : ReadBufferFromFileBase(0, nullptr, 0, impl_->getFileSize())
     , impl(std::move(impl_))
     , base_priority(priority_)
     , page_cache_block_size(page_cache_block_size_)
@@ -119,7 +118,7 @@ bool AsynchronousBoundedReadBuffer::hasPendingDataToRead()
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Read beyond last offset ({} > {}): file size = {}, info: {}",
-                file_offset_of_buffer_end, *read_until_position, file_size ? toString(*file_size) : "unknown", impl->getInfoForLog());
+                file_offset_of_buffer_end, *read_until_position, getFileSize(), impl->getInfoForLog());
         }
     }
 
@@ -253,6 +252,7 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (!hasPendingDataToRead())
         return false;
 
+    chassert(file_offset_of_buffer_end <= getFileSize());
     size_t old_file_offset_of_buffer_end = file_offset_of_buffer_end;
 
     IAsynchronousReader::Result result;
@@ -325,6 +325,8 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     }
 
     file_offset_of_buffer_end = result.file_offset_of_buffer_end;
+
+    chassert(file_offset_of_buffer_end <= getFileSize());
 
     if (read_until_position && (file_offset_of_buffer_end > *read_until_position))
     {

@@ -59,7 +59,7 @@ It prints four blocks (each ending in a one-line verdict):
    excluded by config (`excluded`), and what is actually `analyzed`.
 2. **Per-version staleness** — latest patch tag (resolved from the complete
    `git/matching-refs` tag list, so a quiet/older LTS is never missed), age in days
-   (from the annotated tag's `tagger.date`, matching `ci/jobs/auto_release_job.py`), release-worthy
+   (from the annotated tag's `tagger.date`, matching `auto_release_job.py`), release-worthy
    / first-parent-total commits (`rel/tot`, reconstructed from the first-parent chain
    like `AutoReleaseInfo`), and a `⚠️ MISSING` flag when a version is older than
    `STALE_DAYS` (default 18) *and* has release-worthy commits. A supported version with
@@ -106,7 +106,8 @@ result is non-empty. The guard runs before any per-branch dispatch, so a guard f
 > traceback frame **and** the `raise RuntimeError` source line — not a line number
 > (which drifts) and not bare `RuntimeError`. Both frames count:
 > `in _assert_no_open_version_bump_prs` (`ci/jobs/auto_release_job.py`) and the legacy
-> `in _prepare` (the removed `tests/ci/auto_release.py`), which old runs still show. Other failures — e.g. a branch reported
+> `in _prepare` (`tests/ci/auto_release.py`), which the 14-day lookback still reaches
+> for two weeks after the praktika migration. Other failures — e.g. a branch reported
 > `ERROR` for having no release tag — classify as `OTHER`, so the operator is not sent
 > to hunt version-bump PRs when the guard is clear.
 
@@ -177,8 +178,8 @@ For each version flagged `MISSING` in step 3, dispatch `CreateRelease` with
 ⚠️ **Use a CI-green commit SHA, not the bare branch name.** `AutoReleaseInfo` does not
 release branch head — it derives candidates as `git rev-list --first-parent <latest-tag>..origin/<branch>`,
 drops the oldest (version-bump) commit, and among the newest
-`MAX_COMMITS_TO_CONSIDER = 8` picks the most recent whose CI
-**completed with no failed statuses** and whose release build artifacts are all in S3, then passes that SHA to `create_release.yml`.
+`MAX_NUMBER_OF_COMMITS_TO_CONSIDER_FOR_RELEASE = 8` picks the most recent whose CI
+**completed with no failed statuses**, then passes that SHA to `create_release.yml`.
 Reproduce that exactly — and use **first-parent** `git rev-list`, *not* the GitHub
 `commits?sha=` API: that API returns every reachable commit (side commits off the
 first-parent chain), so it can pick a SHA `AutoReleaseInfo` would never consider and
@@ -192,17 +193,14 @@ TAG=$(git tag --list "v$BR.*" --sort=-v:refname | head -1)
 # Candidate SHAs: first-parent since the tag, drop the oldest (version-bump) commit,
 # newest 8 — exactly AutoReleaseInfo's set.
 CANDS=$(git rev-list --first-parent "$TAG..FETCH_HEAD" | sed '$d' | head -8)
-# Pick the newest CI-green SHA, mirroring ci/jobs/auto_release_job.py exactly:
-#   _wf_completed        — paginate /check-runs, must be NON-EMPTY and every run
-#                          "completed"
-#   _failed_statuses     — paginate /statuses, keep the newest state PER CONTEXT,
+# Pick the newest CI-green SHA, mirroring ci_utils.GH exactly:
+#   check_wf_completed   — /check-runs must be NON-EMPTY and every run "completed"
+#   get_failed_statuses  — paginate /statuses, keep the newest state PER CONTEXT,
 #                          require none non-success
-#   artifacts ready      — every object CreateRelease downloads must be in S3 under
-#                          this SHA
 # (Re-reading the combined /status rollup is insufficient — it is blind to check-runs
 # and to status history, so it both over- and under-reports.) Chosen SHA -> stdout.
-CANDIDATE=$(SHAS="$CANDS" BR="$BR" PYTHONPATH=. python3 - <<'PY'
-import os, sys, json, subprocess, contextlib
+CANDIDATE=$(SHAS="$CANDS" python3 - <<'PY'
+import os, sys, json, subprocess
 REPO = "ClickHouse/ClickHouse"
 def gh(args):
     env = dict(os.environ); env.pop("GH_CONFIG_DIR", None)   # avoid a poisoned config dir
@@ -210,12 +208,11 @@ def gh(args):
     if r.returncode != 0:
         raise SystemExit(f"gh api failed ({' '.join(args)}): {r.stderr.strip()}")
     return r.stdout
-def wf_completed(sha):                       # _wf_completed
-    out = gh(["--paginate", "--jq", ".check_runs[].status",
-              f"repos/{REPO}/commits/{sha}/check-runs?per_page=100"])
-    runs = out.split()
-    return bool(runs) and all(s == "completed" for s in runs)
-def failed_statuses(sha):                    # _failed_statuses
+def wf_completed(sha):                       # ci_utils.GH.check_wf_completed
+    runs = (json.loads(gh([f"repos/{REPO}/commits/{sha}/check-runs?per_page=100"]))
+            .get("check_runs") or [])
+    return bool(runs) and all(c["status"] == "completed" for c in runs)
+def failed_statuses(sha):                    # ci_utils.GH.get_failed_statuses
     out = gh(["--paginate", "--jq", ".[]",
               f"repos/{REPO}/commits/{sha}/statuses?per_page=100"])
     latest = {}
@@ -226,26 +223,17 @@ def failed_statuses(sha):                    # _failed_statuses
         if c not in latest or latest[c]["updated_at"] < st["updated_at"]:
             latest[c] = st
     return sorted(c for c, d in latest.items() if d["state"] != "success")
-# A CI-cached ("skipped") release build uploads nothing under its own SHA.
-from ci.jobs.auto_release_job import _release_build_artifacts_ready
-BR = os.environ["BR"]
 for sha in os.environ["SHAS"].split():
     done = wf_completed(sha)
     fails = failed_statuses(sha) if done else None
-    ready = None
-    if done and not fails:
-        # The helper prints diagnostics to stdout; keep stdout for the chosen SHA only.
-        with contextlib.redirect_stdout(sys.stderr):
-            ready = _release_build_artifacts_ready(BR, sha)
     print(f"  {sha[:12]} completed={done} "
-          f"failed_statuses={fails if fails is not None else 'n/a (CI not completed)'} "
-          f"artifacts_ready={ready if ready is not None else 'n/a (CI not green)'}",
+          f"failed_statuses={fails if fails is not None else 'n/a (CI not completed)'}",
           file=sys.stderr)
-    if done and not fails and ready:
+    if done and not fails:
         print(sha); break
 PY
 )
-echo "release candidate: ${CANDIDATE:?no releasable commit in the first 8 first-parent commits — investigate; do not release branch head}"
+echo "release candidate: ${CANDIDATE:?no CI-green commit in the first 8 first-parent commits — investigate; do not release branch head}"
 ```
 
 After explicit confirmation, dispatch with that SHA (the official runbook also accepts

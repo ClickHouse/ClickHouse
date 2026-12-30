@@ -12,12 +12,14 @@
 #include <optional>
 #include <span>
 
-#include <Common/OpenSSLHelpers.h>
-#include <openssl/core_names.h>
-#include <openssl/crypto.h>
-#include <openssl/evp.h>
-#include <openssl/params.h>
-#include <openssl/rand.h>
+#if USE_SSL
+#    include <Common/OpenSSLHelpers.h>
+#    include <openssl/core_names.h>
+#    include <openssl/crypto.h>
+#    include <openssl/evp.h>
+#    include <openssl/params.h>
+#    include <openssl/rand.h>
+#endif
 
 
 namespace DB
@@ -124,6 +126,8 @@ private:
 };
 
 
+#if USE_SSL
+
 constexpr size_t AES_BLOCK_SIZE = 16;
 constexpr size_t AES_MAX_KEY_SIZE = 32;
 constexpr size_t AES_MAX_SALT_SIZE = 16;
@@ -228,10 +232,7 @@ private:
     {
         uint8_t counters[sizeof(key_stream)] = {};
         for (size_t offset = 0; offset < sizeof(counters); offset += AES_BLOCK_SIZE)
-        {
-            ++counter;
-            unalignedStoreLittleEndian<UInt64>(counters + offset, counter);
-        }
+            unalignedStoreLittleEndian<UInt64>(counters + offset, ++counter);
 
         int encrypted_size = 0;
         if (EVP_EncryptUpdate(context.get(), key_stream, &encrypted_size, counters, sizeof(counters)) != 1
@@ -427,6 +428,8 @@ private:
     bool is_finished = false;
 };
 
+#endif
+
 }
 
 
@@ -434,6 +437,8 @@ std::unique_ptr<ReadBuffer> createPKWAREDecryptingReadBuffer(std::unique_ptr<Rea
 {
     return std::make_unique<PKWAREDecryptingReadBuffer>(std::move(in), password, check_byte);
 }
+
+#if USE_SSL
 
 size_t getAESOverhead(UInt8 strength)
 {
@@ -451,6 +456,8 @@ std::unique_ptr<WriteBuffer> createAESEncryptingWriteBuffer(std::unique_ptr<Writ
 {
     return std::make_unique<AESEncryptingWriteBuffer>(std::move(out), strength, password);
 }
+
+#endif
 
 }
 

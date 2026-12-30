@@ -1,5 +1,9 @@
 #include <Storages/Kafka/Clients/Net/TLSTransport.h>
 
+#include "config.h"
+
+#if USE_SSL
+
 #include <Poco/Exception.h>
 #include <Poco/Net/IPAddress.h>
 #include <Poco/Net/Utility.h>
@@ -463,3 +467,5 @@ bool TLSTransport::isOpen() const
 }
 
 }
+
+#endif

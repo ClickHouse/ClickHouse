@@ -236,7 +236,7 @@ class _ServerRuntime:
                     return self.timeout
             return None
 
-    class ExpectedErrorAction:
+    class Expected500ErrorAction:
         def inject_error(self, request_handler):
             data = (
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -246,7 +246,7 @@ class _ServerRuntime:
                 "<RequestId>txfbd566d03042474888193-00608d7537</RequestId>"
                 "</Error>"
             )
-            request_handler.write_error(400, data)
+            request_handler.write_error(500, data)
 
     class NoSuchUploadAction:
         # Answers directly instead of redirecting, so the upload is never completed upstream and
@@ -296,20 +296,16 @@ class _ServerRuntime:
                 request_handler.write_error(404, data)
 
     class SlowDownAction:
-        def __init__(self, code="SlowDown", status="429"):
-            self.code = code
-            self.status = int(status)
-
         def inject_error(self, request_handler):
             data = (
                 '<?xml version="1.0" encoding="UTF-8"?>'
                 "<Error>"
-                f"<Code>{self.code}</Code>"
+                "<Code>SlowDown</Code>"
                 "<Message>Slow Down.</Message>"
                 "<RequestId>txfbd566d03042474888193-00608d7537</RequestId>"
                 "</Error>"
             )
-            request_handler.write_error(self.status, data)
+            request_handler.write_error(429, data)
 
     # make sure that Alibaba errors (QpsLimitExceeded, TotalQpsLimitExceededAction) are retriable
     # we patched contrib/aws to achive it: https://github.com/ClickHouse/aws-sdk-cpp/pull/22 https://github.com/ClickHouse/aws-sdk-cpp/pull/23
@@ -490,7 +486,7 @@ class _ServerRuntime:
                     *self.action_args
                 )
             else:
-                self.error_handler = _ServerRuntime.ExpectedErrorAction()
+                self.error_handler = _ServerRuntime.Expected500ErrorAction()
 
         @staticmethod
         def from_cgi_params(lock, params):

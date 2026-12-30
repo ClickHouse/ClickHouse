@@ -103,9 +103,7 @@ ObjectMetadata makeObjectMetadata(const struct stat & file_stat)
     /// rewrite within one second keeps it unchanged: it must not identify the content to the caches.
     object_metadata.etag_is_strong = false;
 #endif
-    /// With the fraction of a second: e.g. the commits of a Delta Lake table take their timestamps, in milliseconds, from here.
-    const auto mtime = getMTime(file_stat);
-    object_metadata.last_modified = Poco::Timestamp(static_cast<Poco::Timestamp::TimeVal>(mtime.tv_sec) * 1'000'000 + mtime.tv_nsec / 1000);
+    object_metadata.last_modified = Poco::Timestamp::fromEpochTime(file_stat.st_mtime);
     return object_metadata;
 }
 
@@ -414,8 +412,7 @@ void stampMTimeAfterReplacedVersion(const String & temp_path, const struct stat 
     /// served by the second candidate instead.
     std::array<struct timespec, 2> candidates = {replaced_mtime, replaced_mtime};
 
-    ++candidates[0].tv_nsec;
-    if (candidates[0].tv_nsec >= 1'000'000'000)
+    if (++candidates[0].tv_nsec >= 1'000'000'000)
     {
         candidates[0].tv_nsec = 0;
         ++candidates[0].tv_sec;
@@ -792,8 +789,7 @@ void LocalObjectStorage::removeObject(const StoredObject & object) const
         if (0 != platformRmdir(dir_str))
         {
             /// ENOENT: the directory was already removed together with its last object by another remover.
-            /// EEXIST: POSIX allows it instead of ENOTEMPTY for a non-empty directory.
-            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == EEXIST || errno == ENOENT)
+            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == ENOENT)
                 break;
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, dir_str, "Cannot remove directory {}", dir_str);
         }

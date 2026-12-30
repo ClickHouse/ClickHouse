@@ -25,6 +25,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
 namespace
 {
     using Digest = AuthenticationData::Digest;
@@ -85,8 +90,9 @@ namespace
             && external_authenticators.checkKerberosCredentials(authentication_method.getKerberosRealm(), *gss_acceptor_context);
     }
 
-    std::string computeScramSHA256ClientProof(const Digest & salted_password, const std::string& auth_message)
+    std::string computeScramSHA256ClientProof(const Digest & salted_password [[maybe_unused]], const std::string& auth_message [[maybe_unused]])
     {
+#if USE_SSL
         auto client_key = hmacSHA256(salted_password, "Client Key");
         auto stored_key = encodeSHA256(client_key);
         auto client_signature = hmacSHA256(stored_key, auth_message);
@@ -96,6 +102,9 @@ namespace
             client_proof[i] = client_key[i] ^ client_signature[i];
 
         return base64Encode(client_proof);
+#else
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client proof can be computed only with USE_SSL compile flag.");
+#endif
     }
 
     bool checkScramSHA256Authentication(
@@ -185,7 +194,7 @@ namespace
         size_t separator_pos = password_with_otp.size() - num_digits - 1;
         if (password_with_otp[separator_pos] != '+')
             return whole_credential_is_otp();
-        if (!std::ranges::all_of(password_with_otp.substr(separator_pos + 1), isNumericASCII))
+        if (!std::ranges::all_of(password_with_otp.substr(separator_pos + 1), [](char c) { return std::isdigit(c); }))
             return whole_credential_is_otp();
         return {password_with_otp.substr(0, separator_pos), password_with_otp.substr(separator_pos + 1)};
     }
@@ -299,6 +308,7 @@ namespace
         return (primary_ok && otp_ok) ? Authentication::CredentialsCheckResult::Success : Authentication::CredentialsCheckResult::Fail;
     }
 
+#if USE_SSL
     /// RFC 5280 defines `subjectAltName` matching for an `rfc822Name` in terms of RFC 5321 mailbox
     /// comparison: the local part is case-sensitive, while the host part is a DNS name and is
     /// therefore compared case-insensitively. The subjects are stored with the "EMAIL:" type prefix.
@@ -399,6 +409,7 @@ namespace
 
         return false;
     }
+#endif
 
 #if USE_SSH
     bool checkSshAuthentication(
@@ -457,11 +468,13 @@ Authentication::CredentialsCheckResult Authentication::areCredentialsValid(
             CredentialsCheckResult::Success : CredentialsCheckResult::Fail;
     }
 
+#if USE_SSL
     if (const auto * ssl_certificate_credentials = typeid_cast<const SSLCertificateCredentials *>(&credentials))
     {
         return checkSSLCertificateAuthentication(ssl_certificate_credentials, authentication_method) ?
             CredentialsCheckResult::Success : CredentialsCheckResult::Fail;
     }
+#endif
 
 #if USE_SSH
     if (const auto * ssh_credentials = typeid_cast<const SshCredentials *>(&credentials))
@@ -493,8 +506,6 @@ bool Authentication::mysqlNative41CannotVerify(const AuthenticationData & authen
         case AuthenticationType::SHA256_PASSWORD:
         case AuthenticationType::SCRAM_SHA256_PASSWORD:
         case AuthenticationType::BCRYPT_PASSWORD:
-        case AuthenticationType::LDAP:
-        case AuthenticationType::HTTP:
             return true;
         default:
             return false;

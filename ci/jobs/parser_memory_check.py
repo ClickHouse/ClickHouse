@@ -4,7 +4,7 @@ Parser AST Memory Profiler CI Check
 
 Compares parser AST memory allocations between the PR build and master build.
 Uses jemalloc heap profiles (not stats.allocated) as the source of truth.
-Results appear directly in the praktika CI report (praktika.html) as test cases.
+Results appear directly in the praktika CI report (json.html) as test cases.
 A standalone HTML report is also generated and attached to the CI result.
 """
 

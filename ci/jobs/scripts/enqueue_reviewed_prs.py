@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Add AI-approved test and documentation pull requests to the merge queue.
+"""Add small test-only pull requests approved by the AI review to the merge queue.
 
 The `Code Review` job (`ci/jobs/codex_review_job.py`) approves the head commit of a PR
 as the `clickhouse-gh` app when its verdict is `✅ Approve`. The repository has no
 auto-merge, and `enqueuePullRequest` is refused until the required checks of the PR
-(`Mergeable Check`, `CH Inc sync`) pass, which happens long after the review. This
-script runs on a schedule and enqueues open PRs that meet all of these conditions.
-
-- The PR targets the default branch, is not a draft and is not in the merge queue yet.
-- The head commit has green checks and an active approval from the app.
-- No reviewer has an outstanding `CHANGES_REQUESTED` review.
-- No submodule changes.
-- The PR changes only test cases (at most `MAX_CHANGED_LINES` lines and files)
-  or a ClickHouse member changes only documentation (see `is_documentation`).
-- The merge state is `CLEAN` (see `merge_blockers` about `UNKNOWN`).
+(`Mergeable Check`, `CH Inc sync`) pass, which happens long after the review. So this
+script runs on a schedule and enqueues every open PR that, at the time of the run:
+- targets the default branch, is not a draft and is not in the merge queue yet;
+- has its head commit approved by the app (a dismissed approval does not count);
+- has no `CHANGES_REQUESTED` review from anybody else;
+- has at most `MAX_CHANGED_LINES` changed lines;
+- does not change submodules;
+- changes only test cases (see `is_test_case`);
+- is ready to merge (`mergeStateStatus` is `CLEAN`, see `merge_state` about `UNKNOWN`).
 
 The open PRs are listed from the repository, not found by the search. The search evaluates
 `status:success` against an index that misses changes of commit statuses: most PRs whose
@@ -45,7 +44,7 @@ MAX_CHANGED_LINES = 100
 MAX_ENQUEUES_PER_RUN = 10
 # How many PRs to read the head state of in one request, see `read_head_states`.
 HEAD_STATES_PER_REQUEST = 20
-# How many times, and how often, to read a merge state that is still `UNKNOWN`, see `merge_blockers`.
+# How many times, and how often, to read a merge state that is still `UNKNOWN`, see `merge_state`.
 MERGE_STATE_ATTEMPTS = 5
 MERGE_STATE_DELAY_SECONDS = 5
 
@@ -60,7 +59,6 @@ query($owner: String!, $name: String!, $after: String) {
       nodes {
         number
         id
-        authorAssociation
         isDraft
         headRefOid
         baseRefName
@@ -83,7 +81,6 @@ query($owner: String!, $name: String!, $after: String) {
 # The approval of the head commit is among the last approvals.
 _HEAD_STATE_FIELDS = """
 statusCheckRollup { state }
-files(first: 100) { nodes { path } }
 reviews(states: [APPROVED], last: 100) {
   nodes { author { __typename login } commit { oid } }
 }
@@ -92,13 +89,7 @@ reviews(states: [APPROVED], last: 100) {
 _MERGE_STATE_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      mergeStateStatus
-      latestOpinionatedReviews(first: 20) {
-        totalCount
-        nodes { state author { __typename login } }
-      }
-    }
+    pullRequest(number: $number) { mergeStateStatus }
   }
 }
 """
@@ -167,19 +158,6 @@ def is_test_case(path):
     return True
 
 
-def is_documentation(path):
-    """Pages, navigation and media under `docs/`. The tree also contains scripts and site code."""
-    if not path.startswith("docs/") or path.endswith("/AGENTS.md"):
-        return False
-    return path.endswith(
-        (".md", ".mdx", "/docs.json", "/navigation.json", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico", ".excalidraw", ".mmd", ".mp4")
-    )
-
-
-def within_test_limits(pr):
-    return pr["additions"] + pr["deletions"] <= MAX_CHANGED_LINES and pr["changedFiles"] <= MAX_CHANGED_LINES
-
-
 def open_prs():
     owner, name = REPO.split("/")
     prs = []
@@ -212,28 +190,25 @@ def cheap_blockers(pr):
         blockers.append("already in the merge queue")
     if pr["baseRefName"] != pr["repository"]["defaultBranchRef"]["name"]:
         blockers.append(f"base branch {pr['baseRefName']}")
-    # A larger PR can still qualify if a member changed only documentation.
-    if pr["authorAssociation"] != "MEMBER" and not within_test_limits(pr):
-        blockers.append("too large for a test-only PR")
-    return blockers + review_blockers(pr)
-
-
-def review_blockers(pr):
-    blockers = []
+    changed_lines = pr["additions"] + pr["deletions"]
+    if changed_lines > MAX_CHANGED_LINES:
+        blockers.append(f"{changed_lines} changed lines")
+    if pr["changedFiles"] > MAX_CHANGED_LINES:
+        blockers.append(f"{pr['changedFiles']} changed files")
     reviews = pr["latestOpinionatedReviews"]
     if reviews["totalCount"] > len(reviews["nodes"]):
         blockers.append(f"{reviews['totalCount']} reviewers, too many to check")
     negative = sorted(
         (r.get("author") or {}).get("login", "<deleted user>")
         for r in reviews["nodes"]
-        if r["state"] == "CHANGES_REQUESTED"
+        if r["state"] == "CHANGES_REQUESTED" and not is_app(r.get("author"))
     )
     if negative:
         blockers.append(f"changes requested by {', '.join(negative)}")
     return blockers
 
 
-def merge_blockers(pr):
+def merge_state(pr):
     """The merge state of the PR, read again while it is `UNKNOWN`.
 
     GitHub computes the merge state in the background after the PR or its base branch has
@@ -250,16 +225,10 @@ def merge_blockers(pr):
         if attempt:
             time.sleep(MERGE_STATE_DELAY_SECONDS)
         data = graphql(_MERGE_STATE_QUERY, owner=owner, name=name, number=pr["number"])
-        current = data["repository"]["pullRequest"]
-        state = current["mergeStateStatus"]
-        if state == "CLEAN":
-            # Reviews can change without a push while we scan the open PRs.
-            if not is_candidate(current):
-                return ["AI approval withdrawn"]
-            return review_blockers(current)
+        state = data["repository"]["pullRequest"]["mergeStateStatus"]
         if state != "UNKNOWN":
             break
-    return [f"merge state {state}"]
+    return state
 
 
 def read_head_states(prs):
@@ -287,36 +256,28 @@ def head_blockers(pr):
     return blockers
 
 
-def path_blockers(pr, paths, submodules):
-    if not paths:
-        return ["no changed files"]
-    for path in sorted(paths):
-        if path == ".gitmodules" or any(path == s or path.startswith(s + "/") for s in submodules):
-            return [f"`{path}` is a submodule change"]
-
-    # Each rule must cover the whole diff, including both sides of renames.
-    if all(is_documentation(path) for path in paths):
-        return [] if pr["authorAssociation"] == "MEMBER" else ["documentation PR by a non-member"]
-    if not within_test_limits(pr):
-        return ["too large for a test-only PR"]
-    return [f"`{path}` is not a test case" for path in sorted(paths) if not is_test_case(path)]
-
-
 def file_blockers(pr, submodules):
-    # Reject most PRs from the batched query before downloading large diffs.
-    # GraphQL omits the old names of renamed files, so it cannot establish eligibility.
-    blockers = path_blockers(pr, [f["path"] for f in (pr["files"] or {}).get("nodes", [])], submodules)
-    if blockers:
-        return blockers
-
-    url = f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100"
-    output = gh(["api", url, "--paginate", "--jq", ".[] | {filename, previous_filename}"])
-    files = [json.loads(line) for line in output.splitlines()]
+    files = json.loads(
+        "[" + ",".join(
+            page
+            for page in gh(["api", f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100", "--paginate", "--jq", ".[]"]).splitlines()
+            if page.strip()
+        ) + "]"
+    )
     if len(files) != pr["changedFiles"]:
         return [f"the files API lists {len(files)} files instead of {pr['changedFiles']}"]
-    paths = {f["filename"] for f in files}
-    paths.update(f["previous_filename"] for f in files if f.get("previous_filename"))
-    return path_blockers(pr, paths, submodules)
+    paths = set()
+    for f in files:
+        paths.add(f["filename"])
+        if f.get("previous_filename"):
+            paths.add(f["previous_filename"])
+    blockers = []
+    for path in sorted(paths):
+        if path == ".gitmodules" or any(path == s or path.startswith(s + "/") for s in submodules):
+            blockers.append(f"`{path}` is a submodule change")
+        elif not is_test_case(path):
+            blockers.append(f"`{path}` is not a test case")
+    return blockers
 
 
 def main():
@@ -342,7 +303,9 @@ def main():
             blockers = file_blockers(pr, submodules)
         if not blockers:
             # The last check, so that only the PRs that are about to be enqueued wait for it.
-            blockers = merge_blockers(pr)
+            state = merge_state(pr)
+            if state != "CLEAN":
+                blockers.append(f"merge state {state}")
         if blockers:
             # Most candidates are large; print the details only for the small ones.
             if pr["additions"] + pr["deletions"] <= MAX_CHANGED_LINES:

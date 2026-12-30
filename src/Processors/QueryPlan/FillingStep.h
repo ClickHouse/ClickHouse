@@ -26,7 +26,7 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] SortDescription getSortDescription() const override { return sort_description; }
+    [[nodiscard]] const SortDescription & getSortDescription() const override { return sort_description; }
     [[nodiscard]] const InterpolateDescriptionPtr & getInterpolateDescription() const { return interpolate_description; }
 
     void serialize(Serialization & ctx) const override;

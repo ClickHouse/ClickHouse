@@ -90,12 +90,7 @@ ProgressIndication::MemoryUsage ProgressIndication::sumMemoryUsage(const HostToT
         [](MemoryUsage const & acc, auto const & host_data)
         {
             UInt64 host_usage = host_data.second.memory_usage;
-            return MemoryUsage{
-                .total = acc.total + host_usage,
-                .max = std::max(acc.max, host_usage),
-                .peak = std::max(acc.peak, host_data.second.peak_memory_usage),
-                .gpu_total = acc.gpu_total + host_data.second.gpu_memory_usage,
-                .gpu_peak = std::max(acc.gpu_peak, host_data.second.gpu_peak_memory_usage)};
+            return MemoryUsage{.total = acc.total + host_usage, .max = std::max(acc.max, host_usage), .peak = std::max(acc.peak, host_data.second.peak_memory_usage)};
         });
 }
 
@@ -136,34 +131,26 @@ ProgressIndication::TempDataOnDiskUsage ProgressIndication::getTempDataOnDiskUsa
     return sumTempDataOnDiskUsage(hosts_data);
 }
 
-void ProgressIndication::writeFinalProgress(WriteBuffer & out)
+void ProgressIndication::writeFinalProgress()
 {
     std::lock_guard lock(progress_mutex);
 
     if (progress.read_rows < 1000)
         return;
 
-    out << "Processed " << formatReadableQuantity(progress.read_rows.load()) << " rows, "
-        << formatReadableSizeWithDecimalSuffix(progress.read_bytes.load());
+    output_stream << "Processed " << formatReadableQuantity(progress.read_rows.load()) << " rows, "
+                  << formatReadableSizeWithDecimalSuffix(progress.read_bytes.load());
 
     UInt64 elapsed_ns = getElapsedNanoseconds();
     if (elapsed_ns)
-        out << " (" << formatReadableQuantity(static_cast<double>(progress.read_rows.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << " rows/s., "
-            << formatReadableSizeWithDecimalSuffix(static_cast<double>(progress.read_bytes.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << "/s.)";
+        output_stream << " (" << formatReadableQuantity(static_cast<double>(progress.read_rows.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << " rows/s., "
+                    << formatReadableSizeWithDecimalSuffix(static_cast<double>(progress.read_bytes.load()) * 1000000000.0 / static_cast<double>(elapsed_ns)) << "/s.)";
     else
-        out << ". ";
+        output_stream << ". ";
 
-    const MemoryUsage memory_usage = getMemoryUsage();
-    if (memory_usage.peak >= 0)
-    {
-        /// The line is complete: it is flushed, like every line of a message. It was so with `std::cout` on a terminal,
-        /// and what the caller draws before it finishes the next line (the progress table) is below this one.
-        out << "\n" << flush;
-        out << "Peak memory usage: " << formatReadableSizeWithBinarySuffix(memory_usage.peak);
-        if (memory_usage.gpu_peak > 0)
-            out << ", peak VRAM usage: " << formatReadableSizeWithBinarySuffix(memory_usage.gpu_peak);
-        out << ".";
-    }
+    auto peak_memory_usage = getMemoryUsage().peak;
+    if (peak_memory_usage >= 0)
+        output_stream << "\nPeak memory usage: " << formatReadableSizeWithBinarySuffix(peak_memory_usage) << ".";
 }
 
 void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &)
@@ -228,13 +215,13 @@ void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, 
     double waited = std::max(profile.waited, 0.);
     /// A small rate is mostly the progress packets themselves, so it is not shown.
     double io_rate = profile.io_rate >= 1'000'000 ? profile.io_rate : 0;
-    auto [memory_usage, max_host_usage, peak_usage, gpu_memory_usage, gpu_peak_usage] = profile.memory;
+    auto [memory_usage, max_host_usage, peak_usage] = profile.memory;
     auto [temp_data_on_disk_usage, max_host_temp_data_on_disk_usage] = profile.temp_data_on_disk;
 
     /// Mostly waiting instead of working: yellow instead of green.
     bool stalled = waited > cpu_usage;
 
-    if (cpu_usage > 0 || waited > 0 || memory_usage > 0 || gpu_memory_usage > 0 || temp_data_on_disk_usage > 0 || io_rate > 0)
+    if (cpu_usage > 0 || waited > 0 || memory_usage > 0 || temp_data_on_disk_usage > 0 || io_rate > 0)
     {
         WriteBufferFromOwnString profiling_msg_builder;
 
@@ -246,8 +233,6 @@ void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, 
             profiling_msg_builder << ", " << formatReadableSizeWithDecimalSuffix(memory_usage) << " RAM";
         if (max_host_usage < memory_usage)
             profiling_msg_builder << ", " << formatReadableSizeWithDecimalSuffix(max_host_usage) << " max/host";
-        if (gpu_memory_usage > 0)
-            profiling_msg_builder << ", " << formatReadableSizeWithDecimalSuffix(gpu_memory_usage) << " VRAM";
         if (temp_data_on_disk_usage > 0)
             profiling_msg_builder << ", " << formatReadableSizeWithDecimalSuffix(temp_data_on_disk_usage) << " disk";
         if (max_host_temp_data_on_disk_usage < temp_data_on_disk_usage)
@@ -352,8 +337,7 @@ void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, 
             }
             if (kept > 0 && bar_segments[kept - 1].second == to_keep.second)
                 continue;
-            bar_segments[kept] = to_keep;
-            ++kept;
+            bar_segments[kept++] = to_keep;
         }
         bar_segments.resize(kept);
 

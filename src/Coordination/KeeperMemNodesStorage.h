@@ -3,7 +3,6 @@
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <Coordination/SnapshotableHashTable.h>
-#include <Common/AbslFlatHashSet.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 
 #include <map>
@@ -118,19 +117,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     NodeHolder getCommittedNode(std::string_view path);
     UncommittedNodeRef getUncommittedNode(std::string_view path);
 
-    /// Looks up, under one shared lock, each of `prefetch_paths` that is not in `uncommitted_nodes`: a found node is
-    /// cached there (zxid 0), a missing path goes to `prefetched_absent`. clearPrefetched() must run after every request.
-    void prefetchCommittedNodes();
-
-    void clearPrefetched() noexcept
-    {
-        prefetch_paths.clear();
-        prefetched_absent.clear();
-    }
-
-    /// Input of prefetchCommittedNodes(): views into the request being preprocessed; may hold duplicates.
-    std::vector<std::string_view> prefetch_paths;
-
     std::vector<std::string> listCommittedChildrenNames(std::string_view path, const Node * node) const;
 
     /// Traverses subtree in pre-order (parent before children). Stops early and returns false
@@ -211,10 +197,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     UncommittedNodesMap uncommitted_nodes;
 
-    /// Paths that prefetchCommittedNodes() did not find. The views point into the current request; clearPrefetched() clears them.
-    /// No commit can add these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
-    AbslFlatHashSet<std::string_view> prefetched_absent;
-
     /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
     /// children of a node without scanning all uncommitted nodes. Kept in sync with
     /// `uncommitted_nodes` by addUncommittedNode() and eraseUncommittedNode(), which are the
@@ -239,11 +221,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// Most other structures can be restored from container.
     Container container;
 
-    /// Guards the structure of `container` (hash index, freed list elements); every mutation of `container` holds it
-    /// exclusively, under storage_mutex. Preprocessing probes under it shared and reads the node after release: a path
-    /// not in `uncommitted_nodes` is written by no unfinished commit, and list elements do not move on rehash.
-    mutable SharedMutex index_mutex;
-
     /// Must be called before mutating any node in other prepare* functions.
     void prepareWriteCommon(std::string_view path, UncommittedNodeRef & node, KeeperStagingTransaction & staging);
 
@@ -253,7 +230,7 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     bool
     createNode(
         const std::string & path,
-        const String & data,
+        String data,
         const KeeperNodeStats & stat,
         uint64_t * digest) TSA_NO_THREAD_SAFETY_ANALYSIS;
 
@@ -264,10 +241,6 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
 private:
     class NodesReadView;
-
-    /// Probes `container` under `index_mutex` shared. The returned node may be read after the call only for a path
-    /// that is not in `uncommitted_nodes`: see `index_mutex`.
-    const Node * findCommittedNodeForPreprocessing(std::string_view path);
 
     /// Retire a view. When it is the last outstanding view, drains the accumulated stale nodes.
     void retireReadView(std::unique_ptr<Container::ReadView> view) noexcept;

@@ -52,7 +52,10 @@ namespace
         QualifiedTableName qualified_name{schema_, table_};
 
         if (bridge_.isSchemaAllowed())
-            qualified_name = makeQualifiedTableName(schema_, table_);
+        {
+            if (qualified_name.database.empty())
+                qualified_name = QualifiedTableName::parseFromString(qualified_name.table);
+        }
         else
         {
             if (!qualified_name.database.empty())
@@ -73,7 +76,7 @@ XDBCDictionarySource::XDBCDictionarySource(
     const Configuration & configuration_,
     const Block & sample_block_,
     ContextPtr context_,
-    const BridgeHelperPtr & bridge_)
+    const BridgeHelperPtr bridge_)
     : WithContext(context_->getGlobalContext())
     , log(getLogger(bridge_->getName() + "DictionarySource"))
     , update_time(std::chrono::system_clock::from_time_t(0))

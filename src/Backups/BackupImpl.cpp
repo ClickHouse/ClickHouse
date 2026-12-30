@@ -13,7 +13,6 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/PackedFilesIO.h>
 #include <fmt/format.h>
-#include <Common/SharedLockGuard.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
@@ -45,7 +44,7 @@
 #include <IO/copyData.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Poco/Util/XMLConfiguration.h>
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
 #include <Backups/BackupEncryptionSidecar.h>
 #endif
 #include <Common/OpenSSLHelpers.h>
@@ -88,8 +87,6 @@ namespace Setting
 namespace FailPoints
 {
     extern const char backup_fail_before_writing_metadata[];
-    extern const char backup_fail_while_finalizing_archive[];
-    extern const char backup_fail_before_removing_lock_file[];
     extern const char backup_fail_lock_file_check_after_creation[];
     extern const char backup_fail_lock_file_removal[];
     extern const char backup_fail_lock_file_write_after_commit[];
@@ -291,7 +288,7 @@ namespace
     {
         const auto write_file = [&](const String & file_name)
         {
-            auto out = archive_writer.writeFile(file_name, info.size - info.base_size);
+            auto out = archive_writer.writeFile(file_name, info.size);
             auto read_buffer = entry->getReadBuffer(writer.getReadSettings());
             if (info.base_size != 0)
                 read_buffer->seek(info.base_size, SEEK_SET);
@@ -318,7 +315,7 @@ BackupImpl::BackupImpl(
     , archive_params(archive_params_)
     , open_mode(OpenMode::READ)
     , reader(std::move(reader_))
-    , lightweight_snapshot_reader_creator(std::move(lightweight_snapshot_reader_creator_))
+    , lightweight_snapshot_reader_creator(lightweight_snapshot_reader_creator_)
     , version(INITIAL_BACKUP_VERSION)
     , base_backup_info(params.base_backup_info)
     , log(getLogger("BackupImpl"))
@@ -400,7 +397,7 @@ void BackupImpl::open()
 {
     std::lock_guard lock{mutex};
 
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
     encryption_sidecar = std::make_unique<BackupEncryptionSidecar>(*this);
 #endif
 
@@ -525,13 +522,7 @@ void BackupImpl::closeArchive(bool finalize)
     if (archive_writer)
     {
         if (finalize)
-        {
-            fiu_do_on(FailPoints::backup_fail_while_finalizing_archive,
-            {
-                throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_while_finalizing_archive is triggered");
-            });
             archive_writer->finalize();
-        }
         else
             archive_writer->cancel();
     }
@@ -564,17 +555,7 @@ private:
 
 std::shared_ptr<const IBackup> BackupImpl::getBaseBackup() const
 {
-    /// An incremental RESTORE asks for the base backup once per file that has data in it, so the common
-    /// case - the base is already open - must not take the lock exclusively: a writer blocks every new
-    /// shared locker, and these calls sit between the lookups that this mutex is shared for.
-    {
-        SharedLockGuard lock{mutex};
-        if (base_backup || !base_backup_info)
-            return base_backup;
-    }
     std::lock_guard lock{mutex};
-    /// `getBaseBackupUnlocked` re-checks the same condition, so two threads that both miss here still
-    /// open the base once, and a base that failed its checks is still retried on the next call.
     return getBaseBackupUnlocked();
 }
 
@@ -642,7 +623,7 @@ std::shared_ptr<const IBackup> BackupImpl::getBaseBackupUnlocked() const
 
 std::map<String, String> BackupImpl::getEngineSettings() const
 {
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
 
     /// Both a BACKUP and a RESTORE can involve more than one engine with different endpoint settings, which
     /// a flat map cannot represent: an incremental BACKUP writes through `writer` but also reads from the
@@ -663,32 +644,38 @@ std::map<String, String> BackupImpl::getEngineSettings() const
 
 size_t BackupImpl::getNumFiles() const
 {
-    return num_files.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return num_files;
 }
 
 UInt64 BackupImpl::getTotalSize() const
 {
-    return total_size.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return total_size;
 }
 
 size_t BackupImpl::getNumEntries() const
 {
-    return num_entries.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return num_entries;
 }
 
 UInt64 BackupImpl::getSizeOfEntries() const
 {
-    return size_of_entries.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return size_of_entries;
 }
 
 UInt64 BackupImpl::getUncompressedSize() const
 {
-    return uncompressed_size.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return uncompressed_size;
 }
 
 UInt64 BackupImpl::getCompressedSize() const
 {
-    return compressed_size.load(std::memory_order_relaxed);
+    std::lock_guard lock{mutex};
+    return compressed_size;
 }
 
 size_t BackupImpl::getNumReadFiles() const
@@ -875,7 +862,7 @@ void BackupImpl::writeBackupMetadata()
     out->finalize();
 
     uncompressed_size = size_of_entries + out->count();
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
     uncompressed_size += encryption_sidecar->getFileSize();
 #endif
 
@@ -898,7 +885,9 @@ void BackupImpl::recalculateMetadataCounters()
     });
 
     uncompressed_size = size_of_entries + writer->getFileSize(METADATA_FILE_NAME);
+#if USE_SSL
     uncompressed_size += encryption_sidecar->getFileSize();
+#endif
 }
 #endif
 
@@ -1266,7 +1255,7 @@ void BackupImpl::readBackupMetadata()
 
     uncompressed_size = size_of_entries + metadata_in.count();
 
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
     /// A backup written with an encryption config file next to it carries the TDE key information of that
     /// file (a backup created from this one may carry it further, see `BACKUP FROM SNAPSHOT`), and counts
     /// the file in its sizes the same way as when it was written.
@@ -1276,7 +1265,7 @@ void BackupImpl::readBackupMetadata()
         uncompressed_size += encryption_sidecar->getFileSize();
     }
 #endif
-    compressed_size = uncompressed_size.load();
+    compressed_size = uncompressed_size;
     if (!isArchive())
         setCompressedSize();
 
@@ -1293,7 +1282,7 @@ void BackupImpl::checkBackupDoesntExist() const
 
     if (writer->fileExists(file_name_to_check_existence))
         throw Exception(ErrorCodes::BACKUP_ALREADY_EXISTS, "Backup {} already exists", backup_name_for_logging);
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
     if (encryption_sidecar->existsInDestination())
         throw Exception(ErrorCodes::BACKUP_ALREADY_EXISTS, "Backup {} already exists", backup_name_for_logging);
 #endif
@@ -1579,7 +1568,7 @@ Strings BackupImpl::listFiles(const String & directory, bool recursive) const
     String terminator = recursive ? "" : "/";
     Strings elements;
 
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     for (auto it = file_names.lower_bound(prefix); it != file_names.end(); ++it)
     {
         const String & name = it->first;
@@ -1610,7 +1599,7 @@ bool BackupImpl::hasFiles(const String & directory) const
     if (!prefix.empty() && !prefix.ends_with('/'))
         prefix += '/';
 
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     auto it = file_names.lower_bound(prefix);
     if (it == file_names.end())
         return false;
@@ -1625,7 +1614,7 @@ bool BackupImpl::fileExists(const String & file_name) const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
     auto adjusted_path = removeLeadingSlash(file_name);
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     return findFileUnlocked(adjusted_path) != nullptr;
 }
 
@@ -1634,7 +1623,7 @@ bool BackupImpl::fileExists(const SizeAndChecksum & size_and_checksum) const
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     if (params.for_file_lookups_only)
         return std::ranges::binary_search(sizes_and_checksums, size_and_checksum);
     return file_infos.contains(size_and_checksum);
@@ -1657,7 +1646,7 @@ SizeAndChecksum BackupImpl::getFileSizeAndChecksum(const String & file_name) con
 
     auto adjusted_path = removeLeadingSlash(file_name);
 
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     const auto * size_and_checksum = findFileUnlocked(adjusted_path);
     if (!size_and_checksum)
     {
@@ -1884,7 +1873,7 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     std::optional<MemberLocation> packed_location;
     PackDownload * pack_download = nullptr;
     {
-        SharedLockGuard lock{mutex};
+        std::lock_guard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
         if (it == file_infos.end())
         {
@@ -1977,7 +1966,7 @@ String BackupImpl::getObjectKey(const String & file_name) const
 
     auto adjusted_path = removeLeadingSlash(file_name);
 
-    SharedLockGuard lock{mutex};
+    std::lock_guard lock{mutex};
     auto it = file_object_keys.find(adjusted_path);
     if (it != file_object_keys.end())
         return it->second;
@@ -2008,7 +1997,7 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
 
     BackupFileInfo info;
     {
-        SharedLockGuard lock{mutex};
+        std::lock_guard lock{mutex};
         auto it = lightweight_snapshot_file_infos.find(object_key);
         if (it == lightweight_snapshot_file_infos.end())
             throw Exception(
@@ -2083,7 +2072,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     BackupFileInfo info;
     bool is_packed = false;
     {
-        SharedLockGuard lock{mutex};
+        std::lock_guard lock{mutex};
         auto it = file_infos.find(size_and_checksum);
         if (it == file_infos.end())
         {
@@ -2125,16 +2114,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
         /// entries, so forward the copy (and the `sync` request) there. Going through the generic
         /// branch below instead would read the base via the public readFile(), which always requests
         /// unencrypted data and would fail on an encrypted entry (CANNOT_RESTORE_TO_NONENCRYPTED_DISK).
-        auto base = getBaseBackup();
-        if (!base)
-        {
-            throw Exception(
-                ErrorCodes::NO_BASE_BACKUP,
-                "Backup {}: Entry {} is marked to be read from a base backup, but there is no base backup specified",
-                backup_name_for_logging, formatSizeAndChecksum(size_and_checksum));
-        }
-
-        base->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
+        getBaseBackup()->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
         file_copied = true;
     }
 
@@ -2224,14 +2204,16 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     if (writing_finalized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is already finalized");
 
+    {
+        std::lock_guard lock{mutex};
 #if CLICKHOUSE_CLOUD
-    /// Only a continued attempt can find the manifest already published.
-    if (params.resume && params.resume->metadata_published())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
+        /// Only a continued attempt can find the manifest already published.
+        if (params.resume && params.resume->metadata_published())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup metadata is already published");
 #endif
-
-    ++num_files;
-    total_size += info.size;
+        ++num_files;
+        total_size += info.size;
+    }
 
     auto src_disk = entry->getDisk();
     auto src_file_path = entry->getFilePath();
@@ -2295,9 +2277,12 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
             writer->syncFileToDisk(data_file_copy);
     }
 
-    ++num_entries;
-    size_of_entries += info.size - info.base_size;
-    uncompressed_size += info.size - info.base_size;
+    {
+        std::lock_guard lock{mutex};
+        ++num_entries;
+        size_of_entries += info.size - info.base_size;
+        uncompressed_size += info.size - info.base_size;
+    }
 }
 
 
@@ -2379,9 +2364,11 @@ void BackupImpl::finalizeWriting()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_writing_metadata is triggered");
         });
         started_writing_metadata = true;
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
         if (!isArchive())
             uncompressed_size += encryption_sidecar->write();
+#endif
+#if CLICKHOUSE_CLOUD
         /// A continued attempt whose manifest is already in the destination republishes nothing; it only
         /// recomputes the counters it reports.
         if (params.resume && params.resume->metadata_published())
@@ -2389,7 +2376,7 @@ void BackupImpl::finalizeWriting()
         else
 #endif
             writeBackupMetadata();
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
         if (isArchive())
             uncompressed_size += encryption_sidecar->write();
 #endif
@@ -2408,7 +2395,7 @@ void BackupImpl::finalizeWriting()
         /// initiator writes the manifest.
         if (!params.is_internal_backup)
         {
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
             /// Payload, not metadata: written outside the archive and not a backup entry, so no other
             /// sync covers it, and the data files do not decrypt without it. Key infos exist iff it does.
             if (!encryption_sidecar->getKeyInfos().empty())
@@ -2424,10 +2411,6 @@ void BackupImpl::finalizeWriting()
 
     if (!params.is_internal_backup)
     {
-        fiu_do_on(FailPoints::backup_fail_before_removing_lock_file,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_removing_lock_file is triggered");
-        });
         /// For an archive this reads the size back off the destination disk and can throw, so it
         /// must stay below the guard above.
         setCompressedSize();
@@ -2450,14 +2433,14 @@ void BackupImpl::setCompressedSize()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_reading_archive_size is triggered");
         });
         compressed_size = writer ? writer->getFileSize(archive_params.archive_name) : reader->getFileSize(archive_params.archive_name);
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
         /// The encryption config file is written outside of the archive, so its size must be added
         /// to the size of the archive to get the physical footprint of the backup.
         compressed_size += encryption_sidecar->getFileSize();
 #endif
     }
     else
-        compressed_size = uncompressed_size.load();
+        compressed_size = uncompressed_size;
 }
 
 
@@ -2553,7 +2536,7 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
                 files_to_remove.push_back(getBackupPackObjectName(pack_id));
         }
 
-#if CLICKHOUSE_CLOUD
+#if CLICKHOUSE_CLOUD && USE_SSL
         /// The encryption config file is written outside of the archive, so it must be removed in both cases.
         if (!encryption_sidecar->getKeyInfos().empty())
             files_to_remove.push_back(encryption_sidecar->fileName());

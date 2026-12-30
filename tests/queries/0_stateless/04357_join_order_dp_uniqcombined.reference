@@ -33,7 +33,7 @@ Join (JOIN FillRightFirst)
 │        Parts: 1 | Granules: 1
 │        Output: D_LookupCode, D_ID
 │        Prewhere filter
-│        Prewhere filter column: D_LookupCode = \'Lookup S\'
+│        Prewhere filter column:  D_LookupCode = \'Lookup S\'
 └──Join (JOIN FillRightFirst)
    │  T2[1000] ⋈ T1[1]
    │  Type: inner | Strictness: all | Algorithm: SpillingHashJoin(HashJoin)
@@ -54,7 +54,7 @@ Join (JOIN FillRightFirst)
          Parts: 1 | Granules: 1
          Output: A_Description, A_ID
          Prewhere filter
-         Prewhere filter column: A_Description = \'Type H\'
+         Prewhere filter column:  A_Description = \'Type H\'
 5684007341784604324
 =========================================
 Plan with DPsize algorithm
@@ -106,13 +106,13 @@ Join (JOIN FillRightFirst)
    │        Parts: 1 | Granules: 1
    │        Output: A_Description, A_ID
    │        Prewhere filter
-   │        Prewhere filter column: A_Description = \'Type H\'
+   │        Prewhere filter column:  A_Description = \'Type H\'
    └──ReadFromMergeTree (default.R4)
          Read type: Default
          Parts: 1 | Granules: 1
          Output: D_LookupCode, D_ID
          Prewhere filter
-         Prewhere filter column: D_LookupCode = \'Lookup S\'
+         Prewhere filter column:  D_LookupCode = \'Lookup S\'
 5684007341784604324
 ===========================================
 Fallback to greedy

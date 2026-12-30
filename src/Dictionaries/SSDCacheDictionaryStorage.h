@@ -10,8 +10,8 @@
 #include <city.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <Common/AbslFlatHashMap.h>
-#include <Common/AbslFlatHashSet.h>
+#include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
@@ -31,7 +31,6 @@
 #    include <Common/ArenaWithFreeLists.h>
 #    include <Common/CurrentMetrics.h>
 #    include <Common/HashTable/HashMap.h>
-#    include <Common/KernelFileDescriptor.h>
 #    include <Common/randomSeed.h>
 #include <Common/PaddedSpan.h>
 
@@ -616,8 +615,7 @@ public:
         write_request.aio.aio_offset = current_block_index * block_size;
         #else
         write_request.aio_lio_opcode = IOCB_CMD_PWRITE;
-        /// The kernel reads the descriptor from the `iocb`, bypassing the translation in libc.
-        write_request.aio_fildes = toKernelFileDescriptor(file.fd);
+        write_request.aio_fildes = file.fd;
         write_request.aio_buf = reinterpret_cast<UInt64>(buffer);
         write_request.aio_nbytes = block_size * buffer_size_in_blocks;
         write_request.aio_offset = current_block_index * block_size;
@@ -692,7 +690,7 @@ public:
         request.aio_data = 0;
         #else
         request.aio_lio_opcode = IOCB_CMD_PREAD;
-        request.aio_fildes = toKernelFileDescriptor(file.fd);
+        request.aio_fildes = file.fd;
         request.aio_buf = reinterpret_cast<UInt64>(read_buffer_memory.data());
         request.aio_nbytes = buffer_size_in_bytes;
         request.aio_offset = block_start * block_size;
@@ -778,7 +776,7 @@ public:
             request.aio_data = block_to_fetch_index;
             #else
             request.aio_lio_opcode = IOCB_CMD_PREAD;
-            request.aio_fildes = toKernelFileDescriptor(file.fd);
+            request.aio_fildes = file.fd;
             request.aio_buf = reinterpret_cast<UInt64>(buffer_place);
             request.aio_nbytes = block_size;
             request.aio_offset = block_size * blocks_to_fetch[block_to_fetch_index];
@@ -1005,10 +1003,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns, const std::function<void()> & check_cancellation) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
-            insertColumnsForKeysImpl(keys, columns, check_cancellation);
+            insertColumnsForKeysImpl(keys, columns);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
@@ -1042,10 +1040,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns, const std::function<void()> & check_cancellation) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
-            insertColumnsForKeysImpl(keys, columns, check_cancellation);
+            insertColumnsForKeysImpl(keys, columns);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
@@ -1089,8 +1087,10 @@ public:
 
     [[nodiscard]] size_t getBytesAllocated() const override
     {
-        const size_t write_buffers_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
-        return index.getBufferSizeInBytes() + write_buffers_size + complex_key_arena.allocatedBytes();
+        size_t memory_partitions_bytes_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
+        size_t file_partitions_bytes_size = memory_buffer_partitions.size() * configuration.file_blocks_size * configuration.block_size;
+
+        return index.getBufferSizeInBytes() + memory_partitions_bytes_size + file_partitions_bytes_size;
     }
 
 private:
@@ -1142,9 +1142,9 @@ private:
         size_t fetched_columns_index = 0;
         size_t fetched_columns_index_without_default = 0;
 
-        using BlockIndexToKeysMap = AbslFlatHashMap<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
+        using BlockIndexToKeysMap = absl::flat_hash_map<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
         BlockIndexToKeysMap block_to_keys_map;
-        AbslFlatHashSet<size_t, DefaultHash<size_t>> unique_blocks_to_request;
+        absl::flat_hash_set<size_t, DefaultHash<size_t>> unique_blocks_to_request;
         PaddedPODArray<size_t> blocks_to_request;
 
         time_t strict_max_lifetime_seconds = static_cast<time_t>(configuration.strict_max_lifetime_seconds);
@@ -1258,7 +1258,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns, const std::function<void()> & check_cancellation)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
     {
         size_t columns_to_serialize_size = columns.size();
         PaddedPODArray<std::string_view> temporary_column_data(columns_to_serialize_size);
@@ -1323,7 +1323,7 @@ private:
                 ssd_cache_key.key = updated_key;
             }
 
-            insertCell(ssd_cache_key, cell, check_cancellation);
+            insertCell(ssd_cache_key, cell);
 
             temporary_values_pool.rollback(allocated_size_for_columns);
         }
@@ -1377,7 +1377,7 @@ private:
         return result;
     }
 
-    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell, const std::function<void()> & check_cancellation)
+    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell)
     {
         /** InsertCell has following flow
 
@@ -1415,7 +1415,6 @@ private:
             else
             {
                 /// Partition memory write buffer if full flush it to disk and retry
-                check_cancellation();
                 size_t block_index_in_file_before_write = file_buffer.getCurrentBlockIndex();
 
                 if (started_reusing_old_partitions)
@@ -1457,7 +1456,7 @@ private:
                     PaddedPODArray<KeyType> keys_to_update;
                     current_memory_buffer_partition.readKeys(keys_to_update);
 
-                    AbslFlatHashSet<KeyType, DefaultHash<KeyType>> updated_keys;
+                    absl::flat_hash_set<KeyType, DefaultHash<KeyType>> updated_keys;
 
                     Int64 keys_to_update_size = static_cast<Int64>(keys_to_update.size());
 

@@ -1,10 +1,7 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
-#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -53,13 +50,11 @@ public:
         double max_bytes_ratio_before_external_sort = 0.;
         size_t max_bytes_in_block_before_external_sort = 0;
         size_t max_bytes_in_query_before_external_sort = 0;
-        size_t min_bytes_in_block_before_external_sort = 0;
 
         size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         size_t max_block_bytes = 0;
         size_t read_in_order_use_buffering = 0;
-        size_t read_in_order_max_bytes_to_prefetch = 0;
         bool read_in_order_use_virtual_row_per_block = false;
         size_t temporary_files_buffer_size = 0;
         String temporary_files_codec = {};
@@ -76,7 +71,7 @@ public:
     /// Full
     SortingStep(
         const SharedHeader & input_header,
-        const SortDescription & description_,
+        SortDescription description_,
         UInt64 limit_,
         const Settings & settings_,
         bool is_sorting_for_merge_join_ = false);
@@ -92,15 +87,15 @@ public:
     /// FinishSorting
     SortingStep(
         const SharedHeader & input_header,
-        const SortDescription & prefix_description_,
-        const SortDescription & result_description_,
+        SortDescription prefix_description_,
+        SortDescription result_description_,
         const Settings & settings_,
         UInt64 limit_);
 
     /// MergingSorted
     SortingStep(
         const SharedHeader & input_header,
-        const SortDescription & sort_description_,
+        SortDescription sort_description_,
         const Settings & settings_,
         UInt64 limit_ = 0,
         bool always_read_till_end_ = false);
@@ -113,24 +108,15 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] UInt64 getLimit() const { return limit; }
-    [[nodiscard]] UInt64 getLimitWithTies() const { return limit_with_ties; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
-    /// the step above needs only the first rows and the rows equal to the last of them
-    void setLimitWithTies(UInt64 limit_with_ties_);
 
-    [[nodiscard]] SortDescription getSortDescription() const override;
-    [[nodiscard]] const PositionalSortDescription & getPositionalSortDescription() const { return result_description.columns; }
+    [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
 
-    [[nodiscard]] bool canRemoveUnusedColumns() const override { return type == Type::Full; }
-    [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
-    RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
-
-    [[nodiscard]] bool hasPartitions() const { return !partition_by_description.columns.empty(); }
-    [[nodiscard]] SortDescription getPartitionByDescription() const;
-    void setPartitionByDescription(const SortDescription & partition_by_description_);
+    [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
+    [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
     [[nodiscard]] Names getPartitionByColumnNames() const;
 
     [[nodiscard]] size_t getScatterPartitions() const { return scatter_partitions; }
@@ -152,7 +138,7 @@ public:
 
     [[nodiscard]] bool hasLimitByHint() const { return !limit_by_columns.empty(); }
 
-    void convertToFinishSorting(const SortDescription & prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_);
+    void convertToFinishSorting(SortDescription prefix_description, bool use_buffering_, bool apply_virtual_row_conversions_);
 
     void enableBuffering() { use_buffering = true; }
     [[nodiscard]] bool getUseBuffering() const { return use_buffering; }
@@ -179,12 +165,11 @@ public:
     static void fullSortStreams(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const PositionalSortDescription & result_sort_desc,
+        const SortDescription & result_sort_desc,
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
-        bool sort_totals = false,
-        bool with_ties = false);
+        bool sort_totals = false);
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
@@ -205,16 +190,26 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_) { threshold_tracker = threshold_tracker_; }
     [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr; }
-    /// The input streams, in their order, are consecutive ranges of one data part, so their concatenation is sorted.
-    /// See `useConcatForReadInOrderOfSinglePart`.
-    void setInputStreamsAreConsecutiveRanges(bool value) { input_streams_are_consecutive_ranges = value; }
 
     void updateLimitByHint(
-        const Names & limit_by_columns_,
+        Names limit_by_columns_,
         UInt64 limit_by_length_,
         UInt64 limit_by_offset_,
         UInt64 limit_by_outer_limit_,
         bool limit_by_always_read_till_end_);
+
+    /// True when `transformPipeline` will attach the per-stream `LIMIT BY` pre-filter for the
+    /// order this step currently has. A `FinishSorting` that still has to sort a suffix skips the
+    /// pre-filter, because applying `LIMIT BY` before the final order is known could drop the
+    /// wrong rows. See `addPerStreamLimitByIfNeeded` and `transformPipeline`.
+    [[nodiscard]] bool willAddPerStreamLimitBy() const
+    {
+        if (limit_by_columns.empty())
+            return false;
+        if (type == Type::FinishSorting)
+            return prefix_description.size() >= result_description.size();
+        return true;
+    }
 
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
@@ -222,73 +217,43 @@ public:
     void describePipeline(FormatSettings & settings) const override;
 
 private:
-    /// only a plain full sort without a limit of its own keeps ties
-    [[nodiscard]] bool usesLimitWithTies() const
-    {
-        return type == Type::Full && limit == 0 && limit_with_ties != 0 && !hasPartitions() && limit_by_columns.empty();
-    }
-
-    /// Positions of the columns that the sort reads.
-    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getReadPositions() const;
-
     void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
 
     /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
     /// This reduces rows processed by the final merge and later pipeline steps.
-    /// It is applied only when `LIMIT BY` keys are a prefix of `result_description`.
-    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline);
+    /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
+    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
 
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const PositionalSortDescription & result_sort_desc,
-        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
+        const SortDescription & result_sort_desc,
+        UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
-        const PositionalSortDescription & result_sort_desc,
+        const SortDescription & result_sort_desc,
         UInt64 limit_,
         UInt64 read_ahead_limit);
     void finishSorting(
         QueryPipelineBuilder & pipeline,
-        const PositionalSortDescription & input_sort_desc,
-        const PositionalSortDescription & result_sort_desc,
+        const SortDescription & input_sort_desc,
+        const SortDescription & result_sort_desc,
         UInt64 limit_);
     void fullSort(
         QueryPipelineBuilder & pipeline,
-        const PositionalSortDescription & result_sort_desc,
+        const SortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
         bool skip_partial_sort = false);
 
-    /// A sort description with positions in the input header. The sort does not use `WITH FILL`, which `FillingStep` does,
-    /// but `EXPLAIN` and the serialized plan have it.
-    struct Description
-    {
-        struct Fill
-        {
-            String alias;
-            FillColumnDescription description;
-        };
-
-        PositionalSortDescription columns;
-        /// Indexes in `columns` of the columns with `WITH FILL`.
-        MapWithMemoryTracking<size_t, Fill> fills;
-
-        Description() = default;
-        Description(const SortDescription & description, const Block & header);
-
-        [[nodiscard]] SortDescription getNamed(const Block & header) const;
-    };
-
-    [[nodiscard]] const Block & getHeader() const { return *input_headers.front(); }
-
     Type type;
 
-    Description prefix_description;
-    Description result_description;
-    Description partition_by_description;
+    SortDescription prefix_description;
+    const SortDescription result_description;
+
+    SortDescription partition_by_description;
     /// When > 0, `scatterByPartitionIfNeeded` scatters into exactly this many partitions (instead of the
     /// pipeline's thread count), so both sides of a hash-sharded merge join get the same shard count.
     size_t scatter_partitions = 0;
@@ -308,20 +273,16 @@ private:
     bool is_partial_top_n = false;
 
     UInt64 limit;
-    UInt64 limit_with_ties = 0;
     bool always_read_till_end = false;
     bool use_buffering = false;
     bool apply_virtual_row_conversions = false;
 
     TopKThresholdTrackerPtr threshold_tracker;
-    /// Not copied by `clone` and not serialized: without it the sorting merges the streams.
-    bool input_streams_are_consecutive_ranges = false;
 
     Settings sort_settings;
 
     /// See `pushLimitByIntoSort`. Empty means no hint.
-    /// Positions in the input header.
-    ColumnNumbers limit_by_columns;
+    Names limit_by_columns;
     UInt64 limit_by_group_length = 0;
     UInt64 limit_by_group_offset = 0;
     UInt64 limit_by_outer_limit = 0;

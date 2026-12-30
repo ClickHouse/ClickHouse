@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <Interpreters/Access/InterpreterCreateTokenQuery.h>
 
 #include <Access/AuthenticationData.h>
@@ -30,9 +32,11 @@
 
 #include <algorithm>
 
-#include <openssl/err.h>
-#include <openssl/rand.h>
-#include <Common/OpenSSLHelpers.h>
+#if USE_SSL
+#    include <openssl/err.h>
+#    include <openssl/rand.h>
+#    include <Common/OpenSSLHelpers.h>
+#endif
 
 
 namespace DB
@@ -50,6 +54,7 @@ namespace ErrorCodes
     extern const int FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT;
     extern const int LOGICAL_ERROR;
     extern const int OPENSSL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -66,10 +71,15 @@ namespace
     /// the same way `AuthenticationData::fromAST` salts an explicit `sha256_password`.
     constexpr size_t TOKEN_SALT_SIZE = 32;
 
-    void fillWithSecureRandomBytes(uint8_t * buf, size_t size)
+    void fillWithSecureRandomBytes([[maybe_unused]] uint8_t * buf, [[maybe_unused]] size_t size)
     {
+#if USE_SSL
         if (RAND_bytes(buf, static_cast<int>(size)) != 1)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "RAND_bytes failed: {}", getOpenSSLErrors());
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "CREATE TOKEN is not available, because ClickHouse was built without SSL library");
+#endif
     }
 
     String generateToken()

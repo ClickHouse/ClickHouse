@@ -9,12 +9,12 @@ INSERT INTO t_streaming_watermark_params VALUES ('2020-01-01 00:00:10.000', 1), 
 
 SELECT * FROM t_streaming_watermark_params STREAM WATERMARK FOR ts AS {wm:DateTime64(3)}; -- { serverError UNKNOWN_QUERY_PARAMETER }
 
--- Parameters are substituted into the watermark expression.
+-- Parameters are substituted into the watermark expression; bounded reads terminate after the first snapshot.
 SET param_delay = 5;
-SELECT x, timeAttribute() FROM t_streaming_watermark_params STREAM WATERMARK FOR ts AS ts - toIntervalSecond({delay:UInt64}) LIMIT 2;
+SELECT count(), min(timeAttribute()), max(timeAttribute()) FROM t_streaming_watermark_params STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond({delay:UInt64});
 
 SET param_wm = '2020-01-01 00:00:00.000';
-SELECT x, timeAttribute() FROM t_streaming_watermark_params STREAM WATERMARK FOR ts AS {wm:DateTime64(3)} LIMIT 2;
+SELECT count(), min(timeAttribute()), max(timeAttribute()) FROM t_streaming_watermark_params STREAM BOUNDED WATERMARK FOR ts AS {wm:DateTime64(3)};
 
 SET param_bad = 42;
 SELECT * FROM t_streaming_watermark_params STREAM WATERMARK FOR ts AS {bad:UInt64}; -- { serverError ILLEGAL_STREAM }

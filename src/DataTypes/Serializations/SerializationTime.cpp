@@ -26,18 +26,15 @@ namespace
 /// 999:59:59, the largest `Time` value.
 constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
 
-/// An integer token is a number of seconds; out-of-range values saturate to the `Time` range,
-/// which is reported through FormatSettings::time_overflow_saturated.
+/// An integer token is a number of seconds; out-of-range values saturate to the `Time` range.
 template <typename ReturnType>
-ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, const FormatSettings * settings = nullptr)
+ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr)
 {
     Int128 seconds = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
         readIntText128Saturating(seconds, istr);
     else if (!readIntText128Saturating<bool>(seconds, istr))
         return false;
-    if (settings && settings->time_overflow_saturated && (seconds < -max_time_seconds || seconds > max_time_seconds))
-        *settings->time_overflow_saturated = true;
     x = static_cast<time_t>(std::clamp(seconds, -max_time_seconds, max_time_seconds));
     return ReturnType(true);
 }
@@ -140,7 +137,7 @@ void SerializationTime::deserializeTextQuoted(IColumn & column, ReadBuffer & ist
     assert_cast<ColumnType &>(column).getData().push_back(static_cast<Int32>(x));
 }
 
-bool SerializationTime::tryDeserializeTextQuoted(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+bool SerializationTime::tryDeserializeTextQuoted(IColumn & column, ReadBuffer & istr, const FormatSettings & /*settings*/) const
 {
     time_t x = 0;
     if (checkChar('\'', istr)) /// Cases: '18:36:48' or '123808'
@@ -150,7 +147,7 @@ bool SerializationTime::tryDeserializeTextQuoted(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTimeSecondsText<bool>(x, istr, &settings))
+        if (!readTimeSecondsText<bool>(x, istr))
             return false;
     }
 
@@ -182,7 +179,7 @@ void SerializationTime::deserializeTextJSON(IColumn & column, ReadBuffer & istr,
     assert_cast<ColumnType &>(column).getData().push_back(static_cast<Int32>(x));
 }
 
-bool SerializationTime::tryDeserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+bool SerializationTime::tryDeserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & /*settings*/) const
 {
     time_t x = 0;
     if (checkChar('"', istr))
@@ -192,7 +189,7 @@ bool SerializationTime::tryDeserializeTextJSON(IColumn & column, ReadBuffer & is
     }
     else
     {
-        if (!readTimeSecondsText<bool>(x, istr, &settings))
+        if (!readTimeSecondsText<bool>(x, istr))
             return false;
     }
 

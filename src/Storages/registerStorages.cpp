@@ -76,8 +76,10 @@ void registerStorageMySQL(StorageFactory & factory);
 #if USE_MONGODB
 void registerStorageMongoDB(StorageFactory & factory);
 #endif
-
+#if USE_YTSAURUS
 void registerStorageYTsaurus(StorageFactory & factory);
+#endif
+
 void registerStorageRedis(StorageFactory & factory);
 void registerStorageBigQuery(StorageFactory & factory);
 

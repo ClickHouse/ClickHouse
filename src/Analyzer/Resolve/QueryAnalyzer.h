@@ -164,10 +164,6 @@ private:
         const ProjectionNames & parameters_projection_names,
         const ProjectionNames & arguments_projection_names);
 
-    static ProjectionName calculateInlinedCallProjectionName(const QueryTreeNodePtr & call_node,
-        ProjectionNames arguments_projection_names,
-        const IdentifierResolveScope & scope);
-
     static ProjectionName calculateWindowProjectionName(const QueryTreeNodePtr & window_node,
         const QueryTreeNodePtr & parent_window_node,
         const String & parent_window_name,
@@ -197,10 +193,6 @@ private:
     static void validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope);
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
-
-    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
-    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
-    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
 
     /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
     /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
@@ -265,10 +257,6 @@ private:
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});
 
-    /// Resolve a function written without parentheses (`NOW`, `CURRENT_DATABASE`) as `resolveFunction` resolves its call.
-    QueryTreeNodePtr resolveNiladicFunction(
-        const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope);
-
     /// Resolve query tree nodes functions
 
     void qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
@@ -314,10 +302,6 @@ private:
         const QueryTreeNodePtr & lambda_node_to_resolve,
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
-
-    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
-    /// and check the memory limit
-    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
 
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
@@ -439,9 +423,6 @@ private:
 
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
-
-    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
-    size_t lambda_copies_tree_size = 0;
 
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;

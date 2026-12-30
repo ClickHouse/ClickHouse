@@ -38,114 +38,6 @@ html:not(.dark) .ch-hero-card:hover {
     background-color: #272727 !important;
     border-color: #535353 !important;
 }
-/* Homepage use-case grid and its interaction states. */
-.ch-usecase-grid {
-    --usecase-border: #e5e7eb;
-    --usecase-text: #111827;
-    --usecase-muted: #6b7280;
-    --usecase-accent: #2563eb;
-    --usecase-hover: rgba(3, 7, 18, 0.05);
-    display: grid;
-    grid-template-columns: 1fr;
-    margin-top: 24px;
-    border-block: 1px solid var(--usecase-border);
-}
-.dark .ch-usecase-grid {
-    --usecase-border: rgba(255, 255, 255, 0.1);
-    --usecase-text: #ffffff;
-    --usecase-muted: #bdbdbd;
-    --usecase-accent: #FCFF74;
-    --usecase-hover: rgba(255, 255, 255, 0.05);
-}
-html .ch-usecase-grid > .ch-usecase-card {
-    display: flex;
-    flex-direction: column;
-    padding: 24px 16px;
-    border: 0 !important;
-    border-bottom: 1px solid var(--usecase-border) !important;
-    border-radius: 0 !important;
-    background: transparent !important;
-    text-decoration: none !important;
-}
-html .ch-usecase-grid > .ch-usecase-card:last-child {
-    border-bottom: 0 !important;
-}
-html .ch-usecase-grid > .ch-usecase-card:is(:hover, :focus-visible) {
-    background: var(--usecase-hover) !important;
-}
-html .ch-usecase-card > div:first-child {
-    display: flex;
-    align-items: center;
-    height: 40px;
-    margin-bottom: 4px;
-}
-html .ch-usecase-card > h3 {
-    margin: 0;
-    color: var(--usecase-text) !important;
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 1.3;
-}
-html .ch-usecase-card:is(:hover, :focus-visible) > h3 {
-    color: var(--usecase-accent) !important;
-}
-html .ch-usecase-card > span {
-    min-height: 0;
-    margin-top: 12px;
-    color: var(--usecase-text) !important;
-    font-size: 16px;
-    font-weight: 400;
-    line-height: 1.375;
-}
-html .ch-usecase-partner > span:last-child {
-    margin-top: auto;
-    padding-top: 12px;
-    color: var(--usecase-muted) !important;
-    font-size: 12px;
-}
-@media (min-width: 640px) {
-    .ch-usecase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    html .ch-usecase-grid > .ch-usecase-card:nth-child(odd) { border-right: 1px solid var(--usecase-border) !important; }
-    html .ch-usecase-grid > .ch-usecase-card:nth-last-child(-n+2) { border-bottom: 0 !important; }
-}
-@media (min-width: 1024px) {
-    .ch-usecase-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    html .ch-usecase-grid > .ch-usecase-card:nth-child(n) { border-right: 1px solid var(--usecase-border) !important; }
-    html .ch-usecase-grid > .ch-usecase-card:nth-child(3n) { border-right: 0 !important; }
-    html .ch-usecase-grid > .ch-usecase-card:nth-last-child(-n+3) { border-bottom: 0 !important; }
-}
-@media (min-width: 1280px) {
-    .ch-usecase-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-    html .ch-usecase-grid > .ch-usecase-card:nth-child(n) {
-        border-bottom: 0 !important;
-        border-right: 1px solid var(--usecase-border) !important;
-    }
-    html .ch-usecase-grid > .ch-usecase-card:last-child { border-right: 0 !important; }
-}
-
-/* White use-case artwork is inverted only in light mode. */
-html img.ch-usecase-icon {
-    filter: invert(1) !important;
-    background: transparent !important;
-    border-radius: 0 !important;
-}
-html.dark img.ch-usecase-icon {
-    filter: none !important;
-}
-
-.ch-hero-card .ch-card-external-icon {
-    color: #2563eb;
-    opacity: 0;
-}
-.dark .ch-hero-card .ch-card-external-icon {
-    color: #FCFF74;
-}
-.ch-hero-card:hover .ch-card-external-icon,
-.ch-hero-card:focus-visible .ch-card-external-icon,
-.ch-hero-card:focus-within .ch-card-external-icon {
-    opacity: 1;
-}
-
 /* Use case section dividers */
 .ch-usecase-divider {
     border: none !important;
@@ -1459,9 +1351,8 @@ html.dark .dark\:bg-primary-light,
     width: 2.5rem;
     height: 2.5rem;
     background-color: #1c1c1c;
-    /* images/icons/icon-clickhouse-cloud.svg, inlined: a root-relative url() misses the /docs mount in production. */
-    -webkit-mask: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjUiIHZpZXdCb3g9IjAgMCAyNCAyNSIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHN0eWxlPgogIHBhdGggeyBzdHJva2U6IGJsYWNrOyB9CiAgQG1lZGlhIChwcmVmZXJzLWNvbG9yLXNjaGVtZTogZGFyaykgewogICAgcGF0aCB7IHN0cm9rZTogd2hpdGU7IH0KICB9Cjwvc3R5bGU+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xMjBfMTIzNzQpIj4KPHBhdGggZD0iTTcuNSAxMi41QzcuNSAxMS4wMTY2IDcuOTM5ODcgOS41NjY2IDguNzYzOTggOC4zMzMyM0M5LjU4ODA5IDcuMDk5ODYgMTAuNzU5NCA2LjEzODU2IDEyLjEyOTkgNS41NzA5MUMxMy41MDAzIDUuMDAzMjUgMTUuMDA4MyA0Ljg1NDcyIDE2LjQ2MzIgNS4xNDQxMUMxNy45MTggNS40MzM1IDE5LjI1NDQgNi4xNDc4MSAyMC4zMDMzIDcuMTk2N0MyMS4zNTIyIDguMjQ1NiAyMi4wNjY1IDkuNTgxOTcgMjIuMzU1OSAxMS4wMzY4QzIyLjY0NTMgMTIuNDkxNyAyMi40OTY4IDEzLjk5OTcgMjEuOTI5MSAxNS4zNzAxQzIxLjM2MTQgMTYuNzQwNiAyMC40MDAxIDE3LjkxMTkgMTkuMTY2OCAxOC43MzZDMTcuOTMzNCAxOS41NjAxIDE2LjQ4MzQgMjAgMTUgMjBINi43NUM1LjM1NzYxIDIwIDQuMDIyMjYgMTkuNDQ2OSAzLjAzNzY5IDE4LjQ2MjNDMi4wNTMxMiAxNy40Nzc3IDEuNSAxNi4xNDI0IDEuNSAxNC43NUMxLjUgMTMuMzU3NiAyLjA1MzEyIDEyLjAyMjMgMy4wMzc2OSAxMS4wMzc3QzQuMDIyMjYgMTAuMDUzMSA1LjM1NzYxIDkuNSA2Ljc1IDkuNUM3LjE4OTI1IDkuNDk5ODQgNy42MjY4NyA5LjU1MzM2IDguMDUzMTMgOS42NTkzOCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzEyMF8xMjM3NCI+CjxyZWN0IHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgZmlsbD0id2hpdGUiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMC41KSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPg==") center / contain no-repeat;
-    mask: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjUiIHZpZXdCb3g9IjAgMCAyNCAyNSIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHN0eWxlPgogIHBhdGggeyBzdHJva2U6IGJsYWNrOyB9CiAgQG1lZGlhIChwcmVmZXJzLWNvbG9yLXNjaGVtZTogZGFyaykgewogICAgcGF0aCB7IHN0cm9rZTogd2hpdGU7IH0KICB9Cjwvc3R5bGU+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xMjBfMTIzNzQpIj4KPHBhdGggZD0iTTcuNSAxMi41QzcuNSAxMS4wMTY2IDcuOTM5ODcgOS41NjY2IDguNzYzOTggOC4zMzMyM0M5LjU4ODA5IDcuMDk5ODYgMTAuNzU5NCA2LjEzODU2IDEyLjEyOTkgNS41NzA5MUMxMy41MDAzIDUuMDAzMjUgMTUuMDA4MyA0Ljg1NDcyIDE2LjQ2MzIgNS4xNDQxMUMxNy45MTggNS40MzM1IDE5LjI1NDQgNi4xNDc4MSAyMC4zMDMzIDcuMTk2N0MyMS4zNTIyIDguMjQ1NiAyMi4wNjY1IDkuNTgxOTcgMjIuMzU1OSAxMS4wMzY4QzIyLjY0NTMgMTIuNDkxNyAyMi40OTY4IDEzLjk5OTcgMjEuOTI5MSAxNS4zNzAxQzIxLjM2MTQgMTYuNzQwNiAyMC40MDAxIDE3LjkxMTkgMTkuMTY2OCAxOC43MzZDMTcuOTMzNCAxOS41NjAxIDE2LjQ4MzQgMjAgMTUgMjBINi43NUM1LjM1NzYxIDIwIDQuMDIyMjYgMTkuNDQ2OSAzLjAzNzY5IDE4LjQ2MjNDMi4wNTMxMiAxNy40Nzc3IDEuNSAxNi4xNDI0IDEuNSAxNC43NUMxLjUgMTMuMzU3NiAyLjA1MzEyIDEyLjAyMjMgMy4wMzc2OSAxMS4wMzc3QzQuMDIyMjYgMTAuMDUzMSA1LjM1NzYxIDkuNSA2Ljc1IDkuNUM3LjE4OTI1IDkuNDk5ODQgNy42MjY4NyA5LjU1MzM2IDguMDUzMTMgOS42NTkzOCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzEyMF8xMjM3NCI+CjxyZWN0IHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgZmlsbD0id2hpdGUiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMC41KSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPg==") center / contain no-repeat;
+    -webkit-mask: url('/images/icons/icon-clickhouse-cloud.svg') center / contain no-repeat;
+    mask: url('/images/icons/icon-clickhouse-cloud.svg') center / contain no-repeat;
 }
 
 .ch-install-cloud-title {
@@ -1674,26 +1565,6 @@ html.dark .prose .ch-install-cloud-card a.ch-install-cloud-cta-secondary:hover {
 }
 
 html.dark .prose .ch-install-cloud-card a.ch-install-cloud-cta-secondary:hover {
-    border-color: #7f8300 !important;
-}
-
-/* Beat the dark prose link rule, (0,5,1), as the light-mode rules above do;
-   at (0,4,2) the rules above lose to it and the primary button turns yellow on yellow. */
-html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta,
-html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta:hover {
-    border: 1px solid #fdff75 !important;
-    color: #1c1c1c !important;
-    font-weight: 600 !important;
-    text-decoration: none !important;
-}
-
-html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary,
-html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary:hover {
-    border: 1px solid #555800 !important;
-    color: #ffffff !important;
-}
-
-html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary:hover {
     border-color: #7f8300 !important;
 }
 
@@ -2053,8 +1924,7 @@ body.clickpipes_home .hero-text {
    Callout links override both, taking the callout's color, always underlined.
    Their rule, under "Callout links: inherit accent color, underline", copies
    this `:not()` chain, as do the CTA button rules (`.ch-btn-*`); change them
-   all together. The install-card buttons (`.ch-install-cloud-cta`) beat this
-   chain by specificity instead, so recheck them after changing it. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
+   all together. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
    rules today would then win, so check those first. */
 html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: #135be6 !important;
@@ -3093,7 +2963,7 @@ button.nav-tabs-item:focus {
 
 /* Target use case images specifically by their filenames */
 html:not(.dark) img[src*="rt-analytics"],
-html:not(.dark) img[src*="observability"]:not([src*="icon-clickhouse-observability"]):not(.ch-usecase-icon),
+html:not(.dark) img[src*="observability"]:not([src*="icon-clickhouse-observability"]),
 html:not(.dark) img[src*="data-warehousing"],
 html:not(.dark) img[src*="machine-learning"] {
     background-color: #d1d5db !important;
@@ -4474,18 +4344,4 @@ div:has(> #ch-product-availability) > #ch-page-ask-row {
 .nav-dropdown-item[href^="https://"]:is(:hover, :focus-visible, [data-highlighted]) > svg:last-child {
     opacity: 1 !important;
     transform: translate(1px, -1px);
-}
-
-/* The original Shiki block remains available for print and without JavaScript. */
-@media screen {
-    .code-block:has(> ch-sql-example[ready]) {
-        padding: 0;
-        border-radius: 0 !important;
-    }
-    .code-block:has(> ch-sql-example[ready]) > :not(ch-sql-example) {
-        display: none !important;
-    }
-}
-@media print {
-    ch-sql-example { display: none !important; }
 }

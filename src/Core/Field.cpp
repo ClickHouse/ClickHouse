@@ -19,7 +19,7 @@
 #include <IO/readDecimalText.h>
 #include <Common/LockMemoryExceptionInThread.h>
 
-#include <Common/InlinedVectorWithMemoryTracking.h>
+#include <absl/container/inlined_vector.h>
 
 
 using namespace std::literals;
@@ -62,7 +62,7 @@ void Field::createContainerIteratively(const Field & src)
     /// being copied recursively, so the copy runs with a bounded native stack.
     initEmptyContainer(src.which);
 
-    InlinedVectorWithMemoryTracking<std::pair<const Field *, Field *>, 16> pending;
+    absl::InlinedVector<std::pair<const Field *, Field *>, 16> pending;
 
     /// On a mid-copy allocation failure, tear down what was built so we neither leak the
     /// partial container nor leave the storage in a half-constructed state (matches the
@@ -149,13 +149,13 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
     /// trivial), keeping the native stack depth bounded regardless of the nesting depth.
     ///
     /// This runs from ~Field, so it must not throw. The worklist can allocate, and allocation
-    /// goes through the throwing operator new, so suppress the memory-limit exception at every level for its
+    /// goes through the throwing operator new, so suppress the memory-limit exception for its
     /// lifetime (memory is still tracked, so freeing the value being destroyed is still credited).
     /// The worklist only holds the current frontier of nested containers, which for a deeply
     /// nested value is narrow (a deep literal is query-size bounded, so it cannot also be wide);
     /// the inline buffer keeps that common case allocation-free.
-    LockMemoryExceptionInThread block_memory_limit_exception(VariableContext::Global);
-    InlinedVectorWithMemoryTracking<Field, 16> to_destroy;
+    LockMemoryExceptionInThread block_memory_limit_exception;
+    absl::InlinedVector<Field, 16> to_destroy;
 
     auto steal_children = [&to_destroy](Field & container, Types::Which w)
     {
@@ -510,9 +510,9 @@ template <typename T>
 static DecimalField<T> readDecimalFieldBinary(ReadBuffer & buf)
 {
     T value{};
-    readBinaryLittleEndian(value, buf);
+    readBinary(value, buf);
     UInt32 scale = 0;
-    readBinaryLittleEndian(scale, buf);
+    readBinary(scale, buf);
     /// The scale comes from the data; an out-of-range value later overruns a
     /// fixed-size buffer in the decimal text writer, so reject it here.
     if (scale > DecimalUtils::max_precision<T>)
@@ -541,31 +541,31 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::UInt128:
         {
             UInt128 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::UInt256:
         {
             UInt256 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::UInt512:
         {
             UInt512 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::UUID:
         {
             UUID value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::IPv4:
         {
             IPv4 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::IPv6:
@@ -583,25 +583,25 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
         case Field::Types::Int128:
         {
             Int128 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::Int256:
         {
             Int256 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::Int512:
         {
             Int512 value;
-            readBinaryLittleEndian(value, buf);
+            readBinary(value, buf);
             return value;
         }
         case Field::Types::Float64:
         {
             Float64 value = 0;
-            readBinaryLittleEndian(value, buf);
+            readFloatBinary(value, buf);
             return value;
         }
         case Field::Types::String:
@@ -971,7 +971,7 @@ String Field::dump() const
     return applyVisitor(FieldVisitorDump(), *this);
 }
 
-Field Field::restoreFromDump(std::string_view dump_, bool plain_string_fallback)
+Field Field::restoreFromDump(std::string_view dump_)
 {
     auto show_error = [&dump_]
     {
@@ -1255,9 +1255,6 @@ Field Field::restoreFromDump(std::string_view dump_, bool plain_string_fallback)
         return NumberLiteral(String{dump.substr(prefix.length())});
     }
 
-    if (plain_string_fallback)
-        return String{dump_};
-
     show_error();
     UNREACHABLE();
 }
@@ -1368,7 +1365,7 @@ bool anyFieldSatisfies(const Field & field, bool (*predicate)(const Field &))
 {
     /// Walked with an explicit worklist, like the copy and destroy paths above, so the native stack
     /// depth does not follow the nesting depth of a value that arrives from data rather than a literal.
-    InlinedVectorWithMemoryTracking<const Field *, 16> pending{&field};
+    absl::InlinedVector<const Field *, 16> pending{&field};
 
     while (!pending.empty())
     {

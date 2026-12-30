@@ -10,17 +10,16 @@ namespace DB
 /// Streaming query settings attached to a table expression:
 ///   FROM t STREAM [BOUNDED]
 ///                 [UNORDERED]
-///                 [CURSOR '{...}' | TAIL]
-///                 [WATERMARK FOR <col> AS <expr> | PROCTIME [IDLE TIMEOUT <interval>]]
-///                 [TUMBLE <interval> | HOP <interval> EVERY <interval>]
+///                 [CURSOR '{...}']
+///                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT INTERVAL N SECOND]]
+///                 [TUMBLE INTERVAL N SECOND | HOP INTERVAL N SECOND EVERY INTERVAL M SECOND]
 ///
 struct ASTStreamSettings : public IAST
 {
     bool subscribe_for_updates = true;
     bool unordered = false;
-    bool tail = false;
     CursorTreeNodePtr cursor;
-    TimeSettingsPtr time;
+    WatermarkSettingsPtr watermark;
     WindowSettingsPtr window;
 
 public:
@@ -31,9 +30,8 @@ public:
 
     void setSubscribeForUpdates(bool subscribe_for_updates_);
     void setUnordered(bool unordered_);
-    void setTail(bool tail_);
     void setCursor(CursorTreeNodePtr cursor_);
-    void setTime(TimeSettingsPtr time_);
+    void setWatermark(WatermarkSettingsPtr watermark_);
     void setWindow(WindowSettingsPtr window_);
 
 protected:

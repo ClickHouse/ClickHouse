@@ -2,7 +2,6 @@
 #include <Common/StackTrace.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Common/ProfileEventsStorage.h>
 #include <Common/PerCPU.h>
 #include <Common/CurrentThread.h>
@@ -227,35 +226,6 @@ Counters::Snapshot Counters::getPartiallyAtomicSnapshot() const
     for (Event i = Event(0); i < num_counters; ++i)
         res.counters_holder[i] = load(i);
     return res;
-}
-
-NonZeroCounters::NonZeroCounters(const Counters::Snapshot & snapshot)
-{
-    const size_t num_counters = Counters::num_counters;
-
-    size_t num_nonzero = 0;
-    for (size_t i = 0; i < num_counters; ++i)
-        num_nonzero += snapshot[Event(i)] != 0;
-    counters.reserve(num_nonzero);
-
-    /// Whole blocks of zeros are skipped with one branch.
-    static constexpr size_t block_size = 8;
-    for (size_t block = 0; block < num_counters; block += block_size)
-    {
-        const size_t block_end = std::min(block + block_size, num_counters);
-
-        Count any = 0;
-        for (size_t i = block; i < block_end; ++i)
-            any |= snapshot[Event(i)];
-        if (!any)
-            continue;
-
-        for (size_t i = block; i < block_end; ++i)
-        {
-            if (Count value = snapshot[Event(i)])
-                counters.emplace_back(Event(i), value);
-        }
-    }
 }
 
 static const std::unordered_map<std::string_view, Event> & getNameToEventMap()

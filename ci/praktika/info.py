@@ -57,15 +57,6 @@ class Info:
         return self.env.WORKFLOW_START_TIME
 
     @property
-    def ci_config(self):
-        """Out-of-repo CI config ({slug}-ci-config in SSM), resolved once by the
-        controller at run start and frozen into run metadata. The same value in
-        every job of the run (and across a resume); read from here, not SSM.
-        Empty dict when no config parameter is set. See praktika/docs/ci-config.md.
-        """
-        return self.env.CI_CONFIG or {}
-
-    @property
     def event_action(self):
         return self.env.EVENT_ACTION
 
@@ -76,6 +67,11 @@ class Info:
     @property
     def job_name(self):
         return self.env.JOB_NAME
+
+    @property
+    def rerun_count(self):
+        """How many times this job was manually re-run (0 = first attempt)."""
+        return self.env.RERUN_COUNT
 
     @property
     def pr_body(self):
@@ -137,18 +133,6 @@ class Info:
     def commit_authors(self):
         return self.env.COMMIT_AUTHORS or []
 
-    def base_git_history(self):
-        """Base-branch commit SHAs from this PR's merge-base back, newest first
-        (capped at a fixed depth). For a push/dispatch run, the history from HEAD.
-
-        Resolved once by the controller from the repo's real git history and the
-        same for every job of the run — works whether or not the S3 repo snapshot
-        and ephemeral PR merge are enabled (jobs restore a history-free snapshot, so
-        they cannot compute it locally). Returns an empty list when it could not be
-        determined.
-        """
-        return self.env.BASE_GIT_HISTORY or []
-
     @property
     def run_url(self):
         return self.env.RUN_URL
@@ -159,17 +143,7 @@ class Info:
 
     @property
     def run_attempt(self):
-        """Attempt number of this run, 1-based (1 = first attempt). Unified
-        across engines: GITHUB_RUN_ATTEMPT on GitHub Actions, per-job re-run
-        count + 1 on the native orchestrator."""
         return self.env.RUN_ATTEMPT
-
-    @property
-    def run_attempt_started_at(self):
-        """Wall-clock start (Unix ts) of the current attempt, set by the native
-        orchestrator when it re-runs a job; 0 on the first attempt and on GitHub
-        Actions (which exposes the attempt start via the REST API instead)."""
-        return self.env.RUN_ATTEMPT_STARTED_AT
 
     @property
     def pr_labels(self):
@@ -189,16 +163,6 @@ class Info:
         # name: the GitHub event is called "merge_group", praktika's value is
         # "merge_queue". Compare against the enum so the two cannot drift.
         return self.env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE
-
-    @property
-    def target_branch(self):
-        """The branch the commit lands on: the base branch of a PR, the queue's base branch in the merge
-        queue (`gh-readonly-queue/<base branch>/pr-<number>-<sha>`), else the pushed branch."""
-        if self.pr_number > 0:
-            return self.base_branch
-        if self.is_merge_queue_event:
-            return self.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
-        return self.git_branch
 
     @property
     def is_push_event(self):
@@ -231,18 +195,7 @@ class Info:
     def get_job_url(self):
         if not self.env.WORKFLOW_JOB_DATA:
             return ""
-        check_run_id = self.env.WORKFLOW_JOB_DATA.get("check_run_id")
-        # GitHub Actions: RUN_URL is the actions run page, whose per-job view is
-        # <run>/job/<id>. Native path: RUN_URL is just the change/PR URL, so
-        # <run>/job/<id> would be a dead link — build the check-run URL instead.
-        if "/actions/runs/" in (self.env.RUN_URL or ""):
-            return f"{self.env.RUN_URL}/job/{check_run_id}"
-        return self.get_check_run_url_static(
-            repo=self.env.REPOSITORY,
-            check_run_id=check_run_id,
-            pr_number=self.env.PR_NUMBER,
-            sha=self.env.SHA,
-        )
+        return f"{self.env.RUN_URL}/job/{self.env.WORKFLOW_JOB_DATA['check_run_id']}"
 
     def get_job_report_url(self, latest=False):
         url = self.get_report_url(latest=latest)
@@ -275,7 +228,7 @@ class Info:
                 path = path.replace(bucket, endpoint)
                 break
         workflow_name = workflow_name or self.env.WORKFLOW_NAME
-        res = f"https://{path}/{Settings.HTML_PAGE_NAME}?{ref_param}&sha={sha}&name_0={urllib.parse.quote(workflow_name, safe='')}"
+        res = f"https://{path}/{Path(Settings.HTML_PAGE_FILE).name}?{ref_param}&sha={sha}&name_0={urllib.parse.quote(workflow_name, safe='')}"
         if job_name:
             res += f"&name_1={urllib.parse.quote(job_name, safe='')}"
         return res
@@ -294,31 +247,10 @@ class Info:
             if bucket in path:
                 path = path.replace(bucket, endpoint)
                 break
-        res = f"https://{path}/{Settings.HTML_PAGE_NAME}?{ref_param}&sha={sha}&name_0={urllib.parse.quote(workflow_name, safe='')}"
+        res = f"https://{path}/{Path(Settings.HTML_PAGE_FILE).name}?{ref_param}&sha={sha}&name_0={urllib.parse.quote(workflow_name, safe='')}"
         if job_name:
             res += f"&name_1={urllib.parse.quote(job_name, safe='')}"
         return res
-
-    @staticmethod
-    def get_check_run_url_static(repo, check_run_id, pr_number=0, sha=""):
-        """GitHub UI URL for a check run, e.g.
-        ``https://github.com/ClickHouse/praktika/pull/147/checks?check_run_id=106575590543``.
-
-        A check run is anchored to a PR when there is one (the tabbed
-        Checks view under the PR), otherwise to its head commit. Returns ""
-        when repo or id is missing so callers can skip the link cleanly.
-        """
-        if not repo or not check_run_id:
-            return ""
-        if pr_number:
-            anchor = f"pull/{int(pr_number)}"
-        elif sha:
-            anchor = f"commit/{sha}"
-        else:
-            # No PR and no sha to anchor to; GitHub's bare check-run URL
-            # redirects to the right place on its own.
-            return f"https://github.com/{repo}/runs/{check_run_id}"
-        return f"https://github.com/{repo}/{anchor}/checks?check_run_id={check_run_id}"
 
     @staticmethod
     def get_workflow_input_value(input_name) -> Optional[str]:
@@ -398,22 +330,16 @@ class Info:
             tags={"retention": "default"},
         )
 
-    def get_change_diff(self, anonymous=False):
+    def get_change_diff(self):
         """The change diff of the pull request under test, as the Config Workflow stored
         it for a workflow with `ext={"enable_change_diff": True}`: the unified diff as
         `diff`, and the commits it is between as `head_sha`, `base_sha` and
-        `merge_base_sha`. None if the run did not store it.
-
-        Pass `anonymous=True` to read it from the public bucket without credentials, e.g.
-        from a container that has no AWS secrets."""
+        `merge_base_sha`. None if the run did not store it."""
         from .s3 import S3
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             if not S3.copy_file_from_s3(
-                s3_path=self._change_diff_s3_path(),
-                local_path=tmp_dir,
-                no_strict=True,
-                anonymous=anonymous,
+                s3_path=self._change_diff_s3_path(), local_path=tmp_dir, no_strict=True
             ):
                 return None
             with open(

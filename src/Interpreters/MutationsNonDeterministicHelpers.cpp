@@ -1,6 +1,4 @@
-#include <Analyzer/Utils.h>
 #include <Core/Block.h>
-#include <Core/ConstantValue.h>
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -10,7 +8,7 @@
 #include <Storages/MutationCommands.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
@@ -115,14 +113,12 @@ public:
         if (builder->isDeterministic() || !builder->isDeterministicInScopeOfQuery())
             return;
 
-        ColumnPtr column;
+        Field field;
         DataTypePtr type;
 
         try
         {
-            auto value = evaluateConstantExpressionAsColumn(ast, data.context);
-            column = value.getColumn()->convertToFullColumnIfConst();
-            type = value.getType();
+            std::tie(field, type) = evaluateConstantExpression(ast, data.context);
         }
         catch (...)
         {
@@ -132,9 +128,15 @@ public:
             return;
         }
 
-        Block scalar{{column, type, "_constant"}};
+        auto column = type->createColumn();
+        column->insert(field);
+
+        Block scalar{{std::move(column), type, "_constant"}};
         if (worthConvertingScalarToLiteral(scalar, data.max_literal_size))
-            ast = columnConstantToCompactExactLiteralAST(scalar.getByPosition(0).column, 0, type);
+        {
+            auto literal = make_intrusive<ASTLiteral>(std::move(field));
+            ast = addTypeConversionToAST(std::move(literal), type->getName());
+        }
     }
 };
 

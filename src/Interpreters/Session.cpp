@@ -9,7 +9,6 @@
 #include <Access/Role.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
-#include <Common/OpenSSLHelpers.h>
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
@@ -470,6 +469,7 @@ void Session::onAuthenticationFailure(const std::optional<String> & user_name, c
 
 void Session::setClientCertificate(const X509Certificate & certificate)
 {
+#if USE_SSL
     ClientCertificateInfo info;
 
     auto subjects = certificate.extractAllSubjects();
@@ -483,6 +483,9 @@ void Session::setClientCertificate(const X509Certificate & certificate)
     info.not_after = certificate.notAfter();
 
     certificate_info = std::move(info);
+#else
+    (void)certificate;
+#endif
 }
 
 const ClientInfo & Session::getClientInfo() const
@@ -551,20 +554,6 @@ void Session::setTLSServerNameIndication(const String & tls_sni)
         session_context->setTLSServerNameIndication(tls_sni);
     else
         prepared_client_info->tls_sni = tls_sni;
-}
-
-void Session::setTLSConnectionParameters(const TLSConnectionParameters & tls)
-{
-    if (session_context)
-    {
-        session_context->setTLSConnectionParameters(tls);
-    }
-    else
-    {
-        prepared_client_info->tls_version = tls.version;
-        prepared_client_info->tls_cipher = tls.cipher;
-        prepared_client_info->tls_group = tls.group;
-    }
 }
 
 void Session::setForwardedFor(const String & forwarded_for)

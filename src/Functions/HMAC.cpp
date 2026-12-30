@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -297,4 +301,6 @@ SELECT
 }
 
 }
+
+#endif
 

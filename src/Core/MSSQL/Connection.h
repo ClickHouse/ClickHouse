@@ -13,8 +13,12 @@
 #include <mutex>
 #include <optional>
 
+#include "config.h"
+
+#if USE_SSL
 using SSL = struct ssl_st;
 using BIO = struct bio_st;
+#endif
 
 namespace DB
 {
@@ -227,9 +231,11 @@ private:
     /// `socket_in` if it is the buffer of the socket: it limits the time of a whole exchange.
     ReadBufferFromPocoSocket * socket_in_with_timeout = nullptr;
 
+#if USE_SSL
     SSL * ssl = nullptr;
     BIO * tls_read_bio = nullptr;
     BIO * tls_write_bio = nullptr;
+#endif
     bool encryption_is_on = false;
 
     std::unique_ptr<MessageReadBuffer> in;

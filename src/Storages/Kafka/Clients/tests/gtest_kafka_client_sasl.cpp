@@ -142,6 +142,8 @@ TEST(KafkaClientSASL, OAuthBearerRequiresATokenProviderAndANonEmptyToken)
     }
 }
 
+#if USE_SSL
+
 namespace
 {
 
@@ -258,6 +260,8 @@ TEST(KafkaClientSASL, SCRAMSHA512Name)
         SASLSCRAMConfig{.algorithm = SASLSCRAMConfig::Algorithm::SHA512, .username = "user", .password = "secret"}, "nonce");
     EXPECT_STREQ(mechanism->name(), "SCRAM-SHA-512");
 }
+
+#endif
 
 TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
 {

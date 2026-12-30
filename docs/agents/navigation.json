@@ -29,8 +29,7 @@
         "agents/prompts",
         "agents/memory",
         "agents/marketplace",
-        "agents/sharing-and-access",
-        "agents/langfuse-tracing"
+        "agents/sharing-and-access"
       ]
     },
     {

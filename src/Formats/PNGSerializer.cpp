@@ -706,8 +706,7 @@ void PNGSerializer::Impl::writeRow(size_t row_num)
 
         writePixel(active_frame->implicit_x, active_frame->implicit_y, components);
 
-        ++active_frame->implicit_x;
-        if (active_frame->implicit_x == width)
+        if (++active_frame->implicit_x == width)
         {
             active_frame->implicit_x = 0;
             ++active_frame->implicit_y;

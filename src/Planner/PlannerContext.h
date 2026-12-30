@@ -89,12 +89,7 @@ public:
     const FiltersForTableExpressionMap filters_for_table_expressions;
 
     /// Generate a unique integer id, used to disambiguate temporary table expressions
-    size_t nextUniqueId()
-    {
-        const size_t res = next_unique_id;
-        ++next_unique_id;
-        return res;
-    }
+    size_t nextUniqueId() { return next_unique_id++; }
 
 private:
     std::unordered_set<ColumnIdentifier> column_identifiers;
@@ -200,7 +195,7 @@ public:
     using SetKey = std::string;
 
     /// Create set key for set source node
-    [[nodiscard]] SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const;
+    static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node);
 
     PreparedSets & getPreparedSets() { return prepared_sets; }
 

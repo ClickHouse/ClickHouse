@@ -5,7 +5,7 @@ reachable from a terminal - no browser needed.
 
 ## Reading a run's results
 
-The HTML report (`praktika.html?REF=…&sha=…&name_0=<workflow>&name_1=<job>`) is only a
+The HTML report (`json.html?REF=…&sha=…&name_0=<workflow>&name_1=<job>`) is only a
 renderer for one public JSON file. Fetch that instead:
 
 ```bash

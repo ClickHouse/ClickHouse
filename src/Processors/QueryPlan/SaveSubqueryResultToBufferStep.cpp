@@ -2,7 +2,6 @@
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 
 #include <Processors/ChunkBuffer.h>
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/Transforms/SaveSubqueryResultToBufferTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -34,13 +33,13 @@ constexpr ITransformingStep::Traits getTraits()
 SaveSubqueryResultToBufferStep::SaveSubqueryResultToBufferStep(
     const SharedHeader & header_,
     ColumnIdentifiers columns_to_save_,
-    UUID buffer_id_
+    ChunkBufferPtr chunk_buffer_
 ) : ITransformingStep(header_, header_, getTraits())
     , columns_to_save(std::move(columns_to_save_))
-    , buffer_id(buffer_id_)
+    , chunk_buffer(std::move(chunk_buffer_))
 {}
 
-void SaveSubqueryResultToBufferStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+void SaveSubqueryResultToBufferStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &  /*settings*/)
 {
     const auto & input_header = getInputHeaders().front();
 
@@ -54,7 +53,6 @@ void SaveSubqueryResultToBufferStep::transformPipeline(QueryPipelineBuilder & pi
 
     /// No need to lock here, as this method is called during pipeline building,
     /// before the execution starts.
-    auto chunk_buffer = settings.common_buffer_lookup->getOrCreate(buffer_id);
     chunk_buffer->setInputsNumber(pipeline.getNumStreams());
 
     /// We only add transforms for the main data streams, not for totals/extremes.
@@ -63,7 +61,7 @@ void SaveSubqueryResultToBufferStep::transformPipeline(QueryPipelineBuilder & pi
     /// than the number of main streams (because it also creates transforms for
     /// totals and extremes), causing an underflow in the unfinished_inputs counter.
     pipeline.addSimpleTransform(
-        [&chunk_buffer, &columns_to_save_indices](const SharedHeader & in_header, Pipe::StreamType stream_type)
+        [this, &columns_to_save_indices](const SharedHeader & in_header, Pipe::StreamType stream_type)
             -> std::shared_ptr<IProcessor>
         {
             if (stream_type != Pipe::StreamType::Main)

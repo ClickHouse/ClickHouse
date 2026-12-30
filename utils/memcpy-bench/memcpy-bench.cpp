@@ -24,7 +24,7 @@
 /// Include them one by one so we can test different implementations
 #define SZ_USE_HASWELL 1
 #define SZ_USE_SKYLAKE 1
-#define SZ_USE_ICELAKE 1
+#define SZ_USE_ICE 1
 #include <stringzilla/memory.h>
 
 template <typename F, typename MemcpyImpl>

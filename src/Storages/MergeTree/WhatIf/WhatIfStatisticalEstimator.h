@@ -10,11 +10,12 @@
 namespace DB
 {
 
-/// The share of the rows of parts that pass the filter, from column statistics
+/// Estimate skip ratio from column statistics (row-level selectivity as upper bound)
 bool tryEstimateWithStatistics(
     WhatIfCandidateResult & result,
     const MergeTreeIndexPtr & index_helper,
     ReadFromMergeTree * read_step,
+    const ReadFromMergeTree::AnalysisResult & analysis,
     const RangesInDataParts & parts,
     const ActionsDAG::Node * filter_node,
     ContextPtr context);

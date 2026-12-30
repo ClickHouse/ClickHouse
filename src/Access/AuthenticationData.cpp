@@ -23,10 +23,12 @@
 #include <Common/OpenSSLHelpers.h>
 #include <openssl/sha.h>
 
-#include <openssl/rand.h>
-#include <openssl/err.h>
-#include <Common/Crypto/Bcrypt.h>
-#include <Common/Crypto/X509Certificate.h>
+#if USE_SSL
+#    include <openssl/rand.h>
+#    include <openssl/err.h>
+#    include <Common/Crypto/Bcrypt.h>
+#    include <Common/Crypto/X509Certificate.h>
+#endif
 
 namespace CurrentMetrics
 {
@@ -49,21 +51,29 @@ namespace ErrorCodes
 }
 
 
-AuthenticationData::Digest AuthenticationData::Util::encodeSHA256(std::string_view text)
+AuthenticationData::Digest AuthenticationData::Util::encodeSHA256(std::string_view text [[maybe_unused]])
 {
+#if USE_SSL
     Digest hash;
     hash.resize(32);
     ::DB::encodeSHA256(text, hash.data());
     return hash;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
 }
 
-AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::string_view password, std::string_view salt)
+AuthenticationData::Digest AuthenticationData::Util::encodeScramSHA256(std::string_view password [[maybe_unused]], std::string_view salt [[maybe_unused]])
 {
+#if USE_SSL
     std::vector<uint8_t> salt_digest;
     for (auto elem : base64Decode(String(salt)))
         salt_digest.push_back(elem);
     auto salted_password = pbkdf2SHA256(password, salt_digest, 4096);
     return salted_password;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SCRAM SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
 }
 
 
@@ -74,8 +84,9 @@ AuthenticationData::Digest AuthenticationData::Util::encodeSHA1(std::string_view
     return digest;
 }
 
-AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text, int workfactor)
+AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_view text [[maybe_unused]], int workfactor [[maybe_unused]])
 {
+#if USE_SSL
     if (text.size() > Bcrypt::MAX_PASSWORD_SIZE)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -91,10 +102,16 @@ AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_vi
     Digest hash(64, 0);
     std::copy(bcrypt_hash.begin(), bcrypt_hash.end(), hash.begin());
     return hash;
+#else
+    throw Exception(
+        ErrorCodes::SUPPORT_IS_DISABLED,
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
 }
 
-bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password, const Digest & password_bcrypt)
+bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[maybe_unused]], const Digest & password_bcrypt [[maybe_unused]])
 {
+#if USE_SSL
     /// Bcrypt takes a long time to compute, so we cache the results.
     /// To avoid storing plaintext passwords in memory we only store SHA256 of the password from the user.
     /// We store a mapping of the pair of SHA256 of the password and bcrypt hash to the result of the comparison.
@@ -121,13 +138,20 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password, co
         });
 
     return *result;
+#else
+    throw Exception(
+        ErrorCodes::SUPPORT_IS_DISABLED,
+        "bcrypt passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
 }
 
 bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 {
     return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash) && (lhs.otp_secret == rhs.otp_secret)
         && (lhs.ldap_server_name == rhs.ldap_server_name) && (lhs.kerberos_realm == rhs.kerberos_realm)
+#if USE_SSL
         && (lhs.ssl_certificate_subjects == rhs.ssl_certificate_subjects)
+#endif
 #if USE_SSH
         && (lhs.ssh_keys == rhs.ssh_keys)
 #endif
@@ -279,8 +303,10 @@ void AuthenticationData::setPasswordHashBinary(const Digest & hash, std::optiona
                                 "Password hash for the 'BCRYPT_PASSWORD' authentication type has length {} "
                                 "but must be 59 or 60 bytes.", hash.size());
 
+#if USE_SSL
             if (validate && !Bcrypt::isValidHash(std::string_view{reinterpret_cast<const char *>(hash.data()), hash.size()}))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Could not decode the provided hash with 'bcrypt_hash'");
+#endif
 
             password_hash = hash;
             password_hash.resize(64);
@@ -315,6 +341,7 @@ String AuthenticationData::getSalt() const
     return salt;
 }
 
+#if USE_SSL
 void AuthenticationData::setSSLCertificateSubjects(X509Certificate::Subjects && ssl_certificate_subjects_)
 {
     if (ssl_certificate_subjects_.empty())
@@ -326,6 +353,7 @@ void AuthenticationData::addSSLCertificateSubject(X509Certificate::Subjects::Typ
 {
     ssl_certificate_subjects.insert(type_, std::move(subject_));
 }
+#endif
 
 boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attach_mode) const
 {
@@ -391,6 +419,7 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
         }
         case AuthenticationType::SSL_CERTIFICATE:
         {
+#if USE_SSL
             using X509Certificate::Subjects::Type::CN;
             using X509Certificate::Subjects::Type::SAN;
 
@@ -402,6 +431,9 @@ boost::intrusive_ptr<ASTAuthenticationData> AuthenticationData::toAST(bool attac
                 node->children.push_back(make_intrusive<ASTLiteral>(name));
 
             break;
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL certificates support is disabled, because ClickHouse was built without SSL library");
+#endif
         }
         case AuthenticationType::SSH_KEY:
         {
@@ -496,22 +528,8 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
                 "system: another authentication method accepting the same credential could bypass the limit",
                 toString(auth_data.getType()));
 
-        /// Split per access type to match the reloaded `GRANTS (...)` text, so a method equals itself after a restart.
-        AccessRightsElements grants;
-        for (const auto & element : query.grants)
-        {
-            const auto access_types = element.access_flags.toAccessTypes();
-            if (access_types.size() <= 1)
-            {
-                grants.push_back(element);
-                continue;
-            }
-            for (const auto access_type : access_types)
-            {
-                auto & single = grants.emplace_back(element);
-                single.access_flags = access_type;
-            }
-        }
+        AccessRightsElements grants = query.grants;
+        grants.replaceDeprecated();
 
         /// Elements like `SELECT ON table` (without a database) are bound to the current database once,
         /// when the query is interpreted, so that the restriction does not depend on the session which
@@ -654,15 +672,14 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
-            const auto & access_control = context->getAccessControl();
-            int workfactor = access_control.getBcryptWorkfactor();
-            access_control.checkBcryptWorkfactor(workfactor);
+            int workfactor = context->getAccessControl().getBcryptWorkfactor();
             auth_data.setPasswordBcrypt(value, workfactor, /* second_factor */ {}, validate);
             return auth_data;
         }
 
         if (query.type == AuthenticationType::SHA256_PASSWORD)
         {
+#if USE_SSL
             /// random generator FIPS compliant
             uint8_t key[32];
             if (RAND_bytes(key, sizeof(key)) != 1)
@@ -680,10 +697,15 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
 
             value.append(salt);
             auth_data.setSalt(salt);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
         }
 
         if (query.type == AuthenticationType::SCRAM_SHA256_PASSWORD)
         {
+#if USE_SSL
             /// random generator FIPS compliant
             uint8_t key[32];
             if (RAND_bytes(key, sizeof(key)) != 1)
@@ -704,6 +726,10 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
             auth_data.setPasswordHashBinary(digest, /* second_factor */ {}, validate);
 
             return auth_data;
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "SHA256 passwords support is disabled, because ClickHouse was built without SSL library");
+#endif
         }
 
 
@@ -721,16 +747,6 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
         if (query.type == AuthenticationType::BCRYPT_PASSWORD)
         {
             auth_data.setPasswordHashBinary(AuthenticationData::Util::stringToDigest(value), /* second_factor */ {}, validate);
-            /// Only new definitions are checked: users stored with a greater work factor (`validate` is false) still load.
-            if (validate)
-            {
-                if (!context)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get the maximum bcrypt work factor without context");
-                const auto workfactor = Bcrypt::getWorkFactor(value);
-                if (!workfactor)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not get the work factor of a validated bcrypt hash");
-                context->getAccessControl().checkBcryptWorkfactor(*workfactor);
-            }
             return auth_data;
         }
 
@@ -759,9 +775,13 @@ AuthenticationData AuthenticationData::fromASTImpl(const ASTAuthenticationData &
     }
     else if (query.type == AuthenticationType::SSL_CERTIFICATE)
     {
+#if USE_SSL
         auto ssl_cert_subject_type = X509Certificate::Subjects::parseSubjectType(*query.ssl_cert_subject_type);
         for (const auto & arg : args)
             auth_data.addSSLCertificateSubject(ssl_cert_subject_type, checkAndGetLiteralArgument<String>(arg, "ssl_certificate_subject"));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL certificates support is disabled, because ClickHouse was built without SSL library");
+#endif
     }
     else if (query.type == AuthenticationType::HTTP)
     {

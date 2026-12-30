@@ -9,8 +9,9 @@
 #include <fmt/format.h>
 #include <Poco/String.h>
 
-/// The parser built to WebAssembly (`utils/wasm-parser`) has no OpenSSL and does not check one-time passwords.
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+#include "config.h"
+
+#if USE_SSL
 #include <Common/Base32.h>
 #include <Common/NoDumpAllocator.h>
 #include <Common/OpenSSLHelpers.h>
@@ -29,6 +30,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int OPENSSL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 /// Checks if the secret contains only valid base32 characters.
@@ -123,7 +125,7 @@ String getOneTimePasswordSecretLink(const OneTimePasswordSecret & secret)
         issuer_name, secret.key, secret.params.num_digits, secret.params.period, toString(secret.params.algorithm));
 }
 
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+#if USE_SSL
 
 using OneTimePasswordKey = std::vector<UInt8, NoDumpAllocator<UInt8>>;
 
@@ -209,12 +211,16 @@ static String getOneTimePassword(const OneTimePasswordKey & key, UInt64 counter,
     return fmt::format("{:0{}}", binary_code % modulo, params.num_digits);
 }
 
-std::optional<Int64> findOneTimePasswordTimeStep(std::string_view password, const OneTimePasswordSecret & secret, UInt64 current_time)
+#endif
+
+
+std::optional<Int64> findOneTimePasswordTimeStep(std::string_view password, const OneTimePasswordSecret & secret, UInt64 current_time [[maybe_unused]])
 {
     if (password.size() != static_cast<size_t>(secret.params.num_digits)
      || !std::all_of(password.begin(), password.end(), isNumericASCII))
         return {};
 
+#if USE_SSL
     auto key = decodeOneTimePasswordSecret(secret.key);
     SCOPE_EXIT({
         if (!key.empty())
@@ -236,13 +242,14 @@ std::optional<Int64> findOneTimePasswordTimeStep(std::string_view password, cons
             result = static_cast<Int64>(current_time / secret.params.period) + delta;
     }
     return result;
+#else
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "One-time password support is disabled, because ClickHouse was built without openssl library");
+#endif
 }
 
 bool checkOneTimePassword(std::string_view password, const OneTimePasswordSecret & secret)
 {
     return findOneTimePasswordTimeStep(password, secret, static_cast<UInt64>(std::time(nullptr))).has_value();
 }
-
-#endif
 
 }

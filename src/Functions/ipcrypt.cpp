@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
@@ -700,3 +704,5 @@ The return type preserves the input class: IPv4 stays IPv4, IPv6 stays IPv6.
 }
 
 }
+
+#endif

@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SSL
+
 #include <base/types.h>
 
 #include <string_view>
@@ -53,3 +57,5 @@ bool verifyServerResponse(std::string_view session_key, std::string_view server_
 String decodeHex(std::string_view hex);
 
 }
+
+#endif

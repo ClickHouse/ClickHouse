@@ -2,11 +2,6 @@
 
 #include <Common/Geometry/OverlayTypes.h>
 
-namespace DB
-{
-struct CancellationBudget;
-}
-
 namespace DB::Geo
 {
 
@@ -51,6 +46,6 @@ namespace DB::Geo
   */
 template <typename CS>
 void enrichTurns(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
-    bool reverse1, bool reverse2, Turns & turns, TurnClusters & clusters, CancellationBudget * cancellation);
+    bool reverse1, bool reverse2, Turns & turns, TurnClusters & clusters);
 
 }

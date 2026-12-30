@@ -1,14 +1,16 @@
 #pragma once
 
 #include <cstddef>
-#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <array>
+#include <absl/container/inlined_vector.h>
 
 #include <boost/core/noncopyable.hpp>
 
@@ -21,7 +23,7 @@
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/TableJoin.h>
 
 namespace Poco { class Logger; }
 
@@ -219,8 +221,8 @@ public:
     [[nodiscard]] const Chunk & getCurrent() const;
     void setChunk(Chunk && chunk);
 
-    InlinedVectorWithMemoryTracking<ColumnPtr, 4> sort_columns;
-    InlinedVectorWithMemoryTracking<ColumnPtr, 4> null_maps;
+    absl::InlinedVector<ColumnPtr, 4> sort_columns;
+    absl::InlinedVector<ColumnPtr, 4> null_maps;
     SortedKeyRuns key_runs;
     ColumnPtr asof_column = nullptr;
     size_t pos = 0;
@@ -252,7 +254,7 @@ class MergeJoinAlgorithm final : public IMergingAlgorithm
 public:
     MergeJoinAlgorithm(JoinKind kind_,
                        JoinStrictness strictness_,
-                       const JoinClauseSpec & clause_,
+                       const TableJoin::JoinOnClause & on_clause_,
                        SharedHeaders & input_headers,
                        size_t max_block_size_,
                        JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None);
@@ -293,6 +295,9 @@ private:
     [[nodiscard]] Chunk createBlockWithDefaults(size_t source_num, size_t start, size_t num_rows) const;
 
     SharedHeaders input_headers;
+
+    /// For `USING` join key columns should have values from right side instead of defaults
+    UnorderedMapWithMemoryTracking<size_t, size_t> left_to_right_key_remap;
 
     std::array<FullMergeJoinCursor, 2> cursors;
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;
@@ -341,7 +346,7 @@ public:
     MergeJoinTransform(
         JoinKind kind_,
         JoinStrictness strictness_,
-        const JoinClauseSpec & clause_,
+        const TableJoin::JoinOnClause & on_clause_,
         SharedHeaders & input_headers,
         SharedHeader output_header,
         size_t max_block_size,

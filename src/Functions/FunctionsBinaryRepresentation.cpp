@@ -244,10 +244,10 @@ public:
     [[nodiscard]] String getSignatureString() const override
     {
         /// Mirrors the set of types the legacy `getReturnTypeImpl` accepted on
-        /// master. Date / DateTime / DateTime64 columns are dispatched through
+        /// master. Date / DateTime / DateTime64 are not handled explicitly in
+        /// `executeImpl`, but their columns are dispatched through
         /// `tryExecuteUIntOrInt` (Date = `ColumnVector<UInt16>`, DateTime =
-        /// `ColumnVector<UInt32>`, DateTime64 = `ColumnDecimal<DateTime64>`,
-        /// printed as its underlying `Int64`).
+        /// `ColumnVector<UInt32>`) and `tryExecuteDecimal` (DateTime64).
         return "(Number) -> String"
                " OR (StringOrFixedString) -> String"
                " OR (DateOrDateTime) -> String"
@@ -300,7 +300,6 @@ public:
             tryExecuteDecimal<Decimal128>(column, res_column) ||
             tryExecuteDecimal<Decimal256>(column, res_column) ||
             tryExecuteDecimal<Decimal512>(column, res_column) ||
-            tryExecuteUIntOrInt<DateTime64>(column, res_column) ||
             tryExecuteUUID(column, res_column) ||
             tryExecuteIPv4(column, res_column) ||
             tryExecuteIPv6(column, res_column))
@@ -313,7 +312,7 @@ public:
     template <typename T>
     bool tryExecuteUIntOrInt(const IColumn * col, ColumnPtr & col_res) const
     {
-        const ColumnVectorOrDecimal<T> * col_vec = checkAndGetColumn<ColumnVectorOrDecimal<T>>(col);
+        const ColumnVector<T> * col_vec = checkAndGetColumn<ColumnVector<T>>(col);
 
         static constexpr size_t MAX_LENGTH = sizeof(T) * word_size;
 
@@ -323,7 +322,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            typename ColumnVectorOrDecimal<T>::ContainerView in_vec = col_vec->getData();
+            typename ColumnVector<T>::ContainerView in_vec = col_vec->getData();
 
             size_t size = in_vec.size();
             out_offsets.resize(size);
@@ -338,7 +337,7 @@ public:
 
                 char * begin = reinterpret_cast<char *>(&out_vec[pos]);
                 char * end = begin;
-                Impl::template executeOneUIntOrInt<NativeType<T>>(in_vec[i], end);
+                Impl::executeOneUIntOrInt(in_vec[i], end);
 
                 pos += end - begin;
                 out_offsets[i] = pos;
@@ -781,7 +780,6 @@ to the following logic for different types:
 |----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `(U)Int*`                  | Prints hex digits ("nibbles") from the most significant to least significant (big-endian or "human-readable" order). It starts with the most significant non-zero byte (leading zero bytes are omitted) but always prints both digits of every byte even if the leading digit is zero. |
 | `Date` and `DateTime`      | Formatted as corresponding integers (the number of days since epoch for Date and the value of unix timestamp for DateTime).                                                                                                                                                            |
-| `DateTime64`               | Formatted as the underlying `Int64` (the number of ticks since epoch at the scale of the type), in the same way as `(U)Int*`.                                                                                                                                                          |
 | `String` and `FixedString` | All bytes are simply encoded as two hexadecimal numbers. Zero bytes are not omitted.                                                                                                                                                                                                   |
 | `Float*` and `Decimal`     | Encoded as their representation in memory. ClickHouse represents the values internally always as little endian, therefore they are encoded as such. Zero leading/trailing bytes are not omitted.                                                                                                                   |
 | `UUID`                     | Encoded as big-endian order string.                                                                                                                                                                                                                                                    |
@@ -789,7 +787,7 @@ to the following logic for different types:
 The function uses uppercase letters `A-F` and not using any prefixes (like `0x`) or suffixes (like `h`).
     )";
     FunctionDocumentation::Syntax hex_syntax = "hex(arg)";
-    FunctionDocumentation::Arguments hex_arguments = {{"arg", "A value to convert to hexadecimal.", {"String", "(U)Int*", "Float*", "Decimal", "Date", "DateTime", "DateTime64"}}};
+    FunctionDocumentation::Arguments hex_arguments = {{"arg", "A value to convert to hexadecimal.", {"String", "(U)Int*", "Float*", "Decimal", "Date", "DateTime"}}};
     FunctionDocumentation::ReturnedValue hex_returned_value = {"Returns a string with the hexadecimal representation of the argument.", {"String"}};
     FunctionDocumentation::Examples hex_examples =
     {
@@ -885,13 +883,12 @@ to the following logic for different types:
 |----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `(U)Int*`                  | Prints bin digits from the most significant to least significant (big-endian or "human-readable" order). It starts with the most significant non-zero byte (leading zero bytes are omitted) but always prints eight digits of every byte if the leading digit is zero.|
 | `Date` and `DateTime`      | Formatted as corresponding integers (the number of days since epoch for Date and the value of unix timestamp for DateTime).                                                                                                                                           |
-| `DateTime64`               | Formatted as the underlying `Int64` (the number of ticks since epoch at the scale of the type), in the same way as `(U)Int*`.                                                                                                                                         |
 | `String` and `FixedString` | All bytes are simply encoded as eight binary numbers. Zero bytes are not omitted.                                                                                                                                                                                     |
 | `Float*` and `Decimal`     | Encoded as their representation in memory. As we support little-endian architecture, they are encoded in little-endian. Zero leading/trailing bytes are not omitted.                                                                                                  |
 | `UUID`                     | Encoded as big-endian order string.                                                                                                                                                                                                                                   |
     )";
     FunctionDocumentation::Syntax bin_syntax = "bin(arg)";
-    FunctionDocumentation::Arguments bin_arguments = {{"arg", "A value to convert to binary.", {"String", "FixedString", "(U)Int*", "Float*", "Decimal", "Date", "DateTime", "DateTime64"}}};
+    FunctionDocumentation::Arguments bin_arguments = {{"arg", "A value to convert to binary.", {"String", "FixedString", "(U)Int*", "Float*", "Decimal", "Date", "DateTime"}}};
     FunctionDocumentation::ReturnedValue bin_returned_value = {"Returns a string with the binary representation of the argument.", {"String"}};
     FunctionDocumentation::Examples bin_examples =
     {

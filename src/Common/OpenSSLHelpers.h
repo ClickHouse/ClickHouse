@@ -1,7 +1,12 @@
 #pragma once
 
+#include "config.h"
+
 #include <Common/Exception.h>
 #include <Common/NoDumpAllocator.h>
+
+#if USE_SSL
+
 #include <base/types.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
@@ -9,19 +14,9 @@
 #include <openssl/x509.h>
 #include <span>
 
+
 namespace DB
 {
-
-/// TLS protocol version, cipher suite and key exchange group negotiated on a connection, in the notation
-/// of OpenSSL, for example "TLSv1.3", "TLS_AES_128_GCM_SHA256" and "X25519MLKEM768". All empty for a
-/// connection without TLS.
-struct TLSConnectionParameters
-{
-    String version;
-    String cipher;
-    /// Empty if no group was used, for example with a key exchange that is not based on (EC)DHE.
-    String group;
-};
 
 struct X509ExtensionStackDeleter
 {
@@ -83,13 +78,10 @@ bool rsaSHA256Verify(EVP_PKEY * pkey, const std::string & data, const std::strin
 bool ecdsaP256Verify(EVP_PKEY * pkey, const std::string & data, const std::string & signature);
 
 /// Generate Certificate Signing Request with given `subject(s)` and private key.
-std::string generateCSR(const std::vector<std::string> &, EVP_PKEY * pkey);
+std::string generateCSR(std::vector<std::string>, EVP_PKEY * pkey);
 
 /// Returns concatenation of error strings for all errors that OpenSSL has recorded, emptying the error queue.
 String getOpenSSLErrors();
 
-/// Returns the parameters of `ssl`, or empty ones if `ssl` is null or its handshake has not completed.
-/// The caller must ensure the connection is not used concurrently.
-TLSConnectionParameters getTLSConnectionParameters(SSL * ssl);
-
 }
+#endif

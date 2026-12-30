@@ -218,7 +218,7 @@ private:
         if (0 == size)
         {
             for (size_t i = 0; i < num_levels; ++i)
-                result[i] = std::numeric_limits<Value>::quiet_NaN();
+                result[i] = Value();
             return;
         }
 

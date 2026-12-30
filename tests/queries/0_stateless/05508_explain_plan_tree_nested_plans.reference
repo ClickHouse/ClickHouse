@@ -16,26 +16,26 @@ Output: s, count()
 └────────────────────────┘
 
 N1 · nested plan of ReadFromMerge
-┌────────────────────────────────────────────┐
-│ ReadFromMergeTree (db_XXXXXXXX.a)          │
-├────────────────────────────────────────────┤
-│ Read type: Default                         │
-│ Parts: 1 | Granules: 1                     │
-│ Output: s                                  │
-│ Prewhere filter                            │
-│ Prewhere filter column: materialize(x) > 5 │
-└────────────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ ReadFromMergeTree (db_XXXXXXXX.a)           │
+├─────────────────────────────────────────────┤
+│ Read type: Default                          │
+│ Parts: 1 | Granules: 1                      │
+│ Output: s                                   │
+│ Prewhere filter                             │
+│ Prewhere filter column:  materialize(x) > 5 │
+└─────────────────────────────────────────────┘
 
 N2 · nested plan of ReadFromMerge
-┌────────────────────────────────────────────┐
-│ ReadFromMergeTree (db_XXXXXXXX.b)          │
-├────────────────────────────────────────────┤
-│ Read type: Default                         │
-│ Parts: 1 | Granules: 1                     │
-│ Output: s                                  │
-│ Prewhere filter                            │
-│ Prewhere filter column: materialize(x) > 5 │
-└────────────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ ReadFromMergeTree (db_XXXXXXXX.b)           │
+├─────────────────────────────────────────────┤
+│ Read type: Default                          │
+│ Parts: 1 | Granules: 1                      │
+│ Output: s                                   │
+│ Prewhere filter                             │
+│ Prewhere filter column:  materialize(x) > 5 │
+└─────────────────────────────────────────────┘
 -- nested plans of a nested plan
 Output: x
 

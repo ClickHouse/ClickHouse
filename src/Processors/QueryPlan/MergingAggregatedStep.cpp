@@ -1,4 +1,4 @@
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 #include <Interpreters/Context.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -94,19 +94,25 @@ MergingAggregatedStep::MergingAggregatedStep(
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
 
-    /// The bucket-local top-K selection runs in
+    /// The bucket-local Top-K conversions (`bucket_top_k` and `result_bucket_top_k`) are consumed by
     /// `Aggregator::convertOneBucketToChunk`, which the ordinary merging path reaches, but
     /// `MergingAggregatedMemoryEfficientTransform` converts through `Aggregator::mergeBlocks` and
-    /// never selects the best groups. Drop it there for the same reason.
+    /// never selects the best groups. Drop them there for the same reason.
     if (memory_efficient_aggregation)
-        params.bucket_top_k = {};
+    {
+        params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 
     /// The ordinary merging path (`MergingAggregatedTransform` -> `Aggregator::convertToChunks`) does
     /// not count the merged groups of each bucket before pruning them, unlike
     /// `ConvertingAggregatedToChunksWithMergingSource`. With a `throw` group limit, pruning there could
     /// return rows instead of throwing on the true merged group count. Drop it in that case.
     if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::THROW)
-        params.bucket_top_k = {};
+    {
+        params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 }
 
 void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
@@ -119,7 +125,10 @@ void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
     /// so the bucket-local Top-K conversions would be a silent no-op there. Drop them, like the constructor does
     /// for the memory-efficient merging.
     if (memoryBoundMergingWillBeUsed())
-        params.bucket_top_k = {};
+    {
+        params.bucket_top_k = 0;
+        params.result_bucket_top_k = 0;
+    }
 }
 
 void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -153,7 +162,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
             transform_params,
-            bindSortDescription(group_by_sort_description, pipeline.getHeader()),
+            group_by_sort_description,
             max_block_size,
             memory_bound_merging_max_block_bytes);
 
@@ -162,16 +171,11 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         /// Do merge of aggregated data in parallel.
         pipeline.resize(max_threads);
 
-        const auto required_sort_description = should_produce_results_in_order_of_bucket_number
-            ? bindSortDescription(group_by_sort_description, transform_params->getHeader())
-            : PositionalSortDescription{};
+        const auto & required_sort_description
+            = should_produce_results_in_order_of_bucket_number ? group_by_sort_description : SortDescription{};
 
         pipeline.addSimpleTransform(
-            [&](const SharedHeader &)
-            {
-                return std::make_shared<MergingAggregatedBucketTransform>(
-                    transform_params, should_produce_results_in_order_of_bucket_number, required_sort_description);
-            });
+            [&](const SharedHeader &) { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description); });
 
         if (should_produce_results_in_order_of_bucket_number)
         {
@@ -273,7 +277,7 @@ bool MergingAggregatedStep::memoryBoundMergingWillBeUsed() const
     return memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty();
 }
 
-SortDescription MergingAggregatedStep::getSortDescription() const
+const SortDescription & MergingAggregatedStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed() && should_produce_results_in_order_of_bucket_number)
         return group_by_sort_description;
@@ -281,7 +285,7 @@ SortDescription MergingAggregatedStep::getSortDescription() const
     return IQueryPlanStep::getSortDescription();
 }
 
-void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
+void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
 {
     settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
     settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes] = memory_bound_merging_max_block_bytes;
@@ -290,11 +294,6 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
     settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = params.stats_collecting_params.max_entries_for_hash_table_stats;
     settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = params.stats_collecting_params.max_size_to_preallocate;
     settings[QueryPlanSerializationSetting::distributed_aggregation_memory_efficient] = memory_efficient_aggregation;
-    /// From this version the step carries the hash version and the choice of the methods in its bytes (see
-    /// `serializeAggregationMethods`), and the settings below are not needed.
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION)
-        return;
-
     /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
     settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
@@ -303,14 +302,13 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
 
     /// The same for `enable_fixed_and_packed_string_keys_in_aggregation`, whose plan default `false` is the
-    /// method of a peer that predates it (see `AggregatingStep::serializeSettings`).
+    /// method of a peer that predates it (see `AggregatingStep::serializeSettings`). The value is written
+    /// whenever this step can choose the method, so a peer that predates the name rejects the plan, even one
+    /// that skips unknown names, as the setting is `IMPORTANT`. For the reason above, no two-level condition
+    /// can show that its serialized method would merge the producers' input correctly.
     if (params.enable_fixed_and_packed_string_keys
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
-
-    /// A peer below this version has `AggregationHashVersion::Initial`. The `Aggregating` steps of the same plan produce
-    /// single-level blocks for the keys where the hash versions differ (see `AggregatingStep::serializeSettings`), and
-    /// the peer splits them into buckets itself.
 }
 
 void MergingAggregatedStep::serialize(Serialization & ctx) const
@@ -353,9 +351,6 @@ void MergingAggregatedStep::serialize(Serialization & ctx) const
 
     if (params.stats_collecting_params.isCollectionAndUseEnabled())
         writeIntBinary(params.stats_collecting_params.key, ctx.out);
-
-    if (ctx.step_version >= 1)
-        serializeAggregationMethods(aggregationMethodsOf(params), ctx.out);
 }
 
 /// With grouping sets, `MergingAggregatedTransform` removes `__grouping_set` from the input and, for every set,
@@ -442,9 +437,9 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys;
-    for (size_t key_num = 0; key_num < num_keys; ++key_num)
-        readStringBinary(keys.emplace_back(), ctx.in);
+    Names keys(num_keys);
+    for (auto & key : keys)
+        readStringBinary(key, ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -456,10 +451,10 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
+            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
+            for (auto & used_key : grouping_set.used_keys)
             {
-                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
@@ -487,12 +482,6 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
     if (has_stats_key)
         readIntBinary(stats_key, ctx.in);
 
-    /// The methods and the hash version, from the bytes of the step (version 1 and above) or else from the settings,
-    /// as in `AggregatingStep::deserialize`.
-    const bool has_hash_version = ctx.step_version >= 1;
-    const AggregationMethods methods
-        = has_hash_version ? deserializeAggregationMethods(ctx.in) : aggregationMethodsFromSettings(ctx.settings);
-
     StatsCollectingParams stats_collecting_params(
         stats_key,
         ctx.settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation],
@@ -510,7 +499,7 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
     /// follow the plan send two-level buckets numbered by the hash of such a key, while this server would split the
     /// single-level blocks into buckets by the hash of a key without the byte (see `serializeSettings`), and return a
     /// group once per numbering. Unlike `AggregatingStep`, this step cannot avoid the buckets of its input.
-    if (!has_hash_version && ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
+    if (ctx.settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte]
         && aggregationCanUseSerializedKeys(*ctx.input_headers.front(), keys, grouping_sets_params))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "The query plan requires merging of aggregated data whose keys with `String` values are serialized with a zero byte "
@@ -527,9 +516,8 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         settings[Setting::max_threads],
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        methods.enable_packed_string_keys,
-        methods.enable_fixed_and_packed_string_keys);
-    params.hash_version = methods.hash_version;
+        ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
+        ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
     auto merging_aggregated_step = std::make_unique<MergingAggregatedStep>(
         ctx.input_headers.front(),
@@ -551,11 +539,7 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 void registerMergingAggregatedStep(QueryPlanStepRegistry & registry);
 void registerMergingAggregatedStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the aggregation hash version and the choice of the methods (`serializeAggregationMethods`).
-    registry.registerStep(
-        "MergingAggregated",
-        MergingAggregatedStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION}});
+    registry.registerStep("MergingAggregated", MergingAggregatedStep::deserialize);
 }
 
 }

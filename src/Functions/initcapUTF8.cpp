@@ -100,8 +100,7 @@ struct NameInitcapUTF8
     static constexpr auto name = "initcapUTF8";
 };
 
-using FunctionInitcapUTF8 =
-    FunctionStringToString<InitcapUTF8Impl, NameInitcapUTF8, /*is_injective=*/ false, IdempotentStringFunction::ForString>;
+using FunctionInitcapUTF8 = FunctionStringToString<InitcapUTF8Impl, NameInitcapUTF8>;
 
 }
 

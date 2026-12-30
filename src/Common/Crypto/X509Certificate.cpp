@@ -7,6 +7,8 @@
 #include <ctime>
 
 
+#if USE_SSL
+
 namespace DB
 {
 
@@ -409,3 +411,5 @@ X509Certificate::Subjects X509Certificate::extractAllSubjects() const
 }
 
 }
+
+#endif

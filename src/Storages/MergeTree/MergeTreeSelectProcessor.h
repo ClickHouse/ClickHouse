@@ -8,7 +8,6 @@
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/Chunk.h>
 #include <Interpreters/SetSpillable.h>
-#include <Interpreters/Cache/IQueryConditionCacheSink.h>
 
 #include <mutex>
 #include <unordered_set>
@@ -188,9 +187,6 @@ public:
 
     Block getHeader() const { return result_header; }
 
-    /// Whether this is the second pass of lazy materialization over rows that the main read has already counted.
-    bool readsCountedRows() const;
-
     /// Reads a single MergeTreeReadTask in a stateless manner.
     /// Can be called concurrently and is used, for example, by SingleProjectionIndexReader.
     ChunkAndProgress readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const;
@@ -212,10 +208,6 @@ public:
         bool force_short_circuit_execution,
         bool read_ahead_prewhere_columns);
 
-    /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
-    static StringValueFiltersPtr getStringValueFilters(
-        const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings);
-
     void addPartLevelToChunk(bool add_part_level_) { add_part_level = add_part_level_; }
 
     /// Enable per-block virtual row generation for read-in-order optimization.
@@ -224,17 +216,6 @@ public:
     void setVirtualRowConversions(ExpressionActionsPtr virtual_row_conversions_, Block pk_block_header_, bool read_in_reverse_order_);
 
     void onFinish() const;
-
-    /// Records the query condition cache entries of borrowed parts, which have no storage, into `sink` keyed by
-    /// `table_uuid`, and the granules PREWHERE filters out under `prewhere_condition` (none if empty). A stateless
-    /// worker sends them to the coordinator, which computed `prewhere_condition`.
-    void setQueryConditionCacheSink(
-        QueryConditionCacheSinkPtr sink, const UUID & table_uuid, std::optional<std::pair<UInt64, String>> prewhere_condition);
-
-    /// The key under which the granules PREWHERE filters out entirely are recorded in the query condition cache,
-    /// without the key of a runtime-filtered PREWHERE (`MergeTreeReaderSettings::query_condition_cache_key_for_runtime_filtered_prewhere`).
-    static std::optional<std::pair<UInt64, String>> getPrewhereConditionForQueryConditionCache(
-        const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
 
 private:
     friend class SingleProjectionIndexReader;
@@ -285,13 +266,6 @@ private:
 
     StorageID storage_id = StorageID::createEmpty();
     size_t prewhere_step_offset = 0;
-
-    /// Null for the global query condition cache. See `setQueryConditionCacheSink`.
-    QueryConditionCacheSinkPtr query_condition_cache_sink;
-    UUID query_condition_cache_table_uuid = UUIDHelpers::Nil;
-
-    /// The table UUID that keys the query condition cache entries of a part; `Nil` when they are not recorded.
-    UUID getQueryConditionCacheTableUUID(const IMergeTreeDataPartInfoForReader & data_part_info) const;
 
     void logPredicateStatistics() const;
 

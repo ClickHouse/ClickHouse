@@ -266,7 +266,7 @@
 /* #undef WITH_ZLIB */
 
 /* Define to 1 if you want to enable SFTP */
-#define WITH_SFTP 1
+/* #undef WITH_SFTP */
 
 /* Define to 1 if you want to enable server support */
 #define WITH_SERVER 1

@@ -44,7 +44,4 @@ TEST(Ask, EOFFailsClosed)
 
     /// An unrecognized answer followed by EOF.
     EXPECT_FALSE(askFromString("what\n", true));
-
-    EXPECT_FALSE(askFromString("y", true));
-    EXPECT_FALSE(askFromString("y", false));
 }

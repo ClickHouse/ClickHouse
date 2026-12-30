@@ -36,9 +36,9 @@ $CLICKHOUSE_CLIENT -n -q "
 " | grep -E '^---|^With idx_b|^\(none\):'
 
 
-# The index of a dropped table does not match a new table of the same name
-echo "--- drop/recreate: the index of the dropped table is gone ---"
-$CLICKHOUSE_CLIENT --send_logs_level=fatal --ignore-error -n -q "
+# A stale entry from the old UUID is removable by name, and re-creating purges it
+echo "--- drop/recreate: stale entry is removable by name ---"
+$CLICKHOUSE_CLIENT -n -q "
     DROP TABLE IF EXISTS t_hypo_stale;
     CREATE TABLE t_hypo_stale (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
     CREATE HYPOTHETICAL INDEX idx_b ON t_hypo_stale (b) TYPE minmax GRANULARITY 1;
@@ -46,9 +46,8 @@ $CLICKHOUSE_CLIENT --send_logs_level=fatal --ignore-error -n -q "
     CREATE TABLE t_hypo_stale (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
     SELECT count() FROM system.hypothetical_indexes WHERE table = 't_hypo_stale';
     DROP HYPOTHETICAL INDEX idx_b ON t_hypo_stale;
-    DROP HYPOTHETICAL INDEX IF EXISTS idx_b ON t_hypo_stale;
-    SELECT 'drop if exists ok';
-" 2>&1 | grep -oE "^[0-9]+$|^drop if exists ok$|Hypothetical index 'idx_b' does not exist"
+    SELECT count() FROM system.hypothetical_indexes WHERE table = 't_hypo_stale';
+" | grep -E '^[0-9]+$'
 
 echo "--- drop/recreate: re-creating the index purges the stale entry ---"
 $CLICKHOUSE_CLIENT -n -q "

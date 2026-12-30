@@ -76,7 +76,7 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
 }
 
 template <typename T>
-TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_)
+TopKThresholdTrackerNumeric<T>::TopKThresholdTrackerNumeric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
     , threshold(sentinel<T>(sort_desc_.direction))
 {
@@ -143,26 +143,11 @@ bool TopKThresholdTrackerNumeric<T>::isValueInsideThreshold(const Field & value)
     return !CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction);
 }
 
-template <typename T>
-bool TopKThresholdTrackerNumeric<T>::isValueStrictlyInsideThreshold(const Field & value) const
-{
-    T current = threshold.load(std::memory_order_relaxed);
-    if (current == sentinel<T>(sort_desc.direction))
-        return true;
-
-    T candidate = value.safeGet<T>();
-
-    if (sort_desc.direction == 1)
-        return CompareHelper<T>::less(candidate, current, sort_desc.nulls_direction);
-
-    return CompareHelper<T>::greater(candidate, current, sort_desc.nulls_direction);
-}
-
 template class TopKThresholdTrackerNumeric<UInt64>;
 template class TopKThresholdTrackerNumeric<Int64>;
 template class TopKThresholdTrackerNumeric<Float64>;
 
-TopKThresholdTrackerGeneric::TopKThresholdTrackerGeneric(const SortColumnOrder & sort_desc_, DataTypePtr data_type_)
+TopKThresholdTrackerGeneric::TopKThresholdTrackerGeneric(const SortColumnDescription & sort_desc_, DataTypePtr data_type_)
     : ITopKThresholdTracker(sort_desc_, std::move(data_type_))
 {
     if (sort_desc.collator || anyInTypeTree(*data_type, [](const IDataType & node) { return node.isNullable() || isFloat(node); }))
@@ -205,16 +190,6 @@ bool TopKThresholdTrackerGeneric::isValueInsideThreshold(const Field & value) co
     return true;
 }
 
-bool TopKThresholdTrackerGeneric::isValueStrictlyInsideThreshold(const Field & value) const
-{
-    if (!is_set)
-        return true;
-
-    std::shared_lock lock(mutex);
-    int cmp = compareFields(value, threshold);
-    return sort_desc.direction == 1 ? cmp < 0 : cmp > 0;
-}
-
 Field TopKThresholdTrackerGeneric::getValue() const
 {
     std::shared_lock lock(mutex);
@@ -249,7 +224,7 @@ int TopKThresholdTrackerGeneric::compareFields(const Field & lhs, const Field & 
     return 0;
 }
 
-TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnOrder & sort_desc, const IDataType & data_type)
+TopKThresholdTrackerPtr createTopKThresholdTracker(const SortColumnDescription & sort_desc, const IDataType & data_type)
 {
     /// Use the lock-free implementation when values of the type
     /// are represented in a `Field` by a plain 64-bit numeric type.

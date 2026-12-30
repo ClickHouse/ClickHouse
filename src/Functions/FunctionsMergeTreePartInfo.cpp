@@ -22,9 +22,6 @@
 
 #include <Common/register_objects.h>
 
-#include <algorithm>
-#include <cctype>
-
 namespace DB
 {
 
@@ -61,14 +58,7 @@ MergeTreePartInfo constructPartInfo(std::string_view data)
     throwInvalidPartName(data);
 }
 
-bool isTryNSuffix(std::string_view suffix)
-{
-    return suffix.size() > 3
-        && suffix.starts_with("try")
-        && std::all_of(suffix.begin() + 3, suffix.end(), [](unsigned char c) { return std::isdigit(c); });
-}
-
-/// Parse regular part names or names with a detached prefix and optional _tryN suffix.
+/// Tries to parse part name format: "<prefix>_<part_name>_<tryN>".
 UnpackedPartSegments unpackPartName(std::string_view data)
 {
     UnpackedPartSegments unpacked;
@@ -84,32 +74,11 @@ UnpackedPartSegments unpackPartName(std::string_view data)
         throwInvalidPartName(data);
 
     /// Process suffix first because it can be easily determined.
-    const auto suffix = data.substr(last_delimiter + 1);
-    if (isTryNSuffix(suffix))
+    if (data.substr(last_delimiter + 1).starts_with("try"))
     {
-        unpacked.suffix = suffix;
+        unpacked.suffix = data.substr(last_delimiter + 1);
         right = last_delimiter;
         number_of_segments -= 1;
-    }
-
-    /// Known detach reasons take precedence, matching DetachedPartInfo::parseDetachedPartName.
-    /// Do not reinterpret an invalid detached part name as a regular part.
-    for (std::string_view known_prefix : DetachedPartInfo::DETACH_REASONS)
-    {
-        if (data.starts_with(known_prefix)
-            && known_prefix.size() < right
-            && data[known_prefix.size()] == '_')
-        {
-            const auto part_name = data.substr(known_prefix.size() + 1, right - known_prefix.size() - 1);
-            if (auto info = tryParseMergeTreePartInfo(part_name))
-            {
-                unpacked.prefix = known_prefix;
-                unpacked.part_info = std::move(info.value());
-                return unpacked;
-            }
-
-            throwInvalidPartName(data);
-        }
     }
 
     switch (number_of_segments)
@@ -122,10 +91,7 @@ UnpackedPartSegments unpackPartName(std::string_view data)
     }
     case 5: /// prefix_partition_min_max_level or partition_min_max_level_mutation
     {
-        /// Still ambiguous for an unknown prefix: `custom_1_5_5_0` parses as a regular part
-        /// with `partition_id = custom`, `min_block = 1`, `max_block = 5`, `level = 5`, `mutation = 0`
-        /// rather than as prefix `custom` with part `1_5_5_0`. `DetachedPartInfo::parseDetachedPartName`
-        /// has the same ambiguity. Known detach reasons are handled above and are not affected.
+        /// Still incorrect if partition can be parsed as number and will be < min
         if (auto info = tryParseMergeTreePartInfo(data.substr(0, right)))
         {
             unpacked.prefix = "";
@@ -261,7 +227,6 @@ REGISTER_FUNCTION(MergeTreePartInfoTools)
 {
     FunctionDocumentation::Description description_coverage = R"(
 Function which checks if the part of the first argument is covered by the part of the second argument.
-Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     )";
     FunctionDocumentation::Syntax syntax_coverage = "isMergeTreePartCoveredBy(nested_part, covering_part)";
     FunctionDocumentation::Arguments arguments_coverage = {
@@ -291,15 +256,12 @@ SELECT isMergeTreePartCoveredBy(rhs, lhs), isMergeTreePartCoveredBy(lhs, rhs);
 
     FunctionDocumentation::Description description_info = R"(
 Function that helps to cut the useful values out of the `MergeTree` part name.
-Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     )";
     FunctionDocumentation::Syntax syntax_info = "mergeTreePartInfo(part_name)";
     FunctionDocumentation::Arguments arguments_info = {
         {"part_name", "Name of part to unpack.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_info = {
-        "Returns a Tuple with subcolumns: `partition_id`, `prefix`, `suffix`, "
-        "`min_block`, `max_block`, `level`, `mutation`.", {"Tuple"}};
+    FunctionDocumentation::ReturnedValue returned_value_info = {"Returns a Tuple with subcolumns: `partition_id`, `min_block`, `max_block`, `level`, `mutation`.", {"Tuple"}};
     FunctionDocumentation::Examples examples_info = {
     {
         "Basic example",

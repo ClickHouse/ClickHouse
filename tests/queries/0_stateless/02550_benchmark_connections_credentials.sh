@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-llvm-coverage
-# - no-fasttest: needs the secure TCP port, and the fast test removes `secure_ports.xml`
+# - no-fasttest: require SSL
 # - no-llvm-coverage: flaky under coverage instrumentation, clickhouse-benchmark
 #   can finish before the slow server emits the expected error text, causing
 #   missing lines in the captured output (e.g. "MySQL: Authentication failed").
@@ -115,7 +115,7 @@ echo 'port'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_port |& grep -F -o -e 'Connection refused' -e '(localhost:0)'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_port --port $TEST_PORT |& grep -F -o Exception
 echo 'secure'
-$CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_secure |& grep -m1 -F -o -e 'SSL routines::wrong version number' -e 'certificate verify failed'
+$CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_secure |& grep -m1 -F -o -e 'SSL routines::wrong version number' -e 'tcp_secure protocol is disabled because poco library was built without NetSSL support.' -e 'certificate verify failed'
 echo 'database'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT * FROM one" --config $CONFIG --connection test_database |& grep -F -e Exception
 echo 'user'

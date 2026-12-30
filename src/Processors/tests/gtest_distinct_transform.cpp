@@ -52,7 +52,7 @@ size_t runDistinct(SharedHeader header, Chunks chunks, bool allow_abandoning, bo
 {
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
     auto transform = std::make_shared<DistinctTransform>(
-        header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{}, allow_abandoning, skip_null_keys);
+        header, SizeLimits{}, /*limit_hint_=*/ 0, Names{}, allow_abandoning, skip_null_keys);
 
     connect(source->getPort(), transform->getInputs().front());
 
@@ -221,7 +221,7 @@ TEST(DistinctTransformMemory, PassThroughBeforeLowCardinalityBitmapAllocation)
         ASSERT_GE(assert_cast<const ColumnLowCardinality &>(*column).getDictionary().size(), dictionary_size);
         /// The hash table can hold the three keys, but the dictionary bitmap exceeds the remaining budget.
         const UInt64 threshold = query.get() + 128 * 1024;
-        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{},
+        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{},
             /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
         for (size_t i = 0; i < 2; ++i)
         {
@@ -274,7 +274,7 @@ TEST(DistinctTransformMemory, FilteringWidePayloadsWithSpareTableCapacity)
                 const UInt64 threshold = constrained
                     ? query.get() + materialization_bytes + filtering_bytes / 4 + 65536
                     : 1ULL << 30;
-                DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")},
+                DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"},
                     /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
                 ASSERT_NO_THROW(static_cast<ISimpleTransform &>(transform).transform(input));
                 ASSERT_EQ(input.getNumRows(), constrained ? num_rows : num_rows - 1);
@@ -309,7 +309,7 @@ TEST(DistinctTransformMemory, PassThroughBeforeFilteringExceedsQueryThreshold)
 
         /// Input fits below the threshold, but copying its seven selected rows would exceed it.
         const UInt64 threshold = query.get() + input.allocatedBytes() / 4;
-        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")},
+        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"},
             /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
         ASSERT_LT(query.get(), threshold);
         static_cast<ISimpleTransform &>(transform).transform(input);
@@ -342,7 +342,7 @@ TEST(DistinctTransformMemory, PassThroughBeforePackingDuplicateKeys)
                 block.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt8>(), "other"));
             const auto header = std::make_shared<const Block>(std::move(block));
             constexpr UInt64 threshold = 1 << 20;
-            DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{},
+            DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{},
                 /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
             std::vector<UInt64> keys(2049);
             iota(keys.data(), keys.size(), UInt64{0});
@@ -390,7 +390,7 @@ TEST(DistinctTransformCoalescing, KeepsChunksWithChunkInfo)
 
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
     auto transform = std::make_shared<DistinctTransform>(
-        header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")}, /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false,
+        header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"}, /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false,
         /*max_bytes_before_pass_through_=*/ 0, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 1000);
 
     connect(source->getPort(), transform->getInputs().front());

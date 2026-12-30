@@ -6,7 +6,6 @@
 
 #include <Server/ArrowFlight/PollSession.h>
 
-#include <Core/UUID.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 
@@ -82,20 +81,9 @@ struct PollDescriptorWithExpirationTime
     std::optional<Timestamp> expiration_time;
 };
 
-/// Who can use a ticket or a poll descriptor: the user and the `GRANTS` limit of the authentication method
-/// it logged in with, because the stored result is not checked against that limit again.
-struct HandleOwner
-{
-    UUID user_id;
-    std::optional<String> authentication_grants;
-
-    bool operator==(const HandleOwner &) const = default;
-};
-
 struct TicketInfo : public TicketWithExpirationTime
 {
     std::shared_ptr<const ArrowIPC::EncodedStream> table;
-    HandleOwner owner;
 };
 
 /// Information about a poll descriptor.
@@ -111,7 +99,6 @@ struct PollDescriptorInfo : public PollDescriptorWithExpirationTime
 
     arrow::flight::protocol::FlightDescriptor original_flight_descriptor;
     std::string query_id;
-    HandleOwner owner;
 
     /// The following fields can be set only if `evaluated == true`:
 
@@ -145,7 +132,7 @@ struct PreparedStatementInfo
     /// For "SELECT ? + ?" this is ["SELECT ", " + ", ""].
     /// The number of parameters equals query_parts.size() - 1.
     std::vector<String> query_parts;
-    /// The name of the user who created this prepared statement, for messages.
+    /// The user who created this prepared statement.
     String username;
     /// Schema of the result set (may be nullptr for non-SELECT queries).
     /// The schema of the result, serialized as Arrow Flight does, when it is known.
@@ -167,10 +154,9 @@ public:
     CallsData(std::optional<Duration> tickets_lifetime_, std::optional<Duration> poll_descriptors_lifetime_, std::optional<Duration> prepared_statements_lifetime_, bool use_session_timeout_for_ps_lifetime_, size_t max_prepared_statements_per_user_, LoggerPtr log_);
 
     /// Creates a flight ticket which allows to download a specified block.
-    std::shared_ptr<const TicketInfo> createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table, const HandleOwner & owner);
+    std::shared_ptr<const TicketInfo> createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table);
 
-    /// A ticket of another owner is reported as not found.
-    [[nodiscard]] Result<std::shared_ptr<const TicketInfo>> getTicketInfo(const String & ticket, const HandleOwner & owner) const;
+    [[nodiscard]] Result<std::shared_ptr<const TicketInfo>> getTicketInfo(const String & ticket) const;
 
     /// Finds the expiration time for a specified ticket.
     /// If the ticket is not found it means it was expired and removed from the map.
@@ -188,10 +174,9 @@ public:
     createPollDescriptor(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info);
 
     std::shared_ptr<const PollDescriptorInfo>
-    createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id, const HandleOwner & owner);
+    createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id);
 
-    /// A poll descriptor of another owner is reported as not found.
-    [[nodiscard]] Result<std::shared_ptr<const PollDescriptorInfo>> getPollDescriptorInfo(const String & poll_descriptor, const HandleOwner & owner) const;
+    [[nodiscard]] Result<std::shared_ptr<const PollDescriptorInfo>> getPollDescriptorInfo(const String & poll_descriptor) const;
 
     /// Finds query id for a specified flight descriptor.
     std::optional<String> getQueryIdByFlightDescriptor(const String & flight_descriptor) const;
@@ -200,12 +185,10 @@ public:
     PollDescriptorWithExpirationTime getPollDescriptorWithExpirationTime(const String & poll_descriptor) const;
 
     /// Extends the expiration time of a poll descriptor.
-    /// A poll descriptor of another owner is reported as not found.
-    [[nodiscard]] Status extendPollDescriptorExpirationTime(const String & poll_descriptor, const HandleOwner & owner);
+    [[nodiscard]] Status extendPollDescriptorExpirationTime(const String & poll_descriptor);
 
     /// Starts evaluation (i.e. getting a block of data) for a specified poll descriptor.
-    /// A poll descriptor of another owner is reported as not found.
-    [[nodiscard]] Result<std::unique_ptr<PollSession>> startEvaluation(const String & poll_descriptor, const HandleOwner & owner);
+    [[nodiscard]] Result<std::unique_ptr<PollSession>> startEvaluation(const String & poll_descriptor);
 
     /// Ends evaluation for a specified poll descriptor.
     void endEvaluation(const String & poll_descriptor, const std::optional<String> & ticket, UInt64 rows, UInt64 bytes, bool last);
@@ -227,37 +210,37 @@ public:
 
     void stopWaitingNextExpirationTime();
 
-    /// Creates a prepared statement owned by user_id and returns its opaque handle.
+    /// Creates a prepared statement and returns its opaque handle.
     /// If session_id is non-empty, the prepared statement is associated with
     /// that session and will be cleaned up when the session closes.
     /// If session_timeout is provided and use_session_timeout_for_ps_lifetime is true,
     /// it overrides prepared_statements_lifetime for expiration.
-    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const UUID & user_id, const String & session_id = {}, std::optional<Duration> session_timeout = {});
+    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const String & session_id = {}, std::optional<Duration> session_timeout = {});
 
     /// Returns a snapshot copy of a prepared statement's info by handle.
-    /// Checks that the caller is the owner.
-    [[nodiscard]] Result<PreparedStatementInfo> getPreparedStatement(const String & handle, const UUID & user_id) const;
+    /// Checks that the caller's username matches the owner.
+    [[nodiscard]] Result<PreparedStatementInfo> getPreparedStatement(const String & handle, const String & username) const;
 
     /// Binds parameter values to a prepared statement.
-    /// Checks that the caller is the owner.
-    [[nodiscard]] Status bindParameters(const String & handle, const UUID & user_id, std::optional<Strings> params);
+    /// Checks that the caller's username matches the owner.
+    [[nodiscard]] Status bindParameters(const String & handle, const String & username, std::optional<Strings> params);
 
     /// Closes (removes) a prepared statement by handle.
-    /// Checks that the caller is the owner.
-    void closePreparedStatement(const String & handle, const UUID & user_id);
+    /// Checks that the caller's username matches the owner.
+    void closePreparedStatement(const String & handle, const String & username);
 
     /// Closes all prepared statements owned by a user.
     /// If session_id is non-empty, only closes statements associated with that session.
     /// If session_id is empty, only closes session-less statements (statements
     /// created with a session are left intact).
-    void closeAllPreparedStatements(const UUID & user_id, const String & session_id = {});
+    void closeAllPreparedStatements(const String & username, const String & session_id = {});
 
     /// Closes all prepared statements associated with a session and user.
-    void closeSessionPreparedStatements(const String & session_id, const UUID & user_id);
+    void closeSessionPreparedStatements(const String & session_id, const String & username);
 
     /// Refreshes expiration time of all prepared statements in a session.
     /// Called on each request when use_session_timeout_for_ps_lifetime is true.
-    void refreshSessionPreparedStatements(const String & session_id, const UUID & user_id, Duration session_timeout);
+    void refreshSessionPreparedStatements(const String & session_id, const String & username, Duration session_timeout);
 
     bool usesSessionTimeoutForPsLifetime() const { return use_session_timeout_for_ps_lifetime; }
     std::optional<Duration> getPreparedStatementsLifetime() const { return prepared_statements_lifetime; }
@@ -280,7 +263,7 @@ private:
     std::optional<String> getQueryIdByFlightDescriptorLocked(const String & flight_descriptor) const TSA_REQUIRES(mutex);
 
     std::shared_ptr<const PollDescriptorInfo>
-    createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, const HandleOwner & owner, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor = std::nullopt, std::optional<String> query_id = std::nullopt);
+    createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor = std::nullopt, std::optional<String> query_id = std::nullopt);
 
     static Timestamp now();
 
@@ -307,14 +290,14 @@ private:
     {
         String handle;
         String session_id; /// Empty means no session association.
-        UUID user_id;
+        String username;
         Timestamp expiration_time; /// Timestamp::max() means no expiration.
         std::shared_ptr<PreparedStatementInfo> info;
     };
 
     struct ByHandle {};
     struct BySessionId {};
-    struct ByUserID {};
+    struct ByUsername {};
     struct ByExpirationTime {};
 
     using PreparedStatementsContainer = boost::multi_index_container<
@@ -327,9 +310,8 @@ private:
                 boost::multi_index::tag<BySessionId>,
                 boost::multi_index::member<PreparedStatementEntry, String, &PreparedStatementEntry::session_id>>,
             boost::multi_index::hashed_non_unique<
-                boost::multi_index::tag<ByUserID>,
-                boost::multi_index::member<PreparedStatementEntry, UUID, &PreparedStatementEntry::user_id>,
-                std::hash<UUID>>,
+                boost::multi_index::tag<ByUsername>,
+                boost::multi_index::member<PreparedStatementEntry, String, &PreparedStatementEntry::username>>,
             boost::multi_index::ordered_non_unique<
                 boost::multi_index::tag<ByExpirationTime>,
                 boost::multi_index::member<PreparedStatementEntry, Timestamp, &PreparedStatementEntry::expiration_time>>>>;

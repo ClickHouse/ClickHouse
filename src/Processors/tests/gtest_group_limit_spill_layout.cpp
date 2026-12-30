@@ -88,7 +88,7 @@ TEST(GroupLimitSpillLayout, SeenRunsContainOnlyRetainedKeys)
             columns[0]->insert(generic ? Field(Array{Field(key)}) : Field(key));
             columns[1]->insertDefault();
         }
-        DistinctSetFilter filter(*header, {header->getPositionByName("key")}, SizeLimits{});
+        DistinctSetFilter filter(*header, {"key"}, SizeLimits{});
         auto input = Chunk(std::move(columns), 3);
         filter.prepareForInsert(input);
         const auto representation = filter.getKeyRepresentation();

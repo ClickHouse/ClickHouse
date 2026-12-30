@@ -14,8 +14,6 @@
 #include <Core/UUID.h>
 #include <Core/Settings.h>
 
-#include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 
@@ -97,12 +95,6 @@ namespace
         component += '=';
         component += pv.is_null ? String(HIVE_DEFAULT_PARTITION) : hiveEscape(pv.value);
         return component;
-    }
-
-    /// Delta treats both SQL NULL and an empty string as null-equivalent partition values.
-    bool isNullEquivalentPartitionValue(const IColumn & column, size_t row)
-    {
-        return column.isNullAt(row) || column.getDataAt(row).empty();
     }
 
     /// delta-kernel-rs `partition::hive::HADOOP_URI_PATH_ENCODE_SET` (Hadoop Path.toUri()).
@@ -260,27 +252,6 @@ Columns DeltaLakePartitionedSink::computePartitionValueColumns(const Chunk & chu
     return result;
 }
 
-void DeltaLakePartitionedSink::updateStatistics(
-    DeltaLake::TableStatisticsNdvWriter & statistics_writer, const Chunk & chunk, const Columns & partition_value_columns) const
-{
-    const auto & statistics_header = statistics_writer.getHeader();
-    auto columns = DeltaLake::castChunkToDeltaWriteSchema(chunk, getHeader(), statistics_header, accurate_write_cast).detachColumns();
-    for (size_t col = 0; col < partition_columns.size(); ++col)
-    {
-        auto & column = columns[statistics_header.getPositionByName(partition_columns[col])];
-        column = column->convertToFullColumnIfConst();
-        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
-        if (!nullable)
-            continue;
-        auto null_map = ColumnUInt8::create(nullable->size());
-        auto & null_map_data = null_map->getData();
-        for (size_t row = 0; row < null_map_data.size(); ++row)
-            null_map_data[row] = isNullEquivalentPartitionValue(*partition_value_columns[col], row);
-        column = ColumnNullable::create(nullable->getNestedColumnPtr(), std::move(null_map));
-    }
-    statistics_writer.update(columns);
-}
-
 DeltaLakePartitionedSink::~DeltaLakePartitionedSink()
 {
     if (isCancelled())
@@ -323,9 +294,6 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
     /// Serialized value of each partition column, preserving nulls.
     const Columns partition_value_columns = computePartitionValueColumns(chunk);
 
-    if (auto * statistics_writer = delta_transaction->getStatisticsWriter())
-        updateStatistics(*statistics_writer, chunk, partition_value_columns);
-
     /// Not all columns are serialized using the format writer
     /// (e.g, hive partitioning stores partition columns in the file path)
     const auto columns_to_consume = partition_strategy->getFormatChunkColumns(chunk);
@@ -353,9 +321,10 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
         for (size_t col = 0; col < partition_columns.size(); ++col)
         {
             const IColumn & column = *partition_value_columns[col];
+            /// Delta treats both SQL NULL and an empty string as null-equivalent partition values.
             const bool is_null = column.isNullAt(row);
             String value = is_null ? String{} : String{column.getDataAt(row)};
-            const bool is_null_equivalent = isNullEquivalentPartitionValue(column, row);
+            const bool is_null_equivalent = is_null || value.empty();
 
             /// A null-equivalent value is committed as a JSON null in `partitionValues`; for a
             /// non-nullable partition column the reader would then fail with

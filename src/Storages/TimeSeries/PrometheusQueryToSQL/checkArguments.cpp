@@ -15,16 +15,11 @@ namespace DB::PrometheusQueryToSQL
 
 void checkNumberOfArguments(const PrometheusQueryTree::Node * node, const std::vector<SQLQueryPiece> & arguments, size_t expected_count)
 {
-    checkNumberOfArguments(node, arguments.size(), expected_count);
-}
-
-void checkNumberOfArguments(const PrometheusQueryTree::Node * node, size_t num_arguments, size_t expected_count)
-{
-    if (num_arguments != expected_count)
+    if (arguments.size() != expected_count)
     {
         throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
                         "{} expects {} argument(s), but was called with {}",
-                        node->getTypeAndName(), expected_count, num_arguments);
+                        node->getTypeAndName(), expected_count, arguments.size());
     }
 }
 
@@ -41,16 +36,11 @@ void checkNumberOfArgumentsBetween(
 
 void checkNumberOfArgumentsAtLeast(const PrometheusQueryTree::Node * node, const std::vector<SQLQueryPiece> & arguments, size_t min_count)
 {
-    checkNumberOfArgumentsAtLeast(node, arguments.size(), min_count);
-}
-
-void checkNumberOfArgumentsAtLeast(const PrometheusQueryTree::Node * node, size_t num_arguments, size_t min_count)
-{
-    if (num_arguments < min_count)
+    if (arguments.size() < min_count)
     {
         throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
                         "{} expects {} or more argument(s), but was called with {}",
-                        node->getTypeAndName(), min_count, num_arguments);
+                        node->getTypeAndName(), min_count, arguments.size());
     }
 }
 
@@ -61,16 +51,8 @@ void checkArgumentType(
     ResultType expected_type,
     const ConverterContext & context)
 {
-    checkArgumentType(node, arguments.at(index), index, expected_type, context);
-}
+    const auto & argument = arguments.at(index);
 
-void checkArgumentType(
-    const PrometheusQueryTree::Node * node,
-    const SQLQueryPiece & argument,
-    size_t index,
-    ResultType expected_type,
-    const ConverterContext & context)
-{
     if (argument.type != expected_type)
     {
         throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,

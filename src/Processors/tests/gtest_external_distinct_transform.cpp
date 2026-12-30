@@ -153,7 +153,7 @@ struct ConnectedDistinct
         DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
         const DataTypePtr & key_type = make_intrusive<DataTypeUInt64>())
         : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
-        , transform(header, GroupLimitParams{.key_columns = ColumnNumbers{}, .limit_hint = limit_hint}, threshold,
+        , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2, /*max_block_size_rows_=*/ 2,
             /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
             std::move(shared_set_bytes), key_limits, std::move(estimated_keys))
@@ -522,7 +522,7 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeLowCardinalityBitmapAllocation
         column.reset();
         ASSERT_GE(assert_cast<const ColumnLowCardinality &>(*input).getDictionary().size(), dictionary_size);
         const UInt64 threshold = query.get() + 128 * 1024;
-        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = ColumnNumbers{}},
+        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{}},
             threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2,
             /*max_block_size_rows_=*/ 3, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
             /*preserve_input_order_=*/ false);
@@ -583,7 +583,7 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeFilteringWithSpareTableCapacit
             }
             /// The table needs no growth, but filtering would copy most of the wide payload.
             const UInt64 threshold = query.get() + materialization_bytes + filtering_bytes / 4 + 65536;
-            ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}},
+            ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
                 threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2,
                 /*max_block_size_rows_=*/ 2, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
                 /*preserve_input_order_=*/ false);
@@ -656,7 +656,7 @@ TEST_F(ExternalDistinctTransformTest, GlobalLimitsCombineHashingAndSpilledStream
                     /// One stream spills immediately, while the other emits its keys during hashing.
                     const auto threshold = stream == 0 ? 1 : ConnectedDistinct::default_spill_threshold;
                     pipe.addTransform(std::make_shared<ExternalDistinctTransform>(
-                        header, GroupLimitParams{.key_columns = ColumnNumbers{}}, threshold, tmp_data, /*min_free_disk_space_=*/ 0,
+                        header, GroupLimitParams{.key_columns = Names{}}, threshold, tmp_data, /*min_free_disk_space_=*/ 0,
                         /*max_external_merge_fan_in_=*/ 0, /*max_block_size_rows_=*/ 2, DEFAULT_BLOCK_SIZE * 256,
                         /*preserve_input_order_=*/ false, shared_set_bytes));
                     pipes.push_back(std::move(pipe));
@@ -834,7 +834,7 @@ TEST_F(ExternalDistinctTransformTest, ReservesSeenRunMemoryAlongsideFilteredOutp
             ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "k"),
             ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "payload")});
         constexpr UInt64 threshold = 256 << 20;
-        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}},
+        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
             threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
             /*max_block_size_rows_=*/ 8, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
             /*preserve_input_order_=*/ false);
@@ -907,7 +907,7 @@ TEST_F(ExternalDistinctTransformTest, CheckedInsertionSpillsUnprocessedSuffix)
             chunks.push_back(std::move(input));
             auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
             constexpr UInt64 threshold = 256 << 20;
-            auto transform = std::make_shared<ExternalDistinctTransform>(header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}},
+            auto transform = std::make_shared<ExternalDistinctTransform>(header, GroupLimitParams{.key_columns = Names{"k"}},
                 threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
                 rows, DEFAULT_BLOCK_SIZE * 256, ordered);
             connect(source->getPort(), transform->getInputs().front());
@@ -977,7 +977,7 @@ TEST_F(ExternalDistinctTransformTest, OrderRestorationLimitsRowsAfterHashingPref
         auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
         constexpr UInt64 threshold = 256 << 20;
         auto transform = std::make_shared<ExternalDistinctTransform>(header,
-            GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}, .limit_hint = limit_hint}, threshold, tmp_data,
+            GroupLimitParams{.key_columns = Names{"k"}, .limit_hint = limit_hint}, threshold, tmp_data,
             /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
             rows, DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ true);
         connect(source->getPort(), transform->getInputs().front());
@@ -1041,7 +1041,7 @@ TEST_F(ExternalDistinctTransformTest, SpillFilesUseByteSizedBlocks)
             std::ranges::sort(expected_keys);
             Chunk input(std::move(columns), rows);
             constexpr size_t hashing_threshold = 128 << 20;
-            ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}},
+            ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
                 seen ? hashing_threshold : 1, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
                 /*max_block_size_rows_=*/ rows, preferred_bytes, /*preserve_input_order_=*/ false);
             OutputPort upstream{header};
@@ -1120,7 +1120,7 @@ TEST_F(ExternalDistinctTransformTest, CoalescedInputKeepsFirstPayload)
             constexpr Int64 threshold = 256 << 20;
             size_t metadata_merge_calls = 0;
             auto transform = std::make_shared<ExternalDistinctTransform>(
-                header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}}, threshold,
+                header, GroupLimitParams{.key_columns = Names{"k"}}, threshold,
                 tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
                 input_rows, /*preferred_block_bytes_=*/ 65536, ordered);
             auto sink = std::make_shared<CollectingSink>(header);
@@ -1204,7 +1204,7 @@ TEST_F(ExternalDistinctTransformTest, SeenRunSortingKeepsSortEquivalentKeys)
             keys->insertValue(std::bit_cast<Float64>(bits));
         Chunk input(Columns{std::move(keys)}, input_bits.size());
         constexpr size_t threshold = 64 << 20;
-        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = ColumnNumbers{}}, threshold,
+        ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{}}, threshold,
             tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0, /*max_block_size_rows_=*/ 1,
             /*preferred_block_bytes_=*/ 65536, /*preserve_input_order_=*/ false);
         OutputPort upstream{header};
@@ -1269,7 +1269,7 @@ TEST_F(ExternalDistinctTransformTest, TailBudgetPreservesFirstPayloadAndOrder)
             constexpr size_t block_rows = 1024;
             constexpr Int64 threshold = 128 << 20;
             auto transform = std::make_shared<ExternalDistinctTransform>(
-                header, GroupLimitParams{.key_columns = ColumnNumbers{header->getPositionByName("k")}}, threshold,
+                header, GroupLimitParams{.key_columns = Names{"k"}}, threshold,
                 tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
                 block_rows, /*preferred_block_bytes_=*/ 65536, ordered);
             auto sink = std::make_shared<CollectingSink>(header);

@@ -20,8 +20,6 @@ set(DBMS_FUNCTIONS
     checkHyperscanRegexp.cpp # checkHyperscanRegexp (Used by MultiMatchAnyImpl.h, multiMatchAny.cpp)
     CastOverloadResolver.cpp # createInternalCast (Used by WindowTransform.cpp, KeyCondition.cpp...)
     FunctionsConversion.cpp # createFunctionBaseCast (Used by CastOverloadResolver.cpp)
-    FunctionsConversionCastToDateTime.cpp
-    FunctionsConversionCastToNumber.cpp
     FunctionsConversion_impl00.cpp
     FunctionsConversion_impl01.cpp
     FunctionsConversion_impl02.cpp
@@ -84,6 +82,7 @@ endif()
 list (APPEND OBJECT_LIBS $<TARGET_OBJECTS:clickhouse_functions_obj>)
 
 list (APPEND PUBLIC_LIBS
+        ch_contrib::wyhash
         ch_contrib::cityhash
         ch_contrib::farmhash
         clickhouse_dictionaries
@@ -104,7 +103,9 @@ list (APPEND PRIVATE_LIBS
         ch_contrib::xxHash
 )
 
-list (APPEND PUBLIC_LIBS OpenSSL::Crypto)
+if (TARGET OpenSSL::Crypto)
+    list (APPEND PUBLIC_LIBS OpenSSL::Crypto)
+endif()
 
 if (TARGET ch_contrib::icu)
     list (APPEND PRIVATE_LIBS ch_contrib::icu)
@@ -152,6 +153,10 @@ endif()
 
 if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
+endif()
+
+if (TARGET ch_contrib::crc32-vpmsum)
+    list (APPEND PUBLIC_LIBS ch_contrib::crc32-vpmsum)
 endif()
 
 add_subdirectory(GatherUtils)

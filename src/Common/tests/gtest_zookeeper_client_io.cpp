@@ -1,16 +1,17 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <gtest/gtest.h>
 
 #include <Common/ThreadPool.h>
 #include <Common/ZooKeeper/KeeperException.h>
-#include <Common/ZooKeeper/KeeperFeatureFlags.h>
-#include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/ZooKeeper/ZooKeeperImpl.h>
 #include <Common/tests/gtest_ephemeral_certificate.h>
 #include <base/scope_guard.h>
 
 #include <Poco/ByteOrder.h>
-#include <Poco/Event.h>
 #include <Poco/Exception.h>
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/SSLManager.h>
@@ -49,33 +50,17 @@ std::string toWire(auto value)
     return {reinterpret_cast<const char *>(&value), sizeof(value)};
 }
 
-enum class AuthReply
-{
-    Accept,
-    Close,
-    Reject,
-};
-
 /// Does not read while it writes, like Keeper.
 class FakeKeeper
 {
 public:
-    explicit FakeKeeper(Poco::Net::ServerSocket & listener_, AuthReply auth_reply_ = AuthReply::Accept)
-        : listener(listener_), auth_reply(auth_reply_), thread([this] { run(); })
-    {
-    }
+    explicit FakeKeeper(Poco::Net::ServerSocket & listener_) : listener(listener_), thread([this] { run(); }) { }
 
     ~FakeKeeper()
     {
         stop = true;
         thread.join();
     }
-
-    /// ends the pause started by a read of /stall
-    void resume() { stalled = false; }
-
-    bool closeReceived() const { return close_received; }
-    size_t getsOfX() const { return gets_of_x; }
 
 private:
     void run()
@@ -116,44 +101,15 @@ private:
 
             auto error = Coordination::Error::ZOK;
             std::string body;
-            if (op == Coordination::OpNum::Close)
-            {
-                close_received = true;
-                throw Poco::IOException("session closed");
-            }
-            if (op == Coordination::OpNum::Auth)
-            {
-                if (auth_reply == AuthReply::Close)
-                {
-                    socket.close();
-                    throw Poco::IOException("connection closed");
-                }
-                if (auth_reply == AuthReply::Reject)
-                    error = Coordination::Error::ZAUTHFAILED;
-            }
-            else if (op == Coordination::OpNum::Create)
+            if (op == Coordination::OpNum::Create)
                 body = toWire(int32_t{2}) + "/x";
             else if (op == Coordination::OpNum::Get && request.contains("/large"))
             {
                 waitUntilNothingArrives();
                 body = toWire(static_cast<int32_t>(LARGE)) + std::string(LARGE, 'v') + std::string(68 /* stat */, '\0');
             }
-            else if (op == Coordination::OpNum::Get && request.contains(DB::keeper_api_feature_flags_path))
-            {
-                DB::KeeperFeatureFlags flags;
-                flags.enableFeatureFlag(DB::KeeperFeatureFlag::MULTI_READ);
-                flags.enableFeatureFlag(DB::KeeperFeatureFlag::MULTI_WATCHES);
-                const auto & value = flags.getFeatureFlags();
-                body = toWire(static_cast<int32_t>(value.size())) + value + std::string(68 /* stat */, '\0');
-            }
             else if (op == Coordination::OpNum::Get)
-            {
-                while (request.contains("/stall") && stalled && !stop)
-                    std::this_thread::sleep_for(1ms);
-                if (request.contains("/x"))
-                    ++gets_of_x;
                 error = Coordination::Error::ZNONODE;
-            }
             send(toWire(static_cast<int32_t>(16 + body.size())) + toWire(xid) + toWire(Poco::Int64{1})
                 + toWire(static_cast<int32_t>(error)) + body);
         }
@@ -210,12 +166,8 @@ private:
     }
 
     Poco::Net::ServerSocket & listener;
-    const AuthReply auth_reply;
     Poco::Net::StreamSocket socket;
     std::atomic<bool> stop{false};
-    std::atomic<bool> stalled{true};
-    std::atomic<bool> close_received{false};
-    std::atomic<size_t> gets_of_x{0};
     std::thread thread;
 };
 
@@ -299,112 +251,4 @@ TEST(ZooKeeperClient, ThreadStartFailureIsConnectionLoss)
     }
 }
 
-/// Callers retry only Keeper hardware errors, so a connection closed while the client authenticates must be a lost connection.
-TEST(ZooKeeperClient, AuthConnectionClosedIsConnectionLoss)
-{
-    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
-    FakeKeeper keeper(listener, AuthReply::Close);
-
-    zkutil::ShuffleHost host;
-    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
-    zkutil::ZooKeeperArgs args;
-    args.connection_timeout_ms = TIMEOUT_MS;
-    args.operation_timeout_ms = TIMEOUT_MS;
-    args.auth_scheme = "digest";
-    args.identity = "user:password";
-
-    try
-    {
-        Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
-        FAIL() << "The client was created although its connection was closed during authentication";
-    }
-    catch (const Coordination::Exception & e)
-    {
-        EXPECT_EQ(e.code, Coordination::Error::ZCONNECTIONLOSS);
-        EXPECT_TRUE(e.message().contains("Cannot authenticate")) << e.message();
-    }
-}
-
-/// a late remove from a closing session can hit the node that the next session created
-TEST(ZooKeeperClient, ExpiredWhenFinalizationStarts)
-{
-    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
-    listener.setReceiveBufferSize(SERVER_BUFFER_SIZE);
-    FakeKeeper keeper(listener);
-
-    zkutil::ShuffleHost host;
-    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
-    zkutil::ZooKeeperArgs args;
-    args.connection_timeout_ms = TIMEOUT_MS;
-    args.operation_timeout_ms = TIMEOUT_MS;
-    Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
-
-    /// the send thread is stuck in create and the queue is full, so close has to wait
-    auto sent_watch = std::make_shared<Poco::Event>();
-    auto multi_watch = std::make_shared<Poco::Event>();
-    auto queued_watch = std::make_shared<Poco::Event>();
-    zookeeper.get("/stall", [](const auto &) {}, sent_watch);
-    zookeeper.create("/x", std::string(LARGE, 'c'), false, false, {}, [](const auto &) {});
-    zookeeper.multi(Coordination::Requests{zkutil::makeGetRequest("/x", multi_watch)}, [](const auto &) {});
-    for (size_t i = 0; i < 1023; ++i)
-        zookeeper.get("/x", [](const auto &) {}, queued_watch);
-
-    std::thread finalizer([&] { zookeeper.finalize("test"); });
-    SCOPE_EXIT({
-        keeper.resume();
-        if (finalizer.joinable())
-            finalizer.join();
-    });
-
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(TIMEOUT_MS / 2);
-    while (!zookeeper.isExpired() && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(1ms);
-    ASSERT_TRUE(zookeeper.isExpired());
-
-    try
-    {
-        zookeeper.remove("/x", -1, [](const auto &) {});
-        FAIL() << "The session accepted a request during finalization";
-    }
-    catch (const Coordination::Exception & e)
-    {
-        EXPECT_EQ(e.code, Coordination::Error::ZSESSIONEXPIRED);
-    }
-    EXPECT_LT(std::chrono::steady_clock::now(), deadline) << "The request waited for a place in the queue";
-
-    keeper.resume();
-    finalizer.join();
-    while (!keeper.closeReceived() && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(1ms);
-    EXPECT_TRUE(keeper.closeReceived());
-    EXPECT_EQ(keeper.getsOfX(), 0);
-    EXPECT_TRUE(sent_watch->tryWait(0));
-    EXPECT_TRUE(multi_watch->tryWait(0));
-    EXPECT_TRUE(queued_watch->tryWait(0));
-}
-
-/// An authentication error reply from Keeper is not a network error, so it keeps its own exception.
-TEST(ZooKeeperClient, AuthRejectionKeepsItsError)
-{
-    Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0));
-    FakeKeeper keeper(listener, AuthReply::Reject);
-
-    zkutil::ShuffleHost host;
-    host.host = "127.0.0.1:" + std::to_string(listener.address().port());
-    zkutil::ZooKeeperArgs args;
-    args.connection_timeout_ms = TIMEOUT_MS;
-    args.operation_timeout_ms = TIMEOUT_MS;
-    args.auth_scheme = "digest";
-    args.identity = "user:password";
-
-    try
-    {
-        Coordination::ZooKeeper zookeeper({host}, args, nullptr, nullptr);
-        FAIL() << "The client was created although Keeper rejected its authentication";
-    }
-    catch (const Coordination::Exception & e)
-    {
-        EXPECT_EQ(e.code, Coordination::Error::ZMARSHALLINGERROR);
-        EXPECT_TRUE(e.message().contains("Error received in reply to auth request")) << e.message();
-    }
-}
+#endif

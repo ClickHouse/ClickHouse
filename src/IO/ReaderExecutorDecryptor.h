@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_SSL
+
 #include <IO/ChainedBuffers.h>
 #include <IO/FileEncryptionCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -66,3 +70,5 @@ private:
 };
 
 }
+
+#endif

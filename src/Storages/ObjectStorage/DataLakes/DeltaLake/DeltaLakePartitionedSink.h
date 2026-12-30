@@ -5,7 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
-#include <Common/AbslFlatHashMap.h>
+#include <absl/container/flat_hash_map.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
@@ -14,7 +14,6 @@
 
 namespace DeltaLake
 {
-class TableStatisticsNdvWriter;
 class WriteTransaction;
 using WriteTransactionPtr = std::shared_ptr<WriteTransaction>;
 }
@@ -103,7 +102,7 @@ private:
     const String write_format;
     const String write_compression_method;
 
-    AbslFlatHashMap<std::string_view, PartitionInfoPtr> partitions_data;
+    absl::flat_hash_map<std::string_view, PartitionInfoPtr> partitions_data;
     size_t total_data_files_count = 0;
     IColumn::Selector chunk_row_index_to_partition_index;
     Arena partition_keys_arena;
@@ -120,9 +119,6 @@ private:
     /// Serialize the partition columns of `chunk` to `Nullable(String)` (one column per
     /// partition column, in `partition_columns` order).
     Columns computePartitionValueColumns(const Chunk & chunk) const;
-
-    void updateStatistics(
-        DeltaLake::TableStatisticsNdvWriter & statistics_writer, const Chunk & chunk, const Columns & partition_value_columns) const;
 
     StorageSinkPtr createSinkForPartition(std::string_view partition_key);
     PartitionInfoPtr getPartitionDataForPartitionKey(std::string_view partition_key, const PartitionValues & partition_values);

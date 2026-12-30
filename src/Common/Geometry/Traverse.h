@@ -24,11 +24,6 @@
   * for such inputs, and nothing else is promised about it.
   */
 
-namespace DB
-{
-struct CancellationBudget;
-}
-
 namespace DB::Geo
 {
 
@@ -64,7 +59,7 @@ struct OverlayInputKinds
 template <typename CS>
 void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
     bool reverse1, bool reverse2, Turns & turns, const TurnClusters & clusters, FlatMultiPolygon & output,
-    OverlayInputKinds kinds, CancellationBudget * cancellation);
+    OverlayInputKinds kinds = {});
 
 /// The overlay when one of the geometries, or both, have no points. Returns false if neither is empty: nothing is written then.
 /// The result is not always a copy of the other geometry: its rings are assembled to polygons in the same way
@@ -72,7 +67,7 @@ void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, cons
 /// are dropped or assigned to other polygons.
 template <typename CS>
 bool overlayWithEmptyInput(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
-    bool reverse1, bool reverse2, FlatMultiPolygon & output, CancellationBudget * cancellation);
+    bool reverse1, bool reverse2, FlatMultiPolygon & output);
 
 namespace Detail
 {

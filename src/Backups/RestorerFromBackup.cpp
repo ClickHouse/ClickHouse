@@ -18,7 +18,6 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
@@ -31,7 +30,6 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
-#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
@@ -39,11 +37,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageMaterializedView.h>
-#include <Storages/StorageTimeSeries.h>
-#include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
@@ -54,6 +48,7 @@
 #include <Common/setThreadName.h>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
 #include <ranges>
@@ -73,6 +68,7 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
+    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
@@ -167,63 +163,6 @@ namespace
 
         return {};
     }
-
-    /// The restored values of a `SimpleAggregateFunction` column are aggregated by the function of the definition in the backup.
-    void checkSimpleAggregateFunctionsAsInBackup(
-        const StoragePtr & storage,
-        const ASTCreateQuery & create_from_backup,
-        const IBackup & backup,
-        const String & data_path_in_backup,
-        const ContextPtr & context)
-    {
-        auto check = [&](const ASTColumns * columns_in_backup, const StoragePtr & table)
-        {
-            /// No data is restored into an `Alias`, and its target is a table with grants of its own.
-            if (!columns_in_backup || !columns_in_backup->columns || !table || typeid_cast<const StorageAlias *>(table.get()))
-                return;
-
-            const auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
-            for (const auto & ast : columns_in_backup->columns->children)
-            {
-                const auto & column_in_backup = ast->as<const ASTColumnDeclaration &>();
-                /// The values of these columns are not stored, so the backup does not have them.
-                if (column_in_backup.default_specifier == ColumnDefaultSpecifier::Alias
-                    || column_in_backup.default_specifier == ColumnDefaultSpecifier::Ephemeral)
-                    continue;
-
-                const auto column = metadata->getColumns().tryGetPhysical(column_in_backup.name);
-                if (!column)
-                    continue;
-
-                const auto type_in_backup = InterpreterCreateQuery::getColumnType(
-                    column_in_backup, /*make_columns_nullable=*/ false, /*pin_current_state_version=*/ false, /*stored_definition=*/ true);
-                if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
-                    throw Exception(
-                        ErrorCodes::CANNOT_RESTORE_TABLE,
-                        "Column {} does not have the same SimpleAggregateFunction functions and parameters as in the backup: {}. "
-                        "Restore the table under another name and copy the data with INSERT INTO ... SELECT instead",
-                        backQuote(column_in_backup.name), type_in_backup->getName());
-            }
-        };
-
-        /// Only tables that receive data are compared: the inner tables of a TimeSeries table that have files in the backup,
-        /// and the inner table of a materialized view.
-        const auto * view = typeid_cast<const StorageMaterializedView *>(storage.get());
-        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
-        {
-            for (auto kind : StorageTimeSeries::getTargetKinds())
-                if (time_series->isInnerTable(kind)
-                    && backup.hasFiles(StorageTimeSeries::getTargetDataPathInBackup(backup, data_path_in_backup, kind)))
-                    check(create_from_backup.getTargetInnerColumns(kind), time_series->tryGetTargetTable(kind, context));
-        }
-        else if (view)
-        {
-            if (view->isInnerTableDataInBackup())
-                check(create_from_backup.columns_list, view->tryGetTargetTable());
-        }
-        else
-            check(create_from_backup.columns_list, storage);
-    }
  }
 
 
@@ -239,7 +178,7 @@ RestorerFromBackup::RestorerFromBackup(
     , restore_query_elements(restore_query_elements_)
     , restore_coordination(restore_coordination_)
     , after_task_callback(after_task_callback_)
-    , create_table_timeout(context->getConfigRefSlow().getUInt64("backups.create_table_timeout", 300000))
+    , create_table_timeout(context->getConfigRef().getUInt64("backups.create_table_timeout", 300000))
     , zookeeper_retries_info(
           context->getSettingsRef()[Setting::backup_restore_keeper_max_retries],
           context->getSettingsRef()[Setting::backup_restore_keeper_retry_initial_backoff_ms],
@@ -286,7 +225,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | std::views::keys)
+        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -540,15 +479,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         }
     };
 
-    /// Under `CHECK_ACCESS_ONLY` the initiator checks access on behalf of every host of `RESTORE ... ON CLUSTER`,
-    /// so it must predict whether each host will replace external engines with `Null` and thus need only the weaker
-    /// `TABLE_ENGINE Null` grant. A session value of the setting is forwarded to the hosts in the DDL entry, but each
-    /// host clamps that to its own constraints and may drop it, so a session value is not a reliable signal here.
-    /// Only a value written in the query's `SETTINGS` clause is sure to take effect on every host, so treat the
-    /// engines as replaced only then.
-    const bool engines_replaced_to_null
-        = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
-
     {
         std::lock_guard lock{mutex};
         /// A host of `RESTORE ... ON CLUSTER` checks and creates the objects with the rights on the named collections of their
@@ -588,6 +518,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 const bool database_exists_so_nothing_is_created
                     = (mode != Mode::CHECK_ACCESS_ONLY) && DatabaseCatalog::instance().isDatabaseExist(database_name);
 
+                const bool engines_replaced_to_null
+                    = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+
                 if (!engines_replaced_to_null && !database_exists_so_nothing_is_created && database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
@@ -597,15 +530,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 }
 
                 /// The database is created by an internal query that checks nothing, so its engine is authorized here,
-                /// as for `CREATE`. Under `CHECK_ACCESS_ONLY` a session value of the setting is forwarded to the hosts
-                /// in the DDL entry, but each host clamps that to its own constraints and may drop it, so a session
-                /// value is not a reliable signal here; only a value in the query's `SETTINGS` clause is sure to take
-                /// effect on every host, so treat the engine as replaced only then.
+                /// as for `CREATE`. Only a value in the query reaches the hosts of `ON CLUSTER`: a host may drop a session value.
                 if (database_info.create_database_query)
                 {
                     const auto & create = database_info.create_database_query->as<const ASTCreateQuery &>();
                     const bool skipped = !getSkippedDatabaseEngine(database_info.create_database_query, context).empty()
-                        && engines_replaced_to_null;
+                        && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
@@ -694,13 +624,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
             const ASTCreateQuery & create = table_info.create_table_query->as<const ASTCreateQuery &>();
             const bool is_temporary = (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE);
-            /// Temporary tables keep their engine.
-            const bool engine_replaced_to_null = !is_temporary && engines_replaced_to_null;
 
             /// The definition comes from the backup, and the table is created by an internal query that checks
             /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
-            /// An external engine replaced by `Null` sends nothing.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !engine_replaced_to_null)
+            /// An external engine replaced by `Null` sends nothing, but temporary tables keep their engine.
+            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
+                && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
 
             /// Engines with creation grants are never replaced by `Null`.
@@ -709,18 +638,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
-                    && !context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles];
-                /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
-                /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
-                if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
-                    required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
+                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
+                required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the
             /// query skips it on every host.
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
-                && engines_replaced_to_null
+                && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING)
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
@@ -761,14 +688,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     flags |= AccessType::CREATE_TABLE;
 
                 /// The hosts of `RESTORE ... ON CLUSTER` create the tables without the user, so the engines they will
-                /// create are checked here.
+                /// create are checked here. Only a value in the query reaches every host: a host may drop a session value.
                 if (mode == Mode::CHECK_ACCESS_ONLY)
                 {
+                    const bool hosts_replace_external_engines_to_null
+                        = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
                     auto add_engine = [&](const ASTStorage & storage)
                     {
                         if (!storage.engine)
                             return;
-                        if (engines_replaced_to_null
+                        if (hosts_replace_external_engines_to_null
                             && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else
@@ -789,16 +718,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         const bool hosts_replace_table_function_to_null
                             = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                             && !(properties && properties->allow_readonly);
-                        /// The hosts parse the structure with the setting that `createTable` enables.
-                        auto table_function_context = Context::createCopy(context);
-                        table_function_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(),
-                                     table_function_context,
-                                     /*is_replayed_definition=*/ false,
-                                     LoadingStrictnessLevel::RESTORE))
+                                     create.as_table_function->ptr(), context, /*is_replayed_definition=*/ false))
                             required_access.push_back(std::move(*access));
                     }
 
@@ -959,7 +882,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1499,7 +1422,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         auto create_query_context = Context::createCopy(context);
         create_query_context->setSetting("database_replicated_allow_explicit_uuid", 3);
         create_query_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
-        create_query_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
 
         /// Creating of replicated tables may need retries.
         create_query_context->setSetting("keeper_max_retries", zookeeper_retries_info.max_retries);
@@ -1553,8 +1475,6 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
 
         ASTPtr table_def_from_backup;
         bool is_predefined_table = false;
-        bool has_data = false;
-        String data_path_in_backup;
 
         {
             std::lock_guard lock{mutex};
@@ -1565,8 +1485,6 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             table_info.table_lock = table_lock;
             table_def_from_backup = table_info.create_table_query;
             is_predefined_table = table_info.is_predefined_table;
-            has_data = table_info.has_data;
-            data_path_in_backup = table_info.data_path_in_backup;
         }
 
         if (!restore_settings.allow_different_table_def && !is_predefined_table &&
@@ -1582,14 +1500,6 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                     existing_table_def->formatForErrorMessage(),
                     table_def_from_backup->formatForErrorMessage());
             }
-
-            std::lock_guard lock{mutex};
-            tables_with_same_definition.insert(storage.get());
-        }
-        else if (!is_predefined_table && has_data && restore_settings.shouldRestoreTableData())
-        {
-            checkSimpleAggregateFunctionsAsInBackup(
-                storage, table_def_from_backup->as<const ASTCreateQuery &>(), *backup, data_path_in_backup, context);
         }
     }
     catch (Exception & e)
@@ -1599,19 +1509,13 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
     }
 }
 
-bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
-{
-    std::lock_guard lock{mutex};
-    return tables_with_same_definition.contains(&storage);
-}
-
 void RestorerFromBackup::insertDataToTables()
 {
     std::vector<QualifiedTableName> table_names;
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)

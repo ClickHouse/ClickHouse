@@ -55,17 +55,6 @@ String removeEscapedSlashes(const String & json_str);
 
 String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent = 0);
 
-/// Reject a write whose input header does not match the current Iceberg schema (full schema,
-/// names + types, not just count) so a stale attached table cannot commit data files under the
-/// wrong field ids. Also rejects a null current_schema. Used by INSERT, UPDATE and OPTIMIZE.
-/// With `allow_missing_fields` the input may omit fields, and its columns are matched by name.
-void validateInputSchemaMatchesCurrentIcebergSchema(
-    const Iceberg::IcebergSchemaProcessorPtr & schema_processor,
-    Poco::JSON::Object::Ptr current_schema,
-    Int32 current_schema_id,
-    const NamesAndTypesList & input_columns,
-    bool allow_missing_fields);
-
 Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata);
 
 /// One insert into an Iceberg table: reads the table metadata at the start, and commits the files written by its sinks.
@@ -88,7 +77,7 @@ public:
     ~IcebergWriteSession() override;
 
     SinkToStoragePtr createSink() override;
-    void commit(const QuerySnapshotPtr & snapshot) override;
+    void commit() override;
 
     struct PartitionWriter
     {
@@ -137,7 +126,7 @@ private:
     bool write_column_sketches = false;
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
-    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
+    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
     IcebergColumnSketches::Finished finishColumnSketches(IcebergColumnSketches & sketches) const;
     /// Best-effort removal of the data files of a writer, at most once; never throws.
     void removeDataFiles(PartitionWriter & partition_writer);
@@ -154,7 +143,7 @@ private:
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
     /// One commit attempt. Returns false if the attempt lost to a concurrent commit.
-    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
+    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
     /// Waits `delay_ms` before the next commit attempt. Throws if the insert is cancelled or runs out of time meanwhile.
     void waitBeforeCommitRetry(UInt64 delay_ms);
 

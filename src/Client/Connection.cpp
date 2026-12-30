@@ -38,9 +38,7 @@
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
-#include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
-#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
@@ -63,7 +61,9 @@
 #include <base/sleep.h>
 #include <fmt/ranges.h>
 
-#include <Poco/Net/SecureStreamSocket.h>
+#if USE_SSL
+#    include <Poco/Net/SecureStreamSocket.h>
+#endif
 
 namespace CurrentMetrics
 {
@@ -79,11 +79,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool allow_experimental_codecs_in_received_data;
-}
-
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
@@ -98,6 +93,7 @@ namespace ErrorCodes
     extern const int SOCKET_TIMEOUT;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_ARGUMENTS;
     extern const int EMPTY_DATA_PASSED;
     extern const int LOGICAL_ERROR;
@@ -125,7 +121,7 @@ Connection::Connection(const String & host_, UInt16 port_,
     Protocol::Secure secure_,
     const String & tls_sni_override_,
     const String & bind_host_
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     , std::shared_ptr<JWTProvider> jwt_provider_
 #endif
     , SocketFactory socket_factory_
@@ -137,7 +133,7 @@ Connection::Connection(const String & host_, UInt16 port_,
     , ssh_private_key(ssh_private_key_)
 #endif
     , quota_key(quota_key_)
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     , jwt(jwt_)
     , jwt_provider(jwt_provider_)
 #endif
@@ -162,7 +158,13 @@ Connection::Connection(const String & host_, UInt16 port_,
 std::unique_ptr<Poco::Net::StreamSocket> Connection::defaultSocketFactory(bool secure)
 {
     if (secure)
+    {
+#if USE_SSL
         return std::make_unique<Poco::Net::SecureStreamSocket>();
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "tcp_secure protocol is disabled because poco library was built without NetSSL support.");
+#endif
+    }
     return std::make_unique<Poco::Net::StreamSocket>();
 }
 
@@ -174,6 +176,7 @@ void Connection::adoptSocket(Poco::Net::StreamSocket connected_socket)
 
     if (static_cast<bool>(secure))
     {
+#if USE_SSL
         /// `SecureStreamSocket::attach` starts the TLS handshake right away, unless the socket it attaches
         /// to is non-blocking. Keep it non-blocking, so that the handshake is postponed until the first
         /// read or write operation, exactly as for a socket this class connects itself: the errors of the
@@ -184,6 +187,9 @@ void Connection::adoptSocket(Poco::Net::StreamSocket connected_socket)
         /// Indication (SNI) to work, the same way as for a connection this class establishes itself.
         socket = std::make_unique<Poco::Net::SecureStreamSocket>(
             Poco::Net::SecureStreamSocket::attach(connected_socket, tls_sni_override.empty() ? host : tls_sni_override));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "tcp_secure protocol is disabled because poco library was built without NetSSL support.");
+#endif
     }
     else
     {
@@ -229,6 +235,7 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
 
         if (static_cast<bool>(secure))
         {
+#if USE_SSL
             /// we resolve the ip when we open SecureStreamSocket, so to make Server Name Indication (SNI)
             /// work we need to pass host name separately. It will be send into TLS Hello packet to let
             /// the server know which host we want to talk with (single IP can process requests for multiple hosts using SNI).
@@ -240,6 +247,9 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
 
             if (bind_address)
                 static_cast<Poco::Net::SecureStreamSocket *>(socket.get())->bind(*bind_address, true);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "tcp_secure protocol is disabled because poco library was built without NetSSL support.");
+#endif
         }
         else
         {
@@ -278,24 +288,21 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
@@ -580,7 +587,12 @@ void Connection::sendHello()
         writeStringBinary(EncodedUserInfo::USER_INTERSERVER_MARKER, *out);
         writeStringBinary("" /* password */, *out);
 
+#if USE_SSL
         sendClusterNameAndSalt();
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
+#endif
     }
 #if USE_SSH
     else if (!ssh_private_key.isEmpty())
@@ -592,7 +604,7 @@ void Connection::sendHello()
         performHandshakeForSSHAuth();
     }
 #endif
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     else if (!jwt.empty())
     {
         writeStringBinary(EncodedUserInfo::JWT_AUTHENTICAION_MARKER, *out);
@@ -659,7 +671,7 @@ void Connection::performHandshakeForSSHAuth()
 
     writeVarUInt(Protocol::Client::SSHChallengeResponse, *out);
 
-    auto pack_string_for_ssh_sign = [&](const String & challenge_)
+    auto pack_string_for_ssh_sign = [&](String challenge_)
     {
         String message;
         message.append(std::to_string(DBMS_TCP_PROTOCOL_VERSION));
@@ -757,16 +769,9 @@ void Connection::receiveHello()
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
         {
             Settings settings;
-            Strings unknown_names;
             /// A server of another version may send values that this version rejects.
-            size_t num_unknown = settings.read(*in, /* skip_invalid_values= */ true, &unknown_names);
+            settings.read(*in, /* skip_invalid_values= */ true);
             settings_from_server = settings.changes();
-            if (num_unknown)
-                LOG_WARNING(
-                    log_wrapper.get(),
-                    "This client doesn't recognize the following server settings: {}{}. They are applied on the server.",
-                    fmt::join(unknown_names, ", "),
-                    num_unknown > unknown_names.size() ? fmt::format(" and {} more", num_unknown - unknown_names.size()) : "");
         }
 
         server_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
@@ -921,16 +926,18 @@ bool Connection::isStale()
     }
 }
 
+#if USE_SSL
 void Connection::sendClusterNameAndSalt()
 {
     pcg64_fast rng(randomSeed());
     UInt64 rand = rng();
 
-    salt = String(INTERSERVER_SALT_MARKER_V3) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V3.size());
+    salt = encodeSHA256(&rand, sizeof(rand));
 
     writeStringBinary(cluster, *out);
     writeStringBinary(salt, *out);
 }
+#endif
 
 bool Connection::ping(const ConnectionTimeouts & timeouts)
 {
@@ -1003,6 +1010,7 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
     /// per-query hash; reuses the `salt`/`nonce` already exchanged during the Hello.
     if (server_revision >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_TABLES_STATUS && !cluster_secret.empty())
     {
+#if USE_SSL
         std::string data(salt);
         data += std::to_string(nonce.value());
         data += cluster_secret;
@@ -1013,6 +1021,10 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
 
         std::string hash = encodeSHA256(data);
         writeStringBinary(hash, *out);
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
+#endif
     }
 
     request.write(*out, server_revision);
@@ -1040,7 +1052,7 @@ void Connection::reconnectIfNeeded(const ConnectionTimeouts & timeouts)
 
 void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed)
 {
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
     if (jwt_provider && !jwt.empty())
     {
         if (JWTProvider::getJwtExpiry(jwt) < (Poco::Timestamp() + Poco::Timespan(30, 0)))
@@ -1124,7 +1136,6 @@ void Connection::sendQuery(
     socket->setSendTimeout(timeouts.send_timeout);
 
     compression_codec = chooseNetworkCompressionCodec(settings);
-    allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
 
     query_id = query_id_;
 
@@ -1231,15 +1242,38 @@ void Connection::sendQuery(
         /// Hash
         if (client_info && !cluster_secret.empty())
         {
+#if USE_SSL
             if (!nonce.has_value())
                 throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
                     "Server {} with protocol revision {} is too old for interserver secret, the minimum is {}",
                     getDescription(), server_revision, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
 
-            std::string hash = calculateInterserverQueryHash(
-                server_revision, salt, nonce.value(), cluster_secret, query, query_id,
-                client_info->initial_user, external_roles_str, client_info->current_roles);
+            std::string data(salt);
+            data += std::to_string(nonce.value());
+            data += cluster_secret;
+            data += query;
+            data += query_id;
+            data += client_info->initial_user;
+            // Also for backwards compatibility
+            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_EXTERNALLY_GRANTED_ROLES)
+                data += external_roles_str;
+            /// Cover current roles in the auth hash too, matching the receiver.
+            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && client_info->current_roles.has_value())
+            {
+                String current_roles_str;
+                WriteBufferFromString buffer(current_roles_str);
+                writeVectorBinary(*client_info->current_roles, buffer);
+                buffer.finalize();
+                data += current_roles_str;
+            }
+            /// TODO: add source/target host/ip-address
+
+            std::string hash = encodeSHA256(data);
             writeStringBinary(hash, *out);
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                            "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
+#endif
         }
         else
             writeStringBinary("", *out);
@@ -1316,8 +1350,6 @@ void Connection::sendQueryPlan(const QueryPlan & query_plan)
     }
     else
     {
-        /// The only write of a plan below the version of this server. The initiator has not optimized this plan, so only
-        /// the planner can make a step that an older peer cannot read. `serialize` throws `SUPPORT_IS_DISABLED` for it.
         const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
         writeVarUInt(Protocol::Client::QueryPlan, *out);
         query_plan.serialize(*out, choice);
@@ -1617,10 +1649,6 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
-    /// `checkPacket` has already read the type of the next packet, and the packet may have nothing else to read.
-    if (last_input_packet_type.has_value())
-        return true;
-
     ensureConnected();
     return in->poll(timeout_microseconds);
 }
@@ -1845,14 +1873,8 @@ void Connection::initMaybeCompressedInput()
     if (!maybe_compressed_in)
     {
         if (compression == Protocol::Compression::Enable)
-        {
             // Different codecs in this case are the default (e.g. LZ4) and codec NONE to skip compression in case of ColumnBLOB.
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
-            /// A server sends only generally available codecs, see `chooseNetworkCompressionCodec`.
-            if (!allow_gated_codecs_in_received_data)
-                compressed_in->refuseGatedCodecs();
-            maybe_compressed_in = std::move(compressed_in);
-        }
+            maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
         else
             maybe_compressed_in = in;
     }
@@ -2018,7 +2040,7 @@ ServerConnectionPtr Connection::createConnection(const ConnectionParameters & pa
         parameters.security,
         parameters.tls_sni_override,
         parameters.bind_host
-#if USE_JWT_CPP
+#if USE_JWT_CPP && USE_SSL
         , parameters.jwt_provider
 #endif
         );

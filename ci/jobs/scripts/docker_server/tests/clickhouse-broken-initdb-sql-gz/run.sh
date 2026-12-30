@@ -1,6 +1,6 @@
 #!/bin/bash
 # Verify that the container does not start when a `*.sql.gz` init script cannot be decompressed, like
-# a pipeline of a shell with `set -o pipefail`: otherwise the client runs the empty input successfully, the server
+# `set -o pipefail` in `entrypoint.sh`: otherwise the client runs the empty input successfully, the server
 # starts without the initialization, and the next starts skip it because the data directory is not empty.
 set -eo pipefail
 

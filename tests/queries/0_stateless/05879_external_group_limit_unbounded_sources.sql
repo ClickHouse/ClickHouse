@@ -6,7 +6,7 @@ SET max_threads = 1;
 SET max_untracked_memory = 0;
 SET max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 1;
 SET max_bytes_ratio_before_external_limit_by = 0, max_bytes_before_external_limit_by = 1;
-SET max_execution_time = 60, timeout_overflow_mode = 'break';
+SET max_execution_time = 20, timeout_overflow_mode = 'break';
 
 -- The full scan of a table without a size, for both operators.
 SELECT number FROM system.numbers LIMIT 1 BY number % 10 LIMIT 3;
@@ -22,8 +22,8 @@ SELECT prime FROM primes() LIMIT 1 BY prime % 10 LIMIT 3;
 SELECT DISTINCT zero FROM system.zeros LIMIT 1;
 SELECT number FROM loop(numbers(3)) LIMIT 1 BY number LIMIT 3;
 SELECT count() FROM (SELECT DISTINCT * FROM generateRandom('x UInt8', 1) LIMIT 3);
--- The fuzzers generate rows slowly, so they generate small blocks.
-SELECT count() FROM (SELECT DISTINCT * FROM fuzzJSON('{"a": 1}', 1) LIMIT 3) SETTINGS max_block_size = 16;
+SELECT count() FROM (SELECT DISTINCT * FROM fuzzJSON('{"a": 1}', 1) LIMIT 3);
+-- The query fuzzer generates rows slowly, so it generates small blocks.
 SELECT count() FROM (SELECT DISTINCT * FROM fuzzQuery('SELECT 1', 500, 1) LIMIT 3) SETTINGS max_block_size = 16;
 SELECT count() FROM (SELECT DISTINCT * FROM obfuscate(SELECT number FROM numbers(100)) LIMIT 3);
 -- A recursive CTE ends only after a step that adds no rows, and every step below adds one.

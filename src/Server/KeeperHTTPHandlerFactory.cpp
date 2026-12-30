@@ -14,6 +14,9 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/Net/HTTPRequestHandlerFactory.h>
+#include <Poco/Net/HTTPServerRequest.h>
+#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <Server/KeeperDashboardRequestHandler.h>
@@ -175,7 +178,9 @@ static void addStorageHandlersToFactory(
     factory.addHandler(storage_handler);
 }
 
-std::shared_ptr<KeeperHTTPClient> createKeeperHTTPClient(const IServer & server, std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
+static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
+    const IServer & server,
+    std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
 {
     auto session_timeout = Poco::Timespan(
         server.config().getUInt("keeper_server.http_control.storage.session_timeout_ms", Coordination::DEFAULT_SESSION_TIMEOUT_MS)
@@ -198,10 +203,12 @@ std::shared_ptr<KeeperHTTPClient> createKeeperHTTPClient(const IServer & server,
 
 static void addDefaultHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
+    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
-    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config)
 {
+    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
+
     addReadinessHandlerToFactory(factory, keeper_dispatcher, config);
     addDashboardHandlersToFactory(factory, keeper_dispatcher);
     addCommandsHandlersToFactory(factory, keeper_dispatcher, keeper_client);
@@ -210,13 +217,15 @@ static void addDefaultHandlersToFactory(
 }
 
 static auto createHandlersFactoryFromConfig(
+    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
-    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & name,
     const String & prefix)
 {
     auto main_handler_factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
+
+    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
 
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(prefix, keys);
@@ -225,7 +234,7 @@ static auto createHandlersFactoryFromConfig(
     {
         if (key == "defaults")
         {
-            addDefaultHandlersToFactory(*main_handler_factory, keeper_dispatcher, keeper_client, config);
+            addDefaultHandlersToFactory(*main_handler_factory, server, keeper_dispatcher, config);
         }
         else if (startsWith(key, "rule"))
         {
@@ -304,12 +313,14 @@ void KeeperHTTPReadinessHandler::handleRequest(
         json.set("status", status ? "ok" : "fail");
         finish_four_letter_command.reset();
 
-        const String response_body = Poco::JSON::Stringifier::stringify(json);
+        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        oss.exceptions(std::ios::failbit);
+        Poco::JSON::Stringifier::stringify(json, oss);
 
         if (!status)
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE);
 
-        *response.send() << response_body;
+        *response.send() << oss.str();
     }
     catch (...)
     {
@@ -431,7 +442,7 @@ try
     }
     else
     {
-        WriteBufferFromOwnString stream;
+        std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
         KeeperClientBase client(stream, stream);
         client.zookeeper = keeper_client->get();
         client.cwd = client.getAbsolutePath(cwd);
@@ -441,9 +452,11 @@ try
         response_json.set("result", stream.str());
     }
 
-    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(response_json, oss);
 
-    *response.send() << response_body;
+    *response.send() << oss.str();
 }
 catch (...)
 {
@@ -466,16 +479,16 @@ catch (...)
 }
 
 HTTPRequestHandlerFactoryPtr createKeeperHTTPHandlerFactory(
+    const IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
-    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const std::string & name)
 {
     if (config.has("keeper_server.http_control.handlers"))
-        return createHandlersFactoryFromConfig(keeper_dispatcher, keeper_client, config, name, "keeper_server.http_control.handlers");
+        return createHandlersFactoryFromConfig(server, keeper_dispatcher, config, name, "keeper_server.http_control.handlers");
 
     auto factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
-    addDefaultHandlersToFactory(*factory, keeper_dispatcher, keeper_client, config);
+    addDefaultHandlersToFactory(*factory, server, keeper_dispatcher, config);
     return factory;
 }
 

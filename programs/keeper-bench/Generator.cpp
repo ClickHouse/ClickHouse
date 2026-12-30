@@ -47,11 +47,8 @@ std::string generateRandomString(size_t length, pcg64 & rng)
 
     s.reserve(length);
 
-    while (length != 0)
-    {
-        --length;
+    while (length--)
         s += chars[pick(rng)];
-    }
 
     return s;
 }

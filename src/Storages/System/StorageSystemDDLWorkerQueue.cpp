@@ -142,40 +142,32 @@ static void fillCommonColumns(
     UInt64 query_create_time_ms)
 {
     /// entry
-    res_columns[col]->insert(task.entry_name);
-    ++col;
+    res_columns[col++]->insert(task.entry_name);
 
     /// entry_version
-    res_columns[col]->insert(task.entry.version);
-    ++col;
+    res_columns[col++]->insert(task.entry.version);
 
     if (task.entry.initiator.empty())
     {
         /// initiator_host
-        res_columns[col]->insert(Field{});
-        ++col;
+        res_columns[col++]->insert(Field{});
         /// initiator_port
-        res_columns[col]->insert(Field{});
-        ++col;
+        res_columns[col++]->insert(Field{});
     }
     else
     {
         HostID initiator = HostID::fromString(task.entry.initiator);
         /// initiator_host
-        res_columns[col]->insert(initiator.host_name);
-        ++col;
+        res_columns[col++]->insert(initiator.host_name);
         /// initiator_port
-        res_columns[col]->insert(initiator.port);
-        ++col;
+        res_columns[col++]->insert(initiator.port);
     }
 
     /// cluster
-    res_columns[col]->insert(cluster_name);
-    ++col;
+    res_columns[col++]->insert(cluster_name);
 
     /// query
-    res_columns[col]->insert(query_for_display);
-    ++col;
+    res_columns[col++]->insert(query_for_display);
 
     Map settings_map;
     if (task.entry.settings)
@@ -194,11 +186,9 @@ static void fillCommonColumns(
     }
 
     /// settings
-    res_columns[col]->insert(settings_map);
-    ++col;
+    res_columns[col++]->insert(settings_map);
 
-    res_columns[col]->insert(query_create_time_ms / 1000);
-    ++col;
+    res_columns[col++]->insert(query_create_time_ms / 1000);
 }
 
 static void repeatValuesInCommonColumns(MutableColumns & res_columns, size_t num_filled_columns)
@@ -222,50 +212,38 @@ static void fillHostnameColumns(MutableColumns & res_columns, size_t & col, cons
     /// but seems like it's not really needed, so we show host_id.host_name as is.
 
     /// host
-    res_columns[col]->insert(host_id.host_name);
-    ++col;
+    res_columns[col++]->insert(host_id.host_name);
 
     /// port
-    res_columns[col]->insert(host_id.port);
-    ++col;
+    res_columns[col++]->insert(host_id.port);
 }
 
 static void fillStatusColumnsWithNulls(MutableColumns & res_columns, size_t & col, Status status)
 {
     /// status
-    res_columns[col]->insert(static_cast<Int8>(status));
-    ++col;
+    res_columns[col++]->insert(static_cast<Int8>(status));
     /// exception_code
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
     /// exception_text
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
     /// query_finish_time
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
     /// query_duration_ms
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
 }
 
 static void fillStatusColumnsWithError(MutableColumns & res_columns, size_t & col, const ExecutionStatus & error)
 {
     /// status
-    res_columns[col]->insert(static_cast<Int8>(Status::UNKNOWN));
-    ++col;
+    res_columns[col++]->insert(static_cast<Int8>(Status::UNKNOWN));
     /// exception_code
-    res_columns[col]->insert(error.code);
-    ++col;
+    res_columns[col++]->insert(error.code);
     /// exception_text
-    res_columns[col]->insert(error.message);
-    ++col;
+    res_columns[col++]->insert(error.message);
     /// query_finish_time
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
     /// query_duration_ms
-    res_columns[col]->insert(Field{});
-    ++col;
+    res_columns[col++]->insert(Field{});
 }
 
 static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
@@ -282,24 +260,19 @@ static void fillStatusColumns(MutableColumns & res_columns, size_t & col,
     chassert(finished_data.error == Coordination::Error::ZOK);
 
     /// status
-    res_columns[col]->insert(static_cast<Int8>(Status::FINISHED));
-    ++col;
+    res_columns[col++]->insert(static_cast<Int8>(Status::FINISHED));
 
     auto execution_status = ExecutionStatus::fromText(finished_data.data);
     /// exception_code
-    res_columns[col]->insert(execution_status.code);
-    ++col;
+    res_columns[col++]->insert(execution_status.code);
     /// exception_text
-    res_columns[col]->insert(execution_status.message);
-    ++col;
+    res_columns[col++]->insert(execution_status.message);
 
     UInt64 query_finish_time_ms = finished_data.stat.ctime;
     /// query_finish_time
-    res_columns[col]->insert(query_finish_time_ms / 1000);
-    ++col;
+    res_columns[col++]->insert(query_finish_time_ms / 1000);
     /// query_duration_ms
-    res_columns[col]->insert(query_finish_time_ms - query_create_time_ms);
-    ++col;
+    res_columns[col++]->insert(query_finish_time_ms - query_create_time_ms);
 }
 
 
@@ -456,11 +429,9 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         {
             /// We don't know any hosts, just fill the rest columns with nulls.
             /// host
-            res_columns[col]->insert(Field{});
-            ++col;
+            res_columns[col++]->insert(Field{});
             /// port
-            res_columns[col]->insert(Field{});
-            ++col;
+            res_columns[col++]->insert(Field{});
             if (parse_error)
                 fillStatusColumnsWithError(res_columns, col, *parse_error);
             else

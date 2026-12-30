@@ -38,8 +38,6 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
-#include <Common/Scheduler/CurrentCPULease.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
@@ -141,7 +139,7 @@ bool shouldSkipShardOnInsert(const Settings & settings, int exception_code)
 
 }
 
-static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log, const ContextPtr & context)
+static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log)
 {
     if (blocksHaveEqualStructure(header, block))
         return block;
@@ -154,7 +152,7 @@ static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log
         block.cloneEmpty().getColumnsWithTypeAndName(),
         header.getColumnsWithTypeAndName(),
         ActionsDAG::MatchColumnsMode::Name,
-        context);
+        nullptr);
 
     auto converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
     Block converted = block;
@@ -169,10 +167,9 @@ static void writeBlockConvert(
     const Block & block,
     size_t repeats,
     LoggerPtr log,
-    const ContextPtr & context,
     const std::function<void()> & check_before_push = {})
 {
-    Block adopted_block = adoptBlock(executor.getHeader(), block, log, context);
+    Block adopted_block = adoptBlock(executor.getHeader(), block, log);
     for (size_t i = 0; i < repeats; ++i)
     {
         if (check_before_push)
@@ -216,10 +213,6 @@ DistributedSink::DistributedSink(
     , columns_to_send(columns_to_send_.begin(), columns_to_send_.end())
     , log(getLogger("DistributedSink"))
 {
-    /// A `Distributed` write starts a separate forwarded `INSERT`. Remote shards do not receive
-    /// `insert_source`, so clear it for local shards as well to keep attribution independent of locality.
-    context->setInsertSource(std::nullopt);
-
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_distributed_depth] && context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
@@ -367,16 +360,9 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
 }
 
 
-void DistributedSink::waitForPool()
-{
-    CPULeaseParkGuard cpu_park;
-    pool->wait();
-}
-
-
 void DistributedSink::waitForJobs()
 {
-    waitForPool();
+    pool->wait();
 
     /// Neither the elapsed-time verdict below nor the job count says anything useful about an insert
     /// that is being cancelled.
@@ -416,14 +402,6 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
-
-        /// The executor keeps its CPU slot between the blocks, so park it when the job ends.
-        if (job.executor)
-            job.executor->unparkCPUSlot();
-        SCOPE_EXIT({
-            if (job.executor)
-                job.executor->parkCPUSlot();
-        });
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -553,7 +531,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
             CurrentMetrics::Increment metric_increment{CurrentMetrics::DistributedSend};
 
-            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log, context);
+            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log);
             FailPointInjection::pauseFailPoint(FailPoints::distributed_sink_pause_before_push);
             throwIfCancelled();
             job.executor->push(adopted_shard_block);
@@ -587,7 +565,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                 job.executor->start();
             }
 
-            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, context, [this] { throwIfCancelled(); });
+            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, [this] { throwIfCancelled(); });
         }
 
         job.blocks_written += 1;
@@ -675,7 +653,7 @@ void DistributedSink::writeSync(const Block & block)
     }
     catch (...)
     {
-        waitForPool();
+        pool->wait();
         throw;
     }
 
@@ -731,13 +709,13 @@ void DistributedSink::onFinish()
         }
         catch (...)
         {
-            waitForPool();
+            pool->wait();
             throw;
         }
 
         try
         {
-            waitForPool();
+            pool->wait();
             log_performance();
         }
         catch (Exception & exception)
@@ -905,7 +883,7 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
         PushingPipelineExecutor executor(block_io.pipeline);
 
         executor.start();
-        writeBlockConvert(executor, block, repeats, log, context);
+        writeBlockConvert(executor, block, repeats, log);
         executor.finish();
     }
     catch (...)
@@ -1060,7 +1038,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// query. Kept out of the embedded `ClientInfo` above for the same layout-compatibility reason
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
-            writeStringBinary(maskSensitiveQueryParametersInURI(context->getClientInfo().http_request_url), header_buf);
+            writeStringBinary(context->getClientInfo().http_request_url, header_buf);
 
             /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
             /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same
@@ -1076,11 +1054,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             const std::string_view header = header_buf.stringView();
             writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
             writeStringBinary(header, out);
-            /// The checksum is two little-endian numbers, as the checksum of a compressed block:
-            /// the file may be read on a platform with another byte order.
-            const auto header_checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
-            writeBinaryLittleEndian(header_checksum.low64, out);
-            writeBinaryLittleEndian(header_checksum.high64, out);
+            writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
 
             stream.write(block);
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-fasttest, no-replicated-database
+# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
 # Tag no-replicated-database: tables of the test are created from a named collection, which exists only on the server
 # that the test talks to, so the other replicas of a `Replicated` database cannot create them.
 

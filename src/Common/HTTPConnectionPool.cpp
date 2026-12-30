@@ -43,14 +43,18 @@
 
 #include "config.h"
 
+#if USE_SSL
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SSLException.h>
+#endif
 
 #if USE_SILK
 #include <Common/Silk/FiberStreamSocketImpl.h>
+#if USE_SSL
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>
 #include <Poco/Net/SSLManager.h>
+#endif
 #endif
 
 
@@ -605,11 +609,11 @@ private:
                 Session::reconnect(connect_time);
                 ProfileEvents::increment(metrics.created);
             }
-            /// Poco can reconnect from inside `sendRequestHeaders` when the borrowed connection turns out
+            /// Poco can reconnect from inside sendRequest when the borrowed connection turns out
             /// to be dead. The idle time of the socket that is going to carry the request was
             /// sampled when `getPooledConnection` handed it out, and `assignFrom` carried it over;
             /// a freshly opened socket gets zero from `notifySocketInode`. The connection itself is
-            /// published by `sendRequestHeaders` once the request has gone out, so it describes this
+            /// published by `sendRequest` once the request has gone out, so it describes this
             /// socket, not the discarded one.
             notifySocketInode();
         }
@@ -627,7 +631,7 @@ private:
         }
 
         /// Installs IO scheduling hooks and per-thread throttlers on the session.
-        /// It has to run before any socket I/O of the exchange starts.
+        /// It has to run before any socket I/O of the exchange starts, so both send entrypoints call it.
         void installTransportHooks(const Poco::Net::HTTPRequest & request)
         {
             // Set data hooks for IO scheduling
@@ -641,18 +645,18 @@ private:
                 Session::setSendThrottler(throttler);
         }
 
-        /// Sends the request, recording the connection that carried it.
+        /// Runs one of Poco's send entrypoints, recording the connection that carried the request.
         ///
-        /// The recording is only for a request that is going to be logged: the pool is shared by
-        /// many callers that never read it, and they should not pay for the sampling.
+        /// Only for a request that is going to be logged: the pool is shared by many callers that
+        /// never read it, and they should not pay for the sampling.
         ///
         /// The connection is published only after the send returns, i.e. once the request has
         /// actually been written to the socket. Anything that throws before that - a failed
         /// reconnect of a dead keep-alive socket, the IO scheduler refusing the request in the
         /// data hooks - leaves the slot empty, so the row the caller writes for the error does
         /// not claim a connection that never carried it.
-        Poco::Net::HTTPClientSession::BodyInfo
-        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
+        template <typename Send>
+        decltype(auto) sendWithConnectionInfo(const Poco::Net::HTTPRequest & request, Send && send)
         {
             const bool capture_connection_info = isHTTPConnectionInfoCaptureEnabled();
             if (capture_connection_info)
@@ -660,7 +664,7 @@ private:
 
             installTransportHooks(request);
 
-            auto body_info = Session::sendRequestHeaders(request, connect_time, first_byte_time);
+            decltype(auto) result = send();
             if (capture_connection_info)
                 publishConnectionInfo();
             ++requests_on_socket;
@@ -670,7 +674,20 @@ private:
             /// user was holding, not one that was idle in the pool.
             last_idle_time = Poco::Timespan(0);
 
-            return body_info;
+            return result;
+        }
+
+        Poco::Net::HTTPClientSession::BodyInfo
+        sendRequestHeaders(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
+        {
+            return sendWithConnectionInfo(request, [&]() { return Session::sendRequestHeaders(request, connect_time, first_byte_time); });
+        }
+
+        /// `getConnection` hands out a full `Poco::Net::HTTPClientSession`, so callers may still use the
+        /// legacy iostream API. It does not go through `sendRequestHeaders`, hence the separate override.
+        std::ostream & sendRequest(Poco::Net::HTTPRequest & request, UInt64 * connect_time, UInt64 * first_byte_time) override
+        {
+            return sendWithConnectionInfo(request, [&]() -> std::ostream & { return Session::sendRequest(request, connect_time, first_byte_time); });
         }
 
         void reset() override
@@ -734,7 +751,7 @@ private:
         /// identity the first time we see it.
         ///
         /// Called on every route by which a session gets a connected socket: `doConnect`, the
-        /// `reconnect` override (which Poco also uses for the lazy connect inside `sendRequestHeaders`), and
+        /// `reconnect` override (which Poco also uses for the lazy connect inside sendRequest), and
         /// the copy made by `assignFrom` when a connection is stored for reuse. The identity is
         /// derived from the socket itself, so calling it again for a socket already seen is
         /// harmless: `publishConnectionInfo` does that as a safety net, but only for requests that
@@ -858,7 +875,9 @@ private:
         /// A connection can only be reused when both the request and the response of the last
         /// exchange were transferred to the end: anything left unsent or unread would be taken
         /// for a part of the next request or response.
-        [[nodiscard]] bool isCompleted() const
+        /// Not `const`: for a chunked response body the check has to peek into the socket to tell
+        /// a body that ended exactly at the last chunk from a truncated one.
+        bool isCompleted()
         {
             return Session::isRequestBodyComplete() && Session::isResponseBodyComplete();
         }
@@ -1051,7 +1070,12 @@ private:
         {
             Poco::Net::StreamSocket socket;
             if (https)
+#if USE_SSL
                 socket = Poco::Net::StreamSocket(new Silk::SecureFiberStreamSocketImpl(Poco::Net::SSLManager::instance().defaultClientContext()));
+#else
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "HTTPS protocol is disabled because poco library was built without NetSSL support.");
+#endif
             else
                 socket = Poco::Net::StreamSocket(new Silk::FiberStreamSocketImpl);
             auto connection = PooledConnection::create(this->getWeakFromThis(), group, getMetrics(), socket);
@@ -1314,6 +1338,7 @@ private:
                 SCOPE_EXIT({ total_connect_time += attempt_connect_time; });
                 connection->doConnect(&attempt_connect_time);
             }
+#if USE_SSL
             catch (const Poco::Net::SSLException &)
             {
                 /// `SSLException` derives from `NetException`, but a TLS/certificate failure is not
@@ -1324,6 +1349,7 @@ private:
                 (*connection).reset();
                 throw;
             }
+#endif
             catch (const Poco::Net::NetException &)
             {
                 if (onConnectFailure(connection, address))
@@ -1508,8 +1534,13 @@ static IExtendedPool::Ptr createConnectionPool(
 {
     if (secure)
     {
+#if USE_SSL
         return EndpointConnectionPool<Poco::Net::HTTPSClientSession>::create(
             group, transport, std::move(host), port, secure, std::move(proxy_configuration));
+#else
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS support is disabled, because ClickHouse was built without SSL library");
+#endif
     }
     else
     {

@@ -1,7 +1,6 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/ITableFunctionFileLike.h>
 #include <TableFunctions/TableFunctionFile.h>
-#include <Common/KernelFileDescriptor.h>
 
 #include <Core/Field.h>
 #include <TableFunctions/registerTableFunctions.h>
@@ -132,10 +131,6 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
             (type == Field::Types::Int64) ? literal->value.safeGet<Int64>() : literal->value.safeGet<UInt64>());
         if (fd < 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "File descriptor must be non-negative");
-        /// The descriptor comes from outside of the process (e.g. a redirection of the shell): it is a kernel one.
-        fd = fromKernelFileDescriptor(fd);
-        if (fd < 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "File descriptor is too large");
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The first argument of table function '{}' must be path or file descriptor", getName());
@@ -158,7 +153,7 @@ StoragePtr TableFunctionFile::getStorage(
     const std::string & table_name,
     const std::string & compression_method_,
     bool /*is_insert_query*/,
-    const ColumnsDescription & /*cached_columns*/) const
+    bool /*is_table_definition*/) const
 {
     // For `file` table function, we are going to use format settings from the
     // query context.
@@ -238,7 +233,7 @@ file(['file1.csv', 'file2.csv'], 'CSV', 'column1 UInt32, column2 UInt32')
 | `path_to_archive` | The relative path to a zip/tar/7z archive. Supports the same globs as `path`.                                                                                                                                                                                                                                 |
 | `format`          | The [format](/reference/formats/index) of the file.                                                                                                                                                                                                                                                                |
 | `structure`       | Structure of the table. Format: `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                |
-| `compression`     | The existing compression type when used in a `SELECT` query, or the desired compression type when used in an `INSERT` query. Supported values are `none` (no compression), `gzip/gz`, `deflate`, `brotli/br`, `lzma/xz`, `zstd/zst`, `lz4`, `bz2`, and `snappy`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default). For a file inside an archive, it is the compression of that file, not of the archive, so don't pass `gzip` just because the archive is a `.tar.gz`. |
+| `compression`     | The existing compression type when used in a `SELECT` query, or the desired compression type when used in an `INSERT` query. Supported values are `none` (no compression), `gzip/gz`, `deflate`, `brotli/br`, `lzma/xz`, `zstd/zst`, `lz4`, `bz2`, and `snappy`. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default). |
 
 <Tip>
 When the `structure` argument is omitted, ClickHouse infers the schema from the format itself.

@@ -110,8 +110,7 @@ public:
         if (this->data(rhs).version == 0)
             return;
 
-        UInt64 version = this->data(place).version;
-        ++this->data(place).version;
+        UInt64 version = this->data(place).version++;
         if (version == 0)
         {
             for (auto & rhs_elem : rhs_set)
@@ -146,7 +145,7 @@ public:
         writeVarUInt(set.size(), buf);
 
         for (const auto & elem : set)
-            writeBinaryLittleEndian(elem.getValue(), buf);
+            writeIntBinary(elem.getValue(), buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -164,7 +163,7 @@ public:
         for (size_t i = 0; i < size; ++i)
         {
             T key{};
-            readBinaryLittleEndian(key, buf);
+            readIntBinary(key, buf);
             set.insert(key);
         }
     }
@@ -286,8 +285,7 @@ public:
         if (this->data(rhs).version == 0)
             return;
 
-        UInt64 version = this->data(place).version;
-        ++this->data(place).version;
+        UInt64 version = this->data(place).version++;
         if (version == 0)
         {
             bool inserted = false;

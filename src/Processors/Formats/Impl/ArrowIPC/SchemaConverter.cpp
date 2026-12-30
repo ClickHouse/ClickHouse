@@ -21,7 +21,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Processors/Formats/Impl/ArrowOpaqueColumn.h>
 #include <IO/SeekableReadBuffer.h>
@@ -380,8 +379,7 @@ void makeFieldNamesUnique(ArrowFields & fields)
         size_t & suffix = next_suffix.try_emplace(field.name, 1).first->second;
         while (true)
         {
-            std::string candidate = fmt::format("{}_{}", field.name, suffix);
-            ++suffix;
+            std::string candidate = fmt::format("{}_{}", field.name, suffix++);
             if (!original_names.contains(candidate) && used_names.insert(candidate).second)
             {
                 field.name = std::move(candidate);
@@ -419,6 +417,7 @@ void rejectUnionFields(const ArrowFields & fields)
 ArrowSchema parseSchema(const flatbuf::Schema & schema, flatbuf::MetadataVersion version)
 {
     ArrowSchema result;
+    /// Big-endian buffers are converted by `RecordBatchDecoder::convertBuffersFromBigEndian`.
     result.little_endian = schema.endianness() == flatbuf::Endianness_Little;
 
     const auto * fields = schema.fields();
@@ -975,13 +974,10 @@ DictPlan buildDictPlan(const DataTypePtr & type, const FormatSettings & settings
 
     DictPlan plan;
     if (settings.arrow.low_cardinality_as_dictionary && type->lowCardinality())
-    {
         plan.here = OutputDictionary{
-            next_id,
+            next_id++,
             settings.arrow.use_64_bit_indexes_for_dictionary ? 64 : 32,
             settings.arrow.use_signed_indexes_for_dictionary};
-        ++next_id;
-    }
 
     const DataTypePtr t = removeNullable(removeLowCardinality(type));
     const WhichDataType which(t);
@@ -1281,13 +1277,10 @@ DataTypePtr fieldToCHType(
         {
             UInt32 scale = static_cast<UInt32>(type.unit) * 3;
             /// Normalize a fixed numeric UTC offset ("+05:30") or the "fixed" marker to a cctz-loadable
-            /// name; a genuinely-malformed zone is passed through and rejected here. The name comes from
-            /// the producer of the data, so the aliases that a query can name a zone by - `PST`, `UTC+3`,
-            /// `+05` - are not accepted: Arrow allows only a name of the time zone database and `±HH:MM`.
+            /// name; a genuinely-malformed zone is passed through so `DataTypeDateTime64` rejects it.
             result = type.timezone.empty()
                 ? make_intrusive<DataTypeDateTime64>(scale)
-                : make_intrusive<DataTypeDateTime64>(
-                    scale, DateLUT::instanceByCanonicalName(normalizeArrowTimezone(type.timezone)).getTimeZone());
+                : make_intrusive<DataTypeDateTime64>(scale, normalizeArrowTimezone(type.timezone));
             break;
         }
         case TypeKind::Time:

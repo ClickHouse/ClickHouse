@@ -5,7 +5,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -285,14 +284,14 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                     types = {make_intrusive<DataTypeTuple>(types)};
 
                 auto & type = types[0];
-                if (!canContainNull(*type))
+                if (!type->isNullable())
                 {
-                    if (!removeLowCardinality(type)->canBeInsideNullable())
+                    if (!type->canBeInsideNullable())
                         throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                         "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                         type->getName());
 
-                    type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
+                    type = makeNullable(type);
                 }
 
                 ASTPtr ast_new = make_intrusive<ASTLiteral>(Null());
@@ -333,10 +332,10 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             /// Here we wrap type to nullable if we can.
             /// It is needed cause if subquery return no rows, it's result will be Null.
             /// In case of many columns, do not check it cause tuple can't be nullable.
-            if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
+            if (!column.type->isNullable() && column.type->canBeInsideNullable())
             {
-                column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
-                column.column = makeNullableOrLowCardinalityNullable(column.column);
+                column.type = makeNullable(column.type);
+                column.column = makeNullable(column.column);
             }
             scalar = block;
         }
@@ -355,22 +354,10 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
     if (data.only_analyze || !settings[Setting::enable_scalar_subquery_optimization] || worthConvertingScalarToLiteral(scalar, data.max_literal_size)
         || !data.getContext()->hasQueryContext())
     {
-        if (data.replace_only_to_literals)
-        {
-            /// A mutation command is stored as text, so the literal must read back as the same value.
-            const auto & result = scalar.safeGetByPosition(0);
-            ast = columnConstantToCompactExactLiteralAST(result.column, 0, result.type);
-            auto & cast = ast->as<ASTFunction &>();
-            cast.alias = subquery_alias;
-            cast.setPreferAliasToColumnName(prefer_alias_to_column_name);
-        }
-        else
-        {
-            auto lit = make_intrusive<ASTLiteral>((*scalar.safeGetByPosition(0).column)[0]);
-            lit->alias = subquery_alias;
-            lit->setPreferAliasToColumnName(prefer_alias_to_column_name);
-            ast = addTypeConversionToAST(std::move(lit), scalar.safeGetByPosition(0).type->getName());
-        }
+        auto lit = make_intrusive<ASTLiteral>((*scalar.safeGetByPosition(0).column)[0]);
+        lit->alias = subquery_alias;
+        lit->setPreferAliasToColumnName(prefer_alias_to_column_name);
+        ast = addTypeConversionToAST(std::move(lit), scalar.safeGetByPosition(0).type->getName());
 
         /// If only analyze was requested the expression is not suitable for constant folding, disable it.
         if (data.only_analyze)

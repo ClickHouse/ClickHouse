@@ -113,7 +113,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NO_DATA_TO_INSERT;
-    extern const int QUERY_WAS_CANCELLED;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
     extern const int TIMEOUT_EXCEEDED;
@@ -155,6 +155,7 @@ namespace
     {
         if (config.getBool("grpc.enable_ssl", false))
         {
+#if USE_SSL
             grpc::SslServerCredentialsOptions options;
             grpc::SslServerCredentialsOptions::PemKeyCertPair key_cert_pair;
             key_cert_pair.private_key = readFile(config.getString("grpc.ssl_key_file"));
@@ -167,6 +168,9 @@ namespace
                     options.pem_root_certs = readFile(config.getString("grpc.ssl_ca_cert_file"));
             }
             return grpc::SslServerCredentials(options);
+#else
+            throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "Can't use SSL in grpc, because ClickHouse was built without SSL library");
+#endif
         }
         return grpc::InsecureServerCredentials();
     }
@@ -394,11 +398,6 @@ namespace
             return std::nullopt;
         }
 
-        const std::multimap<::grpc::string_ref, ::grpc::string_ref> & getClientHeaders() const
-        {
-            return grpc_context.client_metadata();
-        }
-
         void setTransportCompression(const TransportCompression & transport_compression)
         {
             grpc_context.set_compression_algorithm(transport_compression.algorithm);
@@ -415,8 +414,7 @@ namespace
             /// However gRPC calls can be tagged with `void *` tags only.
             /// The map `callbacks` here is used to keep callbacks until they're called.
             std::lock_guard lock{mutex};
-            size_t callback_id = next_callback_id;
-            ++next_callback_id;
+            size_t callback_id = next_callback_id++;
             auto & callback_in_map = callbacks[callback_id];
             callback_in_map = [this, callback, callback_id](bool ok)
             {
@@ -721,15 +719,6 @@ namespace
         {
             std::lock_guard lock{mutex};
             return responder->getClientHeader(key);
-        }
-
-        std::vector<std::pair<String, String>> getClientHeaders() const
-        {
-            std::lock_guard lock{mutex};
-            std::vector<std::pair<String, String>> res;
-            for (const auto & [key, value] : responder->getClientHeaders())
-                res.emplace_back(String{key.data(), key.size()}, String{value.data(), value.size()});
-            return res;
         }
 
         void setTransportCompression(const TransportCompression & transport_compression)
@@ -1118,13 +1107,6 @@ namespace
         }
 
         query_context = session->makeQueryContext(std::move(client_info));
-
-        /// Extract query params from gRPC client context.
-        for (const auto & [key, value] : call_responder->getClientHeaders())
-        {
-            if (key.starts_with("param_"))
-                query_context->setQueryParameter(key.substr(6), value);
-        }
 
         auto settings_changes = settingsChangesFromMap(query_info.settings());
         query_context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
@@ -1571,17 +1553,7 @@ namespace
             {
                 if (isQueryCancelled())
                 {
-                    /// Some work, e.g. `sleep`, checks only whether the query is cancelled in the process list.
-                    query_context->killCurrentQuery();
-                    try
-                    {
-                        executor->cancel();
-                    }
-                    catch (const Exception & e)
-                    {
-                        if (e.code() != ErrorCodes::QUERY_WAS_CANCELLED)
-                            throw;
-                    }
+                    executor->cancel();
                     return false;
                 }
                 return true;
@@ -1638,21 +1610,10 @@ namespace
 
                 throwIfFailedToSendResult();
 
-                if (!isQueryCancelled())
-                    return false;
-                query_context->killCurrentQuery();
-                return true;
+                return isQueryCancelled();
             };
             executor->setCancelCallback(std::move(callback), interactive_delay / 1000);
-            try
-            {
-                executor->execute();
-            }
-            catch (const Exception & e)
-            {
-                if (!cancelled || e.code() != ErrorCodes::QUERY_WAS_CANCELLED)
-                    throw;
-            }
+            executor->execute();
         }
 
         output_format_processor->finalize();

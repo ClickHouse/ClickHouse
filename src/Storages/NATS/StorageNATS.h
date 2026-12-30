@@ -34,7 +34,6 @@ public:
         std::unique_ptr<NATSSettings> nats_settings_,
         LoadingStrictnessLevel mode,
         bool authentication_determined_by_table_,
-        bool destination_from_server_config_,
         bool fresh_definition_);
 
     ~StorageNATS() override;
@@ -139,7 +138,7 @@ private:
     /// and claimed via the CAS overload of `StreamingBackgroundControl::claimCycle`.
     std::atomic<UInt64> last_seen_refresh_epoch = 0;
 
-    mutable std::atomic<bool> drop_table = false;
+    mutable bool drop_table = false;
     bool throw_on_startup_failure;
     bool fresh_definition;
 

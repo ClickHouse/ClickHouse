@@ -23,9 +23,6 @@ public:
 
     [[nodiscard]] const String & getExchangeId() const { return exchange_id; }
 
-    /// For a read of the result of a common subplan that the plan cutter reaches before the writer of the result.
-    void setSourceShards(Strings source_shards_) { source_shards = std::move(source_shards_); }
-
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
     void serialize(Serialization & ctx) const override;
@@ -35,7 +32,7 @@ public:
 
 private:
     const String exchange_id;
-    Strings source_shards;
+    const Strings source_shards;
 };
 
 }

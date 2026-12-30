@@ -16,6 +16,10 @@ namespace Poco { class Logger; }
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
 
 class Exception;
 
@@ -78,10 +82,7 @@ public:
 
     bool isSupported() const { return is_supported; }
     std::future<Result> submit(Request request) override;
-    Result execute(Request request) override
-    {
-        return submit(request).get();
-    }
+    Result execute(Request /* request */) override { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method `execute` not implemented for IOUringReader"); }
 
     void wait() override {}
 

@@ -19,10 +19,7 @@ std::vector<std::string> makeParts()
     {
         auto & part = parts.emplace_back(size, '\0');
         for (auto & c : part)
-        {
-            c = static_cast<char>(offset);
-            ++offset;
-        }
+            c = static_cast<char>(offset++);
     }
     return parts;
 }

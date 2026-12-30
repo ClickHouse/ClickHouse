@@ -6,6 +6,8 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 #include <Storages/Kafka/Clients/SASLAuthentication.h>
 
+#include "config.h"
+
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
 
@@ -99,8 +101,9 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
             ErrorKind::Config,
             "SASL credentials are set, but the security protocol '{}' does not use SASL",
             securityProtocolName(config.security_protocol));
-    /// Catch mechanisms this build cannot speak (GSSAPI without krb5) and
-    /// incomplete credentials at construction, not at the first connect.
+    /// Catch mechanisms this build cannot speak (SCRAM without SSL, GSSAPI
+    /// without krb5) and incomplete credentials at construction, not at the
+    /// first connect.
     if (config.sasl)
         checkSASLMechanismSupported(*config.sasl);
     if (!usesTLS(config.security_protocol) && config.tls)
@@ -108,6 +111,13 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
             ErrorKind::Config,
             "TLS settings are set, but the security protocol '{}' does not use TLS",
             securityProtocolName(config.security_protocol));
+#if !USE_SSL
+    if (usesTLS(config.security_protocol))
+        throw Exception(
+            ErrorKind::NotSupported,
+            "The security protocol '{}' requires a build with SSL support",
+            securityProtocolName(config.security_protocol));
+#endif
 
     if (!factory)
     {
@@ -117,8 +127,10 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
         auto rotation = std::make_shared<Net::AddressRotation>();
         if (usesTLS(config.security_protocol))
         {
+#if USE_SSL
             factory = [wakeup, rotation, tls = config.tls.value_or(TLSConfig{})]() -> std::unique_ptr<Net::Transport>
             { return std::make_unique<Net::TLSTransport>(wakeup, tls, rotation); };
+#endif
         }
         else
         {
@@ -316,8 +328,7 @@ Cluster::ControlCandidates Cluster::controlCandidates()
     /// The known brokers that answer in a circle, and the addresses of the configuration after them, in a circle
     /// too: a call gets to them when no known broker gives a connection. The circle is of the ones that answer:
     /// with the others in it, the broker after one that does not answer would be the first twice as often.
-    const size_t start = control_round_robin;
-    ++control_round_robin;
+    const size_t start = control_round_robin++;
     const auto rotate = [&](ControlCandidates & list)
     {
         if (!list.empty())
@@ -376,8 +387,7 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
                 if (had_its_time && time_for_setup.count() > 0)
                 {
                     std::lock_guard lock(pools_mutex);
-                    ++control_unanswered_attempts;
-                    control_unanswered[std::pair{address.host, address.port}] = control_unanswered_attempts;
+                    control_unanswered[std::pair{address.host, address.port}] = ++control_unanswered_attempts;
                 }
                 /// The time of the call is over, and not only the time of the candidate.
                 if (deadline.expired())

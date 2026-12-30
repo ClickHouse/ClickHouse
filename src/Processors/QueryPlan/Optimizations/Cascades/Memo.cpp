@@ -39,20 +39,6 @@ GroupConstPtr Memo::getGroup(GroupId group_id) const
     return groups_by_id[group_id];
 }
 
-void Memo::setCommonBufferWriterGroup(const UUID & buffer_id, GroupId group_id)
-{
-    if (!common_buffer_writer_groups.emplace(buffer_id, group_id).second)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {} in the memo", buffer_id);
-}
-
-GroupId Memo::getCommonBufferWriterGroup(const UUID & buffer_id) const
-{
-    auto it = common_buffer_writer_groups.find(buffer_id);
-    if (it == common_buffer_writer_groups.end())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "No writer of the common subplan result {} in the memo", buffer_id);
-    return it->second;
-}
-
 void Memo::dump(WriteBuffer & out) const
 {
     for (GroupId group_id = 0; group_id < groups_by_id.size(); ++group_id)

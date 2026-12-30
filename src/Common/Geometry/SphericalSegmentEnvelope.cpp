@@ -170,16 +170,11 @@ Box envelopeOfBoxes(const Box & box0, const Box & box1)
         const Float64 lon_right = box->max_corner.x;
         if (Math::larger(lon_right, 180.0))
         {
-            intervals[count] = Interval{lon_left, 180.0};
-            ++count;
-            intervals[count] = Interval{-180.0, lon_right - 360.0};
-            ++count;
+            intervals[count++] = Interval{lon_left, 180.0};
+            intervals[count++] = Interval{-180.0, lon_right - 360.0};
         }
         else
-        {
-            intervals[count] = Interval{lon_left, lon_right};
-            ++count;
-        }
+            intervals[count++] = Interval{lon_left, lon_right};
     }
 
     Float64 lon_min = 0;

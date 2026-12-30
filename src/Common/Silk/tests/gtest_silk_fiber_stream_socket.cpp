@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-#if USE_SILK
+#if USE_SILK && USE_SSL
 
 #include <Common/Silk/FiberStreamSocketImpl.h>
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>

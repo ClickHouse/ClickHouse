@@ -1,5 +1,6 @@
 #include <IO/ReadBufferFromEncryptedFile.h>
 
+#if USE_SSL
 #include <Common/logger_useful.h>
 #include <base/demangle.h>
 
@@ -314,3 +315,5 @@ void ReadBufferFromEncryptedFile::prefetch(Priority priority)
 }
 
 }
+
+#endif

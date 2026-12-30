@@ -7,7 +7,7 @@
 #include <base/chrono_io.h>
 #include <base/range.h>
 #include <boost/smart_ptr/make_shared.hpp>
-#include <algorithm>
+#include <boost/range/algorithm/fill.hpp>
 #include <limits>
 #include <optional>
 
@@ -194,9 +194,7 @@ struct EnabledQuota::Impl
             QuotaValue current_count = 0;
             {
                 std::lock_guard lock(interval.per_hash_mutex);
-                auto & hash_used = interval.per_hash_used[normalized_query_hash];
-                ++hash_used;
-                current_count = hash_used;
+                current_count = ++interval.per_hash_used[normalized_query_hash];
             }
 
             /// Update the atomic `used` counter with the max across all hashes for reporting.
@@ -347,7 +345,7 @@ std::chrono::system_clock::time_point EnabledQuota::Interval::getEndOfInterval(s
     UInt64 n = static_cast<UInt64>((current_time - end + duration) / duration);
     end = end + duration * n;
 
-    std::ranges::fill(used, 0);
+    boost::range::fill(used, 0);
 
     for (const auto & limit : profile_event_limits)
         limit.used.store(0);

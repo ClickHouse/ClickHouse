@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Storages/Kafka/Clients/Net/TLSTransport.h>
 
 #include <gtest/gtest.h>
@@ -618,3 +622,5 @@ TEST_F(KafkaClientTLSTransport, TheDotAtTheEndOfANameIsNotAPartOfTheNameOfThePee
 
     EXPECT_FALSE(connectsAs("other.example.com."));
 }
+
+#endif

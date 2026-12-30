@@ -52,9 +52,7 @@ FULL_BACKLOG_ENDPOINT = (
 
 def wait_for_endpoint(port):
     address = (cluster.get_instance_ip("keeper"), port)
-    # On a loaded host `docker exec` can take tens of seconds to start a process.
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
+    for _ in range(100):
         try:
             socket.create_connection(address, timeout=1).close()
             return
@@ -236,7 +234,7 @@ def test_zookeeper_info_pending_connect_node(started_cluster):
             [
                 "bash",
                 "-c",
-                "for _ in $(seq 1200); do test -s /tmp/unresponsive_4lw.pid && exit 0;"
+                "for _ in $(seq 100); do test -s /tmp/unresponsive_4lw.pid && exit 0;"
                 " sleep 0.1; done; exit 1",
             ]
         )

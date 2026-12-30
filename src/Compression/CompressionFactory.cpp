@@ -12,7 +12,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
-#include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Poco/String.h>
 #include <Common/typeid_cast.h>
@@ -28,10 +27,10 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_CODEC;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_AST_STRUCTURE;
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
     extern const int BAD_ARGUMENTS;
+    extern const int OPENSSL_ERROR;
 }
 
 std::pair<String, ASTPtr> CompressionCodecFactory::getCodecNameAndArguments(const ASTPtr & element)
@@ -178,21 +177,6 @@ CompressionCodecPtr CompressionCodecFactory::get(uint8_t byte_code) const
     return family_code_and_creator->second({}, nullptr);
 }
 
-void CompressionCodecFactory::checkMethodByteIsNotGated(uint8_t byte_code, bool allow_gated) const
-{
-    if (allow_gated || !gated_family_codes.test(byte_code))
-        return;
-
-    const String & family_name = family_code_with_name.at(byte_code);
-    throw Exception(
-        ErrorCodes::SUPPORT_IS_DISABLED,
-        "Codec {} (method byte 0x{}) is not accepted in compressed data received from a client or another server, because it is "
-        "gated by the '{}' setting. You can allow it with the 'allow_experimental_codecs_in_received_data' setting",
-        family_name,
-        getHexUIntLowercase(byte_code),
-        getGateSettingName(family_name));
-}
-
 String CompressionCodecFactory::getGateSettingName(const String & family_name)
 {
     return fmt::format("enable_{}_codec", Poco::toLower(family_name));
@@ -231,7 +215,20 @@ void CompressionCodecFactory::fillCodecDescriptions(MutableColumns & res_columns
         [&](const auto &it)
         {
             const std::string &name = it.first;
-            CompressionCodecPtr tmp = it.second({}, nullptr);
+            CompressionCodecPtr tmp;
+            try
+            {
+                tmp = it.second({}, nullptr);
+            }
+            catch (const Exception & e)
+            {
+                /// Ok: the encryption codecs register a creator that throws `OPENSSL_ERROR` when the server is built
+                /// without SSL support. They cannot expose a description, so skip them rather than failing the whole
+                /// `system.codecs` query. Any other failure is unexpected and must propagate.
+                if (e.code() == ErrorCodes::OPENSSL_ERROR)
+                    return;
+                throw;
+            }
 
             const SettingsTierType tier = getGateTier(getGateSettingName(name)).value_or(SettingsTierType::PRODUCTION);
 
@@ -253,7 +250,20 @@ VectorWithMemoryTracking<std::pair<String, Documentation>> CompressionCodecFacto
     result.reserve(family_name_with_codec.size());
     for (const auto & [name, creator] : family_name_with_codec)
     {
-        CompressionCodecPtr codec = creator({}, nullptr);
+        CompressionCodecPtr codec;
+        try
+        {
+            codec = creator({}, nullptr);
+        }
+        catch (const Exception & e)
+        {
+            /// Ok: the encryption codecs register a creator that throws `OPENSSL_ERROR` when the server is built
+            /// without SSL support. They have no documentation to expose, so skip them rather than failing the whole
+            /// `system.documentation` query. Any other failure is unexpected and must propagate.
+            if (e.code() == ErrorCodes::OPENSSL_ERROR)
+                continue;
+            throw;
+        }
 
         Documentation documentation;
         documentation.description = codec->getDescription();
@@ -321,15 +331,10 @@ void CompressionCodecFactory::registerCompressionCodecWithType(
     family_name_with_properties.emplace(family_name, properties);
 
     if (byte_code)
-    {
         if (!family_code_with_codec.emplace(*byte_code, creator).second)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "CompressionCodecFactory: the codec family code '{}' is not unique",
                             std::to_string(*byte_code));
-        family_code_with_name.emplace(*byte_code, family_name);
-        if (getGateTier(getGateSettingName(family_name)))
-            gated_family_codes.set(*byte_code);
-    }
 }
 
 void CompressionCodecFactory::registerCompressionCodec(

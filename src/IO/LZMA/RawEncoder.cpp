@@ -271,16 +271,12 @@ void RawEncoder::writeLZMA2Header()
     size_t size = uncompressed_size - 1;
     buf[pos] = static_cast<UInt8>(buf[pos] + (size >> 16));
     ++pos;
-    buf[pos] = static_cast<UInt8>((size >> 8) & 0xFF);
-    ++pos;
-    buf[pos] = static_cast<UInt8>(size & 0xFF);
-    ++pos;
+    buf[pos++] = static_cast<UInt8>((size >> 8) & 0xFF);
+    buf[pos++] = static_cast<UInt8>(size & 0xFF);
 
     size = compressed_size - 1;
-    buf[pos] = static_cast<UInt8>(size >> 8);
-    ++pos;
-    buf[pos] = static_cast<UInt8>(size & 0xFF);
-    ++pos;
+    buf[pos++] = static_cast<UInt8>(size >> 8);
+    buf[pos++] = static_cast<UInt8>(size & 0xFF);
 
     if (need_properties)
         buf[pos] = static_cast<UInt8>((options.pb * 5 + options.lp) * 9 + options.lc);

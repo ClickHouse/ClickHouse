@@ -4,7 +4,6 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Common/PODArray.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <optional>
@@ -32,7 +31,7 @@ namespace DB
 /// The order of fields matches the order of source columns.
 class RowDataStore;
 class Block;
-struct JoinSpec;
+class TableJoin;
 using RowDataStorePtr = std::shared_ptr<RowDataStore>;
 
 class RowDataStore
@@ -112,9 +111,9 @@ private:
     void gatherRows(const Columns & columns, size_t start, size_t length);
 };
 
-/// The positions in the right header of the columns that qualify for the row store, in ascending order.
-VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
-    const JoinSpec & spec, const VectorWithMemoryTracking<Float64> & right_column_avg_bytes, UInt64 right_rows, UInt64 min_string_column_bytes);
+/// Right-side columns that qualify for the row store.
+NameSet computeRowStoreCandidateColumns(
+    const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes);
 
 /// Derives optimal batch size for reading and writing into the row store based on L2 cache size.
 size_t rowStoreBatchSize(size_t row_length);

@@ -384,6 +384,9 @@ VectorWithMemoryTracking<T> literalsTo(const VectorWithMemoryTracking<Literal> &
     return result;
 }
 
+/// From the reference implementation: the writer version that fixed the timestamp statistics.
+constexpr UInt32 WRITER_VERSION_ORC_135 = 6;
+
 }
 
 TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics & stats) const
@@ -818,10 +821,7 @@ void collectUsedLeaves(const ExpressionTreePtr & node, VectorWithMemoryTracking<
     if (node->op == Op::LEAF)
     {
         if (reorder[node->leaf] == std::numeric_limits<size_t>::max())
-        {
-            reorder[node->leaf] = next;
-            ++next;
-        }
+            reorder[node->leaf] = next++;
         return;
     }
     for (const auto & kid : node->children)

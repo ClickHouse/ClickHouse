@@ -336,6 +336,7 @@ namespace
         }
         else if (has_certificates)
         {
+#if USE_SSL
             auth_data = AuthenticationData(AuthenticationType::SSL_CERTIFICATE);
 
             /// Fill list of allowed certificates.
@@ -358,6 +359,9 @@ namespace
                 else
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown certificate pattern type: {}", key);
             }
+#else
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL certificates support is disabled, because ClickHouse was built without SSL library");
+#endif
         }
         else if (has_ssh_keys)
         {
@@ -670,14 +674,11 @@ namespace
 
             if (databases)
             {
-                /// Flags with a parameter that the settings below decide on are kept.
-                user->access.revoke(
-                    AccessFlags::allFlags() - AccessFlags::allGlobalFlags() - AccessFlags::allNamedCollectionFlags()
-                    - AccessFlags::allUserNameFlags());
+                user->access.revoke(AccessFlags::allFlags() - AccessFlags::allGlobalFlags());
                 user->access.grantWithGrantOption(AccessType::TABLE_ENGINE);
                 user->access.grantWithGrantOption(AccessFlags::allDictionaryFlags(), IDictionary::NO_DATABASE_TAG);
                 for (const String & database : *databases)
-                    user->access.grantWithGrantOption(AccessFlags::allFlagsGrantableOnDatabaseLevel(), database);
+                    user->access.grantWithGrantOption(AccessFlags::allFlags(), database);
             }
 
             if (dictionaries)
@@ -690,9 +691,6 @@ namespace
             if (!access_management)
             {
                 user->access.revoke(AccessType::ACCESS_MANAGEMENT);
-                /// `IMPERSONATE` is not a part of `ACCESS MANAGEMENT`, but a user who must not manage the access
-                /// must not get around that by acting as a user who may.
-                user->access.revoke(AccessType::IMPERSONATE);
                 user->access.revokeGrantOption(AccessType::ALL);
             }
 
