@@ -1,8 +1,7 @@
--- A join of exactly two inputs keeps its written sides when the row estimate of an input rests on a join key
--- assumed unique for lack of NDV statistics. `query_plan_optimize_join_order_limit = 1` optimizes every join on
--- its own, so each sub-join enters the next graph with its estimate. Each case prints the kind of the top join:
+-- A join of exactly two inputs keeps its written sides when an input is a join of tables without column statistics: such
+-- a sub-join has no row count for its parent, whatever its kind. `query_plan_optimize_join_order_limit = 1` optimizes
+-- every join on its own, so each sub-join enters the next graph as one input. Each case prints the kind of the top join:
 -- `left` keeps the written sides (the subquery on the right is built), `right` swaps them.
--- A sub-join of tables without column statistics has no row count for its parent, whatever its kind.
 -- https://github.com/ClickHouse/ClickHouse/issues/132551
 
 SET explain_query_plan_default = 'pretty'; -- the asserted lines are part of this format
@@ -60,7 +59,7 @@ INSERT INTO big SELECT number, number FROM numbers(30000);
 INSERT INTO fm SELECT number, number % 7 FROM numbers(2000);
 INSERT INTO dm SELECT number, number % 5 FROM numbers(2000);
 
-SELECT '-- a sub-join without NDV (2 thousand rows, by an assumed key) and an aggregation (9 thousand): written sides';
+SELECT '-- a sub-join of tables without column statistics and an aggregation (9 thousand rows): written sides';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(d.v), sum(g.s)
@@ -112,7 +111,7 @@ FROM (
 )
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- a sub-join of Memory tables, exact row counts but no NDV: written sides';
+SELECT '-- a sub-join of Memory tables, which never have column statistics: its estimate (2 thousand rows) is used, swapped';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(dm.v), sum(g.s)
@@ -150,7 +149,7 @@ FROM (
 )
 WHERE explain ILIKE '%Type:%' LIMIT 1;
 
-SELECT '-- an aggregation by a key whose NDV was clamped to an assumed estimate: written sides';
+SELECT '-- an aggregation over a join of a table without column statistics, by a key with NDV: written sides';
 SELECT extract(explain, 'Type: (\\w+)')
 FROM (
     EXPLAIN SELECT count(), sum(s.n), sum(c2.v)
@@ -176,7 +175,7 @@ SELECT count(), sum(d.v), sum(g.s)
 FROM f JOIN d ON d.k = f.k LEFT JOIN (SELECT k, sum(v) AS s FROM c GROUP BY k) AS g ON g.k = f.k
 SETTINGS query_plan_join_swap_table = 'true';
 
-SELECT '-- a measured count of the sub-join (500 rows) replaces the assumed estimate: swapped after a run';
+SELECT '-- a measured count of the sub-join (500 rows) is used: swapped after a run';
 SET join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SET collect_hash_table_stats_during_joins = 1;
 SELECT extract(explain, 'Type: (\\w+)')

@@ -219,6 +219,8 @@ inline std::optional<UInt64> estimateJoinCardinality(
 
     double joined_rows = std::max(estimateJoinedRows(selectivity, left_rows, right_rows), 1.0);
 
+    /// Without NDV the only row count that is known for an outer equi join is the one of its preserved side: keep it, rather
+    /// than take the larger input as for an inner join.
     if (selectivity.assumesUniqueKey() && (join_kind == JoinKind::Left || join_kind == JoinKind::Right))
         joined_rows = std::max(join_kind == JoinKind::Left ? lhs : rhs, 1.0);
 
@@ -246,19 +248,6 @@ inline std::optional<UInt64> estimateJoinCardinality(
     JoinKind join_kind = JoinKind::Inner)
 {
     return estimateJoinCardinality(left->estimated_rows, right->estimated_rows, selectivity, join_kind);
-}
-
-/// Whether the estimate of a join rests on a key assumed unique for lack of NDV, by this join or below it.
-inline bool joinEstimateAssumesUniqueKey(bool assumes_unique_key, JoinKind kind, JoinStrictness strictness, bool left, bool right)
-{
-    if (assumes_unique_key && (kind == JoinKind::Left || kind == JoinKind::Right))
-    {
-        const bool exact = strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Asof;
-        return !exact || (kind == JoinKind::Left ? left : right);
-    }
-    if (assumes_unique_key && kind != JoinKind::Full)
-        return true;
-    return left || right;
 }
 
 inline double computeJoinCost(const DPJoinEntryPtr & left, const DPJoinEntryPtr & right, const SelectivityEstimate & selectivity)
