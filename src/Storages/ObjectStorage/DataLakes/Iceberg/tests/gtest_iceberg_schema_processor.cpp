@@ -147,13 +147,12 @@ TEST(IcebergSchemaProcessor, GetSimpleTypeUnknownThrows)
 #include <DataTypes/DataTypeTime64.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
-#include <sstream>
 
 static String avroTypeToJson(DB::DataTypePtr type)
 {
-    std::ostringstream oss;
-    Poco::JSON::Stringifier::stringify(getAvroType(type, /*field_id=*/ 1000), oss);
-    return oss.str();
+    String result;
+    Poco::JSON::Stringifier::stringify(getAvroType(type, /*field_id=*/ 1000), result);
+    return result;
 }
 
 TEST(IcebergAvroType, TimePartitionFieldType)
