@@ -1641,9 +1641,11 @@ target_compile_definitions(musl PRIVATE
 
 # File descriptors visible to the program are a pseudorandom encoding of the kernel ones, so that
 # a descriptor used after `close` gets EBADF instead of reaching an unrelated file (see
-# `src/internal/fdmap.h`). ThreadSanitizer tracks synchronization through descriptors in a table
-# indexed by the descriptor and ignores large ones, which would lead to false positives.
-if (SANITIZE STREQUAL "thread")
+# `src/internal/fdmap.h`). This does not work with the sanitizer runtimes: they create pipes
+# through libc and use them with raw syscalls, e.g. to talk to the external symbolizer. Also,
+# ThreadSanitizer tracks synchronization through descriptors in a table indexed by the
+# descriptor and ignores large ones, which would lead to false positives.
+if (SANITIZE OR ENABLE_CFI_DIAGNOSTICS)
     target_compile_definitions(musl PRIVATE FD_RANDOMIZATION=0)
 endif ()
 

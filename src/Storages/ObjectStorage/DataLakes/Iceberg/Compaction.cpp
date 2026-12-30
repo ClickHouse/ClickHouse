@@ -874,7 +874,7 @@ RewrittenDataFile rewriteDataFile(
     }
     if (schema_actions)
     {
-        /// A type change that is not a valid promotion passes through unconverted, and the writer does not check the types.
+        /// A column that became required keeps its nullable type here, and the writer does not check the types.
         for (const auto & column : *current_header)
         {
             const auto & transformed_type = schema_actions->getSampleBlock().getByName(column.name).type;
@@ -1300,6 +1300,10 @@ void compactIcebergTable(
                     ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                     "Iceberg metadata does not contain a schema entry matching current-schema-id {}",
                     current_schema_id);
+
+            /// Throws when `default-spec-id` matches no partition spec.
+            Iceberg::getDefaultPartitionSpec(metadata_object);
+
             Block current_header_block;
             for (const auto & [name, type] : *schema_processor.getClickHouseTableSchemaById(current_schema_id))
                 current_header_block.insert({type->createColumn(), type, name});

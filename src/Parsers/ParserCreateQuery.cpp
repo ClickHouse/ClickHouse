@@ -1543,6 +1543,8 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             return false;
     }
 
+    const auto pos_after_name = pos;
+
     if (ParserKeyword{Keyword::REFRESH}.ignore(pos, expected))
     {
         // REFRESH only with materialized views
@@ -1671,9 +1673,43 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             "When creating a refreshable materialized view you can't declare 'POPULATE': "
             "the first refresh fills the view (declare 'EMPTY' to skip it)");
 
+    auto make_view_query = [&]
+    {
+        auto * table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
+
+        auto query = make_intrusive<ASTCreateQuery>();
+        query->attach = attach;
+        query->if_not_exists = if_not_exists;
+        query->is_ordinary_view = is_ordinary_view;
+        query->is_materialized_view = is_materialized_view;
+        query->setIsTemporary(is_temporary);
+        query->database = table_id->getDatabase();
+        query->table = table_id->getTable();
+        query->uuid = table_id->uuid;
+        query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
+        query->has_uuid_clause = table_id->has_uuid;
+        query->cluster = cluster_str;
+
+        if (query->database)
+            query->children.push_back(query->database);
+        if (query->table)
+            query->children.push_back(query->table);
+
+        return query;
+    };
+
     /// AS SELECT ...
     if (!s_as.ignore(pos, expected))
-        return false;
+    {
+        if (!attach || replace_view || sql_security)
+            return false;
+
+        /// ATTACH of a previously detached view: the stored metadata owns its definition, the caller parses the trailing clauses.
+        pos = pos_after_name;
+        node = make_view_query();
+        return true;
+    }
 
     if (!select_p.parse(pos, select, expected))
         return false;
@@ -1686,31 +1722,12 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (!comment)
         comment = select_comment;
 
-    auto query = make_intrusive<ASTCreateQuery>();
+    auto query = make_view_query();
     node = query;
 
-    query->attach = attach;
-    query->if_not_exists = if_not_exists;
-    query->is_ordinary_view = is_ordinary_view;
-    query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;
     query->replace_view = replace_view;
-    query->setIsTemporary(is_temporary);
-
-    auto * table_id = table->as<ASTTableIdentifier>();
-    rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
-    query->database = table_id->getDatabase();
-    query->table = table_id->getTable();
-    query->uuid = table_id->uuid;
-    query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
-    query->has_uuid_clause = table_id->has_uuid;
-    query->cluster = cluster_str;
-
-    if (query->database)
-        query->children.push_back(query->database);
-    if (query->table)
-        query->children.push_back(query->table);
 
     query->set(query->columns_list, columns_list);
     query->set(query->aliases_list, aliases_list);
@@ -2207,7 +2224,7 @@ ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table`, because the new table can read the data with those credentials. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned off (it is turned on by default since version 27.1), such a copy needs the `SELECT` privilege on `db.table` instead, and it is refused when a row policy applies to the user on `db.table`, because the new table would read the rows that the policy hides.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -2905,7 +2922,7 @@ Since version 27.1, table engines that don't apply column codecs refuse them, fo
 So does `INSERT INTO FUNCTION` for a codec in the structure of such a table function, for example `file`.
 `CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
 Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
-Tables created by earlier versions still load.
+Tables created by earlier versions still load. `RESTORE` accepts them too, except a table with an encryption codec or the `Quantized` codec.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 
@@ -3436,6 +3453,14 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 ```
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known:
+
+- in `default_compression_codec`;
+- in `TTL ... RECOMPRESS CODEC(...)`;
+- for a `Dynamic` or `JSON` column, whose values get their data types at insert, also when `ALTER TABLE ... MODIFY COLUMN` changes a column to such a type and keeps its codec.
+
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
 
 ## Related content {#related-content}
 
@@ -4200,15 +4225,16 @@ AS key_name1 = 'some value' [[NOT] OVERRIDABLE], key_name2 = 'some value' [[NOT]
     documentation["ATTACH"] =
     {
         .description = R"DOCS_MD(
-Attaches a table or a dictionary, for example, when moving a database to another server.
+Attaches a table, a view or a dictionary, for example, when moving a database to another server.
 
 **Syntax**
 
 ```sql
 ATTACH TABLE|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ```
 
-The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, dictionary or database.
+The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, view, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, view, dictionary or database.
 
 If a table was previously detached ([DETACH](/reference/statements/detach) query), meaning that its structure is known, you can use shorthand without defining the structure.
 
@@ -4218,7 +4244,10 @@ If a table was previously detached ([DETACH](/reference/statements/detach) query
 
 ```sql
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ```
+
+Since version 27.1, `ATTACH VIEW name` and `ATTACH MATERIALIZED VIEW name` re-attach a detached view the same way. Like `ATTACH TABLE name`, they need the `CREATE TABLE` grant.
 
 This query is used when starting the server. The server stores table metadata as files with `ATTACH` queries, which it simply runs at launch (with the exception of some system tables, which are explicitly created on the server).
 
@@ -4329,6 +4358,7 @@ ATTACH DATABASE [IF NOT EXISTS] name [ENGINE=<database engine>] [ON CLUSTER clus
         .syntax = R"(
 ATTACH TABLE|VIEW|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ATTACH TABLE name FROM 'path/to/data/' (col1 Type1, ...)
 ATTACH TABLE name UUID '<uuid>' (col1 Type1, ...)
 ATTACH TABLE [db.]name AS [NOT] REPLICATED
