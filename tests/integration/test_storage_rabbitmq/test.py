@@ -1099,11 +1099,7 @@ def test_rabbitmq_physical_column_overrides_virtual_column(rabbitmq_cluster, db,
     )
     instance.wait_for_log_line(rf"StorageRabbitMQ \({db}\.rabbitmq\).*Started streaming to 1 attached views")
 
-    credentials = pika.PlainCredentials("root", "clickhouse")
-    parameters = pika.ConnectionParameters(
-        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
-    )
-    connection = pika.BlockingConnection(parameters)
+    connection = _rabbitmq_connection(rabbitmq_cluster)
     channel = connection.channel()
     for i, name in enumerate(names):
         channel.basic_publish(exchange=exchange, routing_key="", body=json.dumps({"key": i, "_exchange_name": name}))
