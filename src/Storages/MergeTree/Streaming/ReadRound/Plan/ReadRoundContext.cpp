@@ -61,6 +61,7 @@ std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shar
 SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
 {
     info.table_expression_modifiers = std::nullopt;
+    info.apply_query_level_final_if_no_modifiers = false;
 
     info.query_tree.reset();
     info.table_expression.reset();
@@ -93,12 +94,12 @@ void restoreStreamingAuxiliaryColumns(ActionsDAG & actions, const StreamSettings
     actions.tryRestoreColumn(BlockOffsetColumn::name);
 
     /// These columns are needed for watermark calculation.
-    if (stream_settings.watermark)
+    if (isEventTimeStream(stream_settings))
     {
-        actions.tryRestoreColumn(stream_settings.watermark->time_attribute_column);
+        actions.tryRestoreColumn(stream_settings.time->event_time_column);
 
         const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
-        const auto source_columns = collectWatermarkSourceColumns(stream_settings.watermark->expression, metadata->getColumns().getAllPhysical(), context);
+        const auto source_columns = collectWatermarkSourceColumns(stream_settings.time->watermark_expression, metadata->getColumns().getAllPhysical(), context);
         for (const auto & source_column : source_columns)
             actions.tryRestoreColumn(source_column);
     }
@@ -130,11 +131,15 @@ std::optional<FilterDAGInfo> makeReadRoundPrewhereFilter(const PrewhereInfoPtr &
     return makeReadRoundFilter(info->prewhere_actions, info->prewhere_column_name, info->remove_prewhere_column, stream_settings, storage, context);
 }
 
-Names makeColumnsToRead(Names columns, const std::optional<FilterDAGInfo> & row_level_filter, const std::optional<FilterDAGInfo> & prewhere_filter)
+Names makeColumnsToRead(Names columns, const StreamSettings & stream_settings, const std::optional<FilterDAGInfo> & row_level_filter, const std::optional<FilterDAGInfo> & prewhere_filter)
 {
     for (const auto & aux_name : {PartitionIdColumn::name, BlockNumberColumn::name, BlockOffsetColumn::name})
         if (!std::ranges::contains(columns, aux_name))
             columns.push_back(aux_name);
+
+    if (isEventTimeStream(stream_settings))
+        if (!std::ranges::contains(columns, stream_settings.time->event_time_column))
+            columns.push_back(stream_settings.time->event_time_column);
 
     for (const auto * filter : {&row_level_filter, &prewhere_filter})
         if (filter->has_value())
@@ -179,7 +184,7 @@ ReadRoundContext makeReadRoundContext(
 
     auto row_level_filter = makeReadRoundRowLevelFilter(query_info.row_level_filter, stream_settings, storage, context);
     auto prewhere_filter = makeReadRoundPrewhereFilter(query_info.prewhere_info, stream_settings, storage, context);
-    auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), row_level_filter, prewhere_filter);
+    auto columns_to_read = makeColumnsToRead(std::move(user_requested_columns), stream_settings, row_level_filter, prewhere_filter);
 
     const auto storage_metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
     const auto * projection = chooseCommitOrderProjection(*storage_metadata, columns_to_read);

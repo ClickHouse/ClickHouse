@@ -467,7 +467,8 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
     if (use_constant_hash_cache && constant_node->cached_tree_hash)
     {
         /// Counts as one hashed node, as without the cache.
-        if (++hashed_nodes % cancellation_check_period == 0)
+        ++hashed_nodes;
+        if (hashed_nodes % cancellation_check_period == 0)
             CurrentThread::checkIfNotCancelled();
         ProfileEvents::increment(ProfileEvents::QueryTreeHashedNodes);
         return *constant_node->cached_tree_hash;
@@ -490,7 +491,8 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
         const auto [node_to_process, is_weak_node] = nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (++hashed_nodes % cancellation_check_period == 0)
+        ++hashed_nodes;
+        if (hashed_nodes % cancellation_check_period == 0)
             CurrentThread::checkIfNotCancelled();
 
         if (is_weak_node)

@@ -392,9 +392,9 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] std::optional<NullMapView> null_map,
-    [[maybe_unused]] ColumnUInt8::Container * out_filter,
-    [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
+    std::optional<NullMapView> null_map,
+    ColumnUInt8::Container * out_filter,
+    ColumnUInt64::Container * out_new_rows,
     size_t max_keys,
     bool asks_few_rows)
 {
@@ -832,7 +832,23 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         /// `Bool` member only against the byte 1 (see `KeyCondition::tryPrepareSetColumnsForIndex`).
         const bool converts_bool_key = !transform_null_in && isBool(key_type_without_nullable);
         const bool cast_is_no_op = removeNullable(probe.type)->equals(*key_type_without_nullable) && !converts_bool_key;
-        if (canBeAccurateCastOrNullTarget(key_type) && !cast_is_no_op)
+        const ColumnPtr null_map = getOuterNullMap(*probe.column);
+        if (isNothing(key_type_without_nullable))
+        {
+            /// `Nothing` has no values, so only the NULLs of the probe can be members.
+            const size_t rows = probe.column->size();
+            values = key_type_without_nullable->createColumn()->cloneResized(rows);
+            auto non_null_rows = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+            if (null_map)
+            {
+                const auto & null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+                auto & non_null_rows_data = non_null_rows->getData();
+                for (size_t i = 0; i < rows; ++i)
+                    non_null_rows_data[i] = !null_map_data[i];
+            }
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), ColumnPtr(std::move(non_null_rows)));
+        }
+        else if (canBeAccurateCastOrNullTarget(key_type) && !cast_is_no_op)
         {
             const ColumnPtr converted = castColumnAccurateOrNullSkipNulls(probe, key_type_without_nullable, cast_cache.get());
             const auto & converted_nullable = assert_cast<const ColumnNullable &>(*converted);
@@ -852,7 +868,6 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         /// NULL and stores the nested columns of nullable keys, see `insertFromColumns`, and a non-nullable
         /// key type has no NULL to match. Nullable fields inside a non-null tuple remain part of the key
         /// value in either mode.
-        const ColumnPtr null_map = getOuterNullMap(*probe.column);
         if (transform_null_in && key_type->isNullable())
         {
             if (null_map)
