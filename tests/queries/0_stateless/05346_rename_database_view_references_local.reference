@@ -4,9 +4,13 @@
 2
 2
 0
--- clickhouse-local, a view in the default (Overlay) database that is deeper than the default parser limits
-1
+-- views that are deeper than the parser limits of the server
+default.v	1
+default.target	1
 detached table default.v refers to it
+ext.v	1
+ext.target	1
+detached table ext.v refers to it
 -- table function arguments that the rename cannot rewrite
 index_v: NOT_IMPLEMENTED
 loop_v: NOT_IMPLEMENTED
