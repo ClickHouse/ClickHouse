@@ -6,9 +6,11 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -38,6 +40,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -125,8 +132,10 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
     {
         std::unordered_set<String> used_projection_columns;
+        /// The targets are lower-cased with `enable_case_insensitive_syntax`, a projection column of `*` keeps its real name.
+        const bool ignore_case = getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (const auto & projection : projection_columns)
-            used_projection_columns.insert(projection.name);
+            used_projection_columns.insert(ignore_case ? toLowerCopyASCII(projection.name) : projection.name);
 
         auto & interpolate_node = getInterpolate();
         auto & interpolate_list_nodes = interpolate_node->as<ListNode &>().getNodes();
@@ -243,6 +252,8 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         buffer << ", is_shuffle: " << is_shuffle;
     if (is_limit_after_all)
         buffer << ", is_limit_after_all: " << is_limit_after_all;
+    if (is_removal_of_unused_columns_deferred)
+        buffer << ", is_removal_of_unused_columns_deferred: " << is_removal_of_unused_columns_deferred;
 
     std::string group_by_type;
     if (is_group_by_with_rollup)
@@ -520,6 +531,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_limit_by_all = is_limit_by_all;
     result_query_node->is_shuffle = is_shuffle;
     result_query_node->is_limit_after_all = is_limit_after_all;
+    result_query_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
     result_query_node->settings_changes = settings_changes;

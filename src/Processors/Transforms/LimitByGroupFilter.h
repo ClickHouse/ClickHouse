@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/ColumnNumbers.h>
-#include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/Chunk.h>
@@ -18,9 +17,9 @@ namespace DB
 
 class IProcessor;
 
-/// Positions of the specified `LIMIT BY` keys whose header columns are not constant. An empty list of
-/// names yields no keys, so every input row belongs to one group.
-ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const Names & column_names);
+/// The specified positions of `LIMIT BY` keys whose header columns are not constant. An empty list
+/// yields no keys, so every input row belongs to one group.
+ColumnNumbers calculateLimitByKeyColumnsPositions(const Block & header, const ColumnNumbers & columns);
 
 /// The exclusive end of the kept per-group interval `[offset, offset + length)`, saturated at the maximum
 /// `UInt64`.
@@ -54,7 +53,7 @@ class LimitByGroupFilter
 public:
     LimitByGroupFilter(
         const Block & header,
-        const Names & column_names,
+        const ColumnNumbers & columns,
         UInt64 group_offset_,
         UInt64 group_limit_end_,
         const IProcessor & owner_,

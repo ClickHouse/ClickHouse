@@ -25,6 +25,26 @@ static PackedFilesIO::Index writeArchive(const DiskPtr & disk, const String & fi
     return index;
 }
 
+TEST(PackedFilesWriter, LittleEndianIndex)
+{
+    const String bytes(
+        "\x01\x01\x00\x00\x00\x00\x00\x00\x00"
+        "\x01" "a"
+        "\x23\x00\x00\x00\x00\x00\x00\x00"
+        "\x34\x12\x00\x00\x00\x00\x00\x00"
+        "\x78\x56\x00\x00\x00\x00\x00\x00", 35);
+    WriteBufferFromOwnString out;
+    PackedFilesWriter::writePackedIndex(out, {{"a", {35, 0x1234, 0x5678}}}, PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE);
+    EXPECT_EQ(out.str(), bytes);
+
+    ReadBufferFromString in(bytes);
+    const auto index = PackedFilesReader::readIndex(in);
+    ASSERT_EQ(index.size(), 1);
+    EXPECT_EQ(index.at("a").offset, 35);
+    EXPECT_EQ(index.at("a").size, 0x1234);
+    EXPECT_EQ(index.at("a").uncompressed_size, 0x5678);
+}
+
 TEST(PackedFilesWriter, Basics)
 {
     static constexpr auto data_filename = "data.packed";

@@ -256,9 +256,8 @@ background cleanup once the mutation is finished. To keep all the entries, set
 a large value instead (in previous versions, zero meant keeping all of them).
 
 ## force_read_through_cache_for_merges {#force_read_through_cache_for_merges}
-
-<ExperimentalBadge/>
 <SettingsInfoBlock type="Bool" default_value="0" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The setting is production-ready. The default is unchanged."}]}]}/>
 
 Controls how background merge and mutation reads handle cache misses. When disabled, existing cached ranges are used, but missing ranges are read directly from the underlying storage without populating the cache. When enabled, missing ranges are read through and stored in the filesystem cache, and in the distributed cache when enabled. This can warm data for later reads, but also consumes cache capacity.
 
