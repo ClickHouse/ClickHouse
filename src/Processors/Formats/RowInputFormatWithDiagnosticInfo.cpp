@@ -93,8 +93,9 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     {
         in->position() = in->buffer().begin() + offset_of_prev_row;
 
-        out_diag << "\nRow " << getRowNum() - 1 << ":\n";
-        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag))
+        const size_t row_number = getRowNum() - 1;
+        out_diag << "\nRow " << row_number << ":\n";
+        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, is_errors_record))
             return std::make_pair(out_diag.str(), out_data.str());
     }
     else
@@ -129,8 +130,9 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
         ++data;
     }
 
-    out_diag << "\nRow " << getRowNum() << ":\n";
-    parseRowAndPrintDiagnosticInfo(columns, out_diag);
+    const size_t row_number = getRowNum();
+    out_diag << "\nRow " << row_number << ":\n";
+    parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, is_errors_record);
     out_diag << "\n";
 
     return std::make_pair(out_diag.str(), out_data.str());

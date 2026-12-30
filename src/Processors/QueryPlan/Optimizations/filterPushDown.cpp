@@ -190,7 +190,9 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
         {
             /// The filter column was const before push-down (e.g., AND short-circuits to constant false)
             /// but became non-const after extracting the constant parts. Restore constness.
-            result->is_filter_const_after_push_down = filter->constifyFilterColumn(original_filter_const_column);
+            /// The filter step must stay, because the conjunct that made the column constant, such as `max(x) + NULL`,
+            /// may not be pushed down. So we do not mark the filter as constant after push-down.
+            filter->constifyFilterColumn(original_filter_const_column);
         }
         else
         {
@@ -1238,7 +1240,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     if (is_filter_column_const_before && !join_filter_push_down_actions.is_filter_const_after_all_push_downs)
     {
-        join_filter_push_down_actions.is_filter_const_after_all_push_downs = filter->constifyFilterColumn(original_filter_const_column);
+        /// The filter step must stay, because the conjunct that made the column constant, such as `max(x) + NULL`,
+        /// may not be pushed down. So we do not mark the filter as constant after push-down.
+        filter->constifyFilterColumn(original_filter_const_column);
     }
     else
     {
