@@ -75,7 +75,8 @@ std::string PartitionActionBlocker::formatDebug() const
     {
         out << "\n\t" << DB::double_quote << p.first << ": " << p.second.getCounter().load();
 
-        if (++i < partition_blockers.size())
+        ++i;
+        if (i < partition_blockers.size())
             out << ", ";
         else
             out << "\n";

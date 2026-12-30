@@ -70,7 +70,7 @@ TEST(StaticStatelessWorkersProvider, HostFormServesConfiguredHostAuthlessIgnorin
         </clusters>
     </stateless_worker_client>
 )");
-    StaticStatelessWorkersProvider provider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.stat");
+    StaticStatelessWorkersProvider provider(getContext().context->getConfigRefSlow(), "stateless_worker_client.clusters.stat");
 
     const auto provided_before = ProfileEvents::global_counters[ProfileEvents::StatelessWorkerProvided];
     auto one = provider.allocate(0, PROVISIONING_TIMEOUT_MS);
@@ -97,7 +97,7 @@ TEST(StaticStatelessWorkersProvider, NoWorkerSourceThrows)
     </stateless_worker_client>
 )");
     /// Resolution happens in the constructor, so a cluster with no worker source fails when built.
-    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.empty"), Exception);
+    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRefSlow(), "stateless_worker_client.clusters.empty"), Exception);
 }
 
 /// A config reload that reconfigures a cluster retires its provider from the live map, so new queries
@@ -132,7 +132,7 @@ TEST(StatelessWorkersProviderRegistry, ReloadRetiresReconfiguredClusterButHolder
         </clusters>
     </stateless_worker_client>
 )");
-    registry.reloadConfig(getContext().context->getConfigRef());
+    registry.reloadConfig(getContext().context->getConfigRefSlow());
 
     EXPECT_FALSE(registry.tryGetProvider("foo"));   /// retired from the live map
     /// The in-flight allocation keeps the original provider alive and still resolves the old hosts...
@@ -160,7 +160,7 @@ TEST(StaticStatelessWorkersProvider, ReportsWorkersStateForIntrospection)
         </clusters>
     </stateless_worker_client>
 )");
-    StaticStatelessWorkersProvider provider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.stat");
+    StaticStatelessWorkersProvider provider(getContext().context->getConfigRefSlow(), "stateless_worker_client.clusters.stat");
     const auto state = provider.getWorkersState();
     ASSERT_EQ(state.size(), 1u);
     EXPECT_EQ(state[0].hostname, "stat-host");
@@ -193,7 +193,7 @@ TEST(StaticStatelessWorkersProvider, ClusterFormUsesSingleShardReplicas)
         </clusters>
     </stateless_worker_client>
 )");
-    StaticStatelessWorkersProvider provider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.statc");
+    StaticStatelessWorkersProvider provider(getContext().context->getConfigRefSlow(), "stateless_worker_client.clusters.statc");
     auto alloc = provider.allocate(0, PROVISIONING_TIMEOUT_MS);
     ASSERT_EQ(alloc->getAddresses().size(), 1u);
     EXPECT_EQ(alloc->getAddresses()[0].host, "replica-host");
@@ -219,7 +219,7 @@ TEST(StaticStatelessWorkersProvider, ClusterFormRejectsMultipleShards)
     </stateless_worker_client>
 )");
     /// The single-shard guard runs in the constructor, so a multi-shard cluster fails when built.
-    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRef(), "stateless_worker_client.clusters.multishard"), Exception);
+    EXPECT_THROW(StaticStatelessWorkersProvider(getContext().context->getConfigRefSlow(), "stateless_worker_client.clusters.multishard"), Exception);
 }
 
 /// A static provider is an immutable snapshot of its config: after a reload changes the host, the
@@ -251,7 +251,7 @@ TEST(StaticStatelessWorkersProvider, SnapshotsWorkersAtBuildAcrossReload)
         </clusters>
     </stateless_worker_client>
 )");
-    registry.reloadConfig(getContext().context->getConfigRef());
+    registry.reloadConfig(getContext().context->getConfigRefSlow());
 
     /// The already-built provider still serves the host it was built for, even on a fresh allocate.
     auto a1_again = p1->allocate(0, PROVISIONING_TIMEOUT_MS);
@@ -294,7 +294,7 @@ TEST(StaticStatelessWorkersProvider, ClusterFormRetiredWhenRemoteServersChange)
         <clusters><dyn><cluster>sw_dyn</cluster></dyn></clusters>
     </stateless_worker_client>
 )");
-    registry.reloadConfig(getContext().context->getConfigRef());
+    registry.reloadConfig(getContext().context->getConfigRefSlow());
     EXPECT_FALSE(registry.tryGetProvider("dyn"));   /// retired because the resolved worker set changed
 
     auto p2 = registry.getProvider("dyn");
@@ -328,7 +328,7 @@ TEST(StaticStatelessWorkersProvider, ClusterFormRetiredWhenClusterNameChanges)
         <clusters><dyn><cluster>sw_second</cluster></dyn></clusters>
     </stateless_worker_client>
 )");
-    registry.reloadConfig(getContext().context->getConfigRef());
+    registry.reloadConfig(getContext().context->getConfigRefSlow());
     EXPECT_FALSE(registry.tryGetProvider("dyn"));
 
     auto p2 = registry.getProvider("dyn");
@@ -391,7 +391,7 @@ TEST(StatelessWorkersProviderRegistry, ReloadWithBrokenClusterRetiresWithoutThro
         </clusters>
     </stateless_worker_client>
 )");
-    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
+    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRefSlow()));
     EXPECT_FALSE(registry.tryGetProvider("foo"));
     EXPECT_THROW(registry.getProvider("foo"), Exception);
 }
@@ -439,7 +439,7 @@ TEST(StatelessWorkersProviderRegistry, ListsDefaultClusterUnderItsName)
     auto built = registry.getBuiltProviders();
     ASSERT_EQ(built.size(), 1u);
     EXPECT_EQ(built[0].get(), provider.get());
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterDisplayName(getContext().context->getConfigRef(), built[0]->getClusterName()), "main");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterDisplayName(getContext().context->getConfigRefSlow(), built[0]->getClusterName()), "main");
 }
 
 /// A query may select a named cluster by its alias; resolution lands on the very same provider
@@ -458,7 +458,7 @@ TEST(StatelessWorkersProviderRegistry, ResolvesNamedClusterByAlias)
     auto by_name = registry.getProvider("m");
     auto by_alias = registry.getProvider("M");
     EXPECT_EQ(by_name.get(), by_alias.get());
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRef(), "m"), "M");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRefSlow(), "m"), "M");
 }
 
 /// The default cluster's alias resolves it exactly like an empty value would.
@@ -475,7 +475,7 @@ TEST(StatelessWorkersProviderRegistry, ResolvesDefaultClusterByAlias)
     auto by_empty = registry.getProvider("");
     auto by_alias = registry.getProvider("S");
     EXPECT_EQ(by_empty.get(), by_alias.get());
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRef(), ""), "S");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterAlias(getContext().context->getConfigRefSlow(), ""), "S");
 }
 
 /// Moving an alias from one cluster to another on reload resolves it to the new owner; the cluster
@@ -504,7 +504,7 @@ TEST(StatelessWorkersProviderRegistry, ReloadMovingAliasToAnotherClusterResolves
         </clusters>
     </stateless_worker_client>
 )");
-    registry.reloadConfig(getContext().context->getConfigRef());
+    registry.reloadConfig(getContext().context->getConfigRefSlow());
 
     /// `a`'s own worker source is unchanged, so it keeps its provider.
     EXPECT_EQ(registry.getProvider("a").get(), provider_a.get());
@@ -544,7 +544,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameIsTheConfiguredAliasElseTheName)
         </clusters>
     </stateless_worker_client>
 )");
-    const auto & config = getContext().context->getConfigRef();
+    const auto & config = getContext().context->getConfigRefSlow();
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
@@ -561,7 +561,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "S");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "S");
 
     applyStatelessWorkerConfig(R"(
     <stateless_worker_client>
@@ -570,7 +570,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "main");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "main");
 
     applyStatelessWorkerConfig(R"(
     <stateless_worker_client>
@@ -578,7 +578,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "");
 }
 
 /// An alias configured on two clusters selects the first of them, and fails neither another selection nor a reload.
@@ -599,7 +599,7 @@ TEST(StatelessWorkersProviderRegistry, DuplicateAliasSelectsFirstCluster)
     EXPECT_EQ(registry.getProvider("b")->getClusterName(), "b");
     EXPECT_EQ(registry.getProvider("c")->getClusterName(), "c");
     EXPECT_EQ(registry.getProvider("M")->getClusterName(), "a");
-    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
+    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRefSlow()));
 }
 
 /// A block without a worker source is not a cluster, so neither its alias nor its name takes a
@@ -640,7 +640,7 @@ TEST(StatelessWorkersProviderRegistry, DefaultClusterNameWinsOverClusterWithTheS
     EXPECT_EQ(registry.getProvider("")->getClusterName(), "");
     EXPECT_EQ(registry.getProvider("blue")->getClusterName(), "");
     EXPECT_EQ(registry.getProvider("M")->getClusterName(), "blue");
-    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRef()));
+    EXPECT_NO_THROW(registry.reloadConfig(getContext().context->getConfigRefSlow()));
 }
 
 /// End-to-end: the registry resolves a named static cluster and allocates its workers (no discovery).
@@ -678,7 +678,7 @@ TEST(Context, ReusesOneStatelessWorkersProviderPerQuery)
     </stateless_worker_client>
 )");
     /// Resolution goes through the process-global registry; sync it to this config.
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto query_ctx = Context::createCopy(getContext().context);
     query_ctx->setSetting("distributed_plan_worker_cluster", String("scluster"));
@@ -699,7 +699,7 @@ TEST(Context, ReusesOneStatelessWorkersProviderPerQuery)
         </clusters>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     /// ...but the query that already resolved keeps its original provider (host-a), draining consistently.
     EXPECT_EQ(query_ctx->getStatelessWorkersProvider().get(), p1.get());
@@ -732,7 +732,7 @@ TEST(Context, StatelessWorkerClusterForQueryLogIsFixedWhenTheQuerySelectsTheClus
         </clusters>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto query_ctx = Context::createCopy(getContext().context);
     query_ctx->setSetting("distributed_plan_worker_cluster", String("M"));
@@ -752,7 +752,7 @@ TEST(Context, StatelessWorkerClusterForQueryLogIsFixedWhenTheQuerySelectsTheClus
         </clusters>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
     EXPECT_EQ(query_ctx->getStatelessWorkerClusterForQueryLog(), "M");
 
     auto fresh_ctx = Context::createCopy(getContext().context);
@@ -772,7 +772,7 @@ TEST(Context, KeepsResolvedProviderAfterClientIsDisabled)
         <host>host-a</host>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto query_ctx = Context::createCopy(getContext().context);
     query_ctx->setQueryContext(query_ctx);
@@ -784,7 +784,7 @@ TEST(Context, KeepsResolvedProviderAfterClientIsDisabled)
         <host>host-a</host>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto allocation = query_ctx->getOrCreateStatelessWorkerAllocation();
     ASSERT_EQ(allocation->getAddresses().size(), 1u);
@@ -799,7 +799,7 @@ TEST(Context, KeepsResolvedProviderAfterClientIsDisabled)
 TEST(Context, RefusesProviderWhenClientIsNotConfigured)
 {
     applyStatelessWorkerConfig("");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto query_ctx = Context::createCopy(getContext().context);
     query_ctx->setQueryContext(query_ctx);
@@ -862,7 +862,7 @@ TEST(StatelessWorkersProviderRegistry, RetiredProviderRefreshesSharedCredentials
 
     /// Redefined under the same name: the held provider is retired.
     applyStatelessWorkerConfig(config_with_source("b"));
-    const auto & config = getContext().context->getConfigRef();
+    const auto & config = getContext().context->getConfigRefSlow();
     registry.reloadConfig(config);
     registry.reloadConfig(config);
     EXPECT_EQ(held->credential_refreshes, 2u);

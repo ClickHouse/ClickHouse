@@ -26,7 +26,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-/// Must match the global discriminators of the Geometry Variant type.
+/// Must match the global discriminators of the Geometry Variant type (`GeometryDiscriminator`),
+/// except `GeometryCollection`: it is not a nested array of points, and the code that uses this enum does not support it.
 enum class GeometryColumnType
 {
     Linestring = 0,
@@ -220,6 +221,11 @@ public:
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 auto global_discr = column_variant->globalDiscriminatorAt(i);
+                /// A collection is not a value of `GeometryColumnType`: the functions of this family do not take it.
+                if (global_discr == static_cast<ColumnVariant::Discriminator>(GeometryDiscriminator::GeometryCollection))
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                        "Function {} does not support the geometry type GeometryCollection", getName());
+
                 auto type = magic_enum::enum_cast<GeometryColumnType>(global_discr);
                 if (!type)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown type of geometry {}", static_cast<Int32>(global_discr));
