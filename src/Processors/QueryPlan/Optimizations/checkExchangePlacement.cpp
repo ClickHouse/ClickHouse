@@ -299,7 +299,7 @@ private:
         return {};
     }
 
-    Placement placementOfSource(const IQueryPlanStep & step) const
+    [[nodiscard]] Placement placementOfSource(const IQueryPlanStep & step) const
     {
         Placement placement;
         if (const auto * reader = typeid_cast<const ReadFromCommonBufferStep *>(&step))
