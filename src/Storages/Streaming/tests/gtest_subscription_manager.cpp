@@ -12,8 +12,8 @@ TEST(StreamSubscriptionManager, TakeAllReturnsLiveSubscriptions)
 {
     StreamSubscriptionManager manager;
 
-    auto first = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
-    auto second = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
+    auto first = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
+    auto second = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
     manager.registerSubscription(first);
     manager.registerSubscription(second);
 
@@ -25,9 +25,9 @@ TEST(StreamSubscriptionManager, TakeAllSkipsExpiredSubscriptions)
 {
     StreamSubscriptionManager manager;
 
-    auto alive = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
+    auto alive = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
     manager.registerSubscription(alive);
-    manager.registerSubscription(std::make_shared<MergeTreeBoundsSubscription>(1, 0));
+    manager.registerSubscription(std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>()));
 
     /// The manager holds weak pointers, so the temporary above is already gone.
     auto collected = manager.takeAllSubscriptions();
@@ -42,7 +42,7 @@ TEST(StreamSubscriptionManager, TakeAllKeepsSubscriptionAlive)
     std::weak_ptr<IStreamSubscription> weak;
     std::vector<StreamSubscriptionPtr> collected;
     {
-        auto subscription = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
+        auto subscription = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
         weak = subscription;
         manager.registerSubscription(subscription);
         collected = manager.takeAllSubscriptions();
@@ -61,7 +61,7 @@ TEST(StreamSubscriptionManager, TakeAllExcludesLaterRegistrations)
 {
     StreamSubscriptionManager manager;
 
-    auto first = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
+    auto first = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
     manager.registerSubscription(first);
 
     auto collected = manager.takeAllSubscriptions();
@@ -69,7 +69,7 @@ TEST(StreamSubscriptionManager, TakeAllExcludesLaterRegistrations)
 
     /// A subscription registered after the take must not be served by this round: the caller
     /// reads the parts only after collecting, so that snapshot may predate this subscription.
-    auto second = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
+    auto second = std::make_shared<MergeTreeBoundsSubscription>(1, 0, std::make_shared<WakeupFd>());
     manager.registerSubscription(second);
 
     ASSERT_EQ(collected.size(), 1u);

@@ -14,6 +14,8 @@
 
 #include <Processors/IProcessor.h>
 
+#include <Common/WakeupFd.h>
+
 #include <optional>
 
 namespace DB
@@ -39,7 +41,8 @@ public:
         Names user_requested_columns_,
         size_t requested_num_streams_,
         UInt64 max_block_size_,
-        MergeTreeBoundsSubscriptionPtr subscription_);
+        MergeTreeBoundsSubscriptionPtr subscription_,
+        WakeupFdPtr wake_);
 
     String getName() const override { return "MergeTreeUnboundedStream"; }
     bool isUnboundedSource() const override { return true; }
@@ -55,6 +58,7 @@ public:
 private:
     const SharedHeader header;
     const MergeTreeBoundsSubscriptionPtr subscription;
+    const WakeupFdPtr wake;
     const StreamSettings stream_settings;
     const ReadRoundContext reading_context;
     const LoggerPtr log;
@@ -81,6 +85,7 @@ ProcessorPtr makeMergeTreeUnboundedStream(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription);
+    MergeTreeBoundsSubscriptionPtr subscription,
+    WakeupFdPtr wake);
 
 }

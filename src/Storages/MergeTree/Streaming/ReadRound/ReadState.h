@@ -32,8 +32,8 @@ public:
     void updatePartitionSet(const ClassifiedPartitions & partitions);
 
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
-    [[nodiscard]] int64_t calculateTimeToNextIdle() const;
-    [[nodiscard]] int64_t calculateTimeToNextProctimeWatermark() const;
+    [[nodiscard]] std::optional<int64_t> calculateTimeToNextIdle() const;
+    [[nodiscard]] std::optional<int64_t> calculateTimeToNextProctimeWatermark() const;
     [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;

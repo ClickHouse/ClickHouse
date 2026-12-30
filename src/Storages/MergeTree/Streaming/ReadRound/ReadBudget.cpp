@@ -5,6 +5,7 @@
 
 #include <QueryPipeline/StreamLocalLimits.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace DB
@@ -18,6 +19,8 @@ namespace ErrorCodes
 
 namespace
 {
+
+constexpr UInt64 max_remaining_time_ms = 24 * 60 * 60 * 1000;
 
 struct ReadSize
 {
@@ -33,13 +36,18 @@ std::shared_ptr<const StorageLimitsList> getLimitsOrEmpty(std::shared_ptr<const 
         return std::make_shared<const StorageLimitsList>();
 }
 
-bool hasSizeLimits(const StorageLimitsList & limits)
+std::optional<UInt64> getTimeLimitUs(const StorageLimitsList & limits)
 {
+    std::optional<UInt64> time_limit_us;
     for (const auto & level : limits)
-        if (level.local_limits.size_limits.hasLimits() || level.leaf_limits.hasLimits())
-            return true;
+    {
+        const auto level_time_limit_us = static_cast<UInt64>(level.local_limits.speed_limits.max_execution_time.totalMicroseconds());
+        const bool is_nearest = level_time_limit_us != 0 && (!time_limit_us.has_value() || level_time_limit_us < *time_limit_us);
+        if (is_nearest)
+            time_limit_us = level_time_limit_us;
+    }
 
-    return false;
+    return time_limit_us;
 }
 
 ReadSize getPromisedSize(const QueryStatusPtr & query_status)
@@ -65,21 +73,37 @@ bool isSizeLimitReached(const StorageLimitsList & limits, const ReadSize & promi
     return is_reached;
 }
 
+Stopwatch makeExecutionStopwatch(const QueryStatusPtr & query_status)
+{
+    if (query_status)
+        return Stopwatch(CLOCK_MONOTONIC, query_status->getExecutionStartTime(), /*is_running_=*/true);
+    else
+        return Stopwatch(CLOCK_MONOTONIC);
 }
 
-ReadBudget::ReadBudget(const ContextPtr & context, std::shared_ptr<const StorageLimitsList> limits_)
+bool isTimeLimitReached(const StorageLimitsList & limits, UInt64 elapsed_ns)
+{
+    bool is_reached = false;
+    for (const auto & level : limits)
+        is_reached = is_reached || !level.local_limits.speed_limits.checkTimeLimit(elapsed_ns, level.local_limits.timeout_overflow_mode);
+
+    return is_reached;
+}
+
+}
+
+ReadBudget::ReadBudget(const ContextPtr & context, std::shared_ptr<const StorageLimitsList> limits_, WakeupFdPtr wake)
     : limits(getLimitsOrEmpty(std::move(limits_)))
-    , has_limits(hasSizeLimits(*limits))
+    , time_limit_us(getTimeLimitUs(*limits))
+    , watch(makeExecutionStopwatch(context->getProcessListElement()))
 {
     progress.setProgressCallback(context->getProgressCallback());
     progress.setQuota(context->getQuota());
     progress.setNormalizedQueryHash(context->getNormalizedQueryHash());
     progress.setProcessListElement(context->getProcessListElement());
-}
 
-bool ReadBudget::hasLimits() const
-{
-    return has_limits;
+    if (const auto query_status = progress.getProcessListElement())
+        query_status->addReadLimitWakeup(std::move(wake));
 }
 
 bool ReadBudget::tryAccount(UInt64 rows, UInt64 bytes)
@@ -98,9 +122,29 @@ bool ReadBudget::isExhausted()
     if (is_exhausted)
         return true;
 
+    const auto query_status = progress.getProcessListElement();
     const bool is_query_killed = !progress.onProgress(0, 0, /*storage_limits=*/{});
-    is_exhausted = is_query_killed || isSizeLimitReached(*limits, getPromisedSize(progress.getProcessListElement()));
+    is_exhausted = is_query_killed
+        || isSizeLimitReached(*limits, getPromisedSize(query_status))
+        || isTimeLimitReached(*limits, watch.elapsedNanoseconds());
+
+    if (is_exhausted && query_status)
+        query_status->notifyReadLimitReached();
+
     return is_exhausted;
+}
+
+std::optional<Int64> ReadBudget::getRemainingTimeMs() const
+{
+    const bool is_time_limit_ahead = time_limit_us.has_value() && !is_exhausted;
+    if (!is_time_limit_ahead)
+        return std::nullopt;
+
+    const UInt64 elapsed_us = watch.elapsedMicroseconds();
+    if (elapsed_us > *time_limit_us)
+        return 0;
+    else
+        return static_cast<Int64>(std::min<UInt64>((*time_limit_us - elapsed_us) / 1000 + 1, max_remaining_time_ms));
 }
 
 }

@@ -12,6 +12,8 @@
 #include <base/types.h>
 #endif
 
+#include <memory>
+
 namespace DB
 {
 
@@ -79,5 +81,7 @@ private:
 #endif
 #endif
 };
+
+using WakeupFdPtr = std::shared_ptr<WakeupFd>;
 
 }

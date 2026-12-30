@@ -10,7 +10,7 @@ using namespace DB;
 
 TEST(SubscriptionEnrichment, NotEnrichedWhenPromotionBlocked)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     /// Part [5, 5] is visible but a committing block at 2 sits in the gap below it, so promotion is blocked.
     LocalPartsByPartition local_parts;
@@ -29,7 +29,7 @@ TEST(SubscriptionEnrichment, NotEnrichedWhenPromotionBlocked)
 
 TEST(SubscriptionEnrichment, EnrichedWhenContiguousFromStart)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     /// Partition "p" is contiguous from the beginning, so it is fully consumed with no gap.
     LocalPartsByPartition local_parts;
@@ -46,7 +46,7 @@ TEST(SubscriptionEnrichment, EnrichedWhenContiguousFromStart)
 
 TEST(SubscriptionEnrichment, PartialRoundAdvancesReadablePartition)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     /// "b" is readable but "a" has an in-flight block in its gap, so the round advances "b" and leaves "a" untouched.
     LocalPartsByPartition local_parts;
@@ -66,7 +66,7 @@ TEST(SubscriptionEnrichment, PartialRoundAdvancesReadablePartition)
 
 TEST(SubscriptionEnrichment, PromoterOnlyPartitionIsNotEnriched)
 {
-    MergeTreeBoundsSubscription sub(1, 0);
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     /// Partition "p" has an in-flight (committing) block known to the promoter but no visible local part yet.
     LocalPartsByPartition local_parts;
