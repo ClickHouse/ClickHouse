@@ -56,6 +56,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool cache_temporarily_for_merges;
     extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
+    extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
     extern const MergeTreeSettingsUInt64 merge_max_block_size_bytes;
 }
@@ -130,6 +131,7 @@ private:
     size_t current_range_end = 0;
 
     /// A block takes the granules of the range while they fit, and it is at least one granule
+    size_t full_granule_rows = 0;
     size_t max_block_size_rows = 0;
     size_t max_block_size_bytes = 0;
     std::unique_ptr<MergeTreeBlockSizePredictor> size_predictor;
@@ -248,6 +250,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     if (!one_granule_per_block && !read_task_info->data_part_info->isCompactPart())
     {
         const auto storage_settings = storage.getSettings();
+        full_granule_rows = (*storage_settings)[MergeTreeSetting::index_granularity];
         max_block_size_rows = (*storage_settings)[MergeTreeSetting::merge_max_block_size];
         max_block_size_bytes = (*storage_settings)[MergeTreeSetting::merge_max_block_size_bytes];
     }
@@ -331,12 +334,16 @@ try
         : max_block_size_rows;
     const size_t last_mark = std::min(current_range_end, index_granularity.getMarksCountWithoutFinal());
 
+    /// A granule with less than `index_granularity` rows is limited by `index_granularity_bytes`, so its rows are wide.
+    /// It is read alone: the writer sizes granules by the average row of a block, and in a block that also has narrow rows
+    /// the granules with the wide rows would exceed `index_granularity_bytes`.
     size_t rows_to_read = current_rows_to_read;
     size_t end_mark = current_mark + 1;
-    for (; end_mark < last_mark; ++end_mark)
+    const bool can_take_more_granules = index_granularity.getMarkRows(current_mark) >= full_granule_rows;
+    for (; can_take_more_granules && end_mark < last_mark; ++end_mark)
     {
         const size_t rows_in_mark = index_granularity.getMarkRows(end_mark);
-        if (rows_to_read + rows_in_mark > max_rows)
+        if (rows_in_mark < full_granule_rows || rows_to_read + rows_in_mark > max_rows)
             break;
         rows_to_read += rows_in_mark;
     }

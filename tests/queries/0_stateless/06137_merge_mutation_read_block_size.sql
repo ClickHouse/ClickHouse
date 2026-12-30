@@ -9,6 +9,7 @@ SET allow_nondeterministic_mutations = 1;
 
 DROP TABLE IF EXISTS t_read_block_horizontal;
 DROP TABLE IF EXISTS t_read_block_bytes;
+DROP TABLE IF EXISTS t_read_block_wide_rows;
 DROP TABLE IF EXISTS t_read_block_vertical;
 DROP TABLE IF EXISTS t_read_block_projection;
 
@@ -49,6 +50,18 @@ ALTER TABLE t_read_block_bytes ADD COLUMN merge_block UInt64 DEFAULT blockSize()
 OPTIMIZE TABLE t_read_block_bytes FINAL;
 SELECT 'merge with bytes limit', min(merge_block) > 10, max(merge_block) <= 100, count() FROM t_read_block_bytes;
 
+-- A granule limited by `index_granularity_bytes` is not read together with others. Otherwise a block with narrow and wide rows
+-- would give granules of wide rows that exceed `index_granularity_bytes`.
+CREATE TABLE t_read_block_wide_rows (id UInt64, s String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8192, index_granularity_bytes = 10000, min_bytes_for_wide_part = 0,
+    merge_max_block_size = 8192, merge_max_block_size_bytes = '10Mi', vertical_merge_algorithm_min_rows_to_activate = 1000000000;
+
+INSERT INTO t_read_block_wide_rows SELECT number, repeat('a', 1000) FROM numbers(2000);
+ALTER TABLE t_read_block_wide_rows ADD COLUMN merge_block UInt64 DEFAULT blockSize();
+OPTIMIZE TABLE t_read_block_wide_rows FINAL;
+SELECT 'merge with wide rows', max(merge_block) <= 10, count() FROM t_read_block_wide_rows;
+
 -- In a vertical merge with adaptive granularity every block of the merged key columns becomes a granule,
 -- so the key columns are still read one granule at a time and the merged part keeps the granularity.
 CREATE TABLE t_read_block_vertical (id UInt64, s String, v UInt64)
@@ -84,5 +97,6 @@ FROM t_read_block_projection AS l JOIN mergeTreeProjection(currentDatabase(), t_
 
 DROP TABLE t_read_block_horizontal;
 DROP TABLE t_read_block_bytes;
+DROP TABLE t_read_block_wide_rows;
 DROP TABLE t_read_block_vertical;
 DROP TABLE t_read_block_projection;
