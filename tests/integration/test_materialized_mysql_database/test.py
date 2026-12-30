@@ -377,6 +377,9 @@ def check_restricted_diagnostics(db):
         node.query(f"DROP USER IF EXISTS {user}")
         node.query(f"CREATE USER {user}")
         node.query(f"GRANT SYSTEM SYNC DATABASE REPLICA ON {db}.* TO {user}")
+        # `select_from_system_db_requires_grant` is enabled in the tests.
+        node.query(f"GRANT SELECT ON system.materialized_mysql_tables TO {user}")
+        node.query(f"GRANT SELECT ON system.materialized_mysql_databases TO {user}")
     node.query(f"GRANT SELECT ON {db}.t TO mm_table_reader")
     node.query(f"GRANT SHOW TABLES ON {db}.* TO mm_metadata_reader")
     node.query(f"GRANT SELECT ON {db}.* TO mm_policy_reader")
