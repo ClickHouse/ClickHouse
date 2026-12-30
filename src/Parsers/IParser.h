@@ -23,6 +23,7 @@ struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
 struct FailedDataTypeReadings;
+struct FailedEvalQueryReadings;
 
 namespace ErrorCodes
 {
@@ -107,6 +108,10 @@ struct Expected
 
     /// Positions where reading a data type for a cast failed in this parse; copies share it.
     std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
+    /// Positions where the table function `eval` failed to read its argument as a query in this parse; copies share it,
+    /// also the copy that reading works on.
+    std::shared_ptr<FailedEvalQueryReadings> failed_eval_query_readings;
 
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState
