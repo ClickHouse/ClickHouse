@@ -34,15 +34,15 @@ public:
     [[nodiscard]] const SharedHeader & getInputRunHeader() const { return input_run_header; }
     [[nodiscard]] const SharedHeader & getSeenRunHeader() const { return seen_run_header; }
     [[nodiscard]] const SharedHeader & getMergedHeader() const { return merged_header; }
+    /// By names, because the keys have different positions in the headers of input runs and of seen runs.
     [[nodiscard]] const SortDescription & getKeySortDescription() const { return key_sort_description; }
-    /// The order that sorts a seen run and merges its chunks: the order of the final merge's inputs, because
+    /// The same keys in `getInputRunHeader`.
+    [[nodiscard]] const PositionalSortDescription & getInputRunSortDescription() const { return input_run_sort_description; }
+    /// The order of `getSeenRunHeader` that sorts a seen run and merges its chunks: the order of the final merge's inputs, because
     /// binary-distinct keys can compare equal while carrying different seen counts. With the window end 1, as
     /// in `DISTINCT` and `LIMIT 1 BY`, every seen count is 1 and cannot order rows with equal keys, so the keys
     /// alone give the same order, and a single key column gets the specialized sort and merge cursors.
-    [[nodiscard]] const SortDescription & getSeenRunSortDescription() const
-    {
-        return group_limit_end == 1 ? key_sort_description : run_sort_description;
-    }
+    [[nodiscard]] const PositionalSortDescription & getSeenRunSortDescription() const { return seen_run_sort_description; }
     [[nodiscard]] NameAndTypePair getSeenRowsColumn() const { return {seen_rows_column_name, seen_rows_type}; }
     [[nodiscard]] size_t getSeenRowsBytes() const { return seen_rows_type->getSizeOfValueInMemory(); }
     [[nodiscard]] const SortDescription & getArrivalNumberSortDescription() const { return arrival_number_sort_description; }
@@ -81,10 +81,11 @@ private:
     SharedHeader seen_run_header;
     SharedHeader merged_header;
     SortDescription key_sort_description;
+    PositionalSortDescription input_run_sort_description;
     /// The order of the final merge's inputs (see `GroupLimitSortedAlgorithm::inputSortDescription`): the keys,
     /// then the seen counts descending; key comparisons ignore the seen counts.
-    SortDescription run_sort_description;
-    /// The number of input rows seen per group before spilling, the last column of `run_sort_description`.
+    PositionalSortDescription seen_run_sort_description;
+    /// The number of input rows seen per group before spilling, the last column of a seen run.
     /// The name differs from the names of the input-run columns, which lack it.
     String seen_rows_column_name;
     SortDescription arrival_number_sort_description;
