@@ -2,6 +2,7 @@
 
 #include <Parsers/IParserBase.h>
 
+#include <array>
 #include <string_view>
 #include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -212,6 +213,7 @@ namespace DB
     MR_MACROS(EXCEPT_DATA_FROM_TABLE, "EXCEPT DATA FROM TABLE") \
     MR_MACROS(EXCEPT_DATA_FROM_TABLES, "EXCEPT DATA FROM TABLES") \
     MR_MACROS(EXCEPT, "EXCEPT") \
+    MR_MACROS(EXCHANGE_DATABASES, "EXCHANGE DATABASES") \
     MR_MACROS(EXCHANGE_DICTIONARIES, "EXCHANGE DICTIONARIES") \
     MR_MACROS(EXCHANGE_TABLES, "EXCHANGE TABLES") \
     MR_MACROS(EXECUTE, "EXECUTE") \
@@ -457,6 +459,7 @@ namespace DB
     MR_MACROS(PRIMARY_KEY, "PRIMARY KEY") \
     MR_MACROS(PRIORITY, "PRIORITY") \
     MR_MACROS(PRIMARY, "PRIMARY") \
+    MR_MACROS(PROCTIME, "PROCTIME") \
     MR_MACROS(PROFILE, "PROFILE") \
     MR_MACROS(PROFILES, "PROFILES") \
     MR_MACROS(PROJECTION, "PROJECTION") \
@@ -539,6 +542,7 @@ namespace DB
     MR_MACROS(SET, "SET") \
     MR_MACROS(SETTING, "SETTING") \
     MR_MACROS(SETTINGS, "SETTINGS") \
+    MR_MACROS(SFTP, "SFTP") \
     MR_MACROS(SHARDS, "SHARDS") \
     MR_MACROS(SHARED, "SHARED") \
     MR_MACROS(SHOW_ACCESS, "SHOW ACCESS") \
@@ -570,6 +574,7 @@ namespace DB
     MR_MACROS(SUBPARTITION_BY, "SUBPARTITION BY") \
     MR_MACROS(SUBPARTITION, "SUBPARTITION") \
     MR_MACROS(SUBPARTITIONS, "SUBPARTITIONS") \
+    MR_MACROS(SUBSTRAIT, "SUBSTRAIT") \
     MR_MACROS(SUSPEND, "SUSPEND") \
     MR_MACROS(SYNC, "SYNC") \
     MR_MACROS(SYNTAX, "SYNTAX") \
@@ -579,6 +584,7 @@ namespace DB
     MR_MACROS(TABLES, "TABLES") \
     MR_MACROS(TAG, "TAG") \
     MR_MACROS(TAGS, "TAGS") \
+    MR_MACROS(TAIL, "TAIL") \
     MR_MACROS(TEMPORARY_TABLE, "TEMPORARY TABLE") \
     MR_MACROS(TEMPORARY, "TEMPORARY") \
     MR_MACROS(TEST, "TEST") \
@@ -624,6 +630,7 @@ namespace DB
     MR_MACROS(VALUES, "VALUES") \
     MR_MACROS(VARYING, "VARYING") \
     MR_MACROS(VIEW, "VIEW") \
+    MR_MACROS(VIEWS, "VIEWS") \
     MR_MACROS(VISIBLE, "VISIBLE") \
     MR_MACROS(WATERMARK, "WATERMARK") \
     MR_MACROS(WEEK, "WEEK") \
@@ -772,9 +779,9 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::array<TokenType, 2> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(TokenType first, TokenType second) : token_types{first, second} {}
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }

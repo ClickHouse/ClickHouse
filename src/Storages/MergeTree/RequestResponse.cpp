@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
@@ -120,6 +121,24 @@ void ParallelReadResponse::deserialize(ReadBuffer & in, UInt64 replica_pr_protoc
     description.deserialize(in, replica_pr_protocol_version);
     if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID)
         readStringBinary(stream_id, in);
+}
+
+void ParallelReplicasDataflowStatistics::serialize(WriteBuffer & out) const
+{
+    writeIntBinary(key, out);
+    writeVarUInt(statistics.input_bytes, out);
+    writeVarUInt(statistics.duplicated_bytes, out);
+    writeVarUInt(statistics.output_bytes, out);
+    writeVarUInt(statistics.total_rows_to_read, out);
+}
+
+void ParallelReplicasDataflowStatistics::deserialize(ReadBuffer & in)
+{
+    readIntBinary(key, in);
+    readVarUInt(statistics.input_bytes, in);
+    readVarUInt(statistics.duplicated_bytes, in);
+    readVarUInt(statistics.output_bytes, in);
+    readVarUInt(statistics.total_rows_to_read, in);
 }
 
 

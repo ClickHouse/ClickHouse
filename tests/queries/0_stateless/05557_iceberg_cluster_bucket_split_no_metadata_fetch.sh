@@ -26,7 +26,7 @@ for granularity in file bucket; do
     echo "--- ${granularity}"
     ${CLICKHOUSE_CLIENT} --log_comment="${CLICKHOUSE_TEST_UNIQUE_NAME}_${granularity}" \
         --enable_parallel_replicas=1 --max_parallel_replicas=2 --cluster_for_parallel_replicas='test_cluster_two_shards_localhost' \
-        --parallel_replicas_for_cluster_engines=1 --cluster_table_function_split_granularity="${granularity}" --cluster_table_function_buckets_batch_size=0 \
+        --parallel_replicas_for_cluster_engines=1 --cluster_table_function_split_granularity="${granularity}" --cluster_table_function_buckets_batch_size=0 --cluster_table_function_split_by_split_offsets=0 \
         --query "SELECT count(), sum(id) FROM ${TABLE}"
 done
 

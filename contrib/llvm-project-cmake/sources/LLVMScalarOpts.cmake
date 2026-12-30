@@ -68,7 +68,6 @@ set(LLVMSCALAROPTS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Reassociate.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Reg2Mem.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/RewriteStatepointsForGC.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Scalar.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/ScalarizeMaskedMemIntrin.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/Scalarizer.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Scalar/SCCP.cpp

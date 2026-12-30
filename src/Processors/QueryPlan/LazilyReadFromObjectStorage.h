@@ -5,7 +5,7 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/prepareReadingFromFormat.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <optional>
 #include <Common/PaddedSpan.h>

@@ -99,6 +99,12 @@ const std::vector<Chart> & getCharts()
             },
         },
         {
+            "Write-through bytes already in cache (bytes/second)",
+            {
+                {"Ignored", "sum(ProfileEvent_CachedWriteBufferIgnoredBytes)"},
+            },
+        },
+        {
             "Cache size (bytes)",
             {
                 {"Size", "sum(CurrentMetric_FilesystemCacheSize)"},

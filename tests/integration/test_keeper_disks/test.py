@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 import os
 
+import boto3
 import pytest
 from minio.deleteobjects import DeleteObject
 
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import ClickHouseCluster
+from helpers.mock_servers import start_s3_mock
 import time
 
 import logging
@@ -35,6 +37,11 @@ def started_cluster():
 
     finally:
         cluster.shutdown()
+
+
+@pytest.fixture(scope="module")
+def broken_s3(started_cluster):
+    return start_s3_mock(started_cluster, "broken_s3", "8083")
 
 
 def get_fake_zk(nodename, timeout=30.0):
@@ -306,3 +313,98 @@ def test_snapshots_with_disks(started_cluster):
 
     finally:
         stop_zk(node_zk)
+
+
+def get_event(node, event):
+    return int(
+        node.query(
+            f"SELECT sum(value) FROM system.events WHERE event = '{event}'"
+        ).strip()
+    )
+
+
+def wait_for_event_increase(node, event, before):
+    start_time = time.time()
+    while get_event(node, event) == before:
+        assert time.time() - start_time < 60, f"{event} did not increase after 60s"
+        time.sleep(0.5)
+
+
+def schedule_snapshot(node):
+    # Fails while the previous snapshot creation is still finishing.
+    start_time = time.time()
+    while True:
+        result = keeper_utils.send_4lw_cmd(cluster, node, "csnp")
+        if result.isdigit():
+            return
+        assert time.time() - start_time < 60, f"csnp: {result}"
+        time.sleep(0.5)
+
+
+def test_snapshot_write_fails_mid_upload_to_s3(started_cluster, broken_s3):
+    # Keeper writes a snapshot to the disk while serializing it, so here a part upload fails
+    # with the snapshot file half written.
+    prefix = "snapshots_broken_s3/"
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}",
+        aws_access_key_id=started_cluster.minio_access_key,
+        aws_secret_access_key=started_cluster.minio_secret_key,
+        region_name="us-east-1",
+    )
+
+    def incomplete_uploads():
+        # MinIO takes a non-empty prefix of this listing as an exact key, so filter here.
+        return [
+            upload["Key"]
+            for page in s3.get_paginator("list_multipart_uploads").paginate(
+                Bucket=started_cluster.minio_bucket
+            )
+            for upload in page.get("Uploads", [])
+            if upload["Key"].startswith(prefix)
+        ]
+
+    def snapshot_objects():
+        return list_s3_objects(started_cluster, prefix, exclude_tmp=False)
+
+    broken_s3.reset()
+    setup_storage(
+        started_cluster,
+        node_snapshot,
+        "<snapshot_storage_disk>snapshot_broken_s3<\\/snapshot_storage_disk>"
+        "<log_storage_disk>log_local<\\/log_storage_disk>",
+        cleanup_disks=True,
+    )
+
+    node_zk = get_fake_zk("node_snapshot")
+    try:
+        node_zk.create("/test_broken_s3")
+        # Incompressible data, so that the snapshot takes several parts of 5 MiB.
+        for _ in range(20):
+            node_zk.create("/test_broken_s3/node", os.urandom(1000000), sequence=True)
+    finally:
+        stop_zk(node_zk)
+
+    assert snapshot_objects() == []
+    failed_before = get_event(node_snapshot, "KeeperSnapshotCreationsFailed")
+    created_before = get_event(node_snapshot, "KeeperSnapshotCreations")
+    uploads_before = get_event(node_snapshot, "DiskS3CreateMultipartUpload")
+
+    broken_s3.setup_at_part_upload(count=1000000, after=1)
+    schedule_snapshot(node_snapshot)
+    wait_for_event_increase(
+        node_snapshot, "KeeperSnapshotCreationsFailed", failed_before
+    )
+
+    assert get_event(node_snapshot, "DiskS3CreateMultipartUpload") > uploads_before
+    assert get_event(node_snapshot, "KeeperSnapshotCreations") == created_before
+    assert snapshot_objects() == []
+    assert incomplete_uploads() == []
+
+    broken_s3.reset()
+    schedule_snapshot(node_snapshot)
+    wait_for_event_increase(node_snapshot, "KeeperSnapshotCreations", created_before)
+
+    objects = snapshot_objects()
+    assert len(objects) == 1 and objects[0].startswith("snapshot_"), objects
+    assert incomplete_uploads() == []
