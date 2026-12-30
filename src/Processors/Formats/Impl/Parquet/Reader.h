@@ -630,7 +630,6 @@ struct Reader
         /// The shared plan given to `addSteps`; null if there is none, and the reader splits the PREWHERE itself. The PREWHERE steps
         /// come from the plan if `addSteps` returned true; otherwise the PREWHERE runs as one step.
         AdaptivePrewhereStepOrder::PlanPtr plan;
-        /// Given to `addSteps`: the step that compares rows with the TopN threshold is left out.
         bool without_top_k_filter = false;
         VectorWithMemoryTracking<Step> steps;
         /// By primitive column: the step that reads it first, 0 for the main step, `SIZE_MAX` if it is never decoded.
@@ -689,8 +688,8 @@ struct Reader
     /// The steps in the planned order of the PREWHERE steps.
     FileSteps planned_file_steps;
     std::mutex reordered_file_steps_mutex;
-    /// The other steps a row subgroup ran, keyed by their plan and `without_top_k_filter` and made on first use. `nullopt` if
-    /// `addSteps` failed for the plan: its row subgroups run `planned_file_steps`.
+    /// The other steps a row subgroup ran, by plan and `without_top_k_filter`, made on first use. `nullopt` if `addSteps` failed for
+    /// the plan: its row subgroups run `planned_file_steps`.
     MapWithMemoryTracking<std::pair<const AdaptivePrewhereStepOrder::Plan *, bool>, std::optional<FileSteps>> reordered_file_steps
         TSA_GUARDED_BY(reordered_file_steps_mutex);
     /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs the planned order.
@@ -860,8 +859,7 @@ struct Reader
     bool outputColumnIsReadAsStored(size_t output_column_idx) const;
     /// The inputs of `dag` for which `outputColumnIsReadAsStored` holds.
     NameSet getColumnsReadAsStored(const ActionsDAG & dag) const;
-    /// Sets `file_steps` of a row subgroup, in the order `prewhere_step_order` chooses now, and without the comparison with the TopN
-    /// threshold if it drops too few rows now.
+    /// Sets `file_steps` of a row subgroup, in the order `prewhere_step_order` chooses now.
     void chooseFileSteps(RowSubgroup & row_subgroup, const RowGroup & row_group);
 
     /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that

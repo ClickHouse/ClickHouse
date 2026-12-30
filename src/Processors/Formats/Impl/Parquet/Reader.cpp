@@ -5736,14 +5736,13 @@ NameSet Reader::getColumnsReadAsStored(const ActionsDAG & dag) const
 void Reader::chooseFileSteps(RowSubgroup & row_subgroup, const RowGroup & row_group)
 {
     row_subgroup.file_steps = &planned_file_steps;
-    /// A row subgroup with no row to read runs no step.
+    /// A row subgroup with no row to read runs no step. One in a row group with `filter_passes_all_rows` runs no step of a segment.
     /// With `prewhere_intermediates`, the planned steps run: the slots are made once, for them.
     if (!prewhere_intermediates.empty() || row_subgroup.filter.rows_pass == 0)
         return;
     const bool without_top_k_filter = topKFilterStepColumn()
         && format_filter_info->top_k_filter->threshold_tracker->shouldSkipFilter(row_subgroup.filter.rows_pass);
     auto plan = planned_file_steps.plan;
-    /// A row subgroup of a row group with `filter_passes_all_rows` runs no step of a segment.
     if (prewhere_step_order && !row_group.filter_passes_all_rows)
         plan = prewhere_step_order->choosePlan();
     if (plan == planned_file_steps.plan && !without_top_k_filter)

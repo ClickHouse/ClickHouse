@@ -75,17 +75,12 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
     return best_row;
 }
 
-/// Comparing rows with the threshold costs more than it saves while almost no row is dropped. So if both this comparison and all
-/// of them together dropped less than 10% of their rows, as many next rows as were compared so far are read without it.
-/// The rows of all threads count together: a thread that reads the best values passes all its rows while the others drop theirs.
 void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
 {
-    /// Read before this comparison is counted: a thread that stores the end late must not renew rows that others have already skipped.
+    /// The order of these operations matters: a late thread must not renew rows already skipped, nor count rows without their drops.
     const UInt64 rows_skipped = filter_rows_skipped.load();
-    /// The dropped rows are added before the compared ones and read after them: the total has the drops of each comparison it counts.
     filter_rows_dropped.fetch_add(rows_dropped);
     const UInt64 total_rows = filter_rows_compared.fetch_add(rows) + rows;
-    /// The heap gives up at the same ratio, see `TopKAggregationHeapBase::shouldFreeze`.
     if (10 * rows_dropped < rows && 10 * filter_rows_dropped.load() < total_rows)
         filter_rows_skip_end.store(rows_skipped + total_rows);
 }

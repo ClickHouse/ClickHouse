@@ -42,9 +42,8 @@ public:
     void setSharedByPlanCopies() { shared_by_plan_copies.store(true, std::memory_order_relaxed); }
     bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
 
-    /// Called with the result of each comparison of rows with the threshold.
+    /// While comparing rows with the threshold drops almost none, as many next rows as were compared so far are read without it.
     void recordFilteredRows(size_t rows, size_t rows_dropped);
-    /// Whether the next `rows` rows are to be read without that comparison.
     bool shouldSkipFilter(size_t rows);
 
 protected:
