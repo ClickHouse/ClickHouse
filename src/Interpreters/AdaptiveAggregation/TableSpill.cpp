@@ -1,11 +1,12 @@
 /// The write of a producer's table to disk, and how the merge takes the states of the table's groups. A group
 /// becomes a record of its key and its serialized states (see `SpilledGroupRecord`) in the spill stream of its
-/// partition, next to the staged records. So no table is on disk: the producer frees its table and starts an
-/// empty one, and the adaptive merge reads the groups back partition by partition, as it reads the staged
-/// records. The merge can deserialize a batch of large states on the pool.
+/// partition, next to the staged records. The producer releases a completed table or empties its active
+/// table. The adaptive merge reads the groups back partition by partition, as it reads the staged records.
+/// It can deserialize a batch of large states on the pool.
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <optional>
 #include <utility>
 
@@ -50,11 +51,42 @@ namespace
 /// much, so it stays in the cache.
 constexpr size_t spilled_states_arena_bytes = 64 << 10;
 
+struct GroupBlock
+{
+    PaddedPODArray<char> records;
+    size_t groups = 0;
+    size_t large_state_bytes = 0;
+
+    /// `PaddedPODArray` rounds the allocation up to a power of two after adding the padding.
+    /// Reserving that padding within the budget keeps the last record from doubling the allocation.
+    static size_t payloadCapacity(size_t budget)
+    {
+        constexpr size_t padding = decltype(records)::pad_left + decltype(records)::pad_right;
+        chassert(std::has_single_bit(budget) && budget > padding);
+        return budget - padding;
+    }
+
+    char * append(size_t bytes, const SpilledGroupStates & states)
+    {
+        const size_t offset = records.size();
+        records.resize(offset + bytes);
+        ++groups;
+        large_state_bytes += states.largeStateBytes();
+        return records.data() + offset;
+    }
+
+    void clear()
+    {
+        records.clear();
+        groups = 0;
+        large_state_bytes = 0;
+    }
+};
+
 }
 
-/// Writes a table to the partition streams, buffering at most one bucket of groups at a time.
-/// `Method` is the two-level method of the table, which is two-level, or single-level with an index of its cells by
-/// the partitions of the layout.
+/// Writes an indexed table one partition at a time. A two-level table has no partition index, so
+/// the writer distributes the cells of one bucket among its partitions. `Method` is the two-level method.
 template <typename Method>
 class Aggregator::TableGroupsWriter
 {
@@ -68,8 +100,8 @@ public:
         , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.min_free_disk_space)
         , large_threshold(std::max(table.memoryUsage() / ADAPTIVE_AGGREGATION_NUM_BUCKETS, adaptive_large_states_min_bytes))
         , states_out([this]() -> WriteBuffer & { return startStreamedGroup(*current_group); })
-        , records(/*num_partitions_=*/layout.partitionsPerBucket(), /*partitions_per_group_=*/layout.partitionsPerBucket())
-        , large_state_bytes(layout.partitionsPerBucket(), 0)
+        , blocks(table.hasCellIndex() ? 1 : layout.partitionsPerBucket())
+        , block_limit(GroupBlock::payloadCapacity(adaptive_group_buffer_bytes / blocks.size()))
     {
     }
 
@@ -78,13 +110,28 @@ public:
         if constexpr (keeps_null_key_slot<Method>)
             writeNullGroup();
 
-        for (size_t i = 0; i < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++i)
+        const auto add_group = [&](const auto & key, auto && mapped, size_t hash) { addGroup(key, mapped, hash); };
+        if (table.hasCellIndex())
         {
-            const size_t bucket = (first_bucket + i) % ADAPTIVE_AGGREGATION_NUM_BUCKETS;
-            forEachCellOfBucket<Method>(
-                table, layout, bucket, [&](const auto & key, auto && mapped, size_t hash) { addGroup(key, mapped, hash); });
-            writeBatch();
-            appendRecords(bucket, BlockKind::Groups);
+            const auto & index = table.cellIndex();
+            const size_t start = layout.firstPartition(first_bucket);
+            for (size_t i = 0; i < index.numPartitions(); ++i)
+            {
+                first_partition = (start + i) % index.numPartitions();
+                index.forEachCell<AdaptiveBucketTable<Method>>(first_partition, first_partition + 1, add_group);
+                finishRange();
+            }
+        }
+        else
+        {
+            auto & data = getDataVariant<Method>(table).data;
+            for (size_t i = 0; i < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++i)
+            {
+                const size_t bucket = (first_bucket + i) % ADAPTIVE_AGGREGATION_NUM_BUCKETS;
+                first_partition = layout.firstPartition(bucket);
+                forEachBucketCell(data.impls[bucket], add_group);
+                finishRange();
+            }
         }
         return written;
     }
@@ -103,7 +150,13 @@ private:
         size_t states_end = 0;
         UInt64 rank = 0;
         bool streamed = false;
-        bool is_null = false;
+        BlockKind kind = BlockKind::Groups;
+
+        /// A standalone block can hold the separate `NULL` group, which has no hash.
+        [[nodiscard]] size_t partition(const AdaptivePartitionLayout & partition_layout) const
+        {
+            return kind == BlockKind::NullGroup ? 0 : partition_layout.partitionOf(hash);
+        }
     };
 
     /// Takes a group of the table into the batch. The states of the groups and the bytes of their string keys lie in
@@ -113,6 +166,7 @@ private:
     template <typename Key, typename Mapped>
     void ALWAYS_INLINE addGroup(const Key & key, [[maybe_unused]] const Mapped & mapped, size_t hash)
     {
+        chassert(layout.partitionOf(hash) >= first_partition && layout.partitionOf(hash) < first_partition + blocks.size());
         Group & group = batch[batch_size];
         group.key = key;
         group.hash = hash;
@@ -123,7 +177,8 @@ private:
             if (!aggregator.is_simple_count)
                 prefetch({mapped, aggregator.total_size_of_aggregate_states});
         }
-        if (++batch_size == batch.size())
+        ++batch_size;
+        if (batch_size == batch.size())
             writeBatch();
     }
 
@@ -156,25 +211,38 @@ private:
                 const SpilledGroupStates states = statesView(group, states_begin);
                 states_begin = group.states_end;
 
-                if (group.streamed)
-                    continue;
-
-                const size_t partition = layout.partitionOf(group.hash);
-                const size_t sub = layout.subOf(partition);
-                [[maybe_unused]] const char * record = format.append(records, sub, group.key, group.hash, states);
-                if (states.large)
-                    large_state_bytes[sub] += states.bytes.size();
-
-                chassert(
-                    !table.isTwoLevel()
-                    || format.hash(getDataVariant<Method>(table).data.impls[Method::Data::getBucketFromHash(group.hash)], record)
-                        == group.hash);
-
-                if (records.allocatedChunkBytes() >= adaptive_group_buffer_bytes)
-                    appendRecords(layout.bucketOf(partition), BlockKind::Groups);
+                if (!group.streamed)
+                    appendGroup(group, states);
             }
         }
         batch_size = 0;
+    }
+
+    void appendGroup(const Group & group, const SpilledGroupStates & states)
+    {
+        const size_t partition = layout.partitionOf(group.hash);
+        auto & block = blocks[partition - first_partition];
+        const size_t bytes = format.bytesFor(group.key, states);
+        if (block.records.size() + bytes > block_limit) [[unlikely]]
+        {
+            flushBlock(partition, block);
+            if (bytes > block_limit)
+            {
+                writeSingleGroup(group, states);
+                return;
+            }
+        }
+
+        writeKeyedRecord(block.append(bytes, states), group, states);
+    }
+
+    void writeKeyedRecord(char * record, const Group & group, const SpilledGroupStates & states) const
+    {
+        format.write(record, group.key, group.hash, states);
+        chassert(
+            !table.isTwoLevel()
+            || format.hash(getDataVariant<Method>(table).data.impls[Method::Data::getBucketFromHash(group.hash)], record)
+                == group.hash);
     }
 
     void serializeStates(Group & group)
@@ -183,7 +251,7 @@ private:
         {
             if (format.states_field.with_rank)
                 group.rank = getCountState(
-                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index]);
+                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
 
             current_group = &group;
             states_out.startGroup();
@@ -209,21 +277,35 @@ private:
         group.states_end = states_out.size();
     }
 
+    /// The `NULL` group, an oversized group and a streamed group's header each occupy a separate
+    /// block. Allocating their exact sizes keeps the reusable blocks within budget.
+    [[nodiscard]] PaddedPODArray<char> singleGroupRecord(const Group & group, const SpilledGroupStates & states) const
+    {
+        if (group.kind == BlockKind::NullGroup)
+        {
+            PaddedPODArray<char> record(format.states_field.bytesFor(states));
+            format.states_field.write(record.data(), states);
+            return record;
+        }
+
+        PaddedPODArray<char> record(format.bytesFor(group.key, states));
+        writeKeyedRecord(record.data(), group, states);
+        return record;
+    }
+
     /// Only the key and rank fit in the record. The states follow it in the same partition.
     WriteBuffer & startStreamedGroup(const Group & group)
     {
-        const SpilledGroupStates states{.rank = group.rank, .bytes = {}};
-        PartitionedRecordBuffer header(1, 1);
-        if (group.is_null)
-        {
-            const size_t bytes = format.states_field.bytesFor(states);
-            char * record = header.append(0, bytes);
-            format.states_field.write(record, states);
-            return streams.startStreamedGroup(/*partition=*/0, BlockKind::NullGroup, {record, bytes});
-        }
+        const auto header = singleGroupRecord(group, {.rank = group.rank, .bytes = {}});
+        return streams.startStreamedGroup(group.partition(layout), group.kind, {header.data(), header.size()});
+    }
 
-        const char * record = format.append(header, 0, group.key, group.hash, states);
-        return streams.startStreamedGroup(layout.partitionOf(group.hash), BlockKind::Groups, {record, format.bytes(record)});
+    void writeSingleGroup(const Group & group, const SpilledGroupStates & states)
+    {
+        const auto record = singleGroupRecord(group, states);
+        written.bytes += streams.appendGroups(
+            group.partition(layout), group.kind, {record.data(), record.size()}, 1, states.largeStateBytes());
+        ++written.groups;
     }
 
     SpilledGroupStates statesView(const Group & group, size_t begin) const
@@ -232,20 +314,21 @@ private:
         return {.rank = group.rank, .large = bytes > large_threshold, .bytes = {states_out.data() + begin, bytes}};
     }
 
-    /// Appends one block per nonempty partition of `bucket`. The NULL group gets a block of its own.
-    void appendRecords(size_t bucket, BlockKind kind)
+    void finishRange()
     {
-        records.finishAppending();
-        for (size_t sub = 0; sub < layout.partitionsPerBucket(); ++sub)
-        {
-            const size_t groups = records.recordsOf(sub);
-            if (!groups)
-                continue;
-            const size_t large_bytes = std::exchange(large_state_bytes[sub], 0);
-            written.groups += groups;
-            written.bytes += streams.append(layout.firstPartition(bucket) + sub, kind, records, sub, large_bytes);
-        }
-        records.clear();
+        writeBatch();
+        for (size_t i = 0; i < blocks.size(); ++i)
+            flushBlock(first_partition + i, blocks[i]);
+    }
+
+    void flushBlock(size_t partition, GroupBlock & block)
+    {
+        if (!block.groups)
+            return;
+        written.groups += block.groups;
+        written.bytes += streams.appendGroups(
+            partition, BlockKind::Groups, {block.records.data(), block.records.size()}, block.groups, block.large_state_bytes);
+        block.clear();
     }
 
     /// Writes the NULL key that the table keeps in a slot of its own to partition 0, whose merge unit also takes the
@@ -257,18 +340,13 @@ private:
             return;
 
         Group group;
-        group.is_null = true;
+        group.kind = BlockKind::NullGroup;
         if constexpr (MapAggregationMethod<Method>)
             group.mapped = key->state;
         states_out.clear();
         serializeStates(group);
-        if (group.streamed)
-            return;
-        const SpilledGroupStates states = statesView(group, /*begin=*/0);
-        format.states_field.write(records.append(/*partition=*/0, format.states_field.bytesFor(states)), states);
-        if (states.large)
-            large_state_bytes[0] = states.bytes.size();
-        appendRecords(/*bucket=*/0, BlockKind::NullGroup);
+        if (!group.streamed)
+            writeSingleGroup(group, statesView(group, /*begin=*/0));
     }
 
     const Aggregator & aggregator;
@@ -288,35 +366,61 @@ private:
     std::array<Group, adaptive_table_group_batch> batch{};
     size_t batch_size = 0;
 
-    /// The records of the current bucket and the bytes of large states in each partition.
-    PartitionedRecordBuffer records;
-    PODArray<size_t> large_state_bytes;
+    /// The blocks cover consecutive partitions, starting at `first_partition`. An indexed walk
+    /// needs one block. A bucket walk needs one per partition of the bucket.
+    size_t first_partition = 0;
+    VectorWithMemoryTracking<GroupBlock> blocks;
+    const size_t block_limit;
 
     WrittenGroups written;
 };
 
-Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const
+Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const
 {
-    /// A single-level table is read bucket by bucket through an index of its cells, which spares its conversion.
+    /// The merge uses each table's ranks to prune groups without reading them back.
+    adaptive.ensureTopKBins();
+    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.bucket_top_k.prunes(), /*max_rank_per_bucket=*/nullptr);
+
+    /// The index gives the writer each partition without converting the table to two levels. The
+    /// scope guard releases it under the same memory tracker even if the write fails.
     const AdaptivePartitionLayout & layout = adaptive.session->layout;
     if (!table.isTwoLevel())
         table.indexCells(layout.numPartitions(), [&](UInt64 hash) { return layout.partitionOf(hash); });
+    SCOPE_EXIT(table.dropCellIndex());
 
     WrittenGroups written;
+    switch (table.type)
+    {
 #define M(NAME) \
-    else if (table.type == AggregatedDataVariants::Type::NAME || table.type == AggregatedDataVariants::Type::NAME##_two_level) \
-        written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write();
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        case AggregatedDataVariants::Type::NAME: \
+        case AggregatedDataVariants::Type::NAME##_two_level: \
+            written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write(); \
+            break;
+        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
-    else
-        throw Exception(
-            ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT,
-            "The adaptive aggregation cannot spill a table of variant {}", table.getMethodName());
+        default:
+            throw Exception(
+                ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT,
+                "The adaptive aggregation cannot spill a table of variant {}", table.getMethodName());
+    }
 
-    table.dropCellIndex();
+    chassert(written.groups == table.sizeWithoutOverflowRow());
+    adaptive.spilled_groups += written.groups;
+    adaptive.spilled_group_bytes += written.bytes;
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationTableSpills);
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledGroups, written.groups);
     return written;
+}
+
+size_t Aggregator::spillCompletedTables(AdaptiveAggregationProducer & adaptive) const
+{
+    /// These tables no longer take rows. Writing them leaves the active table and its phase alone.
+    while (!adaptive.completed_tables.empty())
+    {
+        writeTableGroups(*adaptive.completed_tables.back(), adaptive);
+        adaptive.completed_tables.pop_back();
+    }
+    return std::exchange(adaptive.completed_table_bytes, 0);
 }
 
 void Aggregator::spillAdaptiveTable(
@@ -325,21 +429,21 @@ void Aggregator::spillAdaptiveTable(
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
 
-    /// The merge uses the ranks recorded here to prune groups without reading them back.
-    adaptive.ensureTopKBins();
-    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
-
+    const bool was_frozen = adaptive.isFrozen();
     WrittenGroups written;
     {
-        /// The table's tracker measures what the write frees, so the memory of the write goes to the
-        /// aggregator's: the index of the cells, the buffers of the records and those of the streams, which
-        /// outlive the write.
+        /// The table's tracker measures what emptying the table frees. Charge the producer's
+        /// bins and samples, the temporary cell index and the spill buffers to the aggregator.
         std::optional<MemoryTrackerSwitcher> aggregator_scope;
         if (aggregator_tracker)
             aggregator_scope.emplace(aggregator_tracker);
+
         written = writeTableGroups(table, adaptive);
+
+        /// The learned keys went with the table. A thawed producer stays on the baseline path.
+        if (!adaptive.isBaseline())
+            adaptive.learnAgain();
     }
-    chassert(written.groups == table.sizeWithoutOverflowRow());
 
     /// The producer goes on with an empty table of the same type.
     if (adaptiveStatesHaveDestructors())
@@ -351,25 +455,15 @@ void Aggregator::spillAdaptiveTable(
     CurrentThread::flushUntrackedMemory();
     adaptive.emptied_table_bytes = table.memoryUsage();
 
-    adaptive.spilled_groups += written.groups;
-    adaptive.spilled_group_bytes += written.bytes;
-
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationTableSpills);
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledGroups, written.groups);
-    if (adaptive.isFrozen())
+    if (was_frozen)
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationFrozenTableSpills);
     LOG_TRACE(
         log,
         "Adaptive aggregation: spilled the {} local table, {} groups ({} bytes), and kept {} bytes",
-        adaptive.isBaseline() ? "thawed" : (adaptive.isFrozen() ? "frozen" : "learning"),
+        adaptive.isBaseline() ? "thawed" : (was_frozen ? "frozen" : "learning"),
         written.groups,
         written.bytes,
         adaptive.emptied_table_bytes);
-
-    /// The keys that a learning or frozen producer had learned went with the table. The baseline path needs none
-    /// and is final (see `AdaptiveAggregationProducer::BaselineState`).
-    if (!adaptive.isBaseline())
-        adaptive.learnAgain();
 }
 
 void Aggregator::serializeGroupStates(ConstAggregateDataPtr states, WriteBuffer & out) const
