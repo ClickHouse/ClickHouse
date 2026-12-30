@@ -22,12 +22,13 @@ namespace ErrorCodes
 }
 
 /// Implements Decimal(P, S), where P is precision, S is scale.
-/// Maximum precisions for underlying types are:
-/// Int32    9
-/// Int64   18
-/// Int128  38
-/// Int256  76
-/// Int512  153
+/// The precision determines the underlying type:
+/// Int32    1..9
+/// Int64   10..18
+/// Int128  19..38
+/// Int256  39..76
+/// Int512  77..153
+/// The type name doesn't contain the underlying type, so a precision outside the range of the underlying type is not allowed.
 /// Operation between two decimals leads to Decimal(P, S), where
 ///     P is one of (9, 18, 38, 76, 153); equals to the maximum precision for the biggest underlying type of operands.
 ///     S is maximum scale of operands. The allowed valuas are [0, precision]

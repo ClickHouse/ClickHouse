@@ -50,6 +50,9 @@ public:
     VectorWithMemoryTracking<size_t>
     bindInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header, size_t first_position = 0);
 
+    /// The same for inputs with known positions: `inputs[i]` reads column `i`, or is nullptr when no input reads it.
+    void bindInputsByPosition(const ActionsDAG::NodeRawConstPtrs & inputs, size_t first_position = 0);
+
     /// Puts a projection on top of `child` that returns the computed `outputs` first, then the untouched `child` columns at `passing_by`.
     /// If nothing would change, as with a rename, it makes no projection and returns `child` as is.
     SubstraitResult<ConvertedRelation> convertProjection(
