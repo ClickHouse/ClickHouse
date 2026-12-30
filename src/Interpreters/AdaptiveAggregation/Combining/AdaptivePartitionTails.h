@@ -41,40 +41,30 @@ protected:
 /// the key of its partition's tail can combine into the tail instead of staging a record of its own, by the
 /// rules of the aggregation's records (see `AdaptiveMissCombiner`). The tails outlive blocks, so a row can
 /// combine whenever no other key of its partition was staged since its key's last record, wherever the block
-/// boundaries fall. For example, the
-/// misses A, B, A stage three records when A and B share a partition, and two when they do not, because the
-/// second A then combines into the first.
+/// boundaries fall. For example, the misses A, B, A stage three records when A and B share a partition.
+/// In different partitions the second A combines into the first, so the producer stages two records.
 ///
-/// A tail is pending while its record is still a descriptor of the producer's batch of misses, and written
-/// once the writer appended the record (see `Aggregator::appendDelayedRecords`), which then reports where it
-/// put the records of the batch (see `recordsWritten`). Only the writer appends, in the order of the batch,
-/// so a pending tail is its partition's last descriptor of the batch, and a written tail is its partition's
-/// last record, which only it may roll back (see `rollback`). Every staging writes the whole batch, so no
-/// pending tail outlives the block of its descriptor.
+/// When any row of a fixed-width key serves, the tail needs only the key, even across blocks.
+/// Otherwise the tail is pending while its record is a descriptor of the batch of misses. It becomes
+/// written when the writer reports the record's position (see `recordsWritten`). The writer appends the
+/// whole batch in order, so the last descriptor of a partition becomes its last record. Only that tail
+/// can roll back the record (see `rollback`). No pending tail outlives its block.
 ///
-/// A tail keeps its key as the kernel probes it: a fixed-width key by value, and a string-like key as a view
-/// into the block while pending and into its record once written. The tails belong to one frozen phase and
-/// one fill of the producer's records: the producer drops them when it freezes, when it spills its records
-/// and when it hands them over.
+/// Fixed-width keys form a dense array so a lookup can compare the key directly. A string-like
+/// key points into the block while pending and into its record once written. Its hash filters
+/// out mismatches before the lookup reads the bytes. The producer drops the tails when it
+/// freezes, when it spills its records and when it hands them over.
 ///
 /// The misses look the tails up only while that pays, as the gate of the tails decides (see
 /// `AdaptiveTailsGate`): the tails are open or closed. Tails that close empty themselves, because the
 /// records staged past them are no tails (see `addLookups`).
-///
-/// While the tails are open, every miss of a kernel whose records combine looks its partition's tail up,
-/// while the probes of the frozen table keep evicting the cache. The hashes and the states of the tails are
-/// therefore kept apart from the rest, so the lookup of a miss that matches no tail reads an array of 8
-/// bytes per partition, 8 KiB for 1024 partitions, which stays in the cache. The rest of a tail is read only
-/// when the hashes match. The ranks of the tails' rows are kept apart too, in an array sized by the ordering
-/// groups of the row selection, so the tails of an aggregation without them keep none (see `ranksOf`).
 template <typename RecordKey>
 class AdaptivePartitionTails final : public IAdaptivePartitionTails
 {
 public:
-    /// What a tail holds besides its hash and its state.
+    /// What a tail needs to follow a record from its descriptor to the partition buffer.
     struct Tail
     {
-        RecordKey key{};
         union
         {
             /// The descriptor of a pending tail in the batch.
@@ -93,6 +83,8 @@ public:
 
     /// `partitions_` are the producer's partitions, of `layout_`, which hold the records of the written
     /// tails. The caller guarantees that the tails go before the records are spilled or handed over.
+    /// `key_only` means that a matching key suffices to combine a miss. String-like keys still need
+    /// the written record because the key points into it.
     /// `compared_arguments_` are the compared arguments of the block's rows when a miss combines only into a
     /// record whose rows it repeats in them (see `AdaptiveMissCombine::compares`), or null. The watch of
     /// closed tails then counts a record as a repeat only when its arguments repeat too (see
@@ -101,6 +93,7 @@ public:
     AdaptivePartitionTails(
         const AdaptivePartitionLayout & layout_,
         PartitionedRecordBuffer & partitions_,
+        bool key_only,
         AdaptiveRowArguments * compared_arguments_,
         size_t ordering_groups_)
         : IAdaptivePartitionTails(layout_)
@@ -109,9 +102,10 @@ public:
         , compared_arguments(compared_arguments_)
         , num_partitions(layout_.numPartitions())
         , ordering_groups(ordering_groups_)
-        , hashes(std::make_unique<UInt64[]>(num_partitions))
+        , keys(std::make_unique<RecordKey[]>(num_partitions))
+        , hashes(adaptive_key_stages_bytes<RecordKey> ? std::make_unique<UInt64[]>(num_partitions) : nullptr)
         , states(std::make_unique<State[]>(num_partitions))
-        , tails(std::make_unique<Tail[]>(num_partitions))
+        , tails(needsRecord(key_only) ? std::make_unique<Tail[]>(num_partitions) : nullptr)
         , ranks(ordering_groups ? std::make_unique<Int64[]>(num_partitions * ordering_groups) : nullptr)
     {
     }
@@ -120,6 +114,9 @@ public:
 
     /// Whether the misses look the tails up.
     [[nodiscard]] bool isOpen() const { return gate.isOpen(); }
+
+    /// Whether the writer needs to report the positions of the records in the current batch.
+    [[nodiscard]] bool tracksRecords() const { return tails && isOpen(); }
 
     /// Whether the misses of the next block look the tails up: what `startBlock` will return (see
     /// `AdaptiveTailsGate::isOpenForNextBlock`).
@@ -146,23 +143,26 @@ public:
 
     /// Direct combining leaves no descriptors for hits, so the gate watches the original runs.
     template <typename Data>
-    void watchClosedRuns(std::span<const RecordKey> keys, const Data & data)
+    void watchClosedRuns(std::span<const RecordKey> input, const Data & data)
     {
-        gate.watchClosedRuns(keys, data);
+        gate.watchClosedRuns(input, data);
     }
 
-    /// The tail of the partition when it is a record of `key` with `hash`, or null. The key of a pending tail
-    /// is compared only when `pending_keys_comparable`: a kernel whose key views do not outlive their row
-    /// keeps no pending keys.
-    Tail * ALWAYS_INLINE find(size_t partition, UInt64 hash, const RecordKey & key, bool pending_keys_comparable)
+    /// A fixed-width key can be compared directly. A string-like key may refer to a block
+    /// that is no longer available, so check the state before reading its bytes.
+    [[nodiscard]] bool ALWAYS_INLINE matches(size_t partition, UInt64 hash, const RecordKey & key, bool pending_keys_comparable) const
     {
-        if (hashes[partition] != hash)
-            return nullptr;
-        const State state = states[partition];
-        if (state == State::empty || (state == State::pending && !pending_keys_comparable))
-            return nullptr;
-        Tail & tail = tails[partition];
-        return tail.key == key ? &tail : nullptr;
+        if constexpr (!adaptive_key_stages_bytes<RecordKey>)
+            return keys[partition] == key && states[partition] != State::empty;
+        else
+        {
+            if (hashes[partition] != hash)
+                return false;
+            const State state = states[partition];
+            if (state == State::empty || (state == State::pending && !pending_keys_comparable))
+                return false;
+            return keys[partition] == key;
+        }
     }
 
     [[nodiscard]] bool ALWAYS_INLINE isPending(size_t partition) const { return states[partition] == State::pending; }
@@ -204,19 +204,26 @@ public:
     /// the tail starts and updates them when a slot moves.
     [[nodiscard]] Int64 * ALWAYS_INLINE ranksOf(size_t partition) { return ranks.get() + partition * ordering_groups; }
 
-    /// Makes descriptor `descriptor` of the batch, a record of `key` with `hash`, the pending tail of the
-    /// partition. The caller sets its ranks (see `ranksOf`).
-    void ALWAYS_INLINE setPending(size_t partition, UInt32 descriptor, UInt64 hash, const RecordKey & key)
+    /// Keeps the last key of the partition. Only a tail that follows the record needs its
+    /// descriptor. The caller sets its ranks when the selection orders rows (see `ranksOf`).
+    template <bool key_only>
+    void ALWAYS_INLINE setLast(size_t partition, UInt32 descriptor, UInt64 hash, const RecordKey & key)
     {
-        hashes[partition] = hash;
-        states[partition] = State::pending;
-        Tail & tail = tails[partition];
-        tail.key = key;
-        tail.descriptor = descriptor;
+        keys[partition] = key;
+        if constexpr (adaptive_key_stages_bytes<RecordKey>)
+            hashes[partition] = hash;
+        if constexpr (needsRecord(key_only))
+        {
+            chassert(tails);
+            states[partition] = State::pending;
+            tails[partition].descriptor = descriptor;
+        }
+        else
+            states[partition] = State::key_only;
     }
 
-    /// Returns whether the tails will follow the written records. Closed tails watch the original
-    /// misses, including those the shared combiner may remove.
+    /// Returns whether the tails are open. Closed tails watch the original misses, including
+    /// those the shared combiner may remove.
     [[nodiscard]] bool startBatch(const AdaptiveMissBatch & batch)
     {
         if (gate.isOpen())
@@ -234,7 +241,7 @@ public:
     template <typename Format>
     void recordsWritten(const Format & format, std::span<char * const> positions)
     {
-        chassert(isOpen());
+        chassert(tracksRecords());
         if constexpr (Format::with_count)
             add_to_count = &Format::addToCount;
         for (size_t partition = 0; partition < num_partitions; ++partition)
@@ -245,7 +252,7 @@ public:
             chassert(tail.descriptor < positions.size());
             char * record = positions[tail.descriptor];
             if constexpr (adaptive_key_stages_bytes<RecordKey>)
-                tail.key = format.readKey(record, hashes[partition]);
+                keys[partition] = format.readKey(record, hashes[partition]);
             tail.counter = nullptr;
             if constexpr (Format::with_count)
                 tail.counter = record;
@@ -261,9 +268,13 @@ public:
     }
 
 private:
+    /// The writer supplies the storage for string-like keys and for records that a later miss can update.
+    static constexpr bool needsRecord(bool key_only) { return adaptive_key_stages_bytes<RecordKey> || !key_only; }
+
     enum class State : UInt8
     {
         empty,
+        key_only,
         pending,
         written,
     };
@@ -276,6 +287,7 @@ private:
     /// Arrays rather than vectors: hardened libc++ checks the bounds of every `std::vector` index, which
     /// every miss of the kernel would pay several times. The states start empty. `ranks` holds
     /// `ordering_groups` ranks per partition (see `ranksOf`).
+    std::unique_ptr<RecordKey[]> keys;
     std::unique_ptr<UInt64[]> hashes;
     std::unique_ptr<State[]> states;
     std::unique_ptr<Tail[]> tails;

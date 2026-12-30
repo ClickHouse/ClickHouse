@@ -349,7 +349,7 @@ void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
         /// while a group looks the tail of its partition up once, however many rows it has, so the gate of
         /// the tails gets the lookups that found their key and the records that the others started.
         constexpr auto kind = AdaptiveMissCombine::counts();
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*compares_arguments=*/false, /*ordering_groups=*/0);
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*key_only=*/false, /*selection=*/nullptr);
         AdaptiveLocalProbes probes;
         size_t group = 0;
         if (tails.startBlock())
@@ -457,7 +457,7 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
         static_assert(SharedMethod::Data::NUM_BUCKETS == ADAPTIVE_AGGREGATION_NUM_BUCKETS);
         /// Tails that are open, or that reopen at this block, look the misses up, so the kernel stages the
         /// block.
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*compares_arguments=*/false, /*ordering_groups=*/0);
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*key_only=*/params.aggregates_size == 0, /*selection=*/nullptr);
         if (tails.isOpenForNextBlock())
             return false;
 

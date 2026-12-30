@@ -81,14 +81,14 @@ namespace
         }
     }
 
-    /// Open tails follow their records. With closed tails, only shared counts need the positions.
+    /// Only tails that follow their records and shared counts need the positions.
     /// Compile both loops because every extra instruction limits the cache misses the appends can overlap.
     template <typename RecordKey, typename Record, typename Append>
     ALWAYS_INLINE void appendRecords(
         AdaptiveAggregationProducer & producer, const Record & format, bool publish_counts, const Append & append)
     {
         auto * tails = producer.tryGetTails<RecordKey>();
-        const bool track_tails = tails && tails->isOpen();
+        const bool track_tails = tails && tails->tracksRecords();
         chassert(!track_tails || !publish_counts);
         if (!track_tails && !publish_counts)
         {

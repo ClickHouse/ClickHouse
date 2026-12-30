@@ -479,8 +479,7 @@ namespace adaptive_producer_detail
         size_t row_end,
         const Probe & probe)
     {
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(
-            /*compares_arguments=*/kind.compares, /*ordering_groups=*/kind.orders() ? selection->ordering_groups.size() : 0);
+        auto & tails = adaptive.getOrCreateTails<RecordKey>(kind.records == AdaptiveMissRecords::keys, selection);
         AdaptiveLocalProbes probes;
         size_t row = row_begin;
         if (tails.startBlock())

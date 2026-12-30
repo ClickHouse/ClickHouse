@@ -684,15 +684,18 @@ struct AdaptiveAggregationProducer
     std::unique_ptr<IAdaptivePartitionTails> tails;
 
     /// The tails, typed by `RecordKey`, the record key of the aggregation, which the first call of a frozen
-    /// phase creates. `compares_arguments` tells that a miss combines only into a record whose rows it
-    /// repeats in `row_arguments`, and `ordering_groups` is the number of ordering groups of the row selection
-    /// (see `AdaptivePartitionTails`). The caller guarantees that the producer is frozen.
+    /// phase creates. A fixed-width key alone needs no record positions. The row selection determines
+    /// which arguments and ranks the tails compare. The caller guarantees that the producer is frozen.
     template <typename RecordKey>
-    AdaptivePartitionTails<RecordKey> & getOrCreateTails(bool compares_arguments, size_t ordering_groups)
+    AdaptivePartitionTails<RecordKey> & getOrCreateTails(bool key_only, const AdaptiveRowSelection * selection)
     {
         if (!tails)
             tails = std::make_unique<AdaptivePartitionTails<RecordKey>>(
-                session->layout, *partitions, compares_arguments ? &row_arguments : nullptr, ordering_groups);
+                session->layout,
+                *partitions,
+                key_only,
+                selection && selection->compares() ? &row_arguments : nullptr,
+                selection ? selection->ordering_groups.size() : 0);
         return assert_cast<AdaptivePartitionTails<RecordKey> &>(*tails);
     }
 
