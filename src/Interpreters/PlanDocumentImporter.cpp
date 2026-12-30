@@ -1537,6 +1537,58 @@ private:
         return true;
     }
 
+    /// Whether the step returns only rows of its input, and each column of the input unchanged under its name.
+    static bool keepsValuesOfColumns(const IQueryPlanStep & step)
+    {
+        return typeid_cast<const LimitStep *>(&step) || typeid_cast<const OffsetStep *>(&step) || typeid_cast<const LimitByStep *>(&step)
+            || typeid_cast<const DistinctStep *>(&step) || typeid_cast<const WindowStep *>(&step)
+            || typeid_cast<const GatherExchangeStep *>(&step);
+    }
+
+    /// Gives the columns of `order` the names that they have in the input of the step. Returns false when the step
+    /// calculates one of them.
+    static bool renameToInputOfStep(SortDescription & order, const IQueryPlanStep & step)
+    {
+        const ActionsDAG * actions = nullptr;
+        if (const auto * expression_step = typeid_cast<const ExpressionStep *>(&step))
+            actions = &expression_step->getExpression();
+        else if (const auto * filter_step = typeid_cast<const FilterStep *>(&step))
+            actions = &filter_step->getExpression();
+        else
+            return keepsValuesOfColumns(step);
+
+        for (auto & element : order)
+        {
+            const auto * column = actions->tryFindInOutputs(element.column_name);
+            while (column && column->type == ActionsDAG::ActionType::ALIAS)
+                column = column->children.front();
+            if (!column || column->type != ActionsDAG::ActionType::INPUT)
+                return false;
+            element.column_name = column->result_name;
+        }
+        return true;
+    }
+
+    /// `property` is the one of the rows of `input`. It has one name for each sort column, but a `project` node can return
+    /// the column under more names. So this also looks for `order` below the steps that only rename columns.
+    static bool isSortedBy(QueryPlan::Node & input, const QueryPlanOptimizations::SortingProperty & property, SortDescription order)
+    {
+        if (property.sort_description.hasPrefix(order))
+            return true;
+        /// Otherwise a step above the sort lost a part of the order.
+        if (property.sort_description.size() < order.size())
+            return false;
+
+        auto * plan_node = &input;
+        while (plan_node->children.size() == 1 && renameToInputOfStep(order, *plan_node->step))
+        {
+            plan_node = plan_node->children.front();
+            if (QueryPlanOptimizations::getSortingProperty(*plan_node).sort_description.hasPrefix(order))
+                return true;
+        }
+        return false;
+    }
+
     /// The rows of `input` must come sorted by `order`: in one stream, or, with `partition_columns`, with all rows
     /// of a group of these columns in one stream. The answer comes from the rules that the optimizer has for the
     /// plan of a query, so that the importer has no rules of its own about the order of rows.
@@ -1546,7 +1598,7 @@ private:
     {
         using Scope = QueryPlanOptimizations::SortingProperty::SortScope;
         const auto property = QueryPlanOptimizations::getSortingProperty(input);
-        const bool is_sorted = property.sort_description.hasPrefix(order);
+        const bool is_sorted = isSortedBy(input, property, order);
         const bool is_one_stream = property.sort_scope == Scope::Global;
         const bool keeps_groups_together = is_one_stream || merges_streams
             || (partition_columns && QueryPlanOptimizations::hasWholeGroupsInEachStream(input, *partition_columns));

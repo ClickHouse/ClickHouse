@@ -80,6 +80,48 @@ RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
   {"id": "w", "op": "window", "input": "p", "partition_by": ["v_city"], "order_by": ["v_day ASC"],
    "functions": ["sum(v_total) AS running"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
+SELECT '-- a project node between them returns a copy of a sort column before the column, also below a limit';
+RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_city", "v_total"]},
+  {"id": "o", "op": "sort", "input": "r", "by": ["v_city ASC", "v_total ASC"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["v_total AS copy", "v_total", "v_city AS city", "v_city"]},
+  {"id": "l", "op": "limit", "input": "p", "limit": 3},
+  {"id": "w", "op": "window", "input": "l", "partition_by": ["v_city"], "order_by": ["v_total ASC"],
+   "functions": ["sum(copy) AS running"]}]}$plan$;
+RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_city", "v_total"]},
+  {"id": "o", "op": "sort", "input": "r", "by": ["v_city ASC", "v_total ASC"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["v_total", "v_total AS copy", "v_city"]},
+  {"id": "l", "op": "limit", "input": "p", "limit": 3},
+  {"id": "w", "op": "window", "input": "l", "partition_by": ["v_city"], "order_by": ["copy ASC"],
+   "functions": ["sum(copy) AS running"]}]}$plan$;
+
+SELECT '-- the copy does not have the order: it is of another column, or a fill node adds rows with other values of it';
+RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_day", "v_total"]},
+  {"id": "o", "op": "sort", "input": "r", "by": ["v_total ASC"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["v_total", "v_day AS copy"]},
+  {"id": "w", "op": "window", "input": "p", "order_by": ["copy ASC"], "functions": ["count() AS visits"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_total"]},
+  {"id": "o", "op": "sort", "input": "r", "by": ["v_total ASC"]},
+  {"id": "p", "op": "project", "input": "o", "columns": ["v_total", "v_total AS copy"]},
+  {"id": "f", "op": "fill", "input": "p", "by": ["v_total ASC WITH FILL STEP 5"]},
+  {"id": "w", "op": "window", "input": "f", "order_by": ["copy ASC"], "functions": ["count() AS visits"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- the planner puts the cast of `lag_lead_use_nulls` before the sort column: the document, its rows, then the query';
+EXPLAIN plan_document = 1
+SELECT lag(v_total) OVER (ORDER BY v_total) AS previous FROM t_doc_visits WHERE v_total < 30
+SETTINGS lag_lead_use_nulls = 1, query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1, optimize_read_in_order = 0,
+    query_plan_reuse_storage_ordering_for_window_functions = 0, query_plan_execute_functions_after_sorting = 1;
+RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_total"], "filter": "v_total < 30"},
+  {"id": "o", "op": "sort", "input": "r", "by": ["v_total ASC"]},
+  {"id": "c", "op": "project", "input": "o", "columns": ["_CAST(v_total, 'Nullable(UInt64)') AS _CAST_1", "v_total"]},
+  {"id": "w", "op": "window", "input": "c", "order_by": ["v_total ASC"], "functions": ["lag(_CAST_1) AS lag_1"]},
+  {"id": "p", "op": "project", "input": "w", "columns": ["lag_1 AS previous"]}]}$plan$ SETTINGS lag_lead_use_nulls = 1;
+SELECT lag(v_total) OVER (ORDER BY v_total) AS previous FROM t_doc_visits WHERE v_total < 30 SETTINGS lag_lead_use_nulls = 1;
+
 SELECT '-- the upper window node also takes the order when both nodes have the same partition keys, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_visits", "columns": ["v_city", "v_day", "v_total"]},

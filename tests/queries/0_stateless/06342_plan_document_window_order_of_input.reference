@@ -44,6 +44,27 @@ c0	1	180	720	720
 -- the sort node sorts by other columns
 -- the sort node gives the rows to threads by more keys, so a thread can have a part of a partition
 -- a project node between them computes a sort column again
+-- a project node between them returns a copy of a sort column before the column, also below a limit
+0	0	c0	c0	0
+30	30	c0	c0	30
+60	60	c0	c0	90
+0	0	c0	0
+30	30	c0	30
+60	60	c0	90
+-- the copy does not have the order: it is of another column, or a fill node adds rows with other values of it
+-- the planner puts the cast of `lag_lead_use_nulls` before the sort column: the document, its rows, then the query
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total"], "filter": "v_total < 30"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v_total ASC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["_CAST(v_total, \'Nullable(UInt64)\') AS _CAST_1", "v_total"]},
+  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["v_total ASC"], "functions": ["lag(_CAST_1) AS lag_1"]},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["lag_1 AS previous"]}]}
+\N
+0
+10
+\N
+0
+10
 -- the upper window node also takes the order when both nodes have the same partition keys, then the same query
 c0	0	0	0	1
 c0	0	150	150	2
