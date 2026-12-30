@@ -722,7 +722,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
         for (size_t i = 0; i < directories.size(); ++i)
         {
             if (scheduled_shards < listing_shards.size() && shard_every && i % shard_every == 0)
-                runner.enqueueAndKeepTrack([&, name_prefix = listing_shards[scheduled_shards++]] { list_files_shard(name_prefix); });
+            {
+                runner.enqueueAndKeepTrack([&, name_prefix = listing_shards[scheduled_shards]] { list_files_shard(name_prefix); });
+                ++scheduled_shards;
+            }
 
             auto & directory = directories[i];
 
