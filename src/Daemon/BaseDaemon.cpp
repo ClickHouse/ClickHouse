@@ -4,6 +4,7 @@
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
+#include <Common/KernelFileDescriptor.h>
 #include <base/errnoToString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
@@ -408,17 +409,19 @@ void BaseDaemon::closeFDs()
     const int daemon_launcher_fd = getDaemonLauncherDescriptor();
     if (fs::is_directory(proc_path)) /// Hooray, proc exists
     {
-        /// in /proc/self/fd directory filenames are numeric file descriptors.
+        /// in /proc/self/fd directory filenames are numeric file descriptors (kernel ones, see KernelFileDescriptor.h).
         /// Iterate directory separately from closing fds to avoid closing iterated directory fd.
-        VectorWithMemoryTracking<int> fds;
+        VectorWithMemoryTracking<int> kernel_fds;
         for (const auto & path : fs::directory_iterator(proc_path))
-            fds.push_back(parse<int>(path.path().filename()));
+            kernel_fds.push_back(parse<int>(path.path().filename()));
 
-        for (const auto & fd : fds)
+        for (const auto & kernel_fd : kernel_fds)
         {
-            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
+            /// An inherited descriptor may have no descriptor of the program (-1): it is closed as well.
+            int fd = fromKernelFileDescriptor(kernel_fd);
+            if (kernel_fd > 2 && (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)))
             {
-                int err = ::close(fd);
+                int err = closeKernelFileDescriptor(kernel_fd);
                 /// NOTE: it is OK to ignore error here since at least one fd
                 /// is already closed (for proc_path), and there can be some
                 /// tricky cases, likely.
@@ -435,11 +438,12 @@ void BaseDaemon::closeFDs()
         if (max_fd == -1)
 #endif
             max_fd = 256; /// bad fallback
-        for (int fd = 3; fd < max_fd; ++fd)
+        for (int kernel_fd = 3; kernel_fd < max_fd; ++kernel_fd)
         {
-            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
+            int fd = fromKernelFileDescriptor(kernel_fd);
+            if (fd < 0 || (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd))
             {
-                int err = ::close(fd);
+                int err = closeKernelFileDescriptor(kernel_fd);
                 /// NOTE: it is OK to get EBADF here, since it is simply
                 /// iterator over all possible fds, without any checks does
                 /// this process has this fd or not.
@@ -508,11 +512,7 @@ void BaseDaemon::initializeImpl(Application & self)
     /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
     /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
     /// hidden by the isolation of the filesystem in `beforeStartingThreads`.
-    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, ""
-#if USE_SSL
-    , true // skip loading encryption keys from ZK
-#endif
-    );
+    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, "", /* skip_zk_encryption_keys = */ true);
 
     /// No thread but the background threads of jemalloc has been started up to this point, and `Jemalloc::setup`
     /// below configures them.
@@ -748,6 +748,10 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 #else
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
+#if defined(OS_LINUX)
+    /// Inherited by every thread created from here on: only the signal listener unblocks them (see `SignalListener::run`).
+    blockSignals(processDirectedHandledSignals());
+#endif
 
     /// Setup signal handlers.
     HandledSignals::instance().setupTerminateHandler();
@@ -785,7 +789,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 void BaseDaemon::startSignalListener()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The signal listener thread only drains the signal pipe; it must never run a signal handler itself.
+    /// The signal listener thread drains the signal pipe; on Linux it unblocks the process-directed signals only while it waits.
     /// Poco already blocks `SIGQUIT`, `SIGTERM` and `SIGPIPE` in every thread it starts, but not the rest
     /// of the asynchronously delivered handled signals. Block them here, so that the thread inherits the
     /// mask at creation (doing it inside `SignalListener::run` would leave a window right after the start),
@@ -865,7 +869,6 @@ void BaseDaemon::onTerminateRequestSignal()
 void BaseDaemon::waitForTerminationRequest()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// NOTE: as we already process signals via pipe, we don't have to block them with sigprocmask in threads
     signal_listener->waitForTerminationRequest();
 #elif defined(OS_WINDOWS)
     std::unique_lock lock(termination_request_mutex);

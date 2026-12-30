@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -7,6 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 user="user03801_${CLICKHOUSE_DATABASE}_$RANDOM"
 db=${CLICKHOUSE_DATABASE}
+uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
 
 ${CLICKHOUSE_CLIENT} <<EOF
 CREATE TABLE $db.test_table (s String) ENGINE = MergeTree ORDER BY s;
@@ -23,7 +23,7 @@ ${CLICKHOUSE_CLIENT} --user $user --query "
 " 2>&1 | grep -q "ACCESS_DENIED" && echo "ACCESS_DENIED" || echo "NO ERROR"
 
 ${CLICKHOUSE_CLIENT} --user $user --query "
-  ATTACH VIEW $db.test_mv UUID '8025ef9c-d735-4c16-ab4c-7f1f5110d049'
+  ATTACH VIEW $db.test_mv UUID '$uuid'
   (s String) SQL SECURITY NONE
   AS SELECT * FROM $db.test_table;
 " 2>&1 | grep -q "ACCESS_DENIED" && echo "ACCESS_DENIED" || echo "NO ERROR"
@@ -31,7 +31,7 @@ ${CLICKHOUSE_CLIENT} --user $user --query "
 ${CLICKHOUSE_CLIENT} --query "GRANT ALLOW SQL SECURITY NONE ON *.* TO $user;"
 
 ${CLICKHOUSE_CLIENT} --user $user --query "
-  ATTACH VIEW $db.test_mv UUID '7025ef9c-d735-4c16-ab4c-7f1f5110d049'
+  ATTACH VIEW $db.test_mv UUID '$uuid'
   (s String) SQL SECURITY NONE
   AS SELECT * FROM $db.test_table
   SETTINGS send_logs_level = 'error';

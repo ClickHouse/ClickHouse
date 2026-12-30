@@ -82,7 +82,7 @@ ChunkPartitioner::ChunkPartitioner(
                 id_to_iceberg_type[field_id] = field_type.extract<String>();
         }
     }
-    const auto canonical_iceberg_types = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_fields);
+    const auto binary_field_ids = Iceberg::IcebergSchemaProcessor::collectIcebergFieldIdsOfType(schema_fields, Iceberg::f_binary);
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
@@ -105,9 +105,8 @@ ChunkPartitioner::ChunkPartitioner(
         if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
             source_iceberg_type = it->second;
 
-        const auto canonical_type = canonical_iceberg_types.find(source_id);
-        const bool source_is_binary = canonical_type != canonical_iceberg_types.end() && canonical_type->second == Iceberg::f_binary;
-        const auto transform_function = Iceberg::getTransformFunction(*transform_and_argument, source_is_binary);
+        const bool is_binary = binary_field_ids.contains(source_id);
+        const auto transform_function = Iceberg::getTransformFunction(*transform_and_argument, is_binary);
         auto function = factory.get(transform_function.name, context);
 
         ColumnsWithTypeAndName columns_for_function{sample_block_->getByName(column_name)};
@@ -124,6 +123,7 @@ ChunkPartitioner::ChunkPartitioner(
         functions.push_back(function);
         function_params.push_back(transform_function.argument);
         columns_to_apply.push_back(column_name);
+        source_is_binary.push_back(is_binary);
         partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
 }
@@ -140,7 +140,7 @@ void ChunkPartitioner::checkPartitionValues(const PartitionKey & key) const
 {
     for (size_t transform_ind = 0; transform_ind < key.size(); ++transform_ind)
     {
-        if (key[transform_ind].getType() != Field::Types::String)
+        if (key[transform_ind].getType() != Field::Types::String || source_is_binary[transform_ind])
             continue;
         const auto & value = key[transform_ind].safeGet<String>();
         if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))

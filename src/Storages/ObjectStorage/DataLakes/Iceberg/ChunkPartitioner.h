@@ -43,7 +43,8 @@ public:
 
     std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk, ValueCheck value_check = ValueCheck::WhenPartitioning);
 
-    /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
+    /// String partition values are stored as Avro strings in the manifest, which must be UTF-8,
+    /// except those of a `binary` source column, which are Avro bytes.
     void checkPartitionValues(const PartitionKey & key) const;
 
     [[nodiscard]] const std::vector<String> & getColumns() const { return columns_to_apply; }
@@ -63,6 +64,7 @@ private:
     std::vector<FunctionOverloadResolverPtr> functions;
     std::vector<std::optional<Iceberg::TransformArgument>> function_params;
     std::vector<String> columns_to_apply;
+    std::vector<bool> source_is_binary;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
     DataTypes transform_result_data_types;

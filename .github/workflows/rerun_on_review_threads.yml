@@ -79,7 +79,7 @@ env:
      | select(.isResolved | not)
      | .comments.nodes[0]
      | select(.author.login == "clickhouse-gh")
-     | select((.body // "") | test("^\\s*(\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
+     | select((.body // "") | test("^\\s*(<!--\\s*\\[(P2|P3|Major|Minor|Nit)\\]\\s*-->|\\[(P2|P3|Major|Minor|Nit)\\]|Nit:)"; "i") | not)
     ] | length
   # The recorded verdict is the conclusion of this job of the last `PR` run.
   # Keep in sync with JobNames.CODE_REVIEW in ci/defs/defs.py.

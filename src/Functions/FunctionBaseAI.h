@@ -22,7 +22,8 @@ class SipHash;
 namespace DB
 {
 
-static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 1024;
+/// Many older models reject values above 4096, which is why it was chosen.
+static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
 /// value arrives as a `String`; the kind tells the resolver how to parse each one into its real type
@@ -36,16 +37,18 @@ enum class AIParamKind
 
 /// Declarative description of one parameter an AI function accepts in its trailing
 /// `Map(String, String)` argument. Each function declares its own params; `FunctionBaseAI`
-/// contributes the common ones (`credentials`, `model`, `max_tokens`).
+/// contributes the common ones (`credentials`, `model`, `max_tokens`, `temperature`).
 struct AIParamSpec
 {
     std::string_view name;
     AIParamKind kind;
-    /// `std::nullopt` => required: the resolver throws if the key is absent everywhere.
+    /// `std::nullopt` => required unless `optional`: the resolver throws if the key is absent everywhere.
     std::optional<Field> default_value;
     /// When true, a missing map key falls back to the same-named field of the named collection
     /// before falling back to `default_value` (e.g. `model`, `max_tokens`).
     bool inherit_from_collection = false;
+    /// When true and `default_value` is `std::nullopt`, an absent key stays absent in the resolved params.
+    bool optional = false;
 };
 
 /// Small, short-lived config containers (a handful of entries, not user-data-scaled), so the
@@ -106,6 +109,8 @@ public:
         SecretString api_key;
         String api_version;
         HTTPHeaderEntries headers;
+        /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
+        bool use_max_completion_tokens = false;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
         /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
@@ -208,6 +213,9 @@ protected:
     /// Function-specific parameters accepted in the trailing `Map(String, String)` argument, on top
     /// of `commonParams`. Each entry carries its own default (or is required). Default: none.
     [[nodiscard]] virtual AIParamSpecs functionParams() const { return {}; }
+
+    /// Whether a request without `temperature` is answered from the cache and stored in it.
+    [[nodiscard]] virtual bool cachesWithoutTemperature() const { return true; }
 
     /// Performs additional validation of the input arguments.
     virtual void checkSanityBeforeExecuteImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const {}

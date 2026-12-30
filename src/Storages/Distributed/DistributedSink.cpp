@@ -38,6 +38,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
@@ -140,7 +141,7 @@ bool shouldSkipShardOnInsert(const Settings & settings, int exception_code)
 
 }
 
-static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log)
+static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log, const ContextPtr & context)
 {
     if (blocksHaveEqualStructure(header, block))
         return block;
@@ -153,7 +154,7 @@ static Block adoptBlock(const Block & header, const Block & block, LoggerPtr log
         block.cloneEmpty().getColumnsWithTypeAndName(),
         header.getColumnsWithTypeAndName(),
         ActionsDAG::MatchColumnsMode::Name,
-        nullptr);
+        context);
 
     auto converting_actions = std::make_shared<ExpressionActions>(std::move(converting_dag));
     Block converted = block;
@@ -168,9 +169,10 @@ static void writeBlockConvert(
     const Block & block,
     size_t repeats,
     LoggerPtr log,
+    const ContextPtr & context,
     const std::function<void()> & check_before_push = {})
 {
-    Block adopted_block = adoptBlock(executor.getHeader(), block, log);
+    Block adopted_block = adoptBlock(executor.getHeader(), block, log, context);
     for (size_t i = 0; i < repeats; ++i)
     {
         if (check_before_push)
@@ -365,9 +367,16 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
 }
 
 
+void DistributedSink::waitForPool()
+{
+    CPULeaseParkGuard cpu_park;
+    pool->wait();
+}
+
+
 void DistributedSink::waitForJobs()
 {
-    pool->wait();
+    waitForPool();
 
     /// Neither the elapsed-time verdict below nor the job count says anything useful about an insert
     /// that is being cancelled.
@@ -407,6 +416,14 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
+
+        /// The executor keeps its CPU slot between the blocks, so park it when the job ends.
+        if (job.executor)
+            job.executor->unparkCPUSlot();
+        SCOPE_EXIT({
+            if (job.executor)
+                job.executor->parkCPUSlot();
+        });
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -536,7 +553,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
             CurrentMetrics::Increment metric_increment{CurrentMetrics::DistributedSend};
 
-            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log);
+            Block adopted_shard_block = adoptBlock(job.executor->getHeader(), shard_block, log, context);
             FailPointInjection::pauseFailPoint(FailPoints::distributed_sink_pause_before_push);
             throwIfCancelled();
             job.executor->push(adopted_shard_block);
@@ -570,7 +587,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                 job.executor->start();
             }
 
-            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, [this] { throwIfCancelled(); });
+            writeBlockConvert(*job.executor, shard_block, shard_info.getLocalNodeCount(), log, context, [this] { throwIfCancelled(); });
         }
 
         job.blocks_written += 1;
@@ -658,7 +675,7 @@ void DistributedSink::writeSync(const Block & block)
     }
     catch (...)
     {
-        pool->wait();
+        waitForPool();
         throw;
     }
 
@@ -714,13 +731,13 @@ void DistributedSink::onFinish()
         }
         catch (...)
         {
-            pool->wait();
+            waitForPool();
             throw;
         }
 
         try
         {
-            pool->wait();
+            waitForPool();
             log_performance();
         }
         catch (Exception & exception)
@@ -888,7 +905,7 @@ void DistributedSink::writeToLocal(const Cluster::ShardInfo & shard_info, const 
         PushingPipelineExecutor executor(block_io.pipeline);
 
         executor.start();
-        writeBlockConvert(executor, block, repeats, log);
+        writeBlockConvert(executor, block, repeats, log, context);
         executor.finish();
     }
     catch (...)

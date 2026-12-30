@@ -1,7 +1,10 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
+#include <Common/Hex.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -26,6 +29,19 @@ namespace ErrorCodes
 {
     extern const int UNSUPPORTED_METHOD;
     extern const int LOGICAL_ERROR;
+}
+
+
+QualifiedTableName makeQualifiedTableName(const std::string & schema, const std::string & table)
+{
+    QualifiedTableName qualified_name{schema, table};
+
+    /// `table` is empty when the source is configured with `query` instead, and there is nothing to
+    /// split into schema and table then. Parsing an empty name is a syntax error, so skip it.
+    if (qualified_name.database.empty() && !qualified_name.table.empty())
+        qualified_name = QualifiedTableName::parseFromString(qualified_name.table);
+
+    return qualified_name;
 }
 
 
@@ -529,6 +545,18 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     const auto & key_description = (*dict_struct.key)[key_index];
     const auto & type = removeNullable(*key_description.type);
     const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
+
+    if (!bytea_key_columns.empty() && bytea_key_columns.contains(key_description.name) && isStringOrFixedString(type)
+        && !column.isNullAt(row))
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
+        const auto bytes = (nullable ? nullable->getNestedColumn() : column).getDataAt(row);
+        /// Not a `'\x...'::bytea` literal: a backslash in a string constant is an escape if `standard_conforming_strings` is off.
+        writeCString("decode('", out);
+        writeString(hexString(bytes.data(), bytes.size()), out);
+        writeCString("', 'hex')", out);
+        return;
+    }
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
     if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
