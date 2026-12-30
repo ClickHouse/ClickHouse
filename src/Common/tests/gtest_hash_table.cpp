@@ -601,7 +601,10 @@ void checkGrowthAllocations()
         GrowthTrackingAllocator::peak_bytes = initial_bytes;
         const size_t growth_memory = table.estimateGrowthMemory(additional_keys);
         for (size_t i = 0; i < additional_keys; ++i)
-            table.insert(next_key++);
+        {
+            table.insert(next_key);
+            ++next_key;
+        }
         EXPECT_EQ(GrowthTrackingAllocator::peak_bytes, initial_bytes + growth_memory);
     }
 }

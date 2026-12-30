@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/StorageFile.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -247,7 +248,10 @@ size_t dotDotClimb(const std::string & pattern)
     for (const auto & segment : pathFromString(pattern))
     {
         if (segment == "..")
-            lowest = std::min(lowest, --depth);
+        {
+            --depth;
+            lowest = std::min(lowest, depth);
+        }
         else if (!segment.empty() && segment != "/" && segment != "." && segment != "**")
             ++depth;
     }
@@ -1479,7 +1483,8 @@ namespace
                     return {nullptr, std::nullopt, std::nullopt};
                 }
 
-                path = paths[current_index++];
+                path = paths[current_index];
+                ++current_index;
                 file_stat = getFileStat(path, false, -1, "File");
             } while (getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files] && file_stat.st_size == 0);
 
@@ -2005,7 +2010,8 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
     const String & compression_method,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
-    const std::optional<ArchiveInfo> & archive_info)
+    const std::optional<ArchiveInfo> & archive_info,
+    bool structure_is_required)
 {
     if (format == "Distributed")
     {
@@ -2037,14 +2043,14 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
         if (format)
             return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
 
-        return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+        return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
     }
 
     ReadBufferFromFileIterator read_buffer_iterator(paths, format, compression_method, format_settings, context);
     if (format)
         return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
 
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription StorageFile::getTableStructureFromFile(
@@ -2063,9 +2069,11 @@ std::pair<ColumnsDescription, String> StorageFile::getTableStructureAndFormatFro
     const DB::String & compression_method,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
-    const std::optional<ArchiveInfo> & archive_info)
+    const std::optional<ArchiveInfo> & archive_info,
+    bool structure_is_required)
 {
-    return getTableStructureAndFormatFromFileImpl(std::nullopt, paths, compression_method, format_settings, context, archive_info);
+    return getTableStructureAndFormatFromFileImpl(
+        std::nullopt, paths, compression_method, format_settings, context, archive_info, structure_is_required);
 }
 
 bool StorageFile::supportsSubsetOfColumns(const ContextPtr & context) const
@@ -2230,7 +2238,8 @@ void StorageFile::setStorageMetadata(const CommonArguments & args)
     else
     {
         if (format_name == "auto")
-            format_name = getTableStructureAndFormatFromFile(paths, compression_method, format_settings, args.getContext(), archive_info).second;
+            format_name = getTableStructureAndFormatFromFile(
+                paths, compression_method, format_settings, args.getContext(), archive_info, /*structure_is_required=*/false).second;
         /// We don't allow special columns in File storage.
         if (!args.columns.hasOnlyOrdinary())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table engine File doesn't support special columns like MATERIALIZED, ALIAS or EPHEMERAL");
@@ -3857,19 +3866,6 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     return key;
 }
 
-std::optional<size_t> StorageFileSource::SplitFile::getNumRows() const
-{
-    size_t rows = 0;
-    for (const auto & bucket : buckets)
-    {
-        auto bucket_rows = bucket->getNumRows();
-        if (!bucket_rows)
-            return std::nullopt;
-        rows += *bucket_rows;
-    }
-    return rows;
-}
-
 StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
     const FormatFilterInfoPtr & format_filter_info, const UUID & query_condition_cache_table_id, RWLockImpl::LockHolder & read_lock) const
 {
@@ -4057,7 +4053,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     /// some of their row groups once they are opened.
     std::optional<size_t> split_file_rows;
     if (split_file && !format_filter_info->hasFilter())
-        split_file_rows = split_file->getNumRows();
+        split_file_rows = getNumRowsOfBuckets(split_file->buckets);
 
     /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`.
     RowsToReadTotalPtr rows_to_read_total;
@@ -4956,10 +4952,11 @@ void registerStorageFile(StorageFactory & factory)
             else if (const auto * literal = engine_args_ast[1]->as<ASTLiteral>())
             {
                 auto type = literal->value.getType();
+                /// A numeric descriptor comes from outside of the process (e.g. a redirection of the shell): it is a kernel one.
                 if (type == Field::Types::Int64)
-                    source_fd = static_cast<int>(literal->value.safeGet<Int64>());
+                    source_fd = fromKernelFileDescriptor(static_cast<int>(literal->value.safeGet<Int64>()));
                 else if (type == Field::Types::UInt64)
-                    source_fd = static_cast<int>(literal->value.safeGet<UInt64>());
+                    source_fd = fromKernelFileDescriptor(static_cast<int>(literal->value.safeGet<UInt64>()));
                 else if (type == Field::Types::String)
                     file_source = StorageFile::FileSource::parse(literal->value.safeGet<String>(), factory_args.getLocalContext());
                 else

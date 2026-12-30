@@ -113,6 +113,9 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 
 [[nodiscard]] bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root);
 
+/// Like `nodeReadsUnspecifiedValueUnderNull`, but only for the function of the node itself (or the lambda a COLUMN node holds), not its children.
+[[nodiscard]] bool nodeFunctionReadsUnspecifiedValueUnderNull(const ActionsDAG::Node & node);
+
 /// True when the expression holds a function that is non-deterministic within the query (`rand`), stateful
 /// (`rowNumberInAllBlocks`, `aiEmbed`), or has observable side effects (`sleep`), so an observer can see how
 /// many times and on which rows it was evaluated.
@@ -184,6 +187,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// Whether a MergeTree read allows a second, row-addressed read of the rows it selected, which lazy materialization
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
+
+/// A rewrite that finds its columns by names cannot tell two columns of one name apart.
+bool hasDuplicatedNames(const Block & header);
 
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})

@@ -147,7 +147,7 @@ NO_INLINE size_t findKeys(const FindKeysArgs & args)
 
     return Lookup::template run<TYPE, Maps, fast_path, row_list>(
         args,
-        [&](size_t i, size_t ind [[maybe_unused]], const auto & result) ALWAYS_INLINE
+        [&](size_t i, size_t ind, const auto & result) ALWAYS_INLINE
         {
             /// A range starts at block row `base`, so the position `i` of a row is its slot.
             const size_t slot = row_list ? ind - base : i;

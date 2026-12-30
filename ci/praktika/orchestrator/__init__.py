@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -14,7 +15,16 @@ from ..workflow import Workflow
 _EVENT_MAP = {
     "pull_request": Workflow.Event.PULL_REQUEST,
     "push": Workflow.Event.PUSH,
+    # Fired by a GH_IGNITION workflow's ignition job via the gh-trigger lambda.
+    # Both carry the branch in head_ref, but unlike push they do NOT filter on
+    # wf.branches (see find_workflows_for_event) — workflow_name pins the workflow.
+    "schedule": Workflow.Event.SCHEDULE,
+    "dispatch": Workflow.Event.DISPATCH,
 }
+
+# Event types whose message carries the target branch in `head_ref`. push filters
+# on `wf.branches`; schedule/dispatch only use it for log context (not filtering).
+_HEAD_REF_EVENTS = ("push", "schedule", "dispatch")
 
 
 def _branch_matches(branch, patterns):
@@ -38,31 +48,53 @@ def _current_orchestrator_filter() -> str:
     return "default"
 
 
-def find_workflows_for_event(event, workflow_name=None):
-    """Find all workflows matching the trigger event. Returns empty list if no match."""
-    workflow_name = (workflow_name or "").strip()
+def find_workflows_for_event(event, workflow_name=None, _load_errors_out=None):
+    """Find all workflows matching the trigger event. Returns empty list if no match.
+
+    ``_load_errors_out``: optional list; workflow files that fail to import are
+    skipped (so one broken file can't crash the whole scan) and appended here as
+    ``(filename, error)`` so the caller can surface them (e.g. a GitHub check)."""
+    # Two distinct sources of a name, kept separate on purpose:
+    #  - explicit_name: the trusted CLI selector (`orchestrate --name`). It also
+    #    bypasses pool (orchestrator_filter) routing, since an operator targeting
+    #    a workflow means "run it here".
+    #  - event_name: carried by an ignition message (schedule/dispatch). It only
+    #    selects which workflow to consider; it must NOT bypass pool routing, or a
+    #    message to the default pool could pull a base-pool workflow onto the
+    #    wrong capacity/IAM boundary.
+    explicit_name = (workflow_name or "").strip()
+    event_name = (event.get("workflow_name") or "").strip()
+    name_filter = explicit_name or event_name
     event_type = event.get("type", "")
     workflow_event = _EVENT_MAP.get(event_type)
     if not workflow_event:
         print(f"No workflow event mapping for trigger type [{event_type}]")
         return []
 
+    # Ignition messages always name exactly one workflow; without a name a
+    # schedule/dispatch would fan out to every such workflow, so require it.
+    if event_type in ("schedule", "dispatch") and not name_filter:
+        print(f"Ignition event [{event_type}] carries no workflow_name; skipping")
+        return []
+
     if event_type == "pull_request":
         branch = event.get("base_ref", "")
-    elif event_type == "push":
+    elif event_type in _HEAD_REF_EVENTS:
         branch = event.get("head_ref", "")
     else:
         branch = ""
 
     matched = []
     orchestrator_filter = _current_orchestrator_filter()
-    for wf in _get_workflows():
-        if workflow_name and wf.name != workflow_name:
+    for wf in _get_workflows(_load_errors_out=_load_errors_out):
+        if name_filter and wf.name != name_filter:
             continue
         if wf.engine == Workflow.Engine.GH_ACTIONS:
             continue
         workflow_filter = (getattr(wf, "orchestrator_filter", "") or "default").strip()
-        if not workflow_name and workflow_filter != orchestrator_filter:
+        # Only a trusted explicit --name bypasses pool routing; an event-carried
+        # name still has to match the pool the orchestrator instance serves.
+        if not explicit_name and workflow_filter != orchestrator_filter:
             print(
                 f"Skip workflow [{wf.name}] for orchestrator filter "
                 f"[{orchestrator_filter}] (workflow requires [{workflow_filter}])"
@@ -76,9 +108,17 @@ def find_workflows_for_event(event, workflow_name=None):
         elif event_type == "push" and wf.branches:
             if _branch_matches(branch, wf.branches):
                 matched.append(wf)
+        elif event_type in ("schedule", "dispatch"):
+            # workflow_name (required above) already pins the exact workflow; the
+            # ref it runs on is whatever the trigger used. wf.branches is ignored
+            # here on purpose: GitHub cron only ever fires on the default branch
+            # (so a pin can never exclude a cron run), and a manual "Run workflow"
+            # dispatch is meant to work from any branch. A branches pin would only
+            # ever block dispatch, never guard cron, so it has no useful effect.
+            matched.append(wf)
 
     if not matched:
-        name_hint = f" name [{workflow_name}]" if workflow_name else ""
+        name_hint = f" name [{name_filter}]" if name_filter else ""
         print(
             f"No workflow found for event [{workflow_event}] "
             f"branch [{branch}]{name_hint}"
@@ -110,6 +150,14 @@ def build_job_dag(workflow):
         for dep_name in job.run_after:
             if dep_name in jobs_by_name:
                 job_deps[job.name].add(dep_name)
+        # Job chain sequential edge: a member runs after its predecessor on the
+        # same runner, so the predecessor must complete first. This keeps the
+        # topological levels and the cancellation cascade correct (a failed/dead
+        # head cancels the rest of its chain). The validator already rejects any
+        # cycle this introduces. See docs/job-chains.md.
+        attached_to = getattr(job, "attached_to", "")
+        if attached_to and attached_to in jobs_by_name:
+            job_deps[job.name].add(attached_to)
         # Ensure every job appears in the dict
         job_deps.setdefault(job.name, set())
 
@@ -162,7 +210,9 @@ def print_execution_plan(workflow, levels, job_deps):
             runs_on = ", ".join(job.runs_on) if job.runs_on else "default"
             dep_str = f" <- [{', '.join(sorted(deps))}]" if deps else ""
             provides_str = f" -> [{', '.join(job.provides)}]" if job.provides else ""
-            print(f"  {name}")
+            attached_to = getattr(job, "attached_to", "")
+            job_chain_str = f" (job chain: attached to [{attached_to}])" if attached_to else ""
+            print(f"  {name}{job_chain_str}")
             print(f"    runner: {runs_on}{dep_str}{provides_str}")
 
     print(f"\n{'='*80}\n")
@@ -188,6 +238,20 @@ def _current_attempt():
     return (os.environ.get("PRAKTIKA_ATTEMPT") or "").strip()
 
 
+def _parse_ci_config_env():
+    """The out-of-repo CI config the controller resolved once from SSM and passed
+    via ``PRAKTIKA_CI_CONFIG`` (JSON object). Best-effort: unset / non-JSON /
+    non-object yields ``{}`` so the config stays optional (see ci-config.md)."""
+    raw = (os.environ.get("PRAKTIKA_CI_CONFIG") or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _is_retry_attempt(attempt):
     """True only when ``attempt`` ("N/M") is a genuine infra retry (N > 1).
 
@@ -201,7 +265,7 @@ def _is_retry_attempt(attempt):
         return bool(attempt)
 
 
-def _check_output(workflow, state, error=None, report_url=None, phase=None, is_rerun=False):
+def _check_output(workflow, state, error=None, report_url=None, phase=None, is_rerun=False, throttle=None):
     """Assemble a Check API `output` dict (title, summary, text) from the
     live ``WorkflowState``. Called on every PATCH so the top-level check's
     Markdown body tracks the current per-job table.
@@ -232,15 +296,29 @@ def _check_output(workflow, state, error=None, report_url=None, phase=None, is_r
                 else ""
             ),
         }
-    title = workflow.name
+    # `output.title` is the one line GitHub renders inline next to the check in
+    # the PR's checks box (the check's `name` is the bold label). Carry the live
+    # job-count rollup here so running/pending/finished shows without opening the
+    # check; `output.summary` keeps the same text plus the links/markers below.
     if error is not None:
         summary = f"Orchestrator failed: {error}"
+        title = "Orchestrator failed"
     elif state is None:
         summary = f"`{workflow.name}` — {phase}" if phase else f"Planning `{workflow.name}`"
+        title = phase or "Planning"
     elif state.cancelled:
         summary = f"Cancelled — {state.md_status_summary()}"
+        title = f"Cancelled — {state.md_status_summary()}"
     else:
         summary = state.md_status_summary()
+        title = summary
+    # A capacity throttle is the headline state while a run is held before its
+    # first dispatch — lead with it so the PR shows *why* nothing has started.
+    # Prefix the title too: it is what renders inline in the checks box, so the
+    # throttle reason must lead there, not just in the detail-page summary.
+    if throttle:
+        summary = f"⏳ {throttle} — {summary}"
+        title = f"⏳ {throttle} — {title}"
     if is_rerun:
         summary += " — 🔁 re-run"
     if report_url:
@@ -260,6 +338,8 @@ def _check_output(workflow, state, error=None, report_url=None, phase=None, is_r
         header_bits.append(f"**Phase:** `{phase}`")
     header = " — ".join(header_bits)
     text = state.md_status() if state is not None else ""
+    if throttle:
+        text = f"### ⏳ CI capacity throttle\n\n{throttle}" + (f"\n\n{text}" if text else "")
     if header:
         text = header + (f"\n\n{text}" if text else "")
     if error is not None:
@@ -271,23 +351,55 @@ def _check_output(workflow, state, error=None, report_url=None, phase=None, is_r
     return {"title": title, "summary": summary, "text": text}
 
 
-def _patch_top_check(check, workflow, state, error=None, details_url=None, phase=None, is_rerun=False):
+def _patch_top_check(check, workflow, state, error=None, details_url=None, phase=None, is_rerun=False, throttle=None, force=False):
     """PATCH the top-level workflow check with the current Markdown snapshot.
+
+    Rate-limit aware: unless ``force`` is set, the PATCH is suppressed when no
+    material state changed since the last PATCH, or when fewer than
+    ``TOP_CHECK_MIN_PATCH_INTERVAL_S`` seconds have elapsed since it. The DAG
+    loop re-evaluates every WAIT_POLL_INTERVAL_S, so a change that goes quiet
+    still flushes on the first poll after the interval; the terminal
+    ``complete()`` is a separate call, so the final state is always accurate.
+
+    Change detection hashes a *stable* signature (phase/throttle/error/URL plus
+    ``state.status_signature()``), NOT the rendered body: the body embeds each
+    running job's live elapsed duration, which ticks every poll, so hashing it
+    would never match and would defeat the dominant change-detection saving.
 
     Wrapped in try/except: a stuck GitHub API call must not kill the
     orchestration loop. The error is reported but otherwise swallowed.
     """
     if check is None:
         return
+    output = _check_output(
+        workflow, state, error=error, report_url=details_url, phase=phase, is_rerun=is_rerun, throttle=throttle
+    )
+    state_sig = state.status_signature() if state is not None else ""
+    sig = hashlib.sha256(
+        "\x00".join(
+            (str(phase), str(is_rerun), str(throttle), str(error), str(details_url), state_sig)
+        ).encode("utf-8", "replace")
+    ).hexdigest()
+    now = time.monotonic()
+    if not force:
+        last_sig = getattr(check, "_last_patch_sig", None)
+        last_ts = getattr(check, "_last_patch_ts", None)
+        min_interval = getattr(Settings, "TOP_CHECK_MIN_PATCH_INTERVAL_S", 20)
+        if sig == last_sig:
+            return  # nothing changed since the last PATCH
+        if last_ts is not None and (now - last_ts) < min_interval:
+            return  # changed, but too soon; a later poll re-evaluates and flushes
     try:
-        check.update(
-            output=_check_output(
-                workflow, state, error=error, report_url=details_url, phase=phase, is_rerun=is_rerun
-            ),
-            details_url=details_url,
-        )
+        check.update(output=output, details_url=details_url)
     except Exception as e:
         print(f"  [warn] top-level check PATCH failed: {type(e).__name__}: {e}")
+        return
+    # Update the baseline after every successful PATCH, including forced ones:
+    # a forced PATCH (startup phases, the "running" transition) advances the
+    # dedup signature and throttle window so the next regular poll doesn't
+    # immediately re-PATCH the same state nor skip the interval.
+    check._last_patch_sig = sig
+    check._last_patch_ts = now
 
 
 def orchestrate(
@@ -386,12 +498,59 @@ def _orchestrate_event(
 
         check = CheckRun(gh_token, event.get("repo", ""), bootstrap_check_id, "CI")
 
-    workflows = find_workflows_for_event(event, workflow_name=workflow_name)
+    load_errors: list = []
+    workflows = find_workflows_for_event(
+        event, workflow_name=workflow_name, _load_errors_out=load_errors
+    )
+    # A workflow file that fails to import is skipped (so one broken file can't
+    # crash the whole scan), but the skip must not be silent — a developer whose
+    # workflow didn't run needs to see why. Surface each failed file as its own
+    # completed "failure" check on the PR head, independent of whether other
+    # workflows matched (typical cause: a pool pinned to an older baked praktika
+    # importing a workflow that uses a newer feature). See mangle._get_workflows.
+    if load_errors and ci and gh_token:
+        head_sha = event.get("head_sha", "")
+        repo = event.get("repo", "")
+        if head_sha and repo:
+            from .check_run import CheckRun
+
+            for filename, err in load_errors:
+                try:
+                    # start() opens the check (in_progress), complete() flips it to
+                    # the terminal failure — CheckRun has no one-shot create helper.
+                    # No Cancel action: there's nothing running to cancel.
+                    CheckRun.start(
+                        gh_token,
+                        repo,
+                        head_sha,
+                        f"Workflow load error: {filename}",
+                        with_cancel_action=False,
+                    ).complete(
+                        "failure",
+                        output={
+                            "title": "Workflow failed to load",
+                            "summary": (
+                                f"`ci/workflows/{filename}` could not be imported and "
+                                f"was skipped, so any workflow it defines did not run:\n\n"
+                                f"```\n{err}\n```\n\n"
+                                f"This usually means this orchestrator's praktika is "
+                                f"older than a feature the workflow uses."
+                            ),
+                        },
+                    )
+                except Exception as e:
+                    print(f"  [warn] could not post workflow-load-error check: {e}")
+
     if not workflows:
+        # A genuine no-match is neutral; but if workflow files failed to import
+        # (load_errors) the bootstrap check must not close green/neutral — the
+        # per-file "Workflow load error" checks above already show red, and this
+        # completes (never leaves in_progress) the adopted bootstrap check too.
         print("No matching workflows, exiting")
         if check is not None:
+            conclusion = "failure" if load_errors else "neutral"
             try:
-                check.complete("neutral", output=_check_output(None, None))
+                check.complete(conclusion, output=_check_output(None, None))
             except Exception:
                 print(f"Failed to complete check run: {check}", file=sys.stderr)
         return 0
@@ -433,7 +592,23 @@ def _drive_dag(state, check, workflow, event, advisor, report_url, is_rerun):
     finalizing, one last ``sweep_rerun`` closes the window where a request lands
     just as the DAG drains — if it resets anything, we keep going.
     """
+    # Write an initial snapshot BEFORE the first kick() posts any per-job check,
+    # so a check can never exist without a backing state.json. This closes the
+    # window the lambda's rerun classifier would otherwise have to guess through:
+    # a fast job can complete (and be rerequested) before the loop's
+    # end-of-iteration save_snapshot, and without this the rerun would find no
+    # snapshot and fall back to the unreliable pull_requests association to pick
+    # PR vs non-PR. The snapshot carries event_type, so classification is always
+    # authoritative. Cheap PUT; the loop rewrites it each iteration anyway. No-op
+    # in local mode / without S3.
+    state.save_snapshot()
     cancel_handled = False
+    # Log the poll cadence once here instead of printing a line every loop. This
+    # one knob governs both handoff paths: the orchestrator's sleep between S3
+    # sweeps here, and the runner-side job chain external-dep stall poll.
+    from .state import WAIT_POLL_INTERVAL_S
+
+    print(f"Poll interval (orchestrator sweep + runner job chain stall): {WAIT_POLL_INTERVAL_S}s")
     while True:
         while state.not_finished():
             if state.sweep_rerun():
@@ -441,8 +616,13 @@ def _drive_dag(state, check, workflow, event, advisor, report_url, is_rerun):
             if state.cancelled and not cancel_handled:
                 state.cancel_unfinished_jobs()
                 cancel_handled = True
-            for job in state.get_ready():
-                job.kick()
+            # The AI advisor (consolidated drive mode) can hold dispatch after a
+            # failure so the in-flight wave drains to a single consult point;
+            # jobs already running continue, but no new ones start until it
+            # clears the hold. No effect when the advisor is off.
+            if not getattr(state, "hold_dispatch", False):
+                for job in state.get_ready():
+                    job.kick()
             state.wait()
             state.save_snapshot()
             # Re-assert completed jobs into the workflow report summary so a
@@ -454,7 +634,20 @@ def _drive_dag(state, check, workflow, event, advisor, report_url, is_rerun):
             if advisor is not None:
                 advisor.on_workflow_update(state, event)
             _patch_top_check(check, workflow, state, phase="running", details_url=report_url, is_rerun=is_rerun)
-        # DAG drained. Finalize handshake (closes the P2 finish race): publish
+        # DAG drained — there is no next loop to carry a pending overwrite, so flush
+        # the summary now (bounded retry if the last publish's overwrite failed)
+        # before marking the snapshot finalized. Otherwise a failed terminal write
+        # would leave S3 stale with no retry.
+        state.flush_report()
+        # Report-derived side effects (GH summary comment, CIDB workflow-usage,
+        # automerge, Slack) run HERE — while the run is still live, before
+        # finalized=true is written — so automerge etc. cannot execute
+        # concurrently with a newly accepted resume (the lambda only spawns a
+        # resume once it reads finalized=true). This mirrors the pre-change flow,
+        # where these ran inside the Finish Workflow job before the orchestrator
+        # marked the run finalized. Shared by fresh runs and resumes.
+        state.run_native_finalizers()
+        # Finalize handshake (closes the P2 finish race): publish
         # finalized=true FIRST, then recheck for a re-run request. The lambda
         # writes its rerun-request BEFORE reading finalized, so any request this
         # sweep can't see must have been written after a lambda read of
@@ -513,7 +706,7 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
 
     print(f"Matched workflow [{workflow.name}] with {len(workflow.jobs)} jobs")
 
-    from .ai import OrchestratorAI
+    from .ai import AIAssist
     from .state import WorkflowState
 
     # The top-level check body is rendered from `state.md_status()` (a live
@@ -535,7 +728,7 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
     # controller to retry on a fresh instance; a failure after it is not
     # (jobs are already running) and is reported as an ordinary failure.
     dag_started = False
-    _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun)
+    _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun, force=True)
     try:
         # Startup (AI advisor + workflow plan build) talks to S3/GH and can
         # hit transient infra errors; retry it a bounded number of times.
@@ -545,7 +738,7 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
         for attempt in range(1, attempts + 1):
             try:
                 phase = "ai_setup"
-                _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun)
+                _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun, force=True)
                 # None when AI orchestration is disabled (the default) or the
                 # configured provider can't be resolved — the loop is unchanged.
                 # The patcher lets a cancel_and_patch decision land a fix. In CI
@@ -560,7 +753,7 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
                     )
                 else:
                     patcher = None
-                # The "AI Orchestrator [Workflow]" check mirrors the
+                # The "AI Assist [Workflow]" check mirrors the
                 # orchestrator AI observations and decisions
                 # decisions (CI only; created lazily on the first consultation).
                 ai_check = (
@@ -568,13 +761,13 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
                     if not local_mode
                     else None
                 )
-                advisor = OrchestratorAI.maybe_create(
+                advisor = AIAssist.maybe_create(
                     event=event, run_id=run_id, local_mode=local_mode,
                     patcher=patcher, ai_check=ai_check, workflow_config=workflow,
                 )
 
                 phase = "planning"
-                _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun)
+                _patch_top_check(check, workflow, None, phase=phase, details_url=report_url, is_rerun=is_rerun, force=True)
                 state = WorkflowState(
                     workflow,
                     event=event,
@@ -584,6 +777,19 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
                     run_id=run_id,
                     local_mode=local_mode,
                 )
+                # The controller established the run's single commit (ephemeral PR
+                # merge or plain head), published its snapshot, and passed the
+                # pinned identity via env before praktika was reinstalled. Seed it
+                # BEFORE the first dispatch so the Config Workflow and every
+                # downstream job restore this exact tree and the DAG matches.
+                state.seed_repo_snapshot(
+                    os.environ.get("PRAKTIKA_SNAPSHOT_SHA", "").strip(),
+                    os.environ.get("PRAKTIKA_REPO_SNAPSHOT_KEY", "").strip(),
+                )
+                # Freeze the out-of-repo CI config the controller resolved once
+                # (from SSM) into run state, so every job reads it from the task
+                # rather than re-reading SSM. See praktika/docs/ci-config.md.
+                state.seed_ci_config(_parse_ci_config_env())
                 state.print_plan()
                 # Native path: the orchestrator owns the workflow report. Create
                 # the initial summary (all jobs PENDING) here, once, at fresh-run
@@ -615,12 +821,35 @@ def _orchestrate_single(workflow, event, gh_token=None, local_mode=False, existi
                     phase=f"{phase} — retry {attempt + 1}/{attempts}",
                     details_url=report_url,
                     is_rerun=is_rerun,
+                    force=True,
                 )
                 time.sleep(min(2 ** attempt, 30))
 
+        # CI capacity throttle: before dispatching any job, hold the whole
+        # workflow while any runner pool it uses is at max capacity, so a
+        # saturated pool's queue doesn't grow an ever-longer backlog. Runs
+        # before dag_started (nothing dispatched yet, so a failure here is still
+        # a safe infra retry) and surfaces the held state on the top check.
+        # Skipped in local mode: a local run executes jobs itself (no runner
+        # pools), so a production snapshot must not block it.
+        if not local_mode:
+            phase = "throttled"
+            from .throttle import wait_for_capacity
+
+            def _on_throttle(message, _saturated):
+                _patch_top_check(
+                    check, workflow, state, phase=phase,
+                    details_url=report_url, is_rerun=is_rerun, throttle=message,
+                )
+
+            # Pass state so the hold observes cancellation (manual cancel / newer
+            # push): it sets state.cancelled, and _drive_dag then cancels the
+            # unfinished jobs before its first dispatch instead of kicking them.
+            wait_for_capacity(workflow, on_throttle=_on_throttle, state=state)
+
         phase = "running"
         dag_started = True
-        _patch_top_check(check, workflow, state, phase=phase, details_url=report_url, is_rerun=is_rerun)
+        _patch_top_check(check, workflow, state, phase=phase, details_url=report_url, is_rerun=is_rerun, force=True)
         if advisor is not None:
             advisor.on_run_start(state, event)
 
@@ -693,18 +922,30 @@ def _orchestrate_resume(event, gh_token=None, ci=True):
         print("Resume: missing run_id, nothing to do")
         return 1
 
-    # The lambda routes on type="rerun", but for building the per-job environment
-    # this run IS a pull_request. Re-shape the event so _build_ci_environment
-    # classifies it as a PR (uses head_repo/labels/draft the lambda carried);
-    # otherwise a run whose snapshot has no environment would appear internal
-    # (FORK_NAME == REPOSITORY) and drop PR metadata. See review #18.
-    event = dict(event)
-    event["type"] = "pull_request"
-
     snap = load_run_snapshot(run_id)
     if not snap:
         print(f"Resume: no state snapshot for run {run_id}; cannot resume")
         return 1
+
+    # The lambda routes on type="rerun"; re-shape the event back to the run's
+    # ORIGINAL workflow event type so every downstream consumer (the per-job
+    # task's event_type, _build_ci_environment, the report env, CIDB) classifies
+    # this resume exactly as the first run was:
+    #   - a PR as a PR — _build_ci_environment keys fork-trust off FORK_NAME, and
+    #     a run whose snapshot carries no environment would otherwise look
+    #     internal (FORK_NAME == REPOSITORY) and drop PR metadata. The lambda
+    #     carries head_repo/labels/draft on the message for exactly this. See
+    #     review #18.
+    #   - a push/schedule/dispatch as its real type — so push-only steps (image
+    #     publishing), FORK_NAME, and CIDB records stay correct instead of being
+    #     mislabeled as a PR.
+    # Prefer the type the lambda carried on the message, then the snapshot, then
+    # pull_request for runs that predate event_type being persisted.
+    event = dict(event)
+    event["type"] = event.get("event_type") or snap.get("event_type") or "pull_request"
+    # Restore the push `before` sha so a push rerun that recomputes changed
+    # files can diff `before..head_sha` (see state.py snapshot / per-job task).
+    event["before"] = event.get("before") or snap.get("before") or ""
     workflow_name = snap.get("workflow_name", "")
     workflow = next((wf for wf in _get_workflows() if wf.name == workflow_name), None)
     if workflow is None:
@@ -751,6 +992,16 @@ def _orchestrate_resume(event, gh_token=None, ci=True):
         local_mode=not ci,
     )
     state.seed_from_snapshot(snap)
+    # Fresh-base resume: the controller re-merged this PR's head against the
+    # CURRENT base tip and published a new snapshot, handing its identity via env.
+    # Override the snapshot loaded from state.json so re-dispatched jobs restore the
+    # fresh tree. Only when the controller actually re-merged (fresh_base on the
+    # event + the new snapshot present in env); a plain resume reuses state.json.
+    if event.get("fresh_base"):
+        state.override_repo_snapshot(
+            os.environ.get("PRAKTIKA_SNAPSHOT_SHA", "").strip(),
+            os.environ.get("PRAKTIKA_REPO_SNAPSHOT_KEY", "").strip(),
+        )
     # Clear the previous generation's cancel markers first — a resume reuses the
     # run prefix, and a stale cancel-request/kill-flag from a cancelled original
     # run would otherwise cancel the reset job on the first sweep.
@@ -828,7 +1079,7 @@ def _make_ai_check_updater(gh_token, repo, head_sha, workflow_name):
     """Build the ``updater(status, summary_md)`` the AI advisor mirrors to.
 
     Returns a callable that maintains a dedicated
-    **AI Orchestrator [Workflow Name]** GitHub check: ``status="in_progress"``
+    **AI Assist [Workflow Name]** GitHub check: ``status="in_progress"``
     while an observation is out to the model, ``"neutral"`` once the turn
     lands. The check run is created **lazily on first use** (the first model
     consultation), so green runs never show one. Returns None when there's
@@ -839,7 +1090,7 @@ def _make_ai_check_updater(gh_token, repo, head_sha, workflow_name):
     from .check_run import CheckRun
 
     state = {"check": None}
-    title = f"AI Orchestrator [{workflow_name}]"
+    title = f"AI Assist [{workflow_name}]"
 
     def update(status, summary):
         out = {"title": title, "summary": summary}

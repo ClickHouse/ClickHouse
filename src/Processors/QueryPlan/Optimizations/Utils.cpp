@@ -303,6 +303,11 @@ bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root)
     return false;
 }
 
+bool nodeFunctionReadsUnspecifiedValueUnderNull(const ActionsDAG::Node & node)
+{
+    return !allNodeFunctions(node, valueUnderNullMapIsNotRead);
+}
+
 bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag)
 {
     /// `assumeNotNull` returns the value stored under the null map, and for a NULL that value is
@@ -806,6 +811,16 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
     }
 
     return true;
+}
+
+bool hasDuplicatedNames(const Block & header)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> seen;
+    for (const auto & column : header)
+        if (!seen.insert(column.name).second)
+            return true;
+
+    return false;
 }
 
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
