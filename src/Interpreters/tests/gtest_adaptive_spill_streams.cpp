@@ -2,21 +2,29 @@
 
 #include <Common/Exception.h>
 #include <Common/PartitionedRecordBuffer.h>
+#include <Core/Block.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveSpillStreams.h>
 #include <Interpreters/AdaptiveAggregation/SpilledGroupRecord.h>
+#include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <exception>
+#include <optional>
 #include <random>
 #include <string>
+#include <vector>
 
 using namespace DB;
 
 namespace DB::ErrorCodes
 {
+extern const int CORRUPTED_DATA;
 extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
@@ -53,6 +61,85 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
     const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
+}
+
+TEST(AdaptiveSpillStreams, RejectsMalformedStagedRecords)
+{
+    const auto expect_corrupted = [](const std::string & what, auto && read, const std::string & problem = "Truncated record")
+    {
+        try
+        {
+            read();
+            ADD_FAILURE() << what << " was accepted";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << what;
+            EXPECT_EQ(e.message(), problem + " in an adaptive aggregation spill block") << what;
+        }
+    };
+    const std::string key(sizeof(UInt64), '\0');
+
+    using StringMethod = decltype(AggregatedDataVariants::key_packed_string_two_level)::element_type;
+    const auto string_key = stagedKeyRecordFormat<StringMethod, /*with_count=*/false>(0, false);
+    const std::string hash(sizeof(decltype(string_key)::StoredHash), '\0');
+    EXPECT_NO_THROW(checkStagedRecords(string_key, hash + "\x01x" + hash + "\x02xy"));
+    expect_corrupted("A key past the end", [&] { checkStagedRecords(string_key, hash + "\x01x" + hash + "\x03xy"); });
+
+    using PackedMethod = decltype(AggregatedDataVariants::keys32_packed_string_two_level)::element_type;
+    const auto packed_count = stagedKeyRecordFormat<PackedMethod, /*with_count=*/true>(sizeof(UInt16), false);
+    /// A count of 1 with the flag of a non-empty string, the hash, the size of the string, two bytes of packed values.
+    const std::string packed_lead = "\x03" + std::string(sizeof(UInt32), '\0');
+    EXPECT_NO_THROW(checkStagedRecords(packed_count, packed_lead + "\x01" + "kkx"));
+    expect_corrupted("A string of a key past the end", [&] { checkStagedRecords(packed_count, packed_lead + "\x02" + "kkx"); });
+
+    using NumberMethod = decltype(AggregatedDataVariants::key64_two_level)::element_type;
+    const auto number_key = stagedKeyRecordFormat<NumberMethod, /*with_count=*/false>(sizeof(UInt64), false);
+    EXPECT_NO_THROW(checkStagedRecords(number_key, key + key));
+    expect_corrupted("A part of a fixed-size record", [&] { checkStagedRecords(number_key, key + key + "x"); });
+
+    const auto number = DB::make_intrusive<DataTypeUInt64>();
+    const auto string = DB::make_intrusive<DataTypeString>();
+    const auto build_layout = [](const Block & header, const ColumnNumbersList & positions, std::span<const std::optional<size_t>> slots)
+    {
+        return AdaptiveArgumentLayout::build(header, {0}, positions, /*with_multiplicity=*/false, /*key_is_fixed_width=*/true, slots, {});
+    };
+
+    const auto strings = build_layout({{number, "k"}, {string, "s"}}, {{1}}, {});
+    const StagedFixedKeyStringArgumentRecord<UInt64, StagedMultiplicity::from_layout, NoStagedRecordSlots> string_argument(*strings, key.size());
+    EXPECT_NO_THROW(checkStagedRecords(string_argument, key + "\x01x"));
+    expect_corrupted("A `String` argument past the end", [&] { checkStagedRecords(string_argument, key + "\x02x"); });
+
+    /// The record stores its size, because an `Array` follows the key: an empty one, and then a `String`.
+    const auto general = build_layout({{number, "k"}, {DB::make_intrusive<DataTypeArray>(number), "a"}, {string, "s"}}, {{1}, {2}}, {});
+    const StagedFixedKeyGeneralArgumentRecord<UInt64, StagedMultiplicity::from_layout, NoStagedRecordSlots> sized(*general, key.size());
+    const auto sized_record = [&](UInt32 size, const std::string & value)
+    {
+        return std::string(reinterpret_cast<const char *>(&size), sizeof(size)) + key + std::string(sizeof(UInt64), '\0') + value;
+    };
+    constexpr UInt32 key_end = sizeof(UInt32) + sizeof(UInt64);
+    constexpr UInt32 record_size = key_end + sizeof(UInt64) + 2;
+    const auto read_arguments = [&](const std::string & record)
+    {
+        checkStagedRecords(sized, record);
+        StagedVariableArgumentsReader(*general, /*records=*/1).read(sized, record.data());
+    };
+    EXPECT_NO_THROW(read_arguments(sized_record(record_size, "\x01x")));
+    for (const UInt32 size : {0U, key_end - 1})
+        expect_corrupted("A stored size of " + std::to_string(size), [&] { checkStagedRecords(sized, sized_record(size, "\x01x")); }, "Invalid record size");
+    expect_corrupted("A stored size past the end", [&] { checkStagedRecords(sized, sized_record(record_size + 1, "\x01x")); });
+    EXPECT_NO_THROW(checkStagedRecords(sized, sized_record(record_size, "\x02x")));
+    expect_corrupted("A `String` past the end of its record", [&] { read_arguments(sized_record(record_size, "\x02x")); });
+
+    /// `min(t), max(t)`: the argument, the divergence byte, the key, and the slot field if the byte is 1.
+    const std::vector<std::optional<size_t>> slots{0, 1};
+    const auto sharing = build_layout({{number, "k"}, {number, "t"}}, {{1}, {1}}, slots);
+    const StagedFixedKeyFixedArgumentRecord<UInt64, StagedMultiplicity::from_layout> diverging(*sharing, key.size());
+    const std::string field(sizeof(UInt64), '\0');
+    EXPECT_NO_THROW(checkStagedRecords(diverging, field + '\0' + key));
+    EXPECT_NO_THROW(checkStagedRecords(diverging, field + '\1' + key + field));
+    expect_corrupted("A slot field past the end", [&] { checkStagedRecords(diverging, field + '\1' + key); });
+    expect_corrupted("An unknown divergence byte", [&] { checkStagedRecords(diverging, field + '\2' + key + field); }, "Invalid divergence byte");
 }
 
 /// The limit on temporary data breaks the stream in the middle of the first append. The next append to the same
