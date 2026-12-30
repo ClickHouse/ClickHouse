@@ -1,0 +1,8 @@
+no_messages.mcap	/log	Log	0	\N	\N
+no_summary.mcap			\N	\N	\N
+unused_channel.mcap	/log	Log	3	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002
+unused_channel.mcap	/unused		0	2026-01-01 00:00:00.000000000	2026-01-01 00:00:00.000000002
+no_messages.mcap	Processed
+no_summary.mcap	Processed
+record_size.mcap	Failed
+unused_channel.mcap	Processed
