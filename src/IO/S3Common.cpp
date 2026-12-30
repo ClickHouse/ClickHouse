@@ -20,6 +20,8 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 
+#include <aws/core/client/CoreErrors.h>
+
 
 namespace DB
 {
@@ -44,8 +46,12 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
 }
 
-bool isSlowDownError(Aws::S3::S3Errors code)
+bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status)
 {
+    /// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
+    if (code == Aws::S3::S3Errors::UNKNOWN)
+        code = static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(http_status).GetErrorType());
+
     switch (code)
     {
         case Aws::S3::S3Errors::SLOW_DOWN:
