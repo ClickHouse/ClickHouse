@@ -43,9 +43,9 @@ namespace ErrorCodes
 }
 
 template <typename ReturnType, typename... FmtArgs>
-static ReturnType onError(int code [[maybe_unused]],
-                          FormatStringHelper<FmtArgs...> fmt_string [[maybe_unused]],
-                          FmtArgs && ...fmt_args [[maybe_unused]])
+static ReturnType onError(int code,
+                          FormatStringHelper<FmtArgs...> fmt_string,
+                          FmtArgs && ...fmt_args)
 {
     if constexpr (std::is_same_v<ReturnType, void>)
         throw Exception(code, std::move(fmt_string), std::forward<FmtArgs>(fmt_args)...);
