@@ -897,7 +897,8 @@ static MutableColumnPtr materializeVariantExactColumn(
             value.kind = VariantValue::Kind::ExactValue;
             value.exact_type = common_exact_type;
             value.exact_column = exact_column;
-            value.exact_row_num = exact_row++;
+            value.exact_row_num = exact_row;
+            ++exact_row;
         }
 
         insertValueIntoOutput(*result, output_type, value, format_settings);

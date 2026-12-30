@@ -1325,9 +1325,15 @@ size_t SchemaConverter::addVariantSource(
     }
 
     if (!metadata_state_slot_idx.has_value())
-        metadata_state_slot_idx = variant_metadata_state_slots++;
+    {
+        metadata_state_slot_idx = variant_metadata_state_slots;
+        ++variant_metadata_state_slots;
+    }
     if (!state_slot_idx.has_value())
-        state_slot_idx = variant_source_state_slots++;
+    {
+        state_slot_idx = variant_source_state_slots;
+        ++variant_source_state_slots;
+    }
 
     size_t source_idx = variant_sources.size();
     auto & source = variant_sources.emplace_back();

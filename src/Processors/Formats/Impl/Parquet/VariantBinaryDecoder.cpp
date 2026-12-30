@@ -143,7 +143,11 @@ UInt64 readVariantLittleEndianVariable(const UInt8 *& ptr, const UInt8 * end, si
     switch (size)
     {
         case 1:
-            return *ptr++;
+        {
+            UInt64 value = *ptr;
+            ++ptr;
+            return value;
+        }
         case 2:
         {
             UInt16 value {};
@@ -603,7 +607,8 @@ ScalarExactDecodeStatus tryDecodeScalarExactValueImpl(
     const FormatSettings & format_settings)
 {
     ensureVariantRemaining(ptr, end, 1, "`VARIANT` value header");
-    UInt8 header = *ptr++;
+    UInt8 header = *ptr;
+    ++ptr;
 
     VariantBasicType basic_type = decodeVariantBasicType(header);
     UInt8 value_header = header >> VARIANT_VALUE_HEADER_SHIFT;
@@ -862,7 +867,8 @@ DecodedVariantValue decodeValueImpl(const VariantMetadata & metadata, const UInt
     }
 
     ensureVariantRemaining(ptr, end, 1, "`VARIANT` value header");
-    UInt8 header = *ptr++;
+    UInt8 header = *ptr;
+    ++ptr;
 
     VariantBasicType basic_type = decodeVariantBasicType(header);
     UInt8 value_header = header >> VARIANT_VALUE_HEADER_SHIFT;
@@ -2071,7 +2077,9 @@ VariantMetadata decodeMetadata(std::string_view metadata_blob, const FormatSetti
     const auto * ptr = reinterpret_cast<const UInt8 *>(metadata_blob.data());
     const auto * end = ptr + metadata_blob.size();
 
-    UInt8 header = *ptr++;
+    UInt8 header = *ptr;
+
+    ++ptr;
     UInt8 version = header & VARIANT_METADATA_VERSION_MASK;
     if (version != 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported `Parquet` `VARIANT` metadata version: {}", static_cast<UInt32>(version));
@@ -2285,7 +2293,8 @@ static bool tryDecodeValueByPathGeneric(
 
     ensureVariantRemaining(begin, end, 1, "`VARIANT` value header");
     const UInt8 * ptr = begin;
-    UInt8 header = *ptr++;
+    UInt8 header = *ptr;
+    ++ptr;
 
     VariantBasicType basic_type = decodeVariantBasicType(header);
     UInt8 value_header = header >> VARIANT_VALUE_HEADER_SHIFT;
@@ -2475,7 +2484,8 @@ void collectObjectFieldSlicesByResolvedIds(
 
     ensureVariantRemaining(begin, end, 1, "`VARIANT` value header");
     const UInt8 * ptr = begin;
-    UInt8 header = *ptr++;
+    UInt8 header = *ptr;
+    ++ptr;
 
     VariantBasicType basic_type = decodeVariantBasicType(header);
     UInt8 value_header = header >> VARIANT_VALUE_HEADER_SHIFT;
