@@ -160,7 +160,7 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     else if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(plan_step))
     {
         group->statistics = deriveAggregatingStatistics(
-            aggregating_step->getParams().keys, aggregating_step->getGroupingSetsParamsList(),
+            aggregating_step->getKeyNames(), aggregating_step->getGroupingSetsParamsList(),
             *aggregating_step->getOutputHeader(), input_statistics(0));
         if (!aggregating_step->getFinal() && !aggregating_step->isGroupingSets())
             setSizesOfStateColumns(*aggregating_step, input_statistics(0), *group->statistics);
@@ -818,12 +818,13 @@ static Float64 estimateDistinctValuesOfAggregate(
 
 std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics)
 {
+    const Names keys = aggregating_step.getKeyNames();
     Float64 values = 0;
     Float64 bytes = 0;
-    for (const auto & aggregate : aggregating_step.getParams().aggregates)
+    for (const auto & aggregate : aggregating_step.getAggregateDescriptions())
     {
         const Float64 values_of_aggregate
-            = estimateDistinctValuesOfAggregate(aggregating_step.getParams().keys, aggregate, input_statistics);
+            = estimateDistinctValuesOfAggregate(keys, aggregate, input_statistics);
         values += values_of_aggregate;
         bytes += values_of_aggregate * Float64(aggregate.function->getStateBytesPerDistinctInput());
     }
@@ -835,10 +836,11 @@ std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep
 static void setSizesOfStateColumns(
     const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics, ExpressionStatistics & statistics)
 {
-    for (const auto & aggregate : aggregating_step.getParams().aggregates)
+    const Names keys = aggregating_step.getKeyNames();
+    for (const auto & aggregate : aggregating_step.getAggregateDescriptions())
     {
         const Float64 values_of_aggregate
-            = estimateDistinctValuesOfAggregate(aggregating_step.getParams().keys, aggregate, input_statistics);
+            = estimateDistinctValuesOfAggregate(keys, aggregate, input_statistics);
         if (values_of_aggregate > 0)
             statistics.column_statistics[aggregate.column_name].avg_bytes
                 = estimateAggregateStateBytes(*aggregate.function, values_of_aggregate / std::max(statistics.estimated_row_count, 1.0));

@@ -758,7 +758,7 @@ namespace QueryPlanFormat
         }
         else if (step_name == "Aggregating")
         {
-            addAggregatesPrettyNames(static_cast<const AggregatingStep *>(step.get())->getParams(), pretty_names);
+            addAggregatesPrettyNames(static_cast<const AggregatingStep *>(step.get())->makeAggregatorParams(), pretty_names);
         }
         else if (step_name == "AggregatingProjection")
         {

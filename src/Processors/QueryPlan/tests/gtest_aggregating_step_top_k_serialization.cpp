@@ -169,8 +169,8 @@ TEST(AggregatingStepTopKSerialization, MultiKeyMixedDirectionsRoundTrip)
     const String bytes = serializeStep(*makeStep(top_k), version);
     auto restored = deserializeStep(bytes, version);
 
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(top_k, *restored->getParams().top_k);
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(top_k, *restored->getDescription().top_k);
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
@@ -186,8 +186,8 @@ TEST(AggregatingStepTopKSerialization, PrefixOfGroupByKeysRoundTrip)
     const String bytes = serializeStep(*makeStep(top_k), version);
     auto restored = deserializeStep(bytes, version);
 
-    ASSERT_TRUE(restored->getParams().top_k.has_value());
-    expectSameTopK(top_k, *restored->getParams().top_k);
+    ASSERT_TRUE(restored->getDescription().top_k.has_value());
+    expectSameTopK(top_k, *restored->getDescription().top_k);
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 
@@ -201,7 +201,7 @@ TEST(AggregatingStepTopKSerialization, AbsentTopKRoundTrip)
     const String bytes = serializeStep(*makeStep(std::nullopt), version);
     auto restored = deserializeStep(bytes, version);
 
-    EXPECT_FALSE(restored->getParams().top_k.has_value());
+    EXPECT_FALSE(restored->getDescription().top_k.has_value());
     EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
 

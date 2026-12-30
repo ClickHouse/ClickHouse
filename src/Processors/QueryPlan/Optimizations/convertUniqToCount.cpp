@@ -60,7 +60,7 @@ size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & /
         return 0;
 
     bool converted = false;
-    const auto & aggregates = aggregating_step->getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating_step->getAggregateDescriptions();
 
     for (size_t i = 0; i < aggregates.size(); ++i)
     {

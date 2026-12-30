@@ -1,0 +1,153 @@
+#pragma once
+
+#include <Core/SortDescription.h>
+#include <Interpreters/Aggregator.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+struct QueryPlanSerializationSettings;
+
+/// The inputs of the choice of the aggregation method that are not in the plan already: `AggregationHashVersion` and
+/// the two user switches (`Aggregator::Params::enable_packed_string_keys`,
+/// `Aggregator::Params::enable_fixed_and_packed_string_keys`). The bytes of `Aggregating` from version 2 and of
+/// `MergingAggregated` from version 1 carry them, so that all processes of a query number the two-level buckets in the
+/// same way (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`).
+struct AggregationMethods
+{
+    AggregationHashVersion hash_version = AggregationHashVersion::Latest;
+    bool enable_packed_string_keys = true;
+    bool enable_fixed_and_packed_string_keys = true;
+};
+
+AggregationMethods aggregationMethodsOf(const Aggregator::Params & params);
+void serializeAggregationMethods(const AggregationMethods & methods, WriteBuffer & out);
+AggregationMethods deserializeAggregationMethods(ReadBuffer & in);
+
+/// Takes them from the settings of a plan whose steps do not carry them: the plan comes from a peer below the gate.
+/// Such a peer may still send `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
+AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSettings & settings);
+
+/// What a plan step aggregates: all that defines the result and the columns of the output. The step writes it in its bytes.
+struct AggregationDescription
+{
+    AggregationDescription(const Aggregator::Params & params, GroupingSetsParamsList grouping_sets_, bool final_, bool group_by_use_nulls_);
+
+    Names keys;
+    GroupingSetsParamsList grouping_sets;
+    AggregateDescriptions aggregates;
+
+    bool final = false;
+    /// The input has the states of the aggregates, not their arguments.
+    bool only_merge = false;
+    bool overflow_row = false;
+    bool group_by_use_nulls = false;
+
+    /// Its `threshold_tracker` is always empty: see `AggregationHints::top_k_threshold_tracker`.
+    std::optional<Aggregator::Params::TopKParams> top_k;
+    AggregationMethods methods;
+
+    [[nodiscard]] Names getKeyNames() const { return keys; }
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return aggregates; }
+    [[nodiscard]] GroupingSetsParamsList getGroupingSetsParams() const { return grouping_sets; }
+
+    /// The keys and the aggregates, without `__grouping_set`.
+    [[nodiscard]] Block getAggregatedHeader(const Block & input_header) const;
+};
+
+/// How a plan step aggregates: the limits and the switches of the user. A serialized plan carries them as plan settings.
+struct AggregationSettings
+{
+    explicit AggregationSettings(const Aggregator::Params & params);
+
+    size_t max_block_size;
+
+    size_t max_rows_to_group_by;
+    OverflowMode group_by_overflow_mode;
+    /// See `Aggregator::Params::shared_kept_keys_for_overflow_any`. It is not serialized on purpose: a serialized plan has
+    /// no `max_rows_to_group_by` instead.
+    bool shared_kept_keys_for_overflow_any;
+
+    size_t group_by_two_level_threshold;
+    size_t group_by_two_level_threshold_bytes;
+
+    size_t max_bytes_before_external_group_by;
+    size_t min_bytes_before_external_group_by;
+    size_t min_free_disk_space;
+
+    bool empty_result_for_aggregation_by_empty_set;
+
+    bool compile_aggregate_expressions;
+    size_t min_count_to_compile_aggregate_expression;
+
+    bool enable_prefetch;
+    bool optimize_group_by_constant_keys;
+    float min_hit_rate_to_use_consecutive_keys_optimization;
+    StatsCollectingParams stats_collecting_params;
+
+    bool enable_producing_buckets_out_of_order_in_aggregation;
+    bool enable_parallel_single_level_merge;
+    bool enable_parallel_single_level_merge_by_index;
+
+    bool enable_adaptive_aggregator;
+    UInt64 adaptive_aggregator_freeze_threshold;
+    UInt64 adaptive_aggregator_freeze_threshold_bytes;
+    bool adaptive_aggregator_disable_thaw;
+    bool adaptive_aggregator_combine_rows;
+
+    bool use_aggregation_memory_tracker;
+
+    /// The resources of the server that executes the step. They are not serialized: the reader of a plan takes its own.
+    /// Zero threads mean the `max_threads` of that server.
+    size_t max_threads;
+    TemporaryDataOnDiskScopePtr tmp_data_scope;
+};
+
+/// What the plan optimizations found out about the plan around the aggregation. A step without them returns a correct
+/// result, only slower, so they are not serialized: the reader of a plan can find them again.
+/// The hints are true only for this place of the plan, so a rewrite that moves the step must drop those that it breaks.
+struct AggregationHints
+{
+    AggregationHints() = default;
+    explicit AggregationHints(const Aggregator::Params & params);
+
+    /// See the fields of `Aggregator::Params` with the same names.
+    BucketTopK bucket_top_k;
+    std::optional<Aggregator::Params::ThresholdTopKParams> threshold_top_k;
+
+    Aggregator::Params::HavingPrefilterOp having_prefilter_op = Aggregator::Params::HavingPrefilterOp::Disabled;
+    UInt64 having_prefilter_threshold = 0;
+    size_t having_prefilter_count_index = 0;
+
+    /// See `Aggregator::Params::TopKParams::threshold_tracker`. It connects this step to the reading step of the same plan.
+    TopKThresholdTrackerPtr top_k_threshold_tracker;
+
+    /// No group is in two input streams, so the merge of the streams is not needed.
+    bool skip_merging = false;
+
+    /// Only the first `limit` groups in the order of the aggregation are read. The in-order streams may stop only at a
+    /// boundary of the first `limit_prefix_columns` columns of the `GROUP BY` sort description.
+    size_t limit = 0;
+    size_t limit_prefix_columns = 0;
+
+    /// The input is sorted by the argument of the single `uniqExact`, which then counts its changes.
+    struct UniqExactInOrder
+    {
+        SortDescription sort_description;
+        /// The number of sorting key columns the read can be split into layers by, or 0.
+        size_t layer_prefix = 0;
+        /// The read is split into layers by the key, so that no value of the argument is in two streams.
+        bool disjoint_streams = false;
+    };
+    std::optional<UniqExactInOrder> uniq_exact_in_order;
+
+    /// Set by `optimizeAggregationInOrder` for a read by parallel replicas, whose order is decided before the projections.
+    bool order_decided_before_projections = false;
+};
+
+Aggregator::Params makeAggregatorParams(
+    const AggregationDescription & description, const AggregationSettings & settings, const AggregationHints & hints);
+
+}

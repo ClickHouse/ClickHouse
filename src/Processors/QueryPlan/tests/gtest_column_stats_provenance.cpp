@@ -179,7 +179,7 @@ std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
 /// `makeMergeOfPartialStates` in `makeDistributed.cpp` builds it.
 std::unique_ptr<MergingAggregatedStep> makeMergeOfPartialStates(const AggregatingStep & aggregating_step)
 {
-    Aggregator::Params params = aggregating_step.getParams();
+    Aggregator::Params params = aggregating_step.makeAggregatorParams();
     params.only_merge = true;
     return std::make_unique<MergingAggregatedStep>(
         aggregating_step.getOutputHeader(),

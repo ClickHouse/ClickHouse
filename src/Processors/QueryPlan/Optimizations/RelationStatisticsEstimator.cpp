@@ -302,7 +302,7 @@ NameSet getRequiredInputColumns(const IQueryPlanStep & step, const NameSet & req
     /// The estimated rows of an aggregation multiply the distinct counts of all its keys.
     if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(&step))
     {
-        const auto & keys = aggregating_step->getAggregatorParameters().keys;
+        const Names keys = aggregating_step->getKeyNames();
         return NameSet(keys.begin(), keys.end());
     }
     if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(&step))
@@ -411,7 +411,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
         }
         case UnaryStepStatsKind::Aggregating: {
             const auto & aggregating_step = static_cast<const AggregatingStep &>(step);
-            return estimateAggregatingStepStats(aggregating_step.getAggregatorParameters(), aggregating_step.isGroupingSets(), input_stats);
+            return estimateAggregatingStepStats(aggregating_step.makeAggregatorParams(), aggregating_step.isGroupingSets(), input_stats);
         }
         case UnaryStepStatsKind::MergingAggregated: {
             /// It keeps the keys, the grouping sets and the limits of the aggregation it finishes (see

@@ -641,7 +641,7 @@ public:
         if (aggregating_step)
         {
             /// Params will be used by merge step
-            Aggregator::Params aggregator_params = aggregating_step->getParams();
+            Aggregator::Params aggregator_params = aggregating_step->makeAggregatorParams();
             GroupingSetsParamsList grouping_sets_params = aggregating_step->getGroupingSetsParamsList();
 
             const bool should_produce_results_in_order_of_bucket_number = aggregating_step->shouldProduceResultsInBucketOrder();

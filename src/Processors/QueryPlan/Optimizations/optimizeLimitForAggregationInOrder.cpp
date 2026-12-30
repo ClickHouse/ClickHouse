@@ -126,7 +126,7 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root)
                 /// overflow_row is set by WITH TOTALS.
                 if (!aggregating_step->inOrder()
                     || !aggregating_step->getFinal()
-                    || aggregating_step->getParams().overflow_row
+                    || aggregating_step->getDescription().overflow_row
                     || aggregating_step->isGroupingSets())
                     break;
 

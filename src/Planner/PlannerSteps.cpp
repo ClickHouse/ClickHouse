@@ -538,8 +538,9 @@ void applyTopKPushdownToPartialAggregation(
     if (expression_analysis_result.hasSort() && expression_analysis_result.getSort().before_order_by_actions->dag.hasArrayJoin())
         return;
 
-    const auto & params = aggregating_step.getParams();
-    if (aggregating_step.isGroupingSets() || params.overflow_row || params.max_rows_to_group_by > 0 || params.keys.empty())
+    const Names keys = aggregating_step.getKeyNames();
+    if (aggregating_step.isGroupingSets() || aggregating_step.getDescription().overflow_row
+        || aggregating_step.getSettings().max_rows_to_group_by > 0 || keys.empty())
         return;
 
     if (aggregating_step.inOrder())
@@ -550,7 +551,7 @@ void applyTopKPushdownToPartialAggregation(
     /// the same expression; anything else (a function of a key, a projection
     /// alias reusing the name) produces a different action name and is rejected.
     const auto & sort_description = query_analysis_result.sort_description;
-    if (sort_description.empty() || sort_description.size() > params.keys.size())
+    if (sort_description.empty() || sort_description.size() > keys.size())
         return;
 
     /// The heap ranks the keys as the aggregation produced them, while the sort runs above the projection and the
@@ -566,13 +567,13 @@ void applyTopKPushdownToPartialAggregation(
 
     for (size_t i = 0; i < sort_description.size(); ++i)
     {
-        if (sort_description[i].column_name != params.keys[i])
+        if (sort_description[i].column_name != keys[i])
             return;
 
-        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, params.keys[i]))
+        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, keys[i]))
             return;
 
-        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, params.keys[i]))
+        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, keys[i]))
             return;
 
         if (sort_description[i].collator || sort_description[i].with_fill)

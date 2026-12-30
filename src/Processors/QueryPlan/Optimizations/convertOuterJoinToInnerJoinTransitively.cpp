@@ -567,7 +567,7 @@ bool visit(QueryPlan::Node & root)
 
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
         {
-            auto keys = aggregating->isGroupByUseNulls() ? NameSet{} : groupingKeys(aggregating->getParams().keys, aggregating->getGroupingSetsParamsList());
+            auto keys = aggregating->isGroupByUseNulls() ? NameSet{} : groupingKeys(aggregating->getKeyNames(), aggregating->getGroupingSetsParamsList());
             stack.push_back({node.children.front(), std::move(keys), std::move(representation_read_columns)});
             continue;
         }

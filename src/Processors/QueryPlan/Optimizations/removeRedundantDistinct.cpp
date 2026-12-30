@@ -215,7 +215,7 @@ namespace
                 if (aggregating_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    aggregating_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    aggregating_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
             if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(aggregation_before_distinct);
                 merging_aggregated_step)

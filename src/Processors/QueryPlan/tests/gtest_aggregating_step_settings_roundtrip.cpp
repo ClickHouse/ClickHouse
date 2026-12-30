@@ -272,7 +272,7 @@ bool deserializedUseAggregationMemoryTracker(
         in, registry, receiver_context, input_headers, header, settings, QueryPlanSerializationVersion(version));
 
     auto restored = AggregatingStep::deserialize(ctx);
-    return typeid_cast<AggregatingStep &>(*restored).getParams().use_aggregation_memory_tracker;
+    return typeid_cast<AggregatingStep &>(*restored).getSettings().use_aggregation_memory_tracker;
 }
 
 }
@@ -378,7 +378,7 @@ size_t deserializedTwoLevelThreshold(const Names & keys, const SharedHeader & he
     IQueryPlanStep::Deserialization ctx(in, registry, getContext().context, input_headers, header, settings);
 
     auto restored = AggregatingStep::deserialize(ctx);
-    const auto & restored_params = typeid_cast<AggregatingStep &>(*restored).getParams();
+    const auto & restored_params = typeid_cast<AggregatingStep &>(*restored).getSettings();
     EXPECT_EQ(restored_params.group_by_two_level_threshold, restored_params.group_by_two_level_threshold_bytes);
     return restored_params.group_by_two_level_threshold;
 }

@@ -530,10 +530,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     if (!use_min_max && !use_sum_avg)
         return {};
 
-    if (!aggregating.getParams().keys.empty())
+    if (!aggregating.getDescription().keys.empty())
         return {};
 
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     if (aggregates.empty())
         return {};
 
@@ -707,8 +707,8 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
-    const auto & keys = aggregating.getParams().keys;
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const Names keys = aggregating.getKeyNames();
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     const auto metadata = reading.getStorageMetadata();
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
@@ -1261,7 +1261,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         return reject_all("this kind of aggregation cannot be served by a projection");
 
     /// A merge-only step already consumes aggregate states; requesting projection merge mode for it again makes no sense.
-    if (aggregating && aggregating->getParams().only_merge)
+    if (aggregating && aggregating->getDescription().only_merge)
         return reject_all("the aggregation only merges states");
 
     if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)

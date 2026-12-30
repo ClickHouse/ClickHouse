@@ -35,7 +35,7 @@ namespace DB::QueryPlanOptimizations
 {
 bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating)
 {
-    for (const auto & aggregate : aggregating.getParams().aggregates)
+    for (const auto & aggregate : aggregating.getDescription().aggregates)
     {
         auto action = NullsAction::EMPTY;
         auto aggregate_function_properties
