@@ -681,7 +681,7 @@ void appendObjectToGeoColumn(const GeometricObject & object, GeoType type, IColu
             return;
         case GeoType::Polygon:
             if (!std::holds_alternative<Geo::Polygon>(object))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected multiline");
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Types in parquet mismatched - expected polygon");
             appendPolygonToGeoColumn(std::get<Geo::Polygon>(object), col);
             return;
         case GeoType::MultiLineString:
