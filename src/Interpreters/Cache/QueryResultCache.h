@@ -46,7 +46,9 @@ bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskP
 /// When skip_context_check is true, the context's canUseQueryResultCache flag is not checked.
 /// This is used for explicit per-subquery opt-in where the subquery has SETTINGS use_query_cache = true
 /// but the outer query context may not have the flag set.
-bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check = false);
+/// `is_subquery` is true for the Planner-level cache of a subquery, which is checked while the plan of the subquery is built.
+bool checkCanWriteQueryResultCache(
+    ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check = false, bool is_subquery = false);
 
 /// Maps queries to query results. Useful to avoid repeated query calculation.
 ///

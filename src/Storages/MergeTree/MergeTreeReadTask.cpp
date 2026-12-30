@@ -401,14 +401,14 @@ void MergeTreeReadTask::initializeReadersChain(
     readers.prepared_index.reset();
 
     /// This filter will later be used to filter granules during the first reading step.
-    if (index_read_result || lazy_materializing_rows || info->delete_bitmap)
+    if (index_read_result || lazy_materializing_rows || info->delete_bitmap || info->bernoulli_filter)
     {
         const PaddedPODArray<UInt64> * part_rows = nullptr;
         if (lazy_materializing_rows)
             part_rows = &lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query];
 
         readers.prepared_index = std::make_unique<MergeTreeReaderIndex>(
-            readers.main.get(), std::move(index_read_result), part_rows, info->delete_bitmap);
+            readers.main.get(), std::move(index_read_result), part_rows, info->delete_bitmap, info->bernoulli_filter);
     }
 
     PrewhereExprInfo all_prewhere_actions;

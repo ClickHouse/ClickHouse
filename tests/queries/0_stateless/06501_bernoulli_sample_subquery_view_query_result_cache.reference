@@ -1,0 +1,10 @@
+subquery over a sampled view, throw
+subquery over a view over a sampled view, throw
+subquery over a sampled view, ignore
+1
+0
+subquery over a view with an explicit seed in its body: cached
+1
+1
+deterministic subquery next to a zero-seed sampled one: no exception
+1	49995000

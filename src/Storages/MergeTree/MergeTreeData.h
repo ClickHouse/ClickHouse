@@ -606,6 +606,8 @@ public:
 
     bool isMergeTree() const override { return true; }
 
+    bool supportsBernoulliSampling() const override { return true; }
+
     /// True when parallel replicas are used.
     bool producesMergeableState(const ContextPtr & query_context) const override;
 

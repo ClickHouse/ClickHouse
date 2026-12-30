@@ -183,6 +183,7 @@ public:
     /// broken Alias. Advisory capability probes used for optimization, routing, execution strategy, or system-table
     /// metadata fail closed (return false).
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
+    bool supportsBernoulliSampling() const override { return getTargetTable()->supportsBernoulliSampling(); }
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
     bool needRewriteQueryWithFinal(const Names & column_names) const override { return getTargetTable()->needRewriteQueryWithFinal(column_names); }
     NameSet getUnreadableColumns(const ContextPtr & query_context) const override { return getTargetTable()->getUnreadableColumns(query_context); }
