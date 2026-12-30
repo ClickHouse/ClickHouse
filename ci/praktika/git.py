@@ -26,6 +26,17 @@ class Git:
         return Shell.get_output(f"{prefix} tag", strict=True).split()
 
     @staticmethod
+    def fetch(remote: str, *refspecs: str, options: str = "", retries: int = 3) -> None:
+        """Fetch `refspecs` from `remote` without submodules, retrying; raises on persistent failure."""
+        Shell.check(
+            f"git fetch --quiet --no-recurse-submodules {options} {shlex.quote(remote)} "
+            + " ".join(shlex.quote(r) for r in refspecs),
+            strict=True,
+            verbose=True,
+            retries=retries,
+        )
+
+    @staticmethod
     def get_shortlog(ref: str = "HEAD") -> str:
         return Shell.get_output(f"git shortlog {shlex.quote(ref)} --summary") or ""
 
