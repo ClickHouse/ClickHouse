@@ -93,7 +93,7 @@ def main():
   // https://github.com/ClickHouse/datasets/tree/{REVISION}/site/static
   // `app.js` and `style.css` (CC BY-NC-SA 4.0) adapted for Mintlify.
   // `play.js` and `play.css` are extracted from ClickHouse's `play.html` (Apache-2.0).
-  const REVISION = '{REVISION}';
+  const PLAY_SRC = 'https://cdn.jsdelivr.net/gh/ClickHouse/datasets@{REVISION}/site/static/play.js';
   const INTEGRITY = 'sha384-{integrity}';
   const BOX_CSS = `
 {styles()}

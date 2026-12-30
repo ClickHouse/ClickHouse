@@ -126,7 +126,7 @@
   function loadPlay() {
     if (!ready) ready = new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/gh/ClickHouse/datasets@' + REVISION + '/site/static/play.js';
+      script.src = PLAY_SRC;
       script.integrity = INTEGRITY;
       script.crossOrigin = 'anonymous';
       script.onload = () => {
@@ -263,7 +263,7 @@
   // https://github.com/ClickHouse/datasets/tree/f0986a33ccbe86f6ee25d411fb692af9a5f9286d/site/static
   // `app.js` and `style.css` (CC BY-NC-SA 4.0) adapted for Mintlify.
   // `play.js` and `play.css` are extracted from ClickHouse's `play.html` (Apache-2.0).
-  const REVISION = 'f0986a33ccbe86f6ee25d411fb692af9a5f9286d';
+  const PLAY_SRC = 'https://cdn.jsdelivr.net/gh/ClickHouse/datasets@f0986a33ccbe86f6ee25d411fb692af9a5f9286d/site/static/play.js';
   const INTEGRITY = 'sha384-GgzYYqns+hr4dpwsoOkQ+HxMdfaWZfJXLLfq9oAZr7I1d4m+wqM5OgS9ObDo4Lyv';
   const BOX_CSS = `
 .play
