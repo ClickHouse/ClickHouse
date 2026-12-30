@@ -427,19 +427,13 @@ LimitRangeConditions buildLimitRangeConditions(
     return {std::move(actions), std::move(start_column_name), std::move(end_column_name)};
 }
 
-Aggregator::Params getAggregatorParams(const PlannerContextPtr & planner_context,
+AggregationSettings getAggregationSettings(
+    const PlannerContextPtr & planner_context,
     const AggregationAnalysisResult & aggregation_analysis_result,
-    const QueryAnalysisResult & query_analysis_result,
-    const Settings & settings,
-    bool aggregate_descriptions_remove_arguments = false,
     std::optional<UInt64> trivial_group_by_limit = {})
 {
-    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
-    if (aggregate_descriptions_remove_arguments)
-    {
-        for (auto & aggregate_description : aggregate_descriptions)
-            aggregate_description.argument_names.clear();
-    }
+    const auto & query_context = planner_context->getQueryContext();
+    auto aggregation_settings = getAggregationSettings(query_context);
 
     /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
     /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
@@ -448,25 +442,18 @@ Aggregator::Params getAggregatorParams(const PlannerContextPtr & planner_context
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a
     /// query that needs to spill keeps spilling exactly as without the optimization.
-    auto aggregator_params = getAggregatorParams(
-        planner_context->getQueryContext(),
-        aggregation_analysis_result.aggregation_keys,
-        aggregate_descriptions,
-        query_analysis_result.aggregate_overflow_row);
-
     if (trivial_group_by_limit)
     {
-        aggregator_params.max_rows_to_group_by = *trivial_group_by_limit;
-        aggregator_params.group_by_overflow_mode = OverflowMode::ANY;
+        aggregation_settings.max_rows_to_group_by = *trivial_group_by_limit;
+        aggregation_settings.group_by_overflow_mode = OverflowMode::ANY;
+        aggregation_settings.shared_kept_keys_for_overflow_any = !aggregation_analysis_result.aggregate_descriptions.empty();
     }
 
-    if (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
+    if (query_context->getSettingsRef()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
         && aggregation_analysis_result.aggregation_keys.empty() && aggregation_analysis_result.group_by_with_constant_keys)
-        aggregator_params.empty_result_for_aggregation_by_empty_set = true;
+        aggregation_settings.empty_result_for_aggregation_by_empty_set = true;
 
-    aggregator_params.shared_kept_keys_for_overflow_any = trivial_group_by_limit.has_value() && !aggregate_descriptions.empty();
-
-    return aggregator_params;
+    return aggregation_settings;
 }
 
 SortDescription getSortDescriptionFromNames(const Names & names)
@@ -538,8 +525,9 @@ void applyTopKPushdownToPartialAggregation(
     if (expression_analysis_result.hasSort() && expression_analysis_result.getSort().before_order_by_actions->dag.hasArrayJoin())
         return;
 
-    const auto & params = aggregating_step.getParams();
-    if (aggregating_step.isGroupingSets() || params.overflow_row || params.max_rows_to_group_by > 0 || params.keys.empty())
+    const Names keys = aggregating_step.getKeyNames();
+    if (aggregating_step.isGroupingSets() || aggregating_step.getDescription().overflow_row
+        || aggregating_step.getSettings().max_rows_to_group_by > 0 || keys.empty())
         return;
 
     if (aggregating_step.inOrder())
@@ -550,7 +538,7 @@ void applyTopKPushdownToPartialAggregation(
     /// the same expression; anything else (a function of a key, a projection
     /// alias reusing the name) produces a different action name and is rejected.
     const auto & sort_description = query_analysis_result.sort_description;
-    if (sort_description.empty() || sort_description.size() > params.keys.size())
+    if (sort_description.empty() || sort_description.size() > keys.size())
         return;
 
     /// The heap ranks the keys as the aggregation produced them, while the sort runs above the projection and the
@@ -566,13 +554,13 @@ void applyTopKPushdownToPartialAggregation(
 
     for (size_t i = 0; i < sort_description.size(); ++i)
     {
-        if (sort_description[i].column_name != params.keys[i])
+        if (sort_description[i].column_name != keys[i])
             return;
 
-        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, params.keys[i]))
+        if (projection_actions && !isSortKeyPassThrough(projection_actions->dag, keys[i]))
             return;
 
-        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, params.keys[i]))
+        if (before_order_by_dag && !isSortKeyPassThrough(*before_order_by_dag, keys[i]))
             return;
 
         if (sort_description[i].collator || sort_description[i].with_fill)
@@ -765,14 +753,14 @@ void addInToJoinStepsIfPossible(
         }
 
         /// The part of the actions the `IN` reads is computed below the join, and the rest reads the `IN` as an input.
-        auto [in_actions, rest_actions, split_nodes_mapping] = actions.split(
+        auto split = actions.split(
             {in_subquery->in_node}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
-        in_subquery->in_node = split_nodes_mapping.at(in_subquery->in_node);
-        in_subquery->actions = std::move(in_actions);
+        in_subquery->in_node = split.split_nodes_mapping.at(in_subquery->in_node);
+        in_subquery->actions = std::move(split.first);
 
         buildQueryPlanForUncorrelatedInSubquery(planner_context, query_plan, std::move(*in_subquery), std::move(subquery_plan), useful_sets);
 
-        actions = std::move(rest_actions);
+        actions = std::move(split.second);
     }
 
     /// Drop the extra columns the joins output, such as the key of the `IN`.
@@ -891,14 +879,6 @@ void addAggregationStep(QueryPlan & query_plan,
     std::optional<UInt64> trivial_group_by_limit)
 {
     auto aggregation_analysis_result = expression_analysis_result.getAggregation();
-    auto aggregator_params = getAggregatorParams(
-        planner_context,
-        aggregation_analysis_result,
-        query_analysis_result,
-        settings,
-        /*aggregate_descriptions_remove_arguments=*/false,
-        trivial_group_by_limit);
-
     SortDescription sort_description_for_merging;
     SortDescription group_by_sort_description;
 
@@ -908,7 +888,7 @@ void addAggregationStep(QueryPlan & query_plan,
     /// `MergingAggregatedStep::applyOrder` and then fail in `MergingAggregatedStep::transformPipeline`.
     /// Aggregation in order does not produce the overflow row, so it cannot serve a query that needs one.
     const bool force_aggregation_in_order = settings[Setting::force_aggregation_in_order]
-        && aggregation_analysis_result.grouping_sets_parameters_list.empty() && !aggregator_params.overflow_row;
+        && aggregation_analysis_result.grouping_sets_parameters_list.empty() && !query_analysis_result.aggregate_overflow_row;
 
     if (force_aggregation_in_order)
     {
@@ -936,18 +916,22 @@ void addAggregationStep(QueryPlan & query_plan,
     }
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
-        query_plan.getCurrentHeader(),
-        aggregator_params,
-        aggregation_analysis_result.grouping_sets_parameters_list,
-        query_analysis_result.aggregate_final,
-        settings[Setting::max_block_size],
+        AggregationDescription(
+            query_plan.getCurrentHeader(),
+            aggregation_analysis_result.aggregation_keys,
+            aggregation_analysis_result.aggregate_descriptions,
+            aggregation_analysis_result.grouping_sets_parameters_list,
+            {.final = query_analysis_result.aggregate_final,
+             .overflow_row = query_analysis_result.aggregate_overflow_row,
+             .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+            getAggregationMethods(settings)),
+        getAggregationSettings(planner_context, aggregation_analysis_result, trivial_group_by_limit),
         settings[Setting::aggregation_in_order_max_block_bytes],
         merge_threads,
         temporary_data_merge_threads,
         storage_has_evenly_distributed_read,
-        settings[Setting::group_by_use_nulls],
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
+        sort_description_for_merging,
+        group_by_sort_description,
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
         settings[Setting::enable_memory_bound_merging_of_aggregation_results],
         force_aggregation_in_order);
@@ -1078,15 +1062,22 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         && aggregation_analysis_result.grouping_sets_parameters_list.empty())
         max_threads = 1;
 
-    Aggregator::Params params(
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
         keys,
         aggregation_analysis_result.aggregate_descriptions,
-        query_analysis_result.aggregate_overflow_row,
-        max_threads,
-        settings[Setting::max_block_size],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
+        aggregation_analysis_result.grouping_sets_parameters_list,
+        {.final = query_analysis_result.aggregate_final,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row},
+        getAggregationMethods(settings));
+
+    /// Only the settings that matter during the merge.
+    AggregationSettings aggregation_settings{
+        .max_block_size = settings[Setting::max_block_size],
+        .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .max_threads = max_threads,
+    };
 
     bool produces_mergeable_state = false;
 
@@ -1097,16 +1088,13 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         produces_mergeable_state |= table_expression_data.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
-        query_plan.getCurrentHeader(),
-        params,
-        aggregation_analysis_result.grouping_sets_parameters_list,
-        query_analysis_result.aggregate_final,
+        std::move(description),
+        std::move(aggregation_settings),
         /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
         settings[Setting::distributed_aggregation_memory_efficient] && produces_mergeable_state
             && !query_analysis_result.aggregation_with_rollup_or_cube_or_grouping_sets,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
-        settings[Setting::max_block_size],
         settings[Setting::aggregation_in_order_max_block_bytes],
         settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
     query_plan.addStep(std::move(merging_aggregated));
@@ -1266,22 +1254,31 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
     const auto & query_context = planner_context->getQueryContext();
     const auto & settings = query_context->getSettingsRef();
 
-    auto aggregator_params = getAggregatorParams(planner_context,
-        aggregation_analysis_result,
-        query_analysis_result,
-        settings,
-        true /*aggregate_descriptions_remove_arguments*/);
+    /// The input has the states of the aggregates, not their arguments.
+    auto aggregate_descriptions = aggregation_analysis_result.aggregate_descriptions;
+    for (auto & aggregate_description : aggregate_descriptions)
+        aggregate_description.argument_names.clear();
+
+    AggregationDescription description(
+        query_plan.getCurrentHeader(),
+        aggregation_analysis_result.aggregation_keys,
+        aggregate_descriptions,
+        /*grouping_sets_=*/{},
+        {.final = true,
+         .only_merge = true,
+         .overflow_row = query_analysis_result.aggregate_overflow_row,
+         .group_by_use_nulls = settings[Setting::group_by_use_nulls]},
+        getAggregationMethods(settings));
+    auto aggregation_settings = getAggregationSettings(planner_context, aggregation_analysis_result);
 
     if (query_node.isGroupByWithRollup())
     {
-        auto rollup_step = std::make_unique<RollupStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+        auto rollup_step = std::make_unique<RollupStep>(std::move(description), std::move(aggregation_settings));
         query_plan.addStep(std::move(rollup_step));
     }
     else if (query_node.isGroupByWithCube())
     {
-        auto cube_step = std::make_unique<CubeStep>(
-            query_plan.getCurrentHeader(), std::move(aggregator_params), true /*final*/, settings[Setting::group_by_use_nulls]);
+        auto cube_step = std::make_unique<CubeStep>(std::move(description), std::move(aggregation_settings));
         query_plan.addStep(std::move(cube_step));
     }
 }
@@ -1967,7 +1964,7 @@ void addWindowSteps(QueryPlan & query_plan,
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == window_descriptions_size);
 
         auto window_step
-            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings));
+            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings), query_context);
         window_step->setStepDescription("Window step for window '" + window_description.window_name + "'", max_step_description_length);
         query_plan.addStep(std::move(window_step));
     }

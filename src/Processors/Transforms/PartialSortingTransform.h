@@ -17,7 +17,7 @@ namespace DB
 class TopKThresholdCollector
 {
 public:
-    TopKThresholdCollector(TopKThresholdTrackerPtr tracker_, const SortColumnDescription & description_, size_t limit_);
+    TopKThresholdCollector(TopKThresholdTrackerPtr tracker_, const SortColumnOrder & description_, size_t limit_);
 
     static bool isSupportedType(const IDataType & type);
 
@@ -28,10 +28,10 @@ public:
     void add(const IColumn & sorted, size_t rows);
 
 private:
-    int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
+    [[nodiscard]] int compare(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
 
     const TopKThresholdTrackerPtr tracker;
-    const SortColumnDescription description;
+    const SortColumnOrder description;
     const size_t limit;
 
     std::mutex mutex;
@@ -53,7 +53,7 @@ public:
     /// sorted_prefix_size - the input is already sorted by this many leading columns of the description.
     PartialSortingTransform(
         SharedHeader header_,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         UInt64 limit_ = 0,
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
         TopKThresholdCollectorPtr threshold_collector_ = nullptr,
@@ -75,8 +75,7 @@ protected:
     void transform(Chunk & chunk) override;
 
 private:
-    const SortDescription description;
-    SortDescriptionWithPositions description_with_positions;
+    const PositionalSortDescription description;
     const UInt64 limit;
     /// also keep the rows equal to the last of the first limit rows
     const bool with_ties;
