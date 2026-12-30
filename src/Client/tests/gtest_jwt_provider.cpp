@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 
 #include <gtest/gtest.h>
 

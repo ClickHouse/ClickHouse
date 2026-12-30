@@ -61,7 +61,7 @@ struct ConnectionParameters
     ConnectionParameters(const Poco::Util::AbstractConfiguration & config_, const Host & host_, const Database & database_);
     ConnectionParameters(const Poco::Util::AbstractConfiguration & config_, const Host & host_, const Database & database_, std::optional<UInt16> port_);
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     /// Replaces `jwt` with the current token of `jwt_provider`, which refreshes it when it is expired or about to expire.
     /// For parameters copied from a login that happened a while ago, e.g. by a background job.
     void refreshJWT();

@@ -315,7 +315,7 @@ bool ConnectionParameters::renewSecondFactor()
     return true;
 }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 void ConnectionParameters::refreshJWT()
 {
     if (!jwt_provider || jwt.empty())

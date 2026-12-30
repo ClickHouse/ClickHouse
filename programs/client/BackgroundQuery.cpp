@@ -594,7 +594,7 @@ private:
 
     void connect() override
     {
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         /// The login token of the snapshot can be expired by now: the foreground refreshes its own copy.
         connection_parameters.refreshJWT();
 #endif
