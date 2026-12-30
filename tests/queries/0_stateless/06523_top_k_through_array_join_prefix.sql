@@ -12,12 +12,12 @@ INSERT INTO t_aj_prefix VALUES (1, [], [1]), (2, [30], [2, 1]), (2, [10, 20], [3
 -- the rows with k = 2 tie, so a plain limit below ARRAY JOIN could lose 10
 SELECT 'scalar', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
     SELECT k, x FROM t_aj_prefix ARRAY JOIN a AS x ORDER BY k, x LIMIT 1)
-WHERE match(explain, '^ *(Limit \\d|WITH TIES|ARRAY JOIN|Filter column)');
+WHERE match(explain, '^ *(Limit \\d|WITH TIES|ARRAY JOIN)');
 SELECT k, x FROM t_aj_prefix ARRAY JOIN a AS x ORDER BY k, x LIMIT 1;
 
 SELECT 'setting off', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
     SELECT k, x FROM t_aj_prefix ARRAY JOIN a AS x ORDER BY k, x LIMIT 1 SETTINGS query_plan_top_k_through_array_join_with_ties = 0)
-WHERE match(explain, '^ *(Limit \\d|WITH TIES|ARRAY JOIN|Filter column)');
+WHERE match(explain, '^ *(Limit \\d|WITH TIES|ARRAY JOIN)');
 
 -- x is known below the second ARRAY JOIN
 SELECT 'chain', arrayStringConcat(groupArray(trim(explain)), ', ') FROM (EXPLAIN actions = 1
