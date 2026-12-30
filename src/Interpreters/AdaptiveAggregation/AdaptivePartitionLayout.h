@@ -42,7 +42,7 @@ public:
     /// at 16 and 64 threads: at 64, 4 KiB takes a few percent off the peak memory of the high-cardinality
     /// aggregations of ClickBench at no cost in time, while at 16 it does not pay, because long records
     /// such as URLs leave the ends of the smaller chunks unused instead.
-    static AdaptivePartitionLayout forProducers(size_t producers, size_t max_bytes_before_external_group_by);
+    static AdaptivePartitionLayout forProducers(size_t producers, size_t max_bytes_before_external_group_by, bool can_relearn);
 
     /// The first chunk of every partition in a producer's staging buffer (see `PartitionedRecordBuffer`).
     [[nodiscard]] size_t firstChunkBytes() const { return first_chunk_bytes; }
