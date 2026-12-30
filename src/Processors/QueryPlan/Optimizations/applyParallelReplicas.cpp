@@ -199,16 +199,6 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
     return false;
 }
 
-static bool subtreeHasStep(const QueryPlan::Node * node, const std::function<bool(const IQueryPlanStep &)> & predicate)
-{
-    if (predicate(*node->step))
-        return true;
-    for (const auto * child : node->children)
-        if (subtreeHasStep(child, predicate))
-            return true;
-    return false;
-}
-
 
 static bool isSplitMarker(const IQueryPlanStep & step)
 {
@@ -564,66 +554,29 @@ public:
             return nullptr;
         const auto query_context = typeid_cast<const ReadFromMergeTree &>(*reads.front().node->step).getContext()->getQueryContext();
 
-        /// The read finds the columns of the table by the names of the header. The table stores the columns that are not
-        /// constant, and the constant ones are added back after the read, with their values from the header.
+        /// The read finds the columns of the table by the names of the header, and returns them as ordinary columns.
         const auto header = subtree->step->getOutputHeader();
         NameSet names;
-        ColumnsWithTypeAndName stored_columns;
         for (const auto & column : *header)
-        {
-            if (!names.insert(column.name).second)
+            if (!names.insert(column.name).second || (column.column && isColumnConst(*column.column)))
                 return nullptr;
-            if (!column.column || !isColumnConst(*column.column))
-                stored_columns.push_back(column);
-        }
-        if (stored_columns.empty())
+        if (header->columns() == 0)
             return nullptr;
-        const auto stored_header = std::make_shared<const Block>(stored_columns);
-        const bool has_constants = stored_columns.size() != header->columns();
 
         static std::atomic<UInt64> table_number = 0;
         const auto table_name = fmt::format("_data_parallel_replicas_{}", table_number.fetch_add(1));
 
         auto subtree_plan = QueryPlan::extractSubplan(subtree, nodes, query_plan);
-        if (has_constants)
-        {
-            ActionsDAG keep_stored(header->getNamesAndTypesList());
-            ActionsDAG::NodeRawConstPtrs outputs;
-            for (const auto * input : keep_stored.getInputs())
-                if (stored_header->has(input->result_name))
-                    outputs.push_back(input);
-            keep_stored.getOutputs() = std::move(outputs);
-            subtree_plan.addStep(std::make_unique<ExpressionStep>(subtree_plan.getCurrentHeader(), std::move(keep_stored)));
-        }
-
         auto subtree_optimization_settings = optimization_settings;
         subtree_optimization_settings.enable_parallel_replicas = false;
         auto table = executeQueryPlanIntoTemporaryTable(
-            subtree_plan, subtree_optimization_settings, stored_header->getNamesAndTypesList(), query_context);
+            subtree_plan, subtree_optimization_settings, header->getNamesAndTypesList(), query_context);
         query_context->addExternalTable(table_name, std::move(table));
         temporary_tables.emplace(table_name, query_context);
 
         auto & read_node = nodes.emplace_back();
-        read_node.step = std::make_unique<ReadFromTableStep>(stored_header, table_name, TableExpressionModifiers{});
-        if (!has_constants)
-            return &read_node;
-
-        ActionsDAG add_constants(stored_header->getNamesAndTypesList());
-        ActionsDAG::NodeRawConstPtrs outputs;
-        for (const auto & column : *header)
-        {
-            if (stored_header->has(column.name))
-                outputs.push_back(&add_constants.findInOutputs(column.name));
-            else
-                outputs.push_back(&add_constants.addColumn(
-                    typeid_cast<const ColumnConst &>(*column.column).getPtr(), column.type, column.name));
-        }
-        add_constants.getOutputs() = std::move(outputs);
-
-        auto & constants_node = nodes.emplace_back();
-        constants_node.step = std::make_unique<ExpressionStep>(stored_header, std::move(add_constants));
-        constants_node.children = {&read_node};
-        return &constants_node;
+        read_node.step = std::make_unique<ReadFromTableStep>(header, table_name, TableExpressionModifiers{});
+        return &read_node;
     }
 
     /// If `node` is an eligible JOIN whose coordinated-side child is a split marker, pull the split above the
@@ -655,18 +608,12 @@ public:
         QueryPlan::Node ** side = &broadcast_child;
         while (typeid_cast<const BuildRuntimeFilterStep *>((*side)->step.get()) && (*side)->children.size() == 1)
             side = &(*side)->children.front();
-        if (const auto * offending = findNonSerializableStep(*side); offending && broadcast_side == JoinSide::Right
-            && sideCanRunIntoTemporaryTable(*side) && !usesSetNotBuiltYet(*side)
+        if (broadcast_side == JoinSide::Right && sideCanRunIntoTemporaryTable(*side) && !usesSetNotBuiltYet(*side)
             && node->step->isSerializable() && !findNonSerializableStep(coordinated_child, isSplitMarker))
         {
-            /// Running the side consumes its nodes.
-            const auto offending_step_name = offending->step->getName();
             if (auto * read_of_table = runIntoTemporaryTable(*side, coordinated_child))
             {
-                LOG_DEBUG(
-                    getLogger("ApplyParallelReplicas"),
-                    "The broadcast side of the join with step '{}' is sent to the replicas as a temporary table",
-                    offending_step_name);
+                LOG_DEBUG(getLogger("ApplyParallelReplicas"), "The broadcast side of the join is sent to the replicas as a temporary table");
                 *side = read_of_table;
             }
         }
@@ -983,16 +930,21 @@ private:
     }
 };
 
+static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables);
+
 class ConvertToDistributedVisitor : public QueryPlanVisitor<ConvertToDistributedVisitor>
 {
     QueryPlan & query_plan;
     QueryPlan::Nodes & nodes;
+    const MapWithMemoryTracking<String, ContextPtr> & temporary_tables;
 
 public:
-    ConvertToDistributedVisitor(QueryPlan & query_plan_, QueryPlan::Nodes & nodes_)
+    ConvertToDistributedVisitor(
+        QueryPlan & query_plan_, QueryPlan::Nodes & nodes_, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables_)
         : QueryPlanVisitor<ConvertToDistributedVisitor>(query_plan_.getRootNode())
         , query_plan(query_plan_)
         , nodes(nodes_)
+        , temporary_tables(temporary_tables_)
     {
     }
 
@@ -1031,11 +983,7 @@ public:
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
             moveCreatingSetsAboveFragment(*local_plan_fragment);
             prepareFragment(*local_plan_fragment);
-            /// The local replica reads a broadcast side sent as a temporary table from the table itself, see `runIntoTemporaryTable`.
-            if (subtreeHasStep(
-                    local_plan_fragment->getRootNode(),
-                    [](const IQueryPlanStep & step) { return typeid_cast<const ReadFromTableStep *>(&step) != nullptr; }))
-                local_plan_fragment->resolveStorages(context);
+            resolveLocalReadsOfTemporaryTables(*local_plan_fragment, temporary_tables);
             return local_plan_fragment;
         };
 
@@ -1328,10 +1276,13 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 void applyParallelReplicas(
     QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings &, const Optimization::ExtraSettings &);
 
-/// A split that is not converted, e.g. because of a set that cannot be shipped, leaves its subtree to run here. A broadcast
-/// side sent as a temporary table is then read from the table here, see `runIntoTemporaryTable`.
+/// Reads a broadcast side sent as a temporary table from the table here, in the local replica and in a split that is not
+/// converted, e.g. because of a set that cannot be shipped. See `runIntoTemporaryTable`.
 static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables)
 {
+    if (temporary_tables.empty())
+        return;
+
     VectorWithMemoryTracking<QueryPlan::Node *> reads;
     VectorWithMemoryTracking<QueryPlan::Node *> stack{query_plan.getRootNode()};
     while (!stack.empty())
@@ -1367,10 +1318,9 @@ void applyParallelReplicas(
     ApplyParallelReplicasVisitor visitor(query_plan, nodes, settings, extra_settings);
     visitor.visit();
 
-    ConvertToDistributedVisitor(query_plan, nodes).visit();
+    ConvertToDistributedVisitor(query_plan, nodes, visitor.getTemporaryTables()).visit();
 
-    if (!visitor.getTemporaryTables().empty())
-        resolveLocalReadsOfTemporaryTables(query_plan, visitor.getTemporaryTables());
+    resolveLocalReadsOfTemporaryTables(query_plan, visitor.getTemporaryTables());
 }
 
 }
