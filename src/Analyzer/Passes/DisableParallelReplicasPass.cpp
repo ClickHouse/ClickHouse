@@ -15,14 +15,12 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMemory.h>
-#include <Storages/StorageView.h>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
     extern const SettingsBool parallel_replicas_plan_based;
 }
 
@@ -33,7 +31,7 @@ static bool canUseParallelReplicas(const ContextPtr & context)
         || context->canUseParallelReplicasCustomKey();
 }
 
-/// Only `Memory` temporary tables are sent to the replicas.
+/// Only `Memory` temporary tables are sent to the replicas, other temporary tables and temporary views are not.
 class FindTemporaryTableNotSentToReplicasVisitor : public InDepthQueryTreeVisitorWithContext<FindTemporaryTableNotSentToReplicasVisitor>
 {
 public:
@@ -62,9 +60,6 @@ public:
 
         const auto & storage = table_node->getStorage();
         if (storage->getStorageID().database_name != DatabaseCatalog::TEMPORARY_DATABASE || typeid_cast<const StorageMemory *>(storage.get()))
-            return;
-
-        if (typeid_cast<const StorageView *>(storage.get()) && !getSettings()[Setting::parallel_replicas_allow_view_over_mergetree])
             return;
 
         reads_temporary_table = true;

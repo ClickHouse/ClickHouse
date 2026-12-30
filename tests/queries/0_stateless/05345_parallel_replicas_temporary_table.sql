@@ -1,5 +1,5 @@
 -- Only `Memory` temporary tables are sent to the replicas, so a query that would make a replica read another temporary
--- table runs without parallel replicas.
+-- table or a temporary view runs without parallel replicas.
 
 DROP TABLE IF EXISTS t_regular;
 CREATE TABLE t_regular (a UInt64) ENGINE = MergeTree ORDER BY a;
@@ -26,7 +26,7 @@ SELECT count() FROM t_regular AS r INNER JOIN t_temporary AS t ON r.a = t.a SETT
 SELECT count() FROM t_regular WHERE a IN (SELECT a FROM t_temporary) SETTINGS parallel_replicas_local_plan = 0;
 SELECT sum(a) FROM t_temporary SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'a';
 SELECT count() FROM t_regular WHERE a GLOBAL IN (SELECT a FROM t_temporary) SETTINGS parallel_replicas_local_plan = 0;
-SELECT sum(a) FROM v_temporary SETTINGS parallel_replicas_allow_view_over_mergetree = 1, parallel_replicas_local_plan = 1;
+SELECT count() FROM t_regular WHERE a IN (SELECT a FROM v_temporary) SETTINGS parallel_replicas_local_plan = 0;
 SELECT * FROM (SELECT sum(a) FROM t_temporary SETTINGS enable_parallel_replicas = 1, parallel_replicas_local_plan = 0) SETTINGS enable_parallel_replicas = 0;
 SELECT sum(a) FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_stored SETTINGS parallel_replicas_allow_view_over_mergetree = 1, parallel_replicas_local_plan = 0;
 SELECT count() > 0 FROM (EXPLAIN SELECT count() FROM t_regular WHERE a IN t_memory SETTINGS parallel_replicas_local_plan = 1) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
