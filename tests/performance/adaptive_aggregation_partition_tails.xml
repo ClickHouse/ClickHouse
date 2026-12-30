@@ -12,10 +12,10 @@
     <!-- Each group of 4096 rows cycles through 128 new keys. Most misses find their key in
          the partition tail. With no aggregates or only `any`, a match needs no record update. -->
     <query>SELECT toUInt32(number % 128 + 128 * intDiv(number, 4096)) AS id FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
-    <query>SELECT toUInt32(number % 128 + 128 * intDiv(number, 4096)) AS id, any(number) FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
+    <query>SELECT toUInt32(number % 128 + 128 * intDiv(number, 4096)) AS id, any(number % 128) FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
 
     <!-- Each block of 256 rows visits 128 keys twice. The partition tails combine nearby repeats.
          The shared table combines the remaining records when the same 393216 keys recur. -->
-    <query>SELECT toUInt32(number % 128 + 128 * (intDiv(number, 256) % 3072)) AS id, any(number) FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
+    <query>SELECT toUInt32(number % 128 + 128 * (intDiv(number, 256) % 3072)) AS id, any(number % 128) FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
     <query>SELECT toUInt32(number % 128 + 128 * (intDiv(number, 256) % 3072)) AS id, argMax(number, intHash64(number)), max(intHash64(number)) FROM numbers_mt(100000000) GROUP BY id FORMAT Null</query>
 </test>
