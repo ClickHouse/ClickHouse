@@ -23,3 +23,12 @@ SELECT
         'SYSTEM SYNC DATABASE REPLICA `on`'
     ])) AS q,
     formatQuerySingleLine(q) = q;
+
+-- The quotes are also kept in the table definition stored on disk and in Keeper.
+DROP TABLE IF EXISTS t_column_on SYNC;
+CREATE TABLE t_column_on (`on` UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_column_on', 'r1') ORDER BY `on`;
+INSERT INTO t_column_on VALUES (5);
+DETACH TABLE t_column_on;
+ATTACH TABLE t_column_on;
+SELECT `on` FROM t_column_on;
+DROP TABLE t_column_on SYNC;

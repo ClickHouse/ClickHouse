@@ -8,7 +8,6 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Poco/String.h>
-#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Parsers/InstrumentationTypes.h>
@@ -110,15 +109,10 @@ ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterAST
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
-    /// The parser looks for `ON CLUSTER` before the name of the object, so a name `ON` must stay quoted.
-    auto is_on_keyword = [](const String & identifier) { return equalsCaseInsensitive(identifier, "ON"); };
-
-    FormatSettings quoted_settings = settings;
-    quoted_settings.identifier_quoting_rule = IdentifierQuotingRule::Always;
-
     auto print_identifier = [&](const String & identifier) -> WriteBuffer &
     {
-        ostr << (is_on_keyword(identifier) ? backQuote(identifier) : backQuoteIfNeed(identifier));
+        ostr << backQuoteIfNeed(identifier)
+                     ;
         return ostr;
     };
 
@@ -130,9 +124,8 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
 
     auto print_database_table = [&](bool force_quote = false) -> WriteBuffer &
     {
-        if (is_on_keyword(database ? getDatabase() : getTable()))
-            force_quote = true;
-
+        FormatSettings quoted_settings = settings;
+        quoted_settings.identifier_quoting_rule = IdentifierQuotingRule::Always;
         const FormatSettings & id_settings = force_quote ? quoted_settings : settings;
 
         if (database)
@@ -354,7 +347,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::SYNC_DATABASE_REPLICA:
         {
             ostr << ' ';
-            database->format(ostr, is_on_keyword(getDatabase()) ? quoted_settings : settings, state, frame);
+            database->format(ostr, settings, state, frame);
             if (sync_replica_mode != SyncReplicaMode::DEFAULT)
             {
                 ostr << ' ';
