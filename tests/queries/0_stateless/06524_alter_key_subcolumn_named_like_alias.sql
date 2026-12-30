@@ -54,6 +54,28 @@ CREATE TABLE t (id UInt64, j JSON(a UInt64), `j.a` UInt64 ALIAS id) ENGINE = Mer
 ALTER TABLE t MODIFY COLUMN j JSON(a String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE t;
 
+SELECT 'Lazy change of a JSON type hint that a TTL reads';
+CREATE TABLE t (id UInt64, j JSON(a UInt32), `j.a` UInt32 ALIAS id) ENGINE = MergeTree ORDER BY id TTL toDateTime(j.a) + INTERVAL 1 DAY;
+ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (id UInt64, j JSON(a UInt32), `j.a` UInt32 EPHEMERAL) ENGINE = MergeTree ORDER BY id TTL toDateTime(j.a) + INTERVAL 1 DAY;
+ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (id UInt64, d Date, j JSON(a UInt32), `j.a` UInt32 ALIAS id) ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY DELETE WHERE j.a > 0;
+ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (id UInt64, d Date, j JSON(a UInt32), `j.a` UInt32 ALIAS id) ENGINE = MergeTree ORDER BY id TTL d + INTERVAL 1 DAY DELETE WHERE toTypeName(j.a) = 'Int64';
+ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+
+SELECT 'Lazy change of a JSON type hint that a projection reads';
+CREATE TABLE t (id UInt64, j JSON(a UInt64), `j.a` UInt64 EPHEMERAL, PROJECTION p (SELECT id WHERE j.a > 5 ORDER BY id)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t MODIFY COLUMN j JSON(a String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+CREATE TABLE t (id UInt64, j JSON(a UInt64), `j.a` UInt64 EPHEMERAL, PROJECTION p (SELECT toUInt8(j.a), count() GROUP BY toUInt8(j.a))) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t MODIFY COLUMN j JSON(a Int64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+DROP TABLE t;
+
 SELECT 'The ALIAS itself: a RENAME would move the key to another subcolumn';
 CREATE TABLE t (id UInt64, public UInt64, tup Tuple(f UInt64, g UInt64), `tup.f` UInt64 ALIAS public) ENGINE = MergeTree ORDER BY tup.f;
 ALTER TABLE t RENAME COLUMN `tup.f` TO `tup.g`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -85,4 +107,11 @@ CREATE TABLE t (id UInt64, j JSON(a UInt64), `j.a` UInt64 EPHEMERAL, m UInt64 MA
 INSERT INTO t (id, j, `j.a`) VALUES (1, '{"a" : 5}', 100);
 ALTER TABLE t MODIFY COLUMN j JSON(a String);
 SELECT j, m FROM t;
+DROP TABLE t;
+
+SELECT 'Allowed: the TTL does not read the changed subcolumn, only the ALIAS does';
+CREATE TABLE t (id UInt64, j JSON(a UInt32, b UInt32), `j.a` UInt32 ALIAS j.b) ENGINE = MergeTree ORDER BY id TTL toDateTime(j.a) + INTERVAL 1 DAY;
+INSERT INTO t (id, j) VALUES (1, '{"a" : 4000000000, "b" : 7}');
+ALTER TABLE t MODIFY COLUMN j JSON(a UInt32, b Int64);
+SELECT toTypeName(j), JSONAllPathsWithTypes(j), `j.a` FROM t;
 DROP TABLE t;

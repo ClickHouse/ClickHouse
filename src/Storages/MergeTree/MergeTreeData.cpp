@@ -7701,9 +7701,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         return column && column->getNameInStorage() == column_name;
     };
 
-    /// A key name means a stored column or its subcolumn, also when an ALIAS or EPHEMERAL column has the same name.
-    /// A replayed ALTER keeps the lookup of the version that accepted it.
-    const auto key_name_kind = isSecondaryDDLReplay(local_context) ? GetColumnsOptions::All : GetColumnsOptions::AllPhysical;
+    /// Keys, skip indexes, TTLs and projections read stored columns and their subcolumns, also when an ALIAS or EPHEMERAL
+    /// column has the same name. A replayed ALTER keeps the lookup of the version that accepted it.
+    const auto stored_name_kind = isSecondaryDDLReplay(local_context) ? GetColumnsOptions::All : GetColumnsOptions::AllPhysical;
 
     if (old_metadata.hasPartitionKey())
     {
@@ -7718,7 +7718,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// But allow to alter columns without expressions under certain condition.
         for (const String & col : partition_key_expr->getRequiredColumns())
         {
-            auto storage_column = old_columns.tryGetColumnOrSubcolumn(key_name_kind, col);
+            auto storage_column = old_columns.tryGetColumnOrSubcolumn(stored_name_kind, col);
             if (storage_column && storage_column->isSubcolumn())
                 column_to_subcolumns_used_in_keys[storage_column->getNameInStorage()].push_back(col);
             else
@@ -7736,7 +7736,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
         for (const String & col : sorting_key_expr->getRequiredColumns())
         {
-            auto storage_column = old_columns.tryGetColumnOrSubcolumn(key_name_kind, col);
+            auto storage_column = old_columns.tryGetColumnOrSubcolumn(stored_name_kind, col);
             if (storage_column && storage_column->isSubcolumn())
                 column_to_subcolumns_used_in_keys[storage_column->getNameInStorage()].push_back(col);
             else
@@ -8808,9 +8808,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 const auto & new_columns = new_metadata.getColumns();
                 for (const String & subcolumn : it->second)
                 {
-                    auto old_subcolumn = old_columns.tryGetColumnOrSubcolumn(key_name_kind, subcolumn);
+                    auto old_subcolumn = old_columns.tryGetColumnOrSubcolumn(stored_name_kind, subcolumn);
                     chassert(old_subcolumn.has_value());
-                    auto new_subcolumn = new_columns.tryGetColumnOrSubcolumn(key_name_kind, subcolumn);
+                    auto new_subcolumn = new_columns.tryGetColumnOrSubcolumn(stored_name_kind, subcolumn);
 
                     /// A missing new subcolumn means the ALTER removes it (e.g. drops a Tuple element);
                     /// a changed type must be safe for the key representation, same as a top-level key column.
@@ -8911,14 +8911,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
             auto expression_uses_changed_subcolumn = [&](const ExpressionActionsPtr & expr) -> bool
             {
-                return expr && names_use_changed_subcolumn(expr->getRequiredColumns(), key_name_kind);
+                return expr && names_use_changed_subcolumn(expr->getRequiredColumns(), stored_name_kind);
             };
 
             /// For structures with no prebuilt ExpressionActions (MATERIALIZED columns, projection group/WHERE keys).
-            /// `expressionSourceColumns` can return an EPHEMERAL column, so its names are looked up among all columns.
-            auto ast_uses_changed_subcolumn = [&](const ASTPtr & ast) -> bool
+            /// Only a MATERIALIZED expression can read an EPHEMERAL column, so only its names are looked up among all columns.
+            auto ast_uses_changed_subcolumn = [&](const ASTPtr & ast, GetColumnsOptions::Kind kind) -> bool
             {
-                return names_use_changed_subcolumn(expressionSourceColumns(ast, old_columns_desc, local_context), GetColumnsOptions::All);
+                return names_use_changed_subcolumn(expressionSourceColumns(ast, old_columns_desc, local_context), kind);
             };
 
             /// Primary/sorting key: forbidden (a full mutation cannot alter a key subcolumn either).
@@ -8949,7 +8949,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             {
                 if (column.default_desc.kind != ColumnDefaultKind::Materialized || !column.default_desc.expression)
                     continue;
-                if (!ast_uses_changed_subcolumn(column.default_desc.expression))
+                if (!ast_uses_changed_subcolumn(column.default_desc.expression, GetColumnsOptions::All))
                     continue;
 
                 throw Exception(
@@ -9002,12 +9002,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     auto query_tree = buildProjectionQueryTree(
                         projection.query_ast, projection.createQuerySource(old_metadata), createContextForStoredDefinition(local_context));
                     uses_changed = ast_uses_changed_subcolumn(
-                        query_tree->as<QueryNode &>().getGroupByNode()->toAST({.fully_qualified_identifiers = false}));
+                        query_tree->as<QueryNode &>().getGroupByNode()->toAST({.fully_qualified_identifiers = false}), stored_name_kind);
                 }
 
                 /// A filtered projection's WHERE fixes the stored row set; a change that flips it leaves stale rows.
                 if (!uses_changed)
-                    uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
+                    uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast, stored_name_kind);
 
                 if (!uses_changed)
                     continue;
@@ -9030,9 +9030,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// already covered above).
             auto ttl_offending_expr = [&](const TTLDescription & ttl) -> ASTPtr
             {
-                if (names_use_changed_subcolumn(expressionSourceColumns(ttl.expression_ast, old_columns_desc, local_context), GetColumnsOptions::All))
+                if (names_use_changed_subcolumn(ttl.expression_source_columns.getNames(), stored_name_kind))
                     return ttl.expression_ast;
-                if (names_use_changed_subcolumn(expressionSourceColumns(ttl.where_expression_ast, old_columns_desc, local_context), GetColumnsOptions::All))
+                if (names_use_changed_subcolumn(ttl.where_expression_source_columns.getNames(), stored_name_kind))
                     return ttl.where_expression_ast;
                 return nullptr;
             };
