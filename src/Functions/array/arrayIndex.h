@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 
@@ -2267,7 +2268,16 @@ private:
         return !visible || visible == erased->shared_variant_discriminator;
     }
 
-    /// Whether every subset of the rows set in `group` of `column` peels the same way as all of them,
+    using Rows = ColumnUInt64::Container;
+
+    static Rows allRows(size_t size)
+    {
+        Rows rows(size);
+        std::iota(rows.begin(), rows.end(), UInt64(0));
+        return rows;
+    }
+
+    /// Whether every subset of the rows `group` of `column` peels the same way as all of them,
     /// for a group of groupRowsByAlternative, whose rows carry at most one visible alternative at each
     /// erased site, including the sites an alternative erasing again inside exposes. A column of a type
     /// erasing nothing is not peeled at all. A plain Dynamic or Variant column must hold an alternative
@@ -2281,7 +2291,7 @@ private:
         const IColumn & column,
         const DataTypePtr & type,
         std::optional<ColumnArray::OffsetsView> offsets,
-        const IColumn::Filter & group,
+        const Rows & group,
         bool below_nullable = false)
     {
         checkStackSize();
@@ -2319,11 +2329,8 @@ private:
         /// Calls `callback` with every position of the group, stopping when it returns false.
         auto for_each_position = [&](auto && callback)
         {
-            for (size_t row = 0; row < group.size(); ++row)
+            for (const auto row : group)
             {
-                if (!group[row])
-                    continue;
-
                 const size_t begin = offsets ? (*offsets)[static_cast<ssize_t>(row) - 1] : row;
                 const size_t end = offsets ? (*offsets)[row] : row + 1;
                 for (size_t position = begin; position < end; ++position)
@@ -2348,11 +2355,11 @@ private:
 
             /// The values of the group within the column of the alternative, which the peel exposes.
             const auto & alternative_column = variant_column.getVariantByLocalDiscriminator(local);
-            IColumn::Filter nested_group(alternative_column.size(), 0);
+            Rows nested_group;
             for_each_position([&](size_t position)
             {
                 if (local_discriminators[position] == local)
-                    nested_group[variant_column.offsetAt(position)] = 1;
+                    nested_group.push_back(variant_column.offsetAt(position));
                 return true;
             });
 
@@ -2412,13 +2419,13 @@ private:
 
         const size_t rows = array.size();
         auto col_result = ResultColumnType::create(rows, ResultType(0));
-        if (!searchInWindows(array, full_needle, element_type, needle_type, IColumn::Filter(rows, 1), col_result->getData()))
+        if (!searchInWindows(array, full_needle, element_type, needle_type, allRows(rows), col_result->getData()))
             return nullptr;
 
         return col_result;
     }
 
-    /// The search of executeErasedEqualityEarlyExit over the rows set in `pending`, whose answers it
+    /// The search of executeErasedEqualityEarlyExit over `pending_rows`, whose answers it
     /// writes to `result_data`, which must hold zeros for them. The caller guarantees that every
     /// subset of these rows peels the same way as all of them. Returns false when a window cannot
     /// be compared; the answers of these rows are then incomplete and must be computed otherwise.
@@ -2427,45 +2434,33 @@ private:
         const ColumnPtr & full_needle,
         const DataTypePtr & element_type,
         const DataTypePtr & needle_type,
-        const IColumn::Filter & rows_to_search,
+        Rows pending_rows,
         typename ResultColumnType::Container & result_data) const
     {
         const auto & offsets = array.getOffsets();
-        const size_t rows = offsets.size();
         const auto & elements = array.getDataPtr();
-
-        /// The rows whose search goes on: a row leaves at its first match or at its end.
-        IColumn::Filter pending(rows);
-        for (size_t row = 0; row < rows; ++row)
-            pending[row] = rows_to_search[row] && offsets[row] != offsets[static_cast<ssize_t>(row) - 1];
 
         auto element_selector = ColumnUInt64::create();
         auto needle_selector = ColumnUInt64::create();
         auto & element_selector_data = element_selector->getData();
         auto & needle_selector_data = needle_selector->getData();
-        /// The rows searched in the current window, in order, and where each one's window ends.
-        VectorWithMemoryTracking<size_t> window_rows;
+        /// Where the current window of each pending row ends.
         VectorWithMemoryTracking<size_t> window_ends;
 
         for (size_t start = 0, length = 1;; start += length, length *= 2)
         {
             element_selector_data.clear();
             needle_selector_data.clear();
-            window_rows.clear();
             window_ends.clear();
 
-            for (size_t row = 0; row < rows; ++row)
+            /// A row leaves the search at its end here, and at its first match below.
+            size_t unfinished = 0;
+            for (const auto row : pending_rows)
             {
-                if (!pending[row])
-                    continue;
-
                 const size_t row_begin = offsets[static_cast<ssize_t>(row) - 1];
                 const size_t row_size = offsets[row] - row_begin;
                 if (row_size <= start)
-                {
-                    pending[row] = 0;
                     continue;
-                }
 
                 const size_t window_size = std::min(length, row_size - start);
                 for (size_t position = row_begin + start; position < row_begin + start + window_size; ++position)
@@ -2474,11 +2469,13 @@ private:
                     needle_selector_data.push_back(row);
                 }
 
-                window_rows.push_back(row);
                 window_ends.push_back(element_selector_data.size());
+                pending_rows[unfinished] = row;
+                ++unfinished;
             }
+            pending_rows.resize(unfinished);
 
-            if (window_rows.empty())
+            if (pending_rows.empty())
                 break;
 
             const size_t window_elements = element_selector_data.size();
@@ -2490,20 +2487,26 @@ private:
 
             const auto & matches_data = (*matches)->getData();
             size_t window_begin = 0;
-            for (size_t i = 0; i < window_rows.size(); ++i)
+            size_t unmatched = 0;
+            for (size_t i = 0; i < pending_rows.size(); ++i)
             {
-                const size_t row = window_rows[i];
-                for (size_t position = window_begin; position < window_ends[i]; ++position)
-                {
-                    if (!matches_data[position])
-                        continue;
+                const auto row = pending_rows[i];
+                size_t position = window_begin;
+                while (position < window_ends[i] && !matches_data[position])
+                    ++position;
 
+                if (position < window_ends[i])
+                {
                     ConcreteAction::apply(result_data[row], start + position - window_begin);
-                    pending[row] = 0;
-                    break;
+                }
+                else
+                {
+                    pending_rows[unmatched] = row;
+                    ++unmatched;
                 }
                 window_begin = window_ends[i];
             }
+            pending_rows.resize(unmatched);
         }
 
         return true;
@@ -2563,7 +2566,7 @@ private:
         for (const auto & selector : rows_by_group)
         {
             auto group_needle = full_needle->index(*selector, 0);
-            if (!groupPeelsAlike(*group_needle, needle_type, std::nullopt, IColumn::Filter(group_needle->size(), 1)))
+            if (!groupPeelsAlike(*group_needle, needle_type, std::nullopt, allRows(group_needle->size())))
                 return false;
             group_needles.push_back(std::move(group_needle));
         }
@@ -2797,21 +2800,16 @@ private:
         /// across the group at each of them.
         constexpr bool may_search_in_windows = !ConcreteAction::resume_execution;
 
-        IColumn::Filter filter(rows, 0);
         for (const auto & selector : rows_by_group)
         {
             const auto & group_rows = selector->getData();
             if (group_rows.empty())
                 continue;
 
-            std::fill(filter.begin(), filter.end(), 0);
-            for (auto row : group_rows)
-                filter[row] = 1;
-
             if (may_search_in_windows
-                && groupPeelsAlike(array.getData(), element_type, array.getOffsets(), filter)
-                && groupPeelsAlike(*full_needle, needle_type, std::nullopt, filter)
-                && searchInWindows(array, full_needle, element_type, needle_type, filter, result_data))
+                && groupPeelsAlike(array.getData(), element_type, array.getOffsets(), group_rows)
+                && groupPeelsAlike(*full_needle, needle_type, std::nullopt, group_rows)
+                && searchInWindows(array, full_needle, element_type, needle_type, Rows(group_rows.begin(), group_rows.end()), result_data))
             {
                 any_group_decided = true;
                 for (auto row : group_rows)
