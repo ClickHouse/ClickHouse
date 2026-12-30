@@ -37,6 +37,9 @@ nested settings	1	3
 policy in	1	1
 policy in	1	2
 policy in	1	3
+policy own filter	1	1
+policy own filter	1	11
+policy own filter	1	11
 policy udf	1	1
 policy udf	1	2
 policy udf	1	3
