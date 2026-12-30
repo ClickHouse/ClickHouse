@@ -32,3 +32,7 @@ LIMIT 1;
 
 SELECT '{}'::JSON(path String, SKIP path); -- { serverError BAD_ARGUMENTS }
 SELECT '{}'::JSON(path.a String, SKIP path); -- { serverError BAD_ARGUMENTS }
+
+-- A dotted key introduces prefixes below an already checked parent.
+SELECT '{"outer":{"a.b":1,"ab":2,"a":{"c":3}}}'::JSON(SKIP outer.a);
+SELECT '{}'::JSON(outer.a.b UInt32, SKIP outer); -- { serverError BAD_ARGUMENTS }

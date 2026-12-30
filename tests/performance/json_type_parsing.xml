@@ -11,6 +11,11 @@
     <query>SELECT * FROM file(test_json_parsing_3.txt, JSONAsObject, 'json JSON') FORMAT Null SETTINGS json_type_escape_dots_in_keys = 1</query>
     <query>SELECT * FROM file(test_json_parsing_3.txt, JSONAsObject, 'json JSON(max_dynamic_paths=0)') FORMAT Null SETTINGS json_type_escape_dots_in_keys = 1</query>
 
+    <!-- Each nested object should check only the new key against the unrelated skip rule. -->
+    <query>WITH concat(repeat('{{"long_nested_key":', 100), '1', repeat('}}', 100)) AS doc
+        SELECT sum(length(JSONAllPaths(CAST(materialize(doc), 'JSON(SKIP unused)'))))
+        FROM numbers(10000) SETTINGS max_threads = 1, max_block_size = 1000</query>
+
     <drop_query>INSERT INTO FUNCTION file(test_json_parsing_1.txt) SELECT * FROM numbers(0) SETTINGS engine_file_truncate_on_insert=1</drop_query>
     <drop_query>INSERT INTO FUNCTION file(test_json_parsing_2.txt) SELECT * FROM numbers(0) SETTINGS engine_file_truncate_on_insert=1</drop_query>
     <drop_query>INSERT INTO FUNCTION file(test_json_parsing_3.txt) SELECT * FROM numbers(0) SETTINGS engine_file_truncate_on_insert=1</drop_query>

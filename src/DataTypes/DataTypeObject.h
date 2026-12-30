@@ -59,9 +59,11 @@ public:
         [[nodiscard]] bool shouldSkip(std::string_view path, bool partial_match_regexps) const;
 
         /// The same for a reader that descends into objects one by one and has checked the parents of the current key,
-        /// which starts at `key_start` in `path` and may contain dots: regexps are matched only against the prefixes
-        /// that end inside the key. The empty path is the root.
+        /// which starts at `key_start` in `path` and may contain dots. The empty path is the root.
         [[nodiscard]] bool shouldSkipKey(std::string_view path, size_t key_start, bool partial_match_regexps) const;
+
+        /// Type declarations check explicit skip paths up to the root, but regexps only against the full path.
+        [[nodiscard]] bool conflictsWithTypedPath(std::string_view path) const;
 
         [[nodiscard]] const Paths & getPaths() const { return paths; }
         [[nodiscard]] const std::vector<String> & getRegexps() const { return regexps; }

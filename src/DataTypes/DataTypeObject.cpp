@@ -88,10 +88,7 @@ DataTypeObject::DataTypeObject(
 {
     for (const auto & [typed_path, type] : typed_paths)
     {
-        /// Regexps are matched only against the typed path itself: a typed path inside a skipped object is kept.
-        const size_t last_dot = typed_path.rfind('.');
-        const size_t last_key_start = last_dot == String::npos ? 0 : last_dot + 1;
-        if (paths_to_skip->shouldSkipKey(typed_path, last_key_start, /*partial_match_regexps=*/ false))
+        if (paths_to_skip->conflictsWithTypedPath(typed_path))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and is skipped by the SKIP or SKIP REGEXP clauses", typed_path, type->getName());
     }
 
@@ -158,19 +155,37 @@ bool DataTypeObject::PathsToSkip::shouldSkipKey(std::string_view path, size_t ke
     if (paths.empty() && compiled_regexps.empty())
         return false;
 
-    /// The path itself or any object containing it.
-    size_t end = path.find('.');
+    /// Descending readers already checked the parents. A key can itself contain
+    /// dots, so check each new prefix, including the complete path.
+    size_t end = path.find('.', key_start);
     while (true)
     {
         auto prefix = path.substr(0, end);
-        if (paths.contains(prefix) || ((end == std::string_view::npos || end >= key_start) && matchesRegexp(prefix, partial_match_regexps)))
+        if (paths.contains(prefix) || matchesRegexp(prefix, partial_match_regexps))
             return true;
         if (end == std::string_view::npos)
-            break;
+            return false;
         end = path.find('.', end + 1);
     }
+}
 
-    return false;
+bool DataTypeObject::PathsToSkip::conflictsWithTypedPath(std::string_view path) const
+{
+    /// A typed path may be inside an object skipped by a regexp, but an explicit
+    /// `SKIP` on any of its ancestors is a conflicting declaration.
+    if (matchesRegexp(path, /*partial_match_regexps=*/ false))
+        return true;
+    if (paths.empty())
+        return false;
+    while (true)
+    {
+        if (paths.contains(path))
+            return true;
+        const size_t dot = path.rfind('.');
+        if (dot == std::string_view::npos)
+            return false;
+        path = path.substr(0, dot);
+    }
 }
 
 void DataTypeObject::insertDefaultInto(IColumn & column) const
