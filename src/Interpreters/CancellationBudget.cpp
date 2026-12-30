@@ -35,4 +35,11 @@ std::function<void()> makeCancellationCheck(std::string function_name)
     };
 }
 
+void throwIfQueryCancelled(const ContextPtr & context, std::string_view operation)
+{
+    auto process_list_element = context->getProcessListElementSafe();
+    if (process_list_element && !process_list_element->checkTimeLimit())
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in {}", operation);
+}
+
 }
