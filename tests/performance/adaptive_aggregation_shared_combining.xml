@@ -1,0 +1,26 @@
+<test>
+    <!-- A user appears once per round of events. Each block has different users and a user's
+         latest event can be in any input stream. -->
+    <create_query>
+        CREATE TABLE shared_events ENGINE = Memory AS
+        SELECT (number % 400000) * 1000003 AS user_id, number AS event_id, intHash64(number) AS event_time
+        FROM numbers(100000000)
+        SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 65536,
+            min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 0
+    </create_query>
+
+    <query>SELECT user_id, argMax(event_id, event_time), max(event_time) FROM shared_events GROUP BY user_id FORMAT Null</query>
+    <query>
+        SELECT user_id, uniqExact(tuple(toString(user_id), user_id % 3)), max(event_time)
+        FROM shared_events GROUP BY user_id FORMAT Null
+    </query>
+    <query>SELECT user_id, any(event_id % 400000) FROM shared_events GROUP BY user_id FORMAT Null</query>
+    <query>SELECT user_id % 65536 AS bucket FROM shared_events GROUP BY bucket FORMAT Null</query>
+    <query>
+        SELECT user_id, count() FROM shared_events GROUP BY user_id
+        SETTINGS max_bytes_before_external_group_by = 268435456, min_bytes_before_external_group_by = 1048576
+        FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS shared_events</drop_query>
+</test>
