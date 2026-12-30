@@ -25,5 +25,6 @@ ENGINE = Buffer(currentDatabase(), dst_enum, 1, 3600, 7200, 1000000, 2000000, 10
 INSERT INTO buf_enum VALUES (2);
 OPTIMIZE TABLE buf_enum; -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
 SELECT count() FROM dst_enum;
+SELECT x FROM buf_enum;
 
 DROP TABLE buf_enum, dst_enum, dst_json;
