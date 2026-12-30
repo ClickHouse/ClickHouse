@@ -1,7 +1,5 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include "config.h"
 
-#if USE_SSL
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/HTTPConnectionPool.h>
@@ -486,8 +484,9 @@ std::string Client::requestChallenge(const std::string & uri)
         LOG_WARNING(log, "Got ACME challenge request, but private key is not yet initialized");
         sleepForSeconds(1);
 
-        if (retry_budget-- == 0)
+        if (retry_budget == 0)
             break;
+        --retry_budget;
     }
 
     if (!keys_initialized)
@@ -543,4 +542,3 @@ std::string Client::requestChallenge(const std::string & uri)
 
 }
 }
-#endif
