@@ -175,7 +175,7 @@ public:
 
             return wrapInArrays(
                 makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant->getVariant(*discriminator)),
-                count_arrays);
+                arrays);
         }
         else if (const DataTypeObject * object = checkAndGetDataType<DataTypeObject>(input_type))
         {
