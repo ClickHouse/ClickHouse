@@ -2321,6 +2321,11 @@ def test_postgres_delete_predicate_rejected(started_cluster):
         ("id > toDecimal32(0, 9)", ["delete", "alter"], decimal_reject),
         ("id IN (toDecimal64(3, 4), toDecimal64(5, 4))", ["delete"], decimal_reject),
         ("id > toDecimal512(0, 153)", ["delete", "alter"], decimal_reject),
+        # The same values behind `Nullable` / `LowCardinality`: constant folding must keep them
+        # numbers, not the strings '0' / '1.5', which the literal check would let through.
+        ("id > toNullable(toDecimal32(0, 9))", ["delete", "alter"], decimal_reject),
+        ("big = toNullable(toFloat64(100000000000000128))", ["delete"], not_pushed),
+        ("id > toLowCardinality(toNullable(toFloat64(1.5)))", ["delete"], not_pushed),
         # isNull/isNotNull on a tuple renders as a SQL row-null test over the fields.
         ("isNull(tuple(a, b))", ["delete", "alter"], ["plain column"]),
         ("isNotNull(tuple(a, b))", ["delete"], ["plain column"]),
@@ -2360,7 +2365,7 @@ def test_postgres_delete_predicate_pushed_down(started_cluster):
         "CREATE TABLE test_delete_pushdown (id integer NOT NULL, f double precision, b integer)"
     )
     cursor.execute(
-        "INSERT INTO test_delete_pushdown VALUES (1, 1.5, NULL), (2, 2.0, 2), (3, 'NaN', NULL)"
+        "INSERT INTO test_delete_pushdown VALUES (1, 1.5, NULL), (2, 2.0, 2), (3, 'NaN', NULL), (4, 4.0, 4)"
     )
     node1.query(
         f"CREATE TABLE test.pg_delete_pushdown (id Int32, f Float64, b Nullable(Int32)) "
@@ -2370,7 +2375,12 @@ def test_postgres_delete_predicate_pushed_down(started_cluster):
     # An integer IN set over a supported column pushes down, even though the table has a float column.
     node1.query("DELETE FROM test.pg_delete_pushdown WHERE id IN (1, 100)")
     cursor.execute("SELECT count(*) FROM test_delete_pushdown")
-    assert cursor.fetchall() == [(2,)]
+    assert cursor.fetchall() == [(3,)]
+
+    # A non-NULL `Nullable` integer constant folds to an integer literal and still pushes down.
+    node1.query("DELETE FROM test.pg_delete_pushdown WHERE id = toNullable(4)")
+    cursor.execute("SELECT id FROM test_delete_pushdown ORDER BY id")
+    assert cursor.fetchall() == [(2,), (3,)]
 
     # A plain-column IS NULL test pushes down (unlike the tuple form, which is rejected above).
     node1.query("DELETE FROM test.pg_delete_pushdown WHERE isNull(b)")

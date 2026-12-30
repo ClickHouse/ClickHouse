@@ -66,6 +66,10 @@ public:
         /// Leave a constant of a date and time type with an explicit time zone as an expression,
         /// so that the condition is not pushed down (see `ExternalDatabaseLiteralConverter`).
         bool keep_constants_with_time_zone = false;
+        /// Fold a non-NULL `Nullable` / `LowCardinality` numeric constant to a number literal
+        /// rather than a string, so its value keeps its type for the literal checks of a
+        /// mutation predicate (a string `'0'` would hide a decimal or floating-point value).
+        bool unwrap_nullable_numbers = false;
     };
 
     static bool needChildVisit(ASTPtr &, const ASTPtr &)
@@ -101,7 +105,7 @@ public:
                 /// Left as is, so the condition is not pushed down: an `Enum` compares by name or by value depending on the other operand.
                 return;
             }
-            else if (isNumber(result.type))
+            else if (isNumber(data.unwrap_nullable_numbers ? removeLowCardinalityAndNullable(result.type) : result.type))
             {
                 node = make_intrusive<ASTLiteral>(assert_cast<const ColumnConst &>(*result.column).getField());
             }
@@ -206,13 +210,18 @@ public:
 };
 
 void replaceConstantExpressions(
-    ASTPtr & node, ContextPtr context, const NamesAndTypesList & all_columns, bool keep_constants_with_time_zone)
+    ASTPtr & node,
+    ContextPtr context,
+    const NamesAndTypesList & all_columns,
+    bool keep_constants_with_time_zone,
+    bool unwrap_nullable_numbers)
 {
     auto syntax_result = TreeRewriter(context).analyze(node, all_columns);
 
     ReplacingConstantExpressionsMatcherNumOrStr::Data data;
     data.block_with_constants = KeyCondition::getBlockWithConstants(node, syntax_result, context);
     data.keep_constants_with_time_zone = keep_constants_with_time_zone;
+    data.unwrap_nullable_numbers = unwrap_nullable_numbers;
 
     InDepthNodeVisitor<ReplacingConstantExpressionsMatcherNumOrStr, true> visitor(data);
     visitor.visit(node);
@@ -1428,7 +1437,8 @@ String transformQueryForExternalDatabaseImpl(
 
     if (original_where && where_result.keep)
     {
-        replaceConstantExpressions(original_where, context, available_columns, /* keep_constants_with_time_zone= */ static_cast<bool>(literal_converter));
+        replaceConstantExpressions(original_where, context, available_columns,
+            /* keep_constants_with_time_zone= */ static_cast<bool>(literal_converter), /* unwrap_nullable_numbers= */ false);
 
         /// Replace like WHERE 1 AND 1 to WHERE 1 = 1 AND 1 = 1
         ReplaceLiteralToExprVisitor::Data replace_literal_to_expr_data;
@@ -1982,8 +1992,10 @@ String transformMutationPredicateForExternalDatabase(
     /// Fold constants (`toDate('2026-01-01')`; `now()` is already a literal) so
     /// more predicates get an external SQL form. No literal converter here, so
     /// time-zone constants are folded too: the grammar is already scalar-only
-    /// and validated.
-    replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false);
+    /// and validated. A `Nullable` number stays a number, so a decimal or
+    /// float hidden in `toNullable(...)` still meets the literal check below.
+    replaceConstantExpressions(where, context, available_columns, /*keep_constants_with_time_zone=*/ false,
+        /*unwrap_nullable_numbers=*/ true);
 
     /// `x AND 1` -> `x AND 1 = 1`: a bare integer is not a boolean for the
     /// remote.
