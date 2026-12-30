@@ -8458,7 +8458,12 @@ void ClientBase::runInteractive()
     {
         highlight_callback = [this](const String & query, std::vector<LineEditor::Color> & colors, int pos, bool & last_is_delimiter)
         {
-            highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
+            /// A client command is highlighted whole and counts as a delimiter, so Enter runs it
+            /// instead of inserting a newline in multiline mode.
+            if (highlightClientCommand(query, colors, getInteractiveClientCommandNames()))
+                last_is_delimiter = true;
+            else
+                highlight(query, colors, *client_context, pos, rainbow_parentheses, &last_is_delimiter);
         };
     }
 
@@ -8803,7 +8808,10 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
 
-        if (autocomplete && autocomplete->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
+        /// Only on a live connection of the prompt, as for the suggestions above: after Ctrl+B the
+        /// connection was moved into the job, so `connection` is null and a job may hold the session.
+        if (autocomplete && autocomplete->getLastError() == ErrorCodes::USER_SESSION_LIMIT_EXCEEDED && connection
+            && connection->checkConnectedWithoutRoundTrip())
         {
             /// Likewise for the predictive autocomplete model: if its separate connection failed to
             /// open a new session, seed it from the query history through the main session. It is
