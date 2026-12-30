@@ -356,8 +356,9 @@ void readClusterValues(
 /// performed, so keys only ever need to be compared for exact equality, and the guard (which
 /// exists because `Float64` cannot represent a wide 64-bit range exactly) would otherwise
 /// reject perfectly valid exact-match queries with `BAD_ARGUMENTS`.
-/// `UInt64` / `Int64` / `DateTime64` / `Time64` keep their exact 64-bit representation; every
-/// other supported type (narrow integers, `Date` / `Date32`, `DateTime`, `Time`, and floats)
+/// `UInt64` / `Int64` / `DateTime64` / `Time64` keep their exact 64-bit representation, `Float32` /
+/// `BFloat16` keep their own bits (with `-0.0` canonicalized); every other supported type (narrow
+/// integers, `Date` / `Date32`, `DateTime`, `Time`, and `Float64`)
 /// fits `Float64`'s exact-integer range, so a canonicalized (`+ 0.0`, which merges `-0.0` and
 /// `+0.0` into one cluster) bit-cast is exact for them. A column has a single type per query,
 /// so these key spaces never overlap.
@@ -408,6 +409,36 @@ void readExactBucketKeys(
         const auto & data = assert_cast<const ColumnDecimal<Time64> &>(col).getData();
         for (size_t i = 0; i < total_rows; ++i)
             out[i] = data[i].value;
+        return;
+    }
+
+    /// `Float32` and `BFloat16` keep their own bits: converting them to `Float64` quiets a signaling NaN,
+    /// which would merge it with the quiet NaN of the same payload, while the exact `GROUP BY` keeps
+    /// them apart. Only `-0.0` is canonicalized to `+0.0`.
+    auto read_narrow_float_bits = [&]<typename Bits>(const auto & data)
+    {
+        using T = std::decay_t<decltype(data[0])>;
+        static_assert(sizeof(T) == sizeof(Bits));
+        for (size_t i = 0; i < total_rows; ++i)
+        {
+            T v = data[i];
+            if (v == T(0))
+                v = T(0);
+            Bits bits = 0;
+            std::memcpy(&bits, &v, sizeof(Bits));
+            out[i] = bits;
+        }
+    };
+
+    if (which.isFloat32())
+    {
+        read_narrow_float_bits.template operator()<UInt32>(assert_cast<const ColumnVector<Float32> &>(col).getData());
+        return;
+    }
+
+    if (which.isBFloat16())
+    {
+        read_narrow_float_bits.template operator()<UInt16>(assert_cast<const ColumnVector<BFloat16> &>(col).getData());
         return;
     }
 

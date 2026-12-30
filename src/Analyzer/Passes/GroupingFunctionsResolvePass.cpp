@@ -25,6 +25,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/ValidationUtils.h>
 
+#include <algorithm>
 #include <ranges>
 
 #include <fmt/ranges.h>
@@ -290,12 +291,27 @@ void resolveGroupingFunctions(QueryTreeNodePtr & query_node, ContextPtr context)
         if (!query_node_typed.isGroupByWithGroupingSets() && !query_node_typed.isGroupByWithRollup() && !query_node_typed.isGroupByWithCube()
             && hasAggregateFunctionNodes(query_node) && !hasFunctionNode(query_node, "grouping"))
         {
-            std::erase_if(query_node_typed.getGroupBy().getNodes(), [](const QueryTreeNodePtr & key)
+            auto is_empty_grouping_set = [](const QueryTreeNodePtr & key)
             {
                 const auto * constant = key->as<ConstantNode>();
                 const auto * source = constant && constant->hasSourceExpression() ? constant->getSourceExpression()->as<FunctionNode>() : nullptr;
                 return source && source->getFunctionName() == "tuple" && source->getArguments().getNodes().empty();
-            });
+            };
+
+            auto & group_by_keys = query_node_typed.getGroupBy().getNodes();
+
+            /// `WITH CLUSTER` refers to its key by position, so shift it by the number of removed keys before it.
+            /// The cluster key itself cannot be `()`: the analyzer rejects a tuple that does not have 2 elements.
+            if (query_node_typed.hasGroupByWithCluster())
+            {
+                const auto cluster_key_index = static_cast<size_t>(query_node_typed.getGroupByClusterKeyIndex());
+                chassert(cluster_key_index < group_by_keys.size() && !is_empty_grouping_set(group_by_keys[cluster_key_index]));
+                const auto removed_before = std::count_if(
+                    group_by_keys.begin(), group_by_keys.begin() + cluster_key_index, is_empty_grouping_set);
+                query_node_typed.setGroupByClusterKeyIndex(static_cast<int>(cluster_key_index - removed_before));
+            }
+
+            std::erase_if(group_by_keys, is_empty_grouping_set);
         }
 
         if (query_node_typed.isGroupByWithGroupingSets())
