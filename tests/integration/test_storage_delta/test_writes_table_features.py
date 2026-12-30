@@ -458,6 +458,8 @@ def test_lost_commit_response_keeps_committed_data(started_cluster, partitioned)
     path = _new_mock_table(started_cluster, node, "test_lost_commit_response", partitioned)
     error = _insert_through_fault(started_cluster, node, path, "commit", "lost_response", 1, partitioned)
     assert not error, error
+    # The commit PUT did get the fault.
+    node.wait_for_log_line(f"so it took effect: .*{path}/_delta_log/")
     # The PUT was applied upstream: version 2 exists.
     assert log_versions(started_cluster, path) == [0, 1, 2]
     missing = _committed_add_objects(started_cluster, path) - _all_parquet_objects(started_cluster, path)
