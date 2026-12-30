@@ -325,7 +325,7 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
     if (!null_count_covers_all_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize Basic statistics whose NULL count misses some rows");
 
-    writeIntBinary(row_count, buf);
+    writeBinaryLittleEndian(row_count, buf);
 
     UInt8 mask = 0;
     if (tracks_numeric)
@@ -336,7 +336,7 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
         mask |= BasicFeatureMask::DefaultCount;
     if (sum)
         mask |= BasicFeatureMask::ExactSum;
-    writeIntBinary(mask, buf);
+    writeBinaryLittleEndian(mask, buf);
 
     if (tracks_numeric)
     {
@@ -351,9 +351,9 @@ void StatisticsBasic::serialize(WriteBuffer & buf, StatisticsFileVersion version
         }
     }
     if (tracks_string)
-        writeIntBinary(string_total_bytes, buf);
+        writeBinaryLittleEndian(string_total_bytes, buf);
     if (has_default_count)
-        writeIntBinary(default_count, buf);
+        writeBinaryLittleEndian(default_count, buf);
     if (sum)
         sum->function.function->serialize(sum->state, buf);
 }
@@ -379,10 +379,10 @@ std::optional<UInt64> StatisticsBasic::getSerializedSize(StatisticsFileVersion v
 
 void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion version)
 {
-    readIntBinary(row_count, buf);
+    readBinaryLittleEndian(row_count, buf);
 
     UInt8 mask = 0;
-    readIntBinary(mask, buf);
+    readBinaryLittleEndian(mask, buf);
 
     if (mask & BasicFeatureMask::NumericMinMax)
     {
@@ -411,12 +411,12 @@ void StatisticsBasic::deserialize(ReadBuffer & buf, StatisticsFileVersion versio
 
     if (mask & BasicFeatureMask::StringLengthSum)
     {
-        readIntBinary(string_total_bytes, buf);
+        readBinaryLittleEndian(string_total_bytes, buf);
     }
 
     has_default_count = (mask & BasicFeatureMask::DefaultCount) != 0;
     if (has_default_count)
-        readIntBinary(default_count, buf);
+        readBinaryLittleEndian(default_count, buf);
 
     /// The sum is the last field, so a type that does not track it may leave it unread.
     if (!(mask & BasicFeatureMask::ExactSum))

@@ -1,14 +1,10 @@
-#include "config.h"
-
 #include <Access/AuthenticationData.h>
 #include <Access/Common/OneTimePassword.h>
 #include <Common/Exception.h>
 
-#if USE_SSL
-#    include <Common/Crypto/Bcrypt.h>
-#    include <openssl/evp.h>
-#    include <openssl/hmac.h>
-#endif
+#include <Common/Crypto/Bcrypt.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
 
 #include <cstdlib>
 #include <optional>
@@ -32,7 +28,6 @@
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
-#if USE_SSL
 namespace
 {
 
@@ -263,11 +258,9 @@ void checkOneTimePassword(std::string_view input)
 }
 
 }
-#endif
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
-#if USE_SSL
     if (size < 1)
         return 0;
 
@@ -285,9 +278,5 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             checkOneTimePassword(input);
             break;
     }
-#else
-    (void)data;
-    (void)size;
-#endif
     return 0;
 }

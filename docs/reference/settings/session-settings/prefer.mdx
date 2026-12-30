@@ -84,6 +84,8 @@ Preferred block size in bytes for the spill files of external `ORDER BY`, `DISTI
 
 The block size is estimated from average row size, and a block keeps at least 128 rows, so blocks with large rows can exceed this target. Set to `0` to size blocks by the row limit only.
 
+For external `ORDER BY` a spilled block is also at most an eighth of the sorted run written to the file.
+
 ## prefer_global_in_and_join {#prefer_global_in_and_join}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
