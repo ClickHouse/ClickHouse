@@ -8455,9 +8455,9 @@ void ClientBase::runInteractive()
             /// Like the suggestions above: the session of the embedded client was authenticated
             /// externally, and a `LocalConnection` created from a bare context would read the
             /// history of the `default` user instead of the history of this one. So the history is
-            /// read through the main connection, synchronously - it is idle at this point - for a few
-            /// seconds at most, and with the same resynchronization discipline, because `load`
-            /// reports failures rather than propagating them.
+            /// read through the main connection, synchronously - it is idle at this point - and
+            /// with the same resynchronization discipline, because `load` reports failures rather
+            /// than propagating them.
             if (connection_needs_resynchronization)
                 resynchronizeConnectionAfterError();
             connection_needs_resynchronization = true;

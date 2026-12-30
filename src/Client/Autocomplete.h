@@ -67,11 +67,10 @@ public:
     /// the history is unavailable for another reason.
     void startWithoutHistory();
 
-    /// Seed the model from the query history through an already established connection. The history is
-    /// read synchronously, because the connection is not used by two queries at once, but only for
-    /// a few seconds: if this is not enough, the model starts without it. The model is built in
-    /// a background thread. Errors are reported to `error_stream` (inside the embedded client, the standard
-    /// error stream belongs to the server process, not to the user's terminal).
+    /// Seed the model from the query history through an already established connection,
+    /// reading the history synchronously, for a few seconds at most, and building the model in the background.
+    /// Errors are reported to `error_stream` (inside the embedded client, the standard error stream
+    /// belongs to the server process, not to the user's terminal).
     void load(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
@@ -124,7 +123,8 @@ public:
 
 private:
     /// Reads the history through `connection` into `history`, oldest query first. Returns false if
-    /// `must_stop` has returned true: the query is cancelled then, and `history` is not complete.
+    /// it was stopped because `must_stop` has returned true: the query is cancelled
+    /// then, and `history` is not complete.
     [[nodiscard]] bool fetch(
         IServerConnection & connection,
         const ConnectionTimeouts & timeouts,
@@ -157,7 +157,7 @@ private:
     /// Whether the model is built. Predictions are served only afterwards.
     std::atomic<bool> loading_finished{false};
 
-    /// Builds the model, and reads the history for it unless this goes through the connection of the session.
+    /// Builds the model and, unless the connection of the session is used for that, reads the history.
     /// `clickhouse-local` runs the query of the history in this thread, which needs more than macOS' 512 KiB `std::thread` stack.
 #if defined(OS_DARWIN)
     using LoadingThread = ThreadWithStackSize;
@@ -168,9 +168,8 @@ private:
 
     /// Set when the client is leaving. The model is on by default, so every interactive session
     /// reads the history, and on a server with a large query log this takes a while: the background
-    /// loader checks this flag while it waits for the server and cancels the query, and while it
-    /// builds the model, so that the exit of the client is not delayed by a history that nobody
-    /// needs anymore.
+    /// loader checks this flag while it waits for the server and cancels the query, so that the exit
+    /// of the client is not delayed by a history that nobody needs anymore.
     std::atomic<bool> stop_requested{false};
 
     std::atomic<int> last_error{-1};

@@ -103,9 +103,7 @@ constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
 /// A server looks for the cancellation about ten times a second.
 constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
 
-/// How long the history is read through the connection of the session: the user is waiting for the
-/// prompt meanwhile. The query takes longer only on a slow or busy server. The embedded client looks
-/// at the limit every `interactive_delay`.
+/// How long the prompt may wait for the history that is read through the connection of the session.
 constexpr UInt64 HISTORY_READ_TIME_LIMIT_MILLISECONDS = 3000;
 
 /// The model is on by default, so a failure to read the history is reported to users who have
@@ -567,8 +565,8 @@ bool Autocomplete::fetch(
         {} /* external_roles */,
         {});
 
-    /// The server can take a while to answer if its query log is large. If the loader has to stop in
-    /// the meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
+    /// The server can take a while to answer if its query log is large. If `must_stop` is true in the
+    /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
     /// connection is not just closed in the middle of the query: the server reports that as an error
     /// in its log, while a query cancelled by its client is not an error for it. A server that does
     /// not end the query in `CANCEL_WAIT_MILLISECONDS` is not waited for any longer: the caller
@@ -579,7 +577,7 @@ bool Autocomplete::fetch(
 
     while (true)
     {
-        /// The packet is waited for in short intervals, to notice that the loader has to stop. A server
+        /// The packet is waited for in short intervals, to check `must_stop`. A server
         /// that is silent for longer than the receive timeout is left to `receivePacket`, which
         /// reports it.
         Stopwatch silence;
@@ -727,8 +725,7 @@ void Autocomplete::load(
     {
         last_exchange_ended_in_sync = false;
 
-        /// The context of the query keeps a copy of this function, and a query that does not end after
-        /// its cancellation can outlive the model, so the function does not refer to anything outside of it.
+        /// Captures nothing by reference: the context of the query keeps a copy, which can outlive the model.
         const auto must_stop = [watch = Stopwatch()] { return watch.elapsedMilliseconds() >= HISTORY_READ_TIME_LIMIT_MILLISECONDS; };
 
         /// The scalar subquery of the query of the history runs inside `sendQuery` of a `LocalConnection`.
@@ -738,7 +735,7 @@ void Autocomplete::load(
         if (!fetch(connection, timeouts, client_info, settings, must_stop, history))
         {
             history.clear();
-            /// The history is not read again: the error of the background loader is not the last one anymore.
+            /// Otherwise `clickhouse-client` reads the history again at every prompt.
             last_error = ErrorCodes::OK;
         }
     }
@@ -753,7 +750,6 @@ void Autocomplete::load(
     loading_thread = LoadingThread(
         [my_history = std::move(history), this]
         {
-            /// The embedded client runs inside the server, which an exception that leaves this thread would terminate.
             try
             {
                 ThreadStatus thread_status;
