@@ -16,9 +16,14 @@ CREATE TABLE t_normal (k UInt32, v Array(Float64),
     PROJECTION p (SELECT k, arrayFilter(x -> x > 0.5, v), arrayFilter(x -> x > 0.9, v) WHERE k > 0 ORDER BY k))
 ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
 
--- The table has columns with the names of the expressions, but the projection does not read them.
+-- The table has columns with the names of the expressions. The second projection also reads them.
 CREATE TABLE t_same_names (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), `arrayDistinct(n.a)` Array(UInt64), `arrayDistinct(n.b)` Array(UInt64),
     PROJECTION p (SELECT arrayDistinct(`n.a`), arrayDistinct(`n.b`), count() GROUP BY arrayDistinct(`n.a`), arrayDistinct(`n.b`)))
+ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_same_names (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), `arrayDistinct(n.a)` Array(UInt64), `arrayDistinct(n.b)` Array(UInt64),
+    PROJECTION p (SELECT arrayDistinct(`n.a`), arrayDistinct(`n.b`), max(length(`arrayDistinct(n.a)`) + length(`arrayDistinct(n.b)`))
+        GROUP BY arrayDistinct(`n.a`), arrayDistinct(`n.b`)))
 ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'arrays of a Nested';

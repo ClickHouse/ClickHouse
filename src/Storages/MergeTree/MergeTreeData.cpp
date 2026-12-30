@@ -16425,15 +16425,12 @@ void MergeTreeData::checkColumnFilenamesForCollision(
         auto columns_to_check = projection_columns;
         if (share_nested_offsets)
         {
-            /// Only a column read from the table can be a member of a Nested. An expression is stored under its text, which can have
-            /// a dot too, as in `arrayDistinct(n.a)`, and can be equal to the name of a column of the table.
+            /// Only a column of the table can be a member of a Nested. An expression is stored under its text, which can have a dot too,
+            /// as in `arrayDistinct(n.a)`.
             NamesAndTypesList table_columns;
             NamesAndTypesList expressions;
             for (const auto & column : projection_columns)
-            {
-                const bool is_table_column = std::ranges::contains(projection.required_columns, column.name);
-                (is_table_column ? table_columns : expressions).push_back(column);
-            }
+                (projection.stored_expressions.contains(column.name) ? expressions : table_columns).push_back(column);
 
             columns_to_check = collectNestedColumns(table_columns);
             columns_to_check.splice(columns_to_check.end(), expressions);

@@ -58,6 +58,9 @@ struct ProjectionDescription
 
     [[nodiscard]] Names getRequiredColumns() const { return required_columns; }
 
+    /// Stored columns that are expressions, not columns of the table. An expression can have the name of a column of the table.
+    NameSet stored_expressions;
+
     /// Sample block with projection columns. (NOTE: columns in block are empty, but not nullptr)
     Block sample_block;
 
