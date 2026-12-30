@@ -366,12 +366,12 @@ public:
         }
     }
 
-    QueryPlan import(const String & result_filter)
+    QueryPlan import(const PlanDocumentResultSettings & result_settings)
     {
         auto plan = importNode(document.result);
         checkPlacementOfExchanges(plan, document.nodes[document.result]);
-        if (!result_filter.empty())
-            plan = addResultFilter(std::move(plan), result_filter);
+        if (!result_settings.additional_result_filter.empty() || result_settings.extremes)
+            plan = applyResultSettings(std::move(plan), result_settings);
         completePlan(plan, std::move(sets_of_current_plan));
         if (!joins_with_stated_filters.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A plan document states the places of a runtime filter of a join that no plan has");
@@ -1981,13 +1981,15 @@ private:
         return planSelect(node, select, std::move(inputs), importSets(node), node_context);
     }
 
-    /// The result is on one node, so the filter is too. The planner adds it to the query that reads the result.
-    QueryPlan addResultFilter(QueryPlan plan, const String & result_filter)
+    /// The result is on one node, so the steps for these settings are too. The planner adds them to a query that reads the
+    /// result, so they are the same as for a query in SQL.
+    QueryPlan applyResultSettings(QueryPlan plan, const PlanDocumentResultSettings & result_settings)
     {
         Node node;
-        node.id = "additional_result_filter";
+        node.id = "result_settings";
         auto node_context = Context::createCopy(context);
-        node_context->setSetting("additional_result_filter", result_filter);
+        node_context->setSetting("additional_result_filter", result_settings.additional_result_filter);
+        node_context->setSetting("extremes", result_settings.extremes);
         const auto select = fmt::format("SELECT {} FROM {}", backQuotedColumns(plan.getCurrentHeader()->getNames()), inputTableName(0));
         return planSelect(node, select, makeInputs(std::move(plan)), /*sets=*/ {}, node_context);
     }
@@ -2392,9 +2394,9 @@ String planDocumentScalarName(const String & id)
     return "__plan_document_scalar_" + id;
 }
 
-QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context, const String & result_filter)
+QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context, const PlanDocumentResultSettings & result_settings)
 {
-    return PlanDocumentImporter(document, context).import(result_filter);
+    return PlanDocumentImporter(document, context).import(result_settings);
 }
 
 }

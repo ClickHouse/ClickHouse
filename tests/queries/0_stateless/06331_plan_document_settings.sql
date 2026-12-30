@@ -123,6 +123,39 @@ RUN PLAN '{"version": 1, "result": "s", "nodes": [{"id": "l", "op": "read", "tab
   {"id": "s", "op": "sort", "input": "g", "by": ["x"]}]}'
 SETTINGS additional_result_filter = 'c > 1';
 
+SELECT '-- `extremes` are the ones of the result: a sort with a limit';
+SELECT x FROM left_rows ORDER BY x DESC LIMIT 2 SETTINGS extremes = 1;
+RUN PLAN '{"version": 1, "result": "s", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["x DESC"], "limit": 2}]}' SETTINGS extremes = 1;
+
+SELECT '-- Without the rows that `limit_by` drops, with the ones that `additional_result_filter` drops';
+SELECT x, y FROM (SELECT x, x * 10 + number AS y FROM left_rows, numbers(3) ORDER BY x, y LIMIT 1 BY x) ORDER BY x
+SETTINGS extremes = 1, additional_result_filter = 'x < 3';
+RUN PLAN '{"version": 1, "result": "l", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"]},
+  {"id": "n", "op": "project", "input": "r", "columns": ["x", "range(3) AS number"]},
+  {"id": "a", "op": "array_join", "input": "n", "columns": ["number"]},
+  {"id": "p", "op": "project", "input": "a", "columns": ["x", "x * 10 + number AS y"]},
+  {"id": "s", "op": "sort", "input": "p", "by": ["x", "y"]},
+  {"id": "l", "op": "limit_by", "input": "s", "by": ["x"], "limit": 1}]}' SETTINGS extremes = 1, additional_result_filter = 'x < 3';
+
+SELECT '-- With a set and a scalar';
+SELECT x, (SELECT min(x) FROM left_rows) AS lowest FROM left_rows WHERE x IN (SELECT y FROM right_rows) ORDER BY x SETTINGS extremes = 1;
+RUN PLAN '{"version": 1, "result": "s", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"]},
+  {"id": "__plan_set_y", "op": "read", "table": "right_rows", "columns": ["y"]},
+  {"id": "rows_of_scalar", "op": "read", "table": "left_rows", "columns": ["x"]},
+  {"id": "__plan_scalar_lowest", "op": "aggregate", "input": "rows_of_scalar", "aggregates": ["min(x) AS x"]},
+  {"id": "f", "op": "filter", "input": "r", "condition": "x IN __plan_set_y", "sets": ["__plan_set_y"]},
+  {"id": "p", "op": "project", "input": "f", "columns": ["x", "__plan_scalar_lowest AS lowest"], "scalars": ["__plan_scalar_lowest"]},
+  {"id": "s", "op": "sort", "input": "p", "by": ["x"]}]}' SETTINGS extremes = 1;
+
+SELECT '-- In a plan with exchanges';
+RUN PLAN '{"version": 1, "result": "g", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"], "mode": "parallel"},
+  {"id": "s", "op": "sort", "input": "r", "by": ["x"]},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "s", "sorted_by": ["x"]}]}' SETTINGS extremes = 1;
+RUN PLAN '{"version": 1, "result": "g", "nodes": [{"id": "r", "op": "read", "table": "left_rows", "columns": ["x"], "mode": "parallel"},
+  {"id": "g", "op": "exchange", "kind": "gather", "input": "r"}]}'
+SETTINGS extremes = 1, additional_result_filter = 'x < 3'; -- { serverError NOT_IMPLEMENTED }
+
 DROP TABLE left_rows;
 DROP TABLE right_rows;
 

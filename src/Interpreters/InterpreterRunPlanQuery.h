@@ -20,6 +20,8 @@ struct PlanDocumentQueryPlan
     QueryPlan plan;
     QueryPlanOptimizationSettings optimization_settings;
     bool is_distributed = false;
+    /// `EXPLAIN` does not show the step for the setting `extremes` then.
+    bool needs_extremes_after_cut = false;
 };
 
 /// Runs the query RUN PLAN '<plan document>'.

@@ -1,6 +1,7 @@
 #include <Interpreters/InterpreterRunPlanQuery.h>
 
 #include <Analyzer/QueryFoldedConstantsCache.h>
+#include <Analyzer/Utils.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
@@ -21,6 +22,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
+#include <Processors/QueryPlan/ExtremesStep.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -34,6 +36,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -41,6 +44,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_query_plan_document;
+    extern const SettingsBool extremes;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
 }
@@ -77,10 +81,12 @@ QueryPlanOptimizationSettings settingsThatKeepOperators(const ContextPtr & conte
 ContextMutablePtr makePlanningContext(const ContextPtr & query_context)
 {
     auto planning_context = Context::createCopy(query_context);
+    /// The rows of a node are not the result of the query, as the rows of a subquery are not.
+    updateContextForSubqueryExecution(planning_context);
     /// A `join` node is a join, and an `aggregate` node reads its input.
     planning_context->setSetting("rewrite_in_to_join", Field(false));
     planning_context->setSetting("optimize_trivial_count_query", Field(false));
-    /// It is for the rows of the result, and not for the rows of each node.
+    /// See `PlanDocumentResultSettings`.
     planning_context->setSetting("additional_result_filter", Field(""));
     return planning_context;
 }
@@ -110,9 +116,14 @@ QueryPipeline buildPipeline(PlanDocumentQueryPlan & document_plan, const Context
     plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
     if (document_plan.is_distributed)
+    {
         /// The exchanges of the document are in the plan already, so no optimization pass sees the plan. Each node of the
         /// cluster optimizes its part, as it does with a part of the plan of a query in SQL.
         forEachPlan(plan, [&](QueryPlan & current_plan) { cutPlanWithExchanges(current_plan, optimization_settings); });
+        /// An exchange does not carry the extremes, so this server finds them in the rows that it gets from the cluster.
+        if (document_plan.needs_extremes_after_cut)
+            plan.addStep(std::make_unique<ExtremesStep>(plan.getCurrentHeader()));
+    }
     else
         plan.optimize(optimization_settings);
 
@@ -184,7 +195,7 @@ Block pullScalar(QueryPipeline & pipeline, const String & scalar_id, const Conte
 }
 
 PlanDocumentQueryPlan buildPlanOf(
-    const PlanDocument & document, const String & root_id, const String & result_filter, const ContextMutablePtr & query_context);
+    const PlanDocument & document, const String & root_id, PlanDocumentResultSettings result_settings, const ContextMutablePtr & query_context);
 
 /// Runs the plan of each scalar that the nodes of `plan` name and gives its value to the query, before these nodes are
 /// planned. The server does the same for the scalar subqueries of a query in SQL while it analyzes the query.
@@ -202,7 +213,7 @@ void evaluateScalars(const PlanDocument & document, const PlanDocument & plan, c
 
             /// The plan of a scalar chooses for itself how it runs: on one node or as a distributed plan.
             const auto scalar_context = Context::createCopy(query_context);
-            auto scalar_plan = buildPlanOf(document, scalar_id, /*result_filter=*/ "", scalar_context);
+            auto scalar_plan = buildPlanOf(document, scalar_id, /*result_settings=*/ {}, scalar_context);
             auto pipeline = buildPipeline(scalar_plan, scalar_context);
             context_with_values->addScalar(name, pullScalar(pipeline, scalar_id, scalar_context));
         }
@@ -211,7 +222,7 @@ void evaluateScalars(const PlanDocument & document, const PlanDocument & plan, c
 
 /// Builds the plan with the root node `root_id`: the plan of the result of the document, or the plan of a scalar.
 PlanDocumentQueryPlan buildPlanOf(
-    const PlanDocument & document, const String & root_id, const String & result_filter, const ContextMutablePtr & query_context)
+    const PlanDocument & document, const String & root_id, PlanDocumentResultSettings result_settings, const ContextMutablePtr & query_context)
 {
     const auto plan_document = document.planOf(root_id);
     evaluateScalars(document, plan_document, query_context);
@@ -224,10 +235,19 @@ PlanDocumentQueryPlan buildPlanOf(
     query_context->setSetting("enable_parallel_replicas", Field(0));
     query_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
+    const bool needs_extremes_after_cut = is_distributed && result_settings.extremes;
+    if (needs_extremes_after_cut)
+        result_settings.extremes = false;
+    /// The extremes are the ones of the rows before the filter, and here the filter is in the plan before it is cut.
+    if (needs_extremes_after_cut && !result_settings.additional_result_filter.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Plan document: the document has exchange nodes, so the settings `extremes` and `additional_result_filter` cannot be used together");
+
     PlanDocumentQueryPlan result{
-        .plan = importPlanDocument(plan_document, makePlanningContext(query_context), result_filter),
+        .plan = importPlanDocument(plan_document, makePlanningContext(query_context), result_settings),
         .optimization_settings = is_distributed ? QueryPlanOptimizationSettings(query_context) : settingsThatKeepOperators(query_context),
-        .is_distributed = is_distributed};
+        .is_distributed = is_distributed,
+        .needs_extremes_after_cut = needs_extremes_after_cut};
     /// A run on one node would not be the plan of the document.
     result.optimization_settings.distributed_plan_fallback_to_local_execution = false;
     return result;
@@ -252,8 +272,10 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
         query_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     const auto document = PlanDocument::parse(query.getPlanDocument());
-    const String result_filter = query_context->getSettingsRef()[Setting::additional_result_filter];
-    return buildPlanOf(document, document.nodes[document.result].id, result_filter, query_context);
+    const auto & settings = query_context->getSettingsRef();
+    const PlanDocumentResultSettings result_settings{
+        .additional_result_filter = settings[Setting::additional_result_filter], .extremes = settings[Setting::extremes]};
+    return buildPlanOf(document, document.nodes[document.result].id, result_settings, query_context);
 }
 
 BlockIO InterpreterRunPlanQuery::execute()
