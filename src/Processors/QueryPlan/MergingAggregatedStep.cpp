@@ -94,25 +94,19 @@ MergingAggregatedStep::MergingAggregatedStep(
     /// so that the plan does not claim an optimization the pipeline does not perform.
     params.threshold_top_k.reset();
 
-    /// The bucket-local Top-K conversions (`bucket_top_k` and `result_bucket_top_k`) are consumed by
+    /// The bucket-local top-K selection runs in
     /// `Aggregator::convertOneBucketToChunk`, which the ordinary merging path reaches, but
     /// `MergingAggregatedMemoryEfficientTransform` converts through `Aggregator::mergeBlocks` and
-    /// never selects the best groups. Drop them there for the same reason.
+    /// never selects the best groups. Drop it there for the same reason.
     if (memory_efficient_aggregation)
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+        params.bucket_top_k = {};
 
     /// The ordinary merging path (`MergingAggregatedTransform` -> `Aggregator::convertToChunks`) does
     /// not count the merged groups of each bucket before pruning them, unlike
     /// `ConvertingAggregatedToChunksWithMergingSource`. With a `throw` group limit, pruning there could
     /// return rows instead of throwing on the true merged group count. Drop it in that case.
     if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::THROW)
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+        params.bucket_top_k = {};
 }
 
 void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
@@ -125,10 +119,7 @@ void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
     /// so the bucket-local Top-K conversions would be a silent no-op there. Drop them, like the constructor does
     /// for the memory-efficient merging.
     if (memoryBoundMergingWillBeUsed())
-    {
-        params.bucket_top_k = 0;
-        params.result_bucket_top_k = 0;
-    }
+        params.bucket_top_k = {};
 }
 
 void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -162,7 +153,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
             transform_params,
-            group_by_sort_description,
+            bindSortDescription(group_by_sort_description, pipeline.getHeader()),
             max_block_size,
             memory_bound_merging_max_block_bytes);
 
@@ -171,11 +162,16 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         /// Do merge of aggregated data in parallel.
         pipeline.resize(max_threads);
 
-        const auto & required_sort_description
-            = should_produce_results_in_order_of_bucket_number ? group_by_sort_description : SortDescription{};
+        const auto required_sort_description = should_produce_results_in_order_of_bucket_number
+            ? bindSortDescription(group_by_sort_description, transform_params->getHeader())
+            : PositionalSortDescription{};
 
         pipeline.addSimpleTransform(
-            [&](const SharedHeader &) { return std::make_shared<MergingAggregatedBucketTransform>(transform_params, required_sort_description); });
+            [&](const SharedHeader &)
+            {
+                return std::make_shared<MergingAggregatedBucketTransform>(
+                    transform_params, should_produce_results_in_order_of_bucket_number, required_sort_description);
+            });
 
         if (should_produce_results_in_order_of_bucket_number)
         {
@@ -277,7 +273,7 @@ bool MergingAggregatedStep::memoryBoundMergingWillBeUsed() const
     return memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty();
 }
 
-const SortDescription & MergingAggregatedStep::getSortDescription() const
+SortDescription MergingAggregatedStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed() && should_produce_results_in_order_of_bucket_number)
         return group_by_sort_description;
@@ -446,9 +442,9 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -460,10 +456,10 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }

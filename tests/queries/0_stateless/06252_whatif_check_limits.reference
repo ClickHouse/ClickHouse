@@ -1,0 +1,5 @@
+-- within the limit
+status:       applicable
+-- the statement leaves the table admitted to max_concurrent_queries
+status:       applicable
+10

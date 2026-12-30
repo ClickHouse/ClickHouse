@@ -229,8 +229,12 @@ public:
     /// it under the same name, last. For the side the join can leave unmatched it comes out the way the join
     /// stands such a column - NULL where it is Nullable, the default otherwise - so a `Nullable` column
     /// passed through here tells which rows matched. Only the expressions change: the caller updates the
-    /// input headers once it has passed what it needs.
-    void addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side);
+    /// input headers once it has passed what it needs. `position` is where the column is in the new header.
+    void addPassThroughColumn(const ColumnWithTypeAndName & column, JoinTableSide side, size_t position);
+
+    /// Replaces the header of one input by a permutation of it: `old_positions[i]` is the former position of
+    /// the column that is now at position `i`. A plain header update must keep each column at its position.
+    void permuteInputHeader(size_t side, SharedHeader header, const VectorWithMemoryTracking<size_t> & old_positions);
 
     /// Makes an input the join already reads one of its outputs as well, last, the way
     /// `addPassThroughColumn` passes a new one. `input` must be an input of `getActionsDAG`.
@@ -268,6 +272,9 @@ public:
     static constexpr size_t getInputIndex(JoinTableSide side) { return side == JoinTableSide::Left ? 0 : 1; }
 
     static bool isDummyResultColumn(const ActionsDAG::Node & node);
+
+    /// Whether a column of the left header has the name of a column of the right header.
+    static bool headersShareColumnName(const Block & left_header, const Block & right_header);
 
     [[nodiscard]] UInt64 getRightHashTableCacheKey() const { return right_hash_table_cache_key; }
     void setRightHashTableCacheKey(UInt64 right_hash_table_cache_key_) { right_hash_table_cache_key = right_hash_table_cache_key_; }

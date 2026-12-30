@@ -2567,6 +2567,8 @@ The command `MODIFY ORDER BY` changes the [sorting key](/reference/engines/table
 
 The commands are lightweight in the sense that they only change metadata: the existing data parts are not rewritten by them.
 
+An array column added to a [`Nested`](/reference/data-types/nested-data-structures/index) structure takes its array sizes from the other array columns of the structure in the existing parts. So you cannot add it to the sorting key if the structure already had an array column, unless the table was created with `share_nested_offsets = 0`.
+
 <Note>
 The commands only work for tables in the [`MergeTree`](/reference/engines/table-engines/mergetree-family/mergetree) family (including [replicated](/reference/engines/table-engines/mergetree-family/replication) tables).
 </Note>
