@@ -8,16 +8,8 @@
 
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <base/defines.h>
-
-#include <memory>
-#include <mutex>
-
 namespace DB
 {
-
-struct BlobKillerRemovalResult;
-class BlobKillerBackoff;
 
 class BlobKillerThread
 {
@@ -25,8 +17,6 @@ class BlobKillerThread
 
     int64_t trigger();
     void waitRound(int64_t expected_round);
-    void activateTask();
-    void wakeUpIfPollingStopped();
 
 public:
     BlobKillerThread(
@@ -54,11 +44,6 @@ private:
 
     BackgroundSchedulePoolTaskHolder task;
 
-    /// Whether the task stopped rescheduling itself because the metadata storage could not queue dead blobs.
-    /// Only then the metadata storage wakes it up when it queues blobs, see `wakeUpIfPollingStopped`.
-    std::mutex polling_mutex;
-    bool polling_stopped TSA_GUARDED_BY(polling_mutex) = false;
-
     /// Runtime statistics
     std::atomic<bool> started{false};
     std::atomic<bool> enabled{true};
@@ -72,13 +57,10 @@ private:
     std::atomic<int64_t> max_blobs_in_task{0};
     std::atomic<int64_t> threads_count{0};
     std::atomic<int64_t> max_threads_count{0};
-    std::atomic<int64_t> min_blobs_in_task{0};
-    std::atomic<bool> adaptive_slowdown{true};
-    std::unique_ptr<BlobKillerBackoff> backoff;
 
     /// Workers pool
     ThreadPool remove_tasks_pool;
-    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> remove_tasks_runner;
+    ThreadPoolCallbackRunnerLocal<bool> remove_tasks_runner;
 };
 
 using BlobKillerThreadPtr = std::shared_ptr<BlobKillerThread>;

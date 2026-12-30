@@ -1,4 +1,3 @@
-#include <IO/PackedFilesReader.h>
 #include <IO/ReadBufferFromFile.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
@@ -17,7 +16,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_FORMAT_VERSION;
 }
 
-/// Inspect every delete bitmap of a part's `delete_bitmaps.packed`: print header + stats via the
+/// Inspect a delete-bitmap (`.rbm`) sidecar: print header + stats via the
 /// non-throwing `inspectDeleteBitmap` (tolerant of corruption, unlike `deserialize`).
 class CommandReadBitmap final : public ICommand
 {
@@ -25,9 +24,9 @@ public:
     CommandReadBitmap() : ICommand("CommandReadBitmap")
     {
         command_name = "read-bitmap";
-        description = "Inspect each delete bitmap in a delete_bitmaps.packed file: print header + stats from `path-from`";
+        description = "Inspect a delete-bitmap (.rbm) sidecar: print header + stats from `path-from`";
         options_description.add_options()(
-            "path-from", po::value<String>(), "delete_bitmaps.packed file to inspect (mandatory, positional)")(
+            "path-from", po::value<String>(), "delete-bitmap (.rbm) file to inspect (mandatory, positional)")(
             "values", "dump all set bits (the deleted row offsets) in ascending order");
         positional_options_description.add("path-from", 1);
     }
@@ -44,28 +43,18 @@ public:
         const bool dump_values = options.contains("values");
 
         const UInt64 file_size = disk.getDisk()->getFileSize(path_from);
-        std::cout << "file:      " << path_from << " (" << file_size << " bytes)\n";
+        auto in = disk.getDisk()->readFile(path_from, getReadSettings());
 
-        const PackedFilesReader pack(disk.getDisk(), path_from, getReadSettings());
-        for (const auto & [name, member] : pack.getIndex())
-        {
-            std::cout << "member:    " << name << " (" << member.size << " bytes)\n";
-            printBitmap(*pack.readFile(disk.getDisk(), path_from, name, getReadSettings(), {}), member.size, dump_values);
-        }
-    }
-
-private:
-    static void printBitmap(ReadBuffer & in, UInt64 file_size, bool dump_values)
-    {
-        auto info = inspectDeleteBitmap(in, dump_values);
+        auto info = inspectDeleteBitmap(*in, dump_values);
 
         auto & out = std::cout;
+        out << "file:      " << path_from << " (" << file_size << " bytes)\n";
 
         if (!info.header_read)
         {
             out.flush();
             throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "not a delete bitmap (truncated: {} bytes, need at least a {}-byte header)",
+                "not a delete-bitmap (.rbm) file (truncated: {} bytes, need at least a {}-byte header)",
                 file_size, DeleteBitmap::HEADER_SIZE + DeleteBitmap::CRC_SIZE);
         }
 
@@ -73,7 +62,7 @@ private:
         {
             out << "magic:     BAD\n";
             out.flush();
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "not a delete bitmap (bad magic)");
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "not a delete-bitmap (.rbm) file (bad magic)");
         }
         out << "magic:     OK\n";
 

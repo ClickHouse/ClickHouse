@@ -1,15 +1,11 @@
 #include <memory>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
-#include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/BloomFilter.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -28,38 +24,9 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int LOGICAL_ERROR;
-}
-
-namespace
-{
-
-/// Converts the mask of a filter to the result type, which is `LowCardinality(UInt8)` for a `LowCardinality` key.
-ColumnPtr toResultType(const ColumnPtr & mask, const DataTypePtr & result_type)
-{
-    const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(result_type.get());
-    if (!low_cardinality_type)
-        return mask;
-
-    if (const auto * mask_const = typeid_cast<const ColumnConst *>(mask.get()))
-        return result_type->createColumnConst(mask->size(), mask_const->getField());
-
-    const auto * mask_column = typeid_cast<const ColumnUInt8 *>(mask.get());
-    if (!mask_column)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter returned a mask of unexpected column {}", mask->getName());
-
-    /// The dictionary is {0, 1}, so the mask is the column of indexes.
-    auto dictionary = DataTypeLowCardinality::createColumnUnique(*low_cardinality_type->getDictionaryType());
-    const size_t index_of_true = dictionary->uniqueInsert(Field(UInt64(1)));
-    chassert(index_of_true == 1);
-#if defined(DEBUG_OR_SANITIZER_BUILD)
-    for (const auto value : mask_column->getData())
-        chassert(value <= index_of_true);
-#endif
-
-    return ColumnLowCardinality::create(ColumnPtr(std::move(dictionary)), mask, /*is_shared=*/false);
-}
-
 }
 
 /// Special function for JOIN runtime filtering
@@ -78,17 +45,12 @@ class FunctionApplyFilter final : public IFunction
 {
 public:
     static constexpr auto name = "__applyFilter";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionApplyFilter>(true); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionApplyFilter>(); }
 
-    explicit FunctionApplyFilter(bool passes_key_as_is_)
-        : passes_key_as_is(passes_key_as_is_)
-    {
-    }
+    String getName() const override { return name; }
 
-    [[nodiscard]] String getName() const override { return name; }
-
-    [[nodiscard]] bool isVariadic() const override { return false; }
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
+    bool isVariadic() const override { return false; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
 
     /// A runtime filter's result is not a pure function of its arguments — it depends on the
     /// dynamically built filter, which differs between executions of the same plan (e.g. recursive
@@ -97,54 +59,37 @@ public:
     /// otherwise serve a stale per-granule result to a later execution with different keys). We
     /// keep `isDeterministicInScopeOfQuery() == true` so the filter can still be pushed into
     /// PREWHERE: within a single read the built filter is fixed, so the predicate is stable there.
-    [[nodiscard]] bool isDeterministic() const override { return false; }
+    bool isDeterministic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    bool isSuitableForConstantFolding() const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(String, Any) -> UInt8";
+        if (arguments.size() != 2)
+            throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION,
+                            "Number of arguments for function {} can't be {}, should be 2",
+                            getName(), arguments.size());
+
+        if (!WhichDataType(arguments[0]).isString())
+            throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "First argument of function '{}' must be a String filter id",
+                    getName());
+
+        return std::make_shared<DataTypeUInt8>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeUInt8>();
+        return std::make_shared<DataTypeUInt8>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
 
-    /// The filter gets the key column as it is, so that its statistics count rows.
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return !passes_key_as_is; }
-    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return !passes_key_as_is; }
-    [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return !passes_key_as_is; }
-    [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const override { return !passes_key_as_is; }
-
-    /// The result type stays `LowCardinality(UInt8)` for a `LowCardinality` key, because it is in serialized plans.
-    using IFunction::getReturnTypeImpl;
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        if (passes_key_as_is && hasLowCardinalityTypes(arguments))
-        {
-            FunctionToOverloadResolverAdaptor resolver(std::make_shared<FunctionApplyFilter>(false));
-            return resolver.getReturnType(arguments);
-        }
-
-        return IFunction::getReturnTypeImpl(arguments);
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
-    {
-        auto mask = applyFilter(arguments, input_rows_count);
-        return toResultType(mask, result_type);
-    }
-
-private:
-    /// False only in the instance that deduces the result type.
-    const bool passes_key_as_is;
-
-    [[nodiscard]] ColumnPtr applyFilter(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /// The rendezvous id is the VALUE of the const first argument (set at plan build, the same id
         /// the build side registers under). An empty id means an inert/placeholder filter: all rows pass.
@@ -176,7 +121,6 @@ private:
         if (!filter->isReady())
         {
             ProfileEvents::increment(ProfileEvents::RuntimeFilterLookupsBeforeBuildFinished);
-            filter->recordLookupBeforeReady(input_rows_count);
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
         }
 

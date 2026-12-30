@@ -19,10 +19,8 @@ INSERT INTO t_string_filter_short_bulk SELECT number, ['ab', 'cd', 'ex'][number 
 SELECT count(), sum(cityHash64(s)) FROM t_string_filter_short_bulk PREWHERE s LIKE '%x%' SETTINGS apply_string_filters_during_scan = 0;
 SELECT count(), sum(cityHash64(s)) FROM t_string_filter_short_bulk PREWHERE s LIKE '%x%' SETTINGS apply_string_filters_during_scan = 1;
 
--- `use_query_condition_cache = 0`: the queries above cached the granules of this condition, and with
--- tiny granules (`index_granularity` is randomized) the read would skip the granules without a match.
 SELECT count() FROM t_string_filter_short_bulk PREWHERE s LIKE '%x%'
-SETTINGS apply_string_filters_during_scan = 1, enable_parallel_replicas = 0, use_query_condition_cache = 0, max_threads = 1, log_comment = '05345_short_values_bulk_scan';
+SETTINGS apply_string_filters_during_scan = 1, enable_parallel_replicas = 0, max_threads = 1, log_comment = '05345_short_values_bulk_scan';
 
 SYSTEM FLUSH LOGS query_log;
 

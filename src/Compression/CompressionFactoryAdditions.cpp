@@ -6,7 +6,6 @@
 
 #include <Compression/CompressionFactory.h>
 
-#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/ICompressionCodec.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -20,7 +19,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/TypeTree.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringUtils.h>
@@ -57,46 +55,21 @@ void CompressionCodecFactory::checkCodecIsNotColumnLevelOnly(const String & fami
 namespace
 {
 
-bool isCodecCombinator(const String & name)
-{
-    return equalsCaseInsensitive(name, FIRST_APPLICABLE_CODEC_NAME) || equalsCaseInsensitive(name, "Multiple");
-}
-
-/// Calls `check` with the family name and the arguments (nullptr if none) of every codec in the list of codecs
-/// `codecs`, including the alternatives of `FirstApplicable` and the codecs of `Multiple`.
+/// Calls `check` with the family name of every codec of the chain in `ast`.
 template <typename Check>
-void forEachCodecInList(const ASTs & codecs, Check && check)
-{
-    for (const auto & inner_codec_ast : codecs)
-    {
-        if (const auto * identifier = inner_codec_ast->as<ASTIdentifier>())
-            check(identifier->name(), ASTPtr{});
-        else if (const auto * inner_func = inner_codec_ast->as<ASTFunction>())
-        {
-            if (isCodecCombinator(inner_func->name) && inner_func->arguments)
-                forEachCodecInList(inner_func->arguments->children, check);
-            else
-                check(inner_func->name, inner_func->arguments);
-        }
-    }
-}
-
-/// Calls `check` with the family name and the arguments (nullptr if none) of every codec of the chain in `ast`.
-template <typename Check>
-void forEachCodecInChain(const ASTPtr & ast, Check && check)
+void forEachCodecFamilyNameInChain(const ASTPtr & ast, Check && check)
 {
     const auto * func = ast->as<ASTFunction>();
     if (!func || !func->arguments)
         return;
 
-    forEachCodecInList(func->arguments->children, check);
-}
-
-/// Calls `check` with the family name of every codec of the chain in `ast`.
-template <typename Check>
-void forEachCodecFamilyNameInChain(const ASTPtr & ast, Check && check)
-{
-    forEachCodecInChain(ast, [&](const String & family_name, const ASTPtr &) { check(family_name); });
+    for (const auto & inner_codec_ast : func->arguments->children)
+    {
+        if (const auto * identifier = inner_codec_ast->as<ASTIdentifier>())
+            check(identifier->name());
+        else if (const auto * inner_func = inner_codec_ast->as<ASTFunction>())
+            check(inner_func->name);
+    }
 }
 
 }
@@ -116,23 +89,6 @@ void CompressionCodecFactory::checkCodecChainIsNotDeclarative(const ASTPtr & ast
     });
 }
 
-void CompressionCodecFactory::checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const
-{
-    if (!validation_settings.settings)
-        return;
-
-    forEachCodecInChain(ast, [&](const String & family_name, const ASTPtr & arguments)
-    {
-        /// `Default` is an alias of the codec from the server configuration, not a codec family with a setting.
-        if (equalsCaseInsensitive(family_name, DEFAULT_CODEC_NAME))
-            return;
-
-        /// The arguments decide if the codec is a variant with a setting of its own, e.g. `T64('bit_mask')`, so the
-        /// codec is created, without a data type: the settings that gate a codec do not depend on it.
-        checkCodecIsEnabled(family_name, *getImpl(family_name, arguments, nullptr), validation_settings.settings);
-    });
-}
-
 void CompressionCodecFactory::validateCodec(
     const String & family_name, std::optional<int> level, const CodecValidationSettings & validation_settings) const
 {
@@ -143,8 +99,9 @@ void CompressionCodecFactory::validateCodec(
 
     if (level)
     {
+        auto literal = make_intrusive<ASTLiteral>(static_cast<UInt64>(*level));
         validateCodecAndGetPreprocessedAST(
-            makeASTFunction("CODEC", makeASTFunction(family_name, makeLevelLiteral(*level))), {}, validation_settings);
+            makeASTFunction("CODEC", makeASTFunction(family_name, literal)), {}, validation_settings);
     }
     else
     {
@@ -154,13 +111,13 @@ void CompressionCodecFactory::validateCodec(
 }
 
 void CompressionCodecFactory::validateCodecString(
-    const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs) const
+    const String & compression_codec, const CodecValidationSettings & validation_settings) const
 {
     ParserCodec codec_parser;
     auto ast = parseQuery(codec_parser, "(" + compression_codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     checkCodecChainIsNotColumnLevelOnly(ast);
 
-    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false, reject_type_specific_codecs);
+    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false);
 }
 
 namespace
@@ -184,197 +141,36 @@ bool innerDataTypeIsFloat(const DataTypePtr & type)
     return false;
 }
 
-/// Whether a value of the type contains, or may contain, a `Map`. All the statically nested types are traversed
-/// (including the alternatives of a `Variant`), and a type with dynamic subcolumns (`Dynamic`, `JSON`) may hold a
-/// `Map` whose streams become known only at insertion time, after the metadata has been validated.
 bool typeContainsMap(const DataTypePtr & type)
 {
     if (typeid_cast<const DataTypeMap *>(type.get()))
         return true;
-    if (type->hasDynamicSubcolumnsData())
-        return true;
-    const size_t num_children = type->getNumberOfChildren();
-    for (size_t i = 0; i < num_children; ++i)
-        if (typeContainsMap(type->getChild(i)))
-            return true;
+    if (const DataTypeNullable * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return typeContainsMap(type_nullable->getNestedType());
+    if (const DataTypeArray * type_array = typeid_cast<const DataTypeArray *>(type.get()))
+        return typeContainsMap(type_array->getNestedType());
+    if (const DataTypeTuple * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        for (const auto & subtype : type_tuple->getElements())
+            if (typeContainsMap(subtype))
+                return true;
+        return false;
+    }
     return false;
 }
 
-/// Whether the values of the type get their data types at insert (`Dynamic`, `JSON`), after the codec is validated.
-bool typeHasDataTypesKnownAtInsert(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & t) { return isDynamic(t) || isObject(t); });
-}
-
-}
-
-void CompressionCodecFactory::checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type) const
-{
-    if (!typeHasDataTypesKnownAtInsert(column_type))
-        return;
-
-    /// At insert, the codec of the column is created from `codec`, the chain as stored, for each of those data types.
-    for (const auto & element : codec->as<const ASTFunction &>().arguments->children)
-    {
-        /// `FirstApplicable` selects an alternative for each data type, and `Default` is resolved for it.
-        if (CompressionCodecFirstApplicable::isFirstApplicable(element))
-            continue;
-        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
-        if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
-            continue;
-        const auto & properties = getFamilyProperties(name);
-        const bool with_width = properties.fixes_width_without_type && arguments && !arguments->children.empty();
-        if (properties.is_applicable_to_type && !with_width)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Codec {} is applicable only to some data types, so it cannot be used for a column of type {}, whose values "
-                "get their data types at insert. Use it inside {} to apply it only to the data types it supports, e.g. "
-                "{}({}, ZSTD). (Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
-                name, column_type.getName(), FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, name);
-    }
-}
-
-void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings)
-{
-    if (!settings)
-        return;
-
-    /// `codec_name` is what the setting gates: the family, or a variant of it written with its arguments.
-    auto check_gate = [&](const String & gate_setting_name, const String & codec_name)
-    {
-        const std::optional<SettingsTierType> tier = getGateTier(gate_setting_name);
-        if (!tier || settings->get(gate_setting_name).safeGet<bool>())
-            return;
-
-        std::string_view reason;
-        /// `getGateTier` maps OBSOLETE to nullopt (the codec is GA). Included for switch exhaustiveness.
-        switch (*tier)
-        {
-            case SettingsTierType::EXPERIMENTAL: reason = "is experimental and not meant to be used in production"; break;
-            case SettingsTierType::BETA: reason = "is in beta and not yet recommended for production use"; break;
-            case SettingsTierType::PRODUCTION:
-            case SettingsTierType::PRIVATE_PREVIEW:
-            case SettingsTierType::OBSOLETE: reason = "is disabled"; break;
-        }
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Codec {} {}. You can enable it with the '{}' setting",
-            codec_name,
-            reason,
-            gate_setting_name);
-    };
-
-    check_gate(getGateSettingName(family_name), family_name);
-
-    if (const std::string_view variant_gate_setting_name = codec.getVariantGateSettingName(); !variant_gate_setting_name.empty())
-        check_gate(String(variant_gate_setting_name), codec.getCodecDescription()->formatForErrorMessage());
-}
-
-void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const
-{
-    const auto [name, arguments] = getCodecNameAndArguments(element);
-
-    if (isCodecCombinator(name))
-    {
-        if (!arguments || arguments->children.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec {} requires at least one codec as an argument", name);
-        for (const auto & codec : arguments->children)
-            validateFirstApplicableAlternative(codec, settings, reject_lossy);
-        return;
-    }
-
-    if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
-    {
-        if (arguments)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "{} codec cannot have any arguments, it's just an alias for codec specified in config.xml", DEFAULT_CODEC_NAME);
-        return;
-    }
-
-    if (isDeclarativeCodec(name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec {} cannot be used inside {}", name, FIRST_APPLICABLE_CODEC_NAME);
-
-    /// Only the codec name, its arguments and its gate setting. The checks that depend on the data type, or on the
-    /// other codecs of a chain, apply to the chains resolved for the data types.
-    const CompressionCodecPtr codec = getImpl(name, arguments, nullptr);
-    checkCodecIsEnabled(name, *codec, settings);
-
-    if (reject_lossy && codec->isLossyCompression())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Codec {} is lossy and cannot be an alternative of {} where the data type is unknown, e.g. as a default or "
-            "TTL recompression codec, or for a column with dynamic subcolumns (Dynamic, JSON): it would be selected for the type of every column, including the ones where lossy "
-            "compression is not allowed (a sorting key, the keys of a Map or a LowCardinality dictionary)",
-            name, FIRST_APPLICABLE_CODEC_NAME);
-}
-
-void CompressionCodecFactory::validateCodecWithFirstApplicable(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-    bool reject_type_specific_codecs) const
-{
-    /// The combinator itself is validated as an alternative, so that all of its alternatives are.
-    for (const auto & element : ast->as<const ASTFunction &>().arguments->children)
-    {
-        /// The streams of the dynamic subcolumns (of `Dynamic` or `JSON`) and their types become known only at
-        /// insertion time, after this validation, and may include a `Map` or a sorting key: the same as without a type.
-        if (CompressionCodecFirstApplicable::isFirstApplicable(element))
-            validateFirstApplicableAlternative(element, settings, /*reject_lossy=*/ !column_type || column_type->hasDynamicSubcolumns());
-    }
-
-    if (!column_type)
-    {
-        validateCodecAndGetPreprocessedASTImpl(
-            CompressionCodecFirstApplicable::resolveInChain(ast, nullptr), {}, settings, sanity_check, reject_type_specific_codecs);
-        return;
-    }
-
-    /// Every substream is compressed with the chain resolved for its own data type.
-    bool has_substreams = false;
-    ISerialization::StreamCallback callback = [&](const auto & substream_path)
-    {
-        if (!ISerialization::isSpecialCompressionAllowed(substream_path))
-            return;
-        has_substreams = true;
-
-        const auto & substream_type = substream_path.back().data.type;
-        const ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(ast, substream_type.get());
-        validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check, reject_type_specific_codecs);
-
-        /// See the same check in `validateCodecAndGetPreprocessedASTImpl`, which does not see the whole column here.
-        if (typeContainsMap(column_type) && get(resolved, substream_type.get())->isLossyCompression())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Codec {} selects a lossy codec, which cannot be applied to a column of type {} because it contains (or may contain) a Map, "
-                "whose keys would be corrupted by lossy compression",
-                ast->formatForErrorMessage(), column_type->getName());
-    };
-    column_type->getDefaultSerialization()->enumerateStreams(callback, column_type);
-
-    if (!has_substreams)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find any substream with data type for type {}. It's a bug", column_type->getName());
 }
 
 ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedAST(
     const ASTPtr & ast, const DataTypePtr & column_type, const CodecValidationSettings & validation_settings) const
 {
-    const Settings * settings = validation_settings.settings;
-    const bool sanity_check = settings && !(*settings)[Setting::allow_suspicious_codecs];
-    ASTPtr result = validateCodecAndGetPreprocessedASTImpl(
-        ast, column_type, settings, sanity_check, /*reject_type_specific_codecs=*/ !column_type);
-    if (column_type && sanity_check)
-        checkCodecIsApplicableToDataTypesKnownAtInsert(result, *column_type);
-    return result;
+    const bool sanity_check = validation_settings.settings && !(*validation_settings.settings)[Setting::allow_suspicious_codecs];
+    return validateCodecAndGetPreprocessedASTImpl(ast, column_type, validation_settings.settings, sanity_check);
 }
 
 ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-    bool reject_type_specific_codecs) const
+    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const
 {
-    /// `FirstApplicable` is kept as written, to be resolved for the data type of every substream when compressing,
-    /// so that it follows a change of the type of the column.
-    if (CompressionCodecFirstApplicable::isInChain(ast))
-    {
-        validateCodecWithFirstApplicable(ast, column_type, settings, sanity_check, reject_type_specific_codecs);
-        return ast;
-    }
-
     if (const auto * func = ast->as<ASTFunction>())
     {
         ASTPtr codecs_descriptions = make_intrusive<ASTExpressionList>();
@@ -472,7 +268,30 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                     result_codec = getImpl(codec_family_name, codec_arguments, nullptr);
                 }
 
-                checkCodecIsEnabled(codec_family_name, *result_codec, settings);
+                if (settings)
+                {
+                    const String gate_setting_name = getGateSettingName(codec_family_name);
+                    const std::optional<SettingsTierType> tier = getGateTier(gate_setting_name);
+                    if (tier && !settings->get(gate_setting_name).safeGet<bool>())
+                    {
+                        std::string_view reason;
+                        /// `getGateTier` maps OBSOLETE to nullopt (the codec is GA). Included for switch exhaustiveness.
+                        switch (*tier)
+                        {
+                            case SettingsTierType::EXPERIMENTAL: reason = "is experimental and not meant to be used in production"; break;
+                            case SettingsTierType::BETA: reason = "is in beta and not yet recommended for production use"; break;
+                            case SettingsTierType::PRODUCTION:
+                            case SettingsTierType::PRIVATE_PREVIEW:
+                            case SettingsTierType::OBSOLETE: reason = "is disabled"; break;
+                        }
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Codec {} {}. You can enable it with the '{}' setting",
+                            codec_family_name,
+                            reason,
+                            gate_setting_name);
+                    }
+                }
 
                 /// Lossy codecs must not be applied to Map columns: a Map exposes its keys as a substream
                 /// (a float key would be accepted by a float-only codec like SZ3), and lossily compressing
@@ -480,7 +299,7 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                 /// lossy codec) is documented for Float*/Array(Float*) columns only, so reject Map entirely.
                 if (result_codec->isLossyCompression() && column_type && typeContainsMap(column_type))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Codec {} is lossy and cannot be applied to a column of type {} because it contains (or may contain) a Map, "
+                        "Codec {} is lossy and cannot be applied to a column of type {} because it contains a Map, "
                         "whose keys would be corrupted by lossy compression",
                         codec_family_name, column_type->getName());
 
@@ -505,21 +324,6 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Codec {} requires the column type to compress and can only be specified for a column",
                         codec_family_name);
-
-                /// Without a data type, the codec is created again for the data type of every column. A lossy codec has
-                /// its own rejection, which `allow_suspicious_codecs` does not lift.
-                if (!column_type && reject_type_specific_codecs && !result_codec->isLossyCompression() && settings
-                    && !(*settings)[Setting::allow_suspicious_codecs])
-                {
-                    const auto & properties = getFamilyProperties(codec_family_name);
-                    if (properties.is_applicable_to_type && !properties.fixes_width_without_type)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Codec {} is applicable only to some data types, so it cannot be used where the column data type "
-                            "is unknown: as a default or TTL recompression codec. Use it inside {} to apply it only to the "
-                            "data types it supports, e.g. {}({}, ZSTD). "
-                            "(Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
-                            codec_family_name, FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, codec_family_name);
-                }
 
                 codecs_descriptions->children.emplace_back(result_codec->getCodecDescription());
             }

@@ -911,7 +911,6 @@ def test_where(started_cluster):
                     "keyDateTime": datetime.datetime(1999, d, i, 11, 23, 16),
                     "keyDate": datetime.datetime(1999, d, i, 11, 23, 16),
                     "keyNull": None,
-                    "keyBool": d == 1,
                     "keyUuid": bson.Binary(
                         uuid.UUID("8d9c5028-3371-4941-943f-84a0c90c5149").bytes,
                         subtype=4,
@@ -931,7 +930,6 @@ def test_where(started_cluster):
              keyDate      Date,
              keyNull      Nullable(UInt8),
              keyNotExists Nullable(Int),
-             keyBool      Nullable(Bool),
              keyUuid      UUID
         ) ENGINE = MongoDB('mongo1:27017', 'test', 'where_table', 'root', '{mongo_pass}')"""
     )
@@ -989,8 +987,6 @@ def test_where(started_cluster):
     assert node.query("SELECT count() FROM where_table WHERE isNull(keyNotExists)") == "4\n"
     assert node.query("SELECT count() FROM where_table WHERE keyNotExists = 0") == "0\n"
     assert node.query("SELECT count() FROM where_table WHERE keyNotExists != 0") == "0\n"
-    assert node.query("SELECT count() FROM where_table WHERE keyBool = true") == "2\n"
-    assert node.query("SELECT count() FROM where_table WHERE keyBool IN (false)") == "2\n"
 
     with pytest.raises(QueryRuntimeException):
         node.query("SELECT * FROM where_table WHERE keyInt = keyFloat")
@@ -1590,8 +1586,8 @@ def test_url_validation(started_cluster):
 
 
 def test_handshake_metadata(started_cluster):
-    # ClickHouse identifies itself in the MongoDB connection handshake as the driver
-    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md),
+    # ClickHouse identifies itself in the MongoDB connection handshake as a wrapping library
+    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md#wrapping-libraries),
     # so that MongoDB server operators can tell ClickHouse connections apart in mongod/mongos logs.
     mongo_connection = get_mongo_connection(started_cluster)
     db = mongo_connection["test"]
@@ -1624,7 +1620,7 @@ def test_handshake_metadata(started_cluster):
                 continue
             driver = json.loads(line)["attr"]["doc"]["driver"]
             # Connections from other clients (e.g. pymongo) are logged too.
-            if driver["name"] == "ClickHouse":
+            if driver["name"] == "mongoc / mongocxx / ClickHouse":
                 drivers.append(driver)
         return drivers
 
@@ -1636,7 +1632,9 @@ def test_handshake_metadata(started_cluster):
         max_attempts=50,
         delay=0.2,
     )
-    assert all(driver["version"] == clickhouse_version for driver in drivers), drivers
+    assert all(
+        driver["version"].endswith(f" / {clickhouse_version}") for driver in drivers
+    ), drivers
 
     node.query("DROP TABLE handshake_metadata_table")
     handshake_metadata_table.drop()

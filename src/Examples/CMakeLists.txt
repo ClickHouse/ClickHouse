@@ -4,6 +4,7 @@ set(EXAMPLES_SOURCES
 
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/quantile-t-digest.cpp)
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/group_array_sorted.cpp)
+list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/timeseries_to_grid_two_stack_vs_recompute.cpp)
 list(APPEND EXAMPLES_SOURCES ../AggregateFunctions/examples/timeseries_to_grid_range_scan_vs_std_sort.cpp)
 list(APPEND EXAMPLES_SOURCES ../Client/examples/test_connect.cpp)
 list(APPEND EXAMPLES_SOURCES ../Common/ZooKeeper/examples/zkutil_test_commands.cpp)
@@ -54,6 +55,7 @@ list(APPEND EXAMPLES_SOURCES ../IO/examples/lzma_buffers.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/limit_read_buffer.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/limit_read_buffer2.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/parse_date_time_best_effort.cpp)
+list(APPEND EXAMPLES_SOURCES ../IO/examples/zlib_ng_bug.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/zstd_buffers.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/snappy_read_buffer.cpp)
 list(APPEND EXAMPLES_SOURCES ../IO/examples/hadoop_snappy_read_buffer.cpp)
@@ -69,6 +71,7 @@ list(APPEND EXAMPLES_SOURCES ../Interpreters/examples/string_hash_set.cpp)
 list(APPEND EXAMPLES_SOURCES ../Interpreters/examples/two_level_hash_map.cpp)
 list(APPEND EXAMPLES_SOURCES ../Parsers/examples/lexer.cpp)
 list(APPEND EXAMPLES_SOURCES ../Parsers/examples/select_parser.cpp)
+list(APPEND EXAMPLES_SOURCES ../Server/ServerType.cpp)
 list(APPEND EXAMPLES_SOURCES ../Parsers/examples/create_parser.cpp)
 list(APPEND EXAMPLES_SOURCES ../Parsers/examples/parser_memory_profiler.cpp)
 list(APPEND EXAMPLES_SOURCES storage_memory_profiler.cpp)
@@ -96,7 +99,9 @@ if (ENABLE_HIVE)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/hive_metastore_client.cpp)
 endif()
 
-list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
+if (ENABLE_SSL)
+    list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
+endif()
 
 if (TARGET ch_contrib::icu)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/utf8_upper_lower.cpp)
@@ -110,7 +115,7 @@ if (ENABLE_GOOGLE_CLOUD_CPP_KMS)
     list(APPEND EXAMPLES_SOURCES ../Core/examples/gcloud_kms.cpp)
 endif()
 
-if (USE_HDFS)
+if (TARGET ch_contrib::hdfs)
     list(APPEND EXAMPLES_SOURCES ../IO/examples/read_buffer_from_hdfs.cpp)
 endif()
 
@@ -120,15 +125,6 @@ target_link_libraries(clickhouse-examples PRIVATE dbms clickhouse_aggregate_func
 if (OS_LINUX)
     # Build as non-PIE so jemalloc heap profile addresses are stable across processes,
     # enabling cross-process batch symbolization with --symbolize-batch (needed by parser_memory_profiler).
-    if (USE_MUSL)
-        # musl executables are linked as static-PIE with the self-relocating rcrt1.o (see
-        # cmake/linux/default_libs.cmake), and the driver rejects `-no-pie` together with `-static-pie`.
-        # Link this one as a plain static executable with crt1.o instead. The variables are
-        # directory-scoped, so the replacement affects only the targets of this directory.
-        string (REPLACE "/rcrt1.o" "/crt1.o" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
-        string (REPLACE "-static-pie" "-static" CMAKE_CXX_STANDARD_LIBRARIES "${CMAKE_CXX_STANDARD_LIBRARIES}")
-        string (REPLACE "-static-pie" "-static" CMAKE_C_STANDARD_LIBRARIES "${CMAKE_C_STANDARD_LIBRARIES}")
-    endif ()
     target_link_options(clickhouse-examples PRIVATE -no-pie -Wl,-no-pie)
 endif()
 
@@ -140,6 +136,9 @@ if (ENABLE_HIVE)
 endif()
 if (TARGET ch_contrib::icu)
     target_link_libraries(clickhouse-examples PRIVATE ch_contrib::icu)
+endif()
+if (TARGET ch_contrib::hdfs)
+    target_link_libraries(clickhouse-examples PRIVATE ch_contrib::hdfs)
 endif()
 if (TARGET ch_contrib::librseq)
     target_link_libraries(clickhouse-examples PRIVATE ch_contrib::librseq)

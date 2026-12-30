@@ -78,7 +78,6 @@ def generate_cluster_def(common_path, port, azure_container):
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
                 <skip_access_check>true</skip_access_check>
-                <persistent_removal_log>true</persistent_removal_log>
             </disk_s3_common>
             <disk_azure_common>
                 <type>object_storage</type>
@@ -90,7 +89,6 @@ def generate_cluster_def(common_path, port, azure_container):
                 <account_key>Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==</account_key>
                 <!-- Placeholder changed by test_azure_disk_client_rebuilt_only_on_change -->
                 <max_tries>10</max_tries>
-                <persistent_removal_log>true</persistent_removal_log>
             </disk_azure_common>
             <disk_s3_with_cache>
                 <type>cache</type>
@@ -110,7 +108,7 @@ def generate_cluster_def(common_path, port, azure_container):
     </storage_configuration>
     <allowed_disks_for_table_engines>disk_local_common,disk_s3_common,disk_azure_common,disk_s3_with_cache,disk_azure_with_cache</allowed_disks_for_table_engines>
     <remote_url_allow_hosts>
-        <host>blocked.invalid</host>
+        <host>azurite1</host>
     </remote_url_allow_hosts>
     <access_control_improvements>
         <enable_read_write_grants>1</enable_read_write_grants>
@@ -246,9 +244,6 @@ def test_single_iceberg_file(started_cluster, format_version, storage_type, with
         "SELECT number, toString(number + 1) FROM numbers(100)"
     )
 
-    # An explicit `compression_method = 'auto'` is the default and is still
-    # accepted for data lake engines, but a real codec is rejected at CREATE
-    # time (see issue #105644 and PR #105667).
     instance.query(
         f"CREATE TABLE {table_name_4} ENGINE=Iceberg(path = '{storage_path}', format = Parquet, compression_method = 'auto') SETTINGS disk = '{disk_name}'"
     )
@@ -256,8 +251,11 @@ def test_single_iceberg_file(started_cluster, format_version, storage_type, with
         "SELECT number, toString(number + 1) FROM numbers(100)"
     )
 
-    assert "The `compression_method` argument is not supported by data lake engines" in instance.query_and_get_error(
-        f"CREATE TABLE {table_name_5} ENGINE=Iceberg(path = '{storage_path}', format = Parquet, compression_method = 'lzma') SETTINGS disk = '{disk_name}'"
+    instance.query(
+        f"CREATE TABLE {table_name_5} ENGINE=Iceberg(path = '{storage_path}', format = Parquet, compression_method = 'auto') SETTINGS disk = '{disk_name}'"
+    )
+    assert instance.query(f"SELECT * FROM {table_name_5}") == instance.query(
+        "SELECT number, toString(number + 1) FROM numbers(100)"
     )
 
     assert instance.query(
@@ -348,11 +346,11 @@ def test_many_tables(started_cluster, format_version, storage_type, with_cache):
     )
 
     instance.query(
-        f"CREATE TABLE {table_name} (col INT) ENGINE=Iceberg(path = '{storage_path}', format = Parquet) SETTINGS disk = '{disk_name}'",
+        f"CREATE TABLE {table_name} (col INT) ENGINE=Iceberg(path = '{storage_path}', format = Parquet, compression_method = 'auto') SETTINGS disk = '{disk_name}'",
         settings={"allow_insert_into_iceberg": 1},
     )
     instance.query(
-        f"CREATE TABLE {table_name_2} (col INT) ENGINE=Iceberg(path = '{storage_path_2}', format = Parquet) SETTINGS disk = '{disk_name}'",
+        f"CREATE TABLE {table_name_2} (col INT) ENGINE=Iceberg(path = '{storage_path_2}', format = Parquet, compression_method = 'auto') SETTINGS disk = '{disk_name}'",
         settings={"allow_insert_into_iceberg": 1},
     )
 

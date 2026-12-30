@@ -1,8 +1,6 @@
 #include <Processors/Formats/Impl/ORC/Statistics.h>
 #include <Processors/Formats/Impl/ORC/SearchArgument.h>
 
-#include <Common/UTF8Helpers.h>
-
 #include <base/extended_types.h>
 
 #include <algorithm>
@@ -63,51 +61,20 @@ void StatisticsBuilder::updateDouble(double value)
     double_sum += value;
 }
 
-void StatisticsBuilder::setStringMinimum(std::string_view value)
-{
-    string_minimum_is_bound = value.size() > MAX_STRING_STATISTICS_SIZE;
-    string_minimum = UTF8::truncateStringLowerBound(value, MAX_STRING_STATISTICS_SIZE);
-}
-
-void StatisticsBuilder::setStringMaximum(std::string_view value)
-{
-    string_maximum_is_bound = value.size() > MAX_STRING_STATISTICS_SIZE;
-    if (!string_maximum_is_bound)
-    {
-        string_maximum = value;
-        return;
-    }
-    auto upper_bound = UTF8::truncateStringUpperBound(value, MAX_STRING_STATISTICS_SIZE);
-    if (upper_bound)
-        string_maximum = std::move(*upper_bound);
-    else
-    {
-        /// The readers need a maximum (Java treats a column without one as having no values), so keep the exact one.
-        string_maximum_is_bound = false;
-        string_maximum = value;
-    }
-}
-
 void StatisticsBuilder::updateString(std::string_view value)
 {
     if (!has_minimum)
     {
         has_minimum = true;
-        setStringMinimum(value);
-        setStringMaximum(value);
+        string_minimum = value;
+        string_maximum = value;
     }
     else
     {
-        /// The comparisons with the bounds keep them correct. A value equal to a bound makes it exact.
         if (value < std::string_view(string_minimum))
-            setStringMinimum(value);
-        else if (string_minimum_is_bound && value == std::string_view(string_minimum))
-            string_minimum_is_bound = false;
-
+            string_minimum = value;
         if (value > std::string_view(string_maximum))
-            setStringMaximum(value);
-        else if (string_maximum_is_bound && value == std::string_view(string_maximum))
-            string_maximum_is_bound = false;
+            string_maximum = value;
     }
     total_length += value.size();
 }
@@ -265,27 +232,14 @@ void StatisticsBuilder::merge(const StatisticsBuilder & other)
                 if (!has_minimum)
                 {
                     string_minimum = other.string_minimum;
-                    string_minimum_is_bound = other.string_minimum_is_bound;
                     string_maximum = other.string_maximum;
-                    string_maximum_is_bound = other.string_maximum_is_bound;
                 }
                 else
                 {
                     if (other.string_minimum < string_minimum)
-                    {
                         string_minimum = other.string_minimum;
-                        string_minimum_is_bound = other.string_minimum_is_bound;
-                    }
-                    else if (other.string_minimum == string_minimum)
-                        string_minimum_is_bound = string_minimum_is_bound && other.string_minimum_is_bound;
-
                     if (other.string_maximum > string_maximum)
-                    {
                         string_maximum = other.string_maximum;
-                        string_maximum_is_bound = other.string_maximum_is_bound;
-                    }
-                    else if (other.string_maximum == string_maximum)
-                        string_maximum_is_bound = string_maximum_is_bound && other.string_maximum_is_bound;
                 }
                 has_minimum = true;
             }
@@ -448,8 +402,8 @@ Proto::ColumnStatistics StatisticsBuilder::toProto() const
             auto & stats = res.string_statistics.emplace();
             if (has_minimum)
             {
-                (string_minimum_is_bound ? stats.lower_bound : stats.minimum) = string_minimum;
-                (string_maximum_is_bound ? stats.upper_bound : stats.maximum) = string_maximum;
+                stats.minimum = string_minimum;
+                stats.maximum = string_maximum;
             }
             stats.sum = static_cast<Int64>(total_length);
             break;

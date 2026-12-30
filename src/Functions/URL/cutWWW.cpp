@@ -42,7 +42,7 @@ struct ExtractWWW
                     break;
             }
 
-            if (end - start_of_host > 4 && !strncmp(start_of_host, "www.", 4))
+            if (start_of_host + 4 < end && !strncmp(start_of_host, "www.", 4))
             {
                 res_data = start_of_host;
                 res_size = 4;

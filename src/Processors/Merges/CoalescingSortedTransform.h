@@ -17,7 +17,7 @@ public:
 
     CoalescingSortedTransform(
         SharedHeader header, size_t num_inputs,
-        PositionalSortDescription description_,
+        SortDescription description_,
         const Names & partition_and_sorting_required_columns,
         const Names & partition_key_columns,
         size_t max_block_size_rows,

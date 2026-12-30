@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: requires SSL support for cloud endpoint detection
 # Tests that cloud endpoint auto-login detection doesn't override other auth methods
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

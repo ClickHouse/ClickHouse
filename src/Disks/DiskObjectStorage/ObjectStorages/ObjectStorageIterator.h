@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <functional>
 #include <memory>
 
 namespace DB
@@ -23,10 +22,7 @@ public:
     virtual std::optional<RelativePathsWithMetadata> getCurrentBatchAndScheduleNext() = 0;
 
     /// Returns the number of elements in the batches that were fetched so far.
-    [[nodiscard]] virtual size_t getAccumulatedSize() const = 0;
-
-    /// Called while the iterator follows empty pages, where the caller cannot check for a stop itself. May throw.
-    virtual void setStopCheck(std::function<void()> /* stop_check */) {}
+    virtual size_t getAccumulatedSize() const = 0;
 
     virtual ~IObjectStorageIterator() = default;
 
@@ -77,7 +73,7 @@ public:
         return current_batch;
     }
 
-    [[nodiscard]] size_t getAccumulatedSize() const override { return batch.size(); }
+    size_t getAccumulatedSize() const override { return batch.size(); }
 
 private:
     RelativePathsWithMetadata batch;

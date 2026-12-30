@@ -1,12 +1,8 @@
 #pragma once
 
 #include <deque>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
 #include <list>
 #include <Columns/IColumn.h>
-#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/IAccumulatingTransform.h>
@@ -52,7 +48,7 @@ struct ChunkSlice
 class NegativeLimitByTransform final : public IAccumulatingTransform
 {
 public:
-    NegativeLimitByTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const ColumnNumbers & columns);
+    NegativeLimitByTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names);
 
     String getName() const override { return "NegativeLimitByTransform"; }
 
@@ -60,12 +56,12 @@ private:
     void consume(Chunk chunk) override;
     Chunk generate() override;
 
-    using CandidateList = ListWithMemoryTracking<ChunkSlice>;
+    using CandidateList = std::list<ChunkSlice>;
     using CandidateIt = CandidateList::iterator;
 
     struct GroupWindow
     {
-        DequeWithMemoryTracking<CandidateIt> slices;
+        std::deque<CandidateIt> slices;
         UInt64 window_rows = 0;
     };
 
@@ -85,7 +81,7 @@ private:
     requires SetAggregationMethod<Method>
     void consumeImpl(Method & method, const ColumnRawPtrs & key_columns, const ChunkSlice::ColumnsPtr & columns_ptr, UInt64 num_rows);
 
-    VectorWithMemoryTracking<size_t> key_positions;
+    std::vector<size_t> key_positions;
     const UInt64 group_offset;
     const UInt64 group_window_size;
 
@@ -93,7 +89,7 @@ private:
     CandidateList candidate_list;
 
     /// Holds the references to the ChunkSlices inside `candidate_list` per grouping key.
-    VectorWithMemoryTracking<GroupWindow> group_windows;
+    std::vector<GroupWindow> group_windows;
 
     AggregatedDataVariants data;
     ColumnsHashing::HashMethodContextPtr hash_method_context;
@@ -121,7 +117,7 @@ private:
 class NegativeLimitBySortedStreamTransform final : public IInflatingTransform
 {
 public:
-    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr);
+    NegativeLimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr);
 
     String getName() const override { return "NegativeLimitBySortedStreamTransform"; }
 
@@ -133,7 +129,7 @@ private:
 
     struct GroupWindow
     {
-        DequeWithMemoryTracking<ChunkSlice> slices;
+        std::deque<ChunkSlice> slices;
         UInt64 window_rows = 0;
     };
 
@@ -141,12 +137,11 @@ private:
     void rememberKey(const Columns & cols, UInt64 row);
     void dropExcessRows(GroupWindow & window) const;
     void dropOffsetRows(GroupWindow & window) const;
-    static void appendToPending(DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length);
     void finalizeWindow(GroupWindow & window);
 
     /// Positions of the non-constant grouping key columns in the chunk header, in physical sort order so
     /// that every column probed by `getEqualRangeEndAssumeSorted` is contiguous within the range.
-    VectorWithMemoryTracking<size_t> key_positions;
+    std::vector<size_t> key_positions;
     const UInt64 group_offset;
     const UInt64 group_window_size;
 
@@ -155,8 +150,7 @@ private:
 
     /// Slices staged for output. `generate()` coalesces consecutive slices
     /// sharing one source chunk into a single output chunk.
-    /// Adjacent rows of one chunk are kept as one slice.
-    DequeWithMemoryTracking<ChunkSlice> pending;
+    std::deque<ChunkSlice> pending;
 };
 
 }

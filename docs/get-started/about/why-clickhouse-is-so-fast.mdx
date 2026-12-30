@@ -2,6 +2,7 @@
 sidebarTitle: 'Why is ClickHouse so fast?'
 description: 'It was designed to be fast. Query execution performance has always been a top priority during the development process, but other important characteristics like user-friendliness, scalability, and security were also considered so ClickHouse could become a real production system.'
 title: 'Why is ClickHouse so fast?'
+slug: /concepts/why-clickhouse-is-so-fast
 keywords: ['Architecture', 'VLDB', 'Performance']
 show_related_blogs: true
 doc_type: 'guide'
@@ -133,31 +134,6 @@ The [hash table implementation in ClickHouse](https://clickhouse.com/blog/hash-t
 Algorithms that rely on data characteristics often perform better than their generic counterparts. If the data characteristics aren't known in advance, the system can try various implementations and choose the one that works best at runtime. For an example, see the [article on how LZ4 decompression is implemented in ClickHouse](https://habr.com/en/company/yandex/blog/457612/).
 
 🤿 Deep dive into this in the [Holistic Performance Optimization](/concepts/core-concepts/academic-overview#4-4-holistic-performance-optimization) section of the web version of our VLDB 2024 paper.
-
-## See the speed on your own data {#see-the-speed-on-your-own-data}
-
-<div className="ch-install-cloud-card">
-  <span className="ch-install-cloud-badge">Next step</span>
-
-  <span className="ch-install-cloud-icon" aria-hidden="true"></span>
-
-  <p className="ch-install-cloud-title">Run your first query on ClickHouse Cloud</p>
-
-  <p className="ch-install-cloud-description">
-    Create a service in minutes and query your own data. ClickHouse Cloud takes care of sizing, scaling,
-    security, reliability and upgrades.
-  </p>
-
-  <div className="ch-install-cloud-actions">
-    <a className="ch-install-cloud-cta" href="https://clickhouse.cloud/signUp?loc=docs-get-started-about-why-clickhouse-is-so-fast-card-nextstep-mid">
-      Get started free
-    </a>
-
-    <a className="ch-install-cloud-cta ch-install-cloud-cta-secondary" href="/get-started/setup/install">
-      See all install options
-    </a>
-  </div>
-</div>
 
 ## VLDB 2024 paper {#vldb-2024-paper}
 In August 2024, we had our first research paper accepted and published at VLDB.

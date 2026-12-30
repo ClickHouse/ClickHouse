@@ -13,9 +13,7 @@
 #include <Common/Throttler.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/ProfileEvents.h>
-#include <Common/HTTPConnectionInfo.h>
 #include <IO/SeekableReadBuffer.h>
-#include <base/scope_guard.h>
 #include <base/sleep.h>
 
 #include <algorithm>
@@ -27,7 +25,6 @@ namespace ProfileEvents
     extern const Event ReadBufferFromAzureMicroseconds;
     extern const Event ReadBufferFromAzureBytes;
     extern const Event ReadBufferFromAzureRequestsErrors;
-    extern const Event ReadBufferFromAzureRequestsFailed;
     extern const Event AzureGetObject;
     extern const Event DiskAzureGetObject;
     extern const Event ReadBufferFromAzureInitMicroseconds;
@@ -82,12 +79,10 @@ ReadBufferFromAzureBlobStorage::ReadBufferFromAzureBlobStorage(
     BlobStorageLogWriterPtr blob_storage_log_,
     String container_for_logging_,
     String expected_etag_,
-    std::optional<size_t> file_size_,
-    String version_id_)
+    std::optional<size_t> file_size_)
     : ReadBufferFromFileBase()
     , blob_container_client(blob_container_client_)
     , path(path_)
-    , version_id(std::move(version_id_))
     , max_single_read_retries(max_single_read_retries_)
     , max_single_download_retries(max_single_download_retries_)
     , read_settings(read_settings_)
@@ -177,15 +172,8 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
                 static_cast<off_t>(*read_until_position) - 1);
     }
 
-    /// Count a failed read once, even if `initialize` exhausted its own retries while reopening the stream.
-    SCOPE_FAIL({ ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsFailed); });
-
     if (!initialized)
         initialize(/* attempt */ 0);
-
-    /// An initialized reader without a stream has already buffered all the data.
-    if (!data_stream)
-        return false;
 
     /// Without a right bound, the data ends at the size of the blob that the last response advertised.
     auto end_of_data = [this] { return read_until_position.value_or(blob_size_from_response); };
@@ -204,7 +192,7 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
     for (size_t i = 0; i < max_single_read_retries; ++i)
     {
         /// A previous attempt may have reopened the download, so what is left of it is measured per attempt.
-        size_t to_read_bytes = std::min<size_t>(total_size - offset, data_capacity);
+        size_t to_read_bytes = std::min(static_cast<size_t>(total_size - offset), data_capacity);
         /// The response may run past the right bound - e.g. the whole object in answer to a ranged
         /// request at offset 0 - and nothing past the bound may reach the caller.
         if (read_until_position)
@@ -291,20 +279,14 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
         }
     }
 
-    offset += bytes_read;
-
-    /// The stream owns the HTTP session; release it at the end of the data, not of a response that ended before it.
-    if (static_cast<size_t>(offset) >= end_of_data())
-        data_stream.reset();
 
     if (bytes_read == 0)
         return false;
 
     ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureBytes, bytes_read);
-    if (use_external_buffer)
-        BufferBase::set(data_ptr, bytes_read, 0);
-    else
-        BufferBase::setPaddedStorage(tmp_buffer, 0, bytes_read, 0);
+    BufferBase::set(data_ptr, bytes_read, 0);
+
+    offset += bytes_read;
 
     return true;
 }
@@ -390,7 +372,6 @@ void ReadBufferFromAzureBlobStorage::initialize(size_t attempt)
     {
         /// Measures time-to-first-byte: just the `Download` API call, not data transfer.
         /// Each download attempt is logged individually as a separate `Read` event.
-        HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
         Stopwatch blob_log_watch;
         try
         {
@@ -517,12 +498,11 @@ void ReadBufferFromAzureBlobStorage::setAccessConditions(Azure::Storage::Blobs::
 
 void ReadBufferFromAzureBlobStorage::checkReturnedGeneration(const Azure::Storage::Blobs::Models::DownloadBlobDetails & details) const
 {
-    if (expected_etag.empty())
+    /// A response without an `ETag` cannot be checked, the same as in `ReadBufferFromS3`.
+    if (expected_etag.empty() || !details.ETag.HasValue())
         return;
 
-    /// A pinned read sent `If-Match`, so a conforming endpoint always answers with an `ETag`;
-    /// `getETag` reports an answer without one.
-    const String returned_etag = quotedETag(AzureBlobStorage::getETag(details.ETag, path));
+    const String returned_etag = quotedETag(details.ETag.ToString());
     if (returned_etag != expected_etag)
         throw Exception(
             ErrorCodes::AZURE_OBJECT_CHANGED_DURING_READ,
@@ -549,7 +529,7 @@ std::optional<size_t> ReadBufferFromAzureBlobStorage::tryGetFileSize()
 
 std::optional<RemoteFileMetadata> ReadBufferFromAzureBlobStorage::getRemoteFileMetadata() const
 {
-    const auto properties = getBlobClient().GetProperties().Value;
+    const auto properties = blob_container_client->GetBlobClient(path).GetProperties().Value;
     const auto last_modification_time = std::chrono::duration_cast<std::chrono::seconds>(
         static_cast<std::chrono::system_clock::time_point>(properties.LastModified).time_since_epoch())
         .count();
@@ -562,15 +542,13 @@ const AzureBlobStorage::BlobClient & ReadBufferFromAzureBlobStorage::getBlobClie
 {
     std::call_once(blob_client_created, [this]
     {
-        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path, version_id));
+        blob_client = std::make_unique<Azure::Storage::Blobs::BlobClient>(blob_container_client->GetBlobClient(path));
     });
     return *blob_client;
 }
 
 size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t range_begin, const std::function<bool(size_t)> & /*progress_callback*/) const
 {
-    SCOPE_FAIL({ ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsFailed); });
-
     size_t initial_n = n;
     size_t sleep_time_with_backoff_milliseconds = 100;
 
@@ -579,7 +557,6 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
     for (size_t i = 0; i < max_single_download_retries && n > 0; ++i)
     {
         size_t bytes_copied = 0;
-        HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
         Stopwatch blob_log_watch;
 
         try
@@ -597,8 +574,15 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
             checkReturnedRange(download_response.Value, range_begin, path);
             checkReturnedGeneration(download_response.Value.Details);
 
-            /// Time-to-first-byte: just the `Download` API call, not data transfer.
-            const UInt64 time_to_first_byte_microseconds = blob_log_watch.elapsedMicroseconds();
+            if (blob_storage_log)
+            {
+                blob_storage_log->addEvent(
+                    BlobStorageLogElement::EventType::Read,
+                    /* bucket */ container_for_logging, /* remote_path */ path, /* local_path */ {},
+                    n,
+                    blob_log_watch.elapsedMicroseconds(),
+                    /* error_code */ 0, /* error_message */ {});
+            }
 
             setMetadataFromResponse(download_response.Value.Details, download_response.Value.BlobSize);
 
@@ -610,20 +594,6 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
 
             if (read_settings.remote_throttler)
                 read_settings.remote_throttler->throttle(bytes_copied);
-
-            /// Logged only after the body has been transferred, so that one request produces exactly one
-            /// `Read` row: either this one, or the error row below if the body transfer or the throttler
-            /// throws. Otherwise the success row would take the connection info and the error row of the
-            /// same request would have none.
-            if (blob_storage_log)
-            {
-                blob_storage_log->addEvent(
-                    BlobStorageLogElement::EventType::Read,
-                    /* bucket */ container_for_logging, /* remote_path */ path, /* local_path */ {},
-                    n,
-                    time_to_first_byte_microseconds,
-                    /* error_code */ 0, /* error_message */ {});
-            }
         }
         catch (const Azure::Core::RequestFailedException & e)
         {

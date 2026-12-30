@@ -37,8 +37,8 @@ namespace
             && ((left_argument.type != ResultType::INSTANT_VECTOR) || (right_argument.type != ResultType::INSTANT_VECTOR)))
         {
             throw Exception(ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
-                            "{} with vector matching expects two arguments of type {}, got {} and {}",
-                            operator_node->getTypeAndName(), ResultType::INSTANT_VECTOR, left_argument.type, right_argument.type);
+                            "Binary operator '{}' with vector matching expects two arguments of type {}, got {} and {}",
+                            operator_node->operator_name, ResultType::INSTANT_VECTOR, left_argument.type, right_argument.type);
         }
     }
 
@@ -72,15 +72,16 @@ namespace
         /// Name of the subquery with the rows of this side.
         String table_name;
 
-        /// The metric name count of `group` of the argument.
-        MetricNameCount metric_name_count_in_argument = MetricNameCount::UNKNOWN;
+        /// The metric name `__name__` is already dropped from `group` of the argument.
+        bool metric_name_dropped_from_argument = false;
 
         /// `group` with the `on(tags)` or `ignoring(tags)` matching rules applied, the key of the JOIN at step 3.
         /// Basically it's either timeSeriesRemoveAllTagsExcept(group, <on_tags>) or timeSeriesRemoveTags(group, <ignoring_tags>).
         ASTPtr join_group;
 
-        /// The metric name count of `join_group`: normally `ZERO`, unless `on(__name__, ...)` keeps the metric name.
-        MetricNameCount metric_name_count_in_join_group = MetricNameCount::UNKNOWN;
+        /// Normally the metric name `__name__` isn't in `join_group` - it's dropped,
+        /// unless it's `on(__name__, ...)` which keeps it.
+        bool metric_name_dropped_from_join_group = false;
 
         /// The rows of the argument are known to be unique by `join_group`,
         /// because `join_group` is the same as `group`.
@@ -118,7 +119,7 @@ namespace
         argument = toVectorGrid(std::move(argument), context);
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
         side.table_name = context.subqueries.back().name;
-        side.metric_name_count_in_argument = argument.metric_name_count;
+        side.metric_name_dropped_from_argument = argument.metric_name_dropped;
 
         bool group_left = operator_node->group_left;
         bool group_right = operator_node->group_right;
@@ -135,12 +136,12 @@ namespace
         /// have different metric names (e.g., `foo` and `bar`), so keeping `__name__` in the JOIN key
         /// would prevent any matches.
         /// The exception is `on(__name__, ...)`, handled inside transformGroupASTForBinaryOperator.
-        side.metric_name_count_in_join_group = side.metric_name_count_in_argument;
+        side.metric_name_dropped_from_join_group = side.metric_name_dropped_from_argument;
         side.join_group = transformGroupASTForBinaryOperator(
             operator_node,
             make_intrusive<ASTIdentifier>(ColumnNames::Group),
-            side.metric_name_count_in_join_group,
-            /* drop_metric_name = */ true);
+            /* drop_metric_name = */ true,
+            side.metric_name_dropped_from_join_group);
 
         /// If `join_group` is the same as `group` then we know it's unique.
         side.is_join_group_unique = (tryGetIdentifierName(side.join_group.get()) == ColumnNames::Group);
@@ -151,9 +152,8 @@ namespace
         ///   (e.g. `a > b`: `join_group` has no `__name__` while the result must keep `__name__` of `a`).
         ///   That's not the case with `on(...)` because then the result has only the listed labels, i.e. it's `join_group`.
         side.use_original_group = is_side_many
-            || (one_to_one && left_side && !operator_node->on && !drop_metric_name
-                && (side.metric_name_count_in_argument != MetricNameCount::ZERO)
-                && (side.metric_name_count_in_join_group == MetricNameCount::ZERO));
+            || (one_to_one && left_side && !operator_node->on && !drop_metric_name && !side.metric_name_dropped_from_argument
+                && side.metric_name_dropped_from_join_group);
 
         /// The extra labels are copied from the side "one" of a many-to-one match.
         side.use_extra_labels_group = is_side_one && !one_to_one && !operator_node->extra_labels.empty();
@@ -169,12 +169,20 @@ namespace
     }
 
     /// Tags copied from the side "one" to the result group by `group_left(tags)` or `group_right(tags)`.
-    std::vector<std::string_view> getTagsToCopy(const PrometheusQueryTree::BinaryOperator * operator_node)
+    std::vector<std::string_view> getTagsToCopy(
+        const PrometheusQueryTree::BinaryOperator * operator_node,
+        bool allow_grouping_modifier_copy_metric_name)
     {
         const auto & extra_labels = operator_node->extra_labels;
         std::vector<std::string_view> tags_to_copy = {extra_labels.begin(), extra_labels.end()};
         std::sort(tags_to_copy.begin(), tags_to_copy.end());
         tags_to_copy.erase(std::unique(tags_to_copy.begin(), tags_to_copy.end()), tags_to_copy.end());
+        if (!allow_grouping_modifier_copy_metric_name)
+        {
+            auto it = std::lower_bound(tags_to_copy.begin(), tags_to_copy.end(), kMetricName);
+            if (it != tags_to_copy.end() && *it == kMetricName)
+                tags_to_copy.erase(it);
+        }
         return tags_to_copy;
     }
 
@@ -195,9 +203,9 @@ namespace
         bool drop_metric_name,
         const String & left_table,
         bool left_table_has_original_group,
-        MetricNameCount metric_name_count_in_left_argument,
-        MetricNameCount metric_name_count_in_join_group,
-        MetricNameCount & metric_name_count_in_result,
+        bool metric_name_dropped_from_left_argument,
+        bool metric_name_dropped_from_join_group,
+        bool & metric_name_dropped_from_result,
         bool & check_no_duplicate_groups)
     {
         chassert(!operator_node->group_left && !operator_node->group_right);
@@ -213,30 +221,29 @@ namespace
             /// Example 2. `foo == bar`
             /// - here the result should have all the tags of `foo`, but `join_group` has `__name__` removed,
             /// so we take the original group from the left argument.
-            metric_name_count_in_result = metric_name_count_in_left_argument;
+            metric_name_dropped_from_result = metric_name_dropped_from_left_argument;
             new_group = transformGroupASTForBinaryOperator(
                 operator_node,
                 make_intrusive<ASTIdentifier>(Strings{left_table, ColumnNames::OriginalGroup}),
-                metric_name_count_in_result,
-                drop_metric_name);
+                drop_metric_name,
+                metric_name_dropped_from_result);
         }
         else
         {
             /// Usually we can use `join_group` directly as the result group.
             new_group = make_intrusive<ASTIdentifier>(ColumnNames::JoinGroup);
-            metric_name_count_in_result = metric_name_count_in_join_group;
+            metric_name_dropped_from_result = metric_name_dropped_from_join_group;
         }
 
         /// If we use `join_group` in result then it's possible that it has the metric name `__name__`,
         /// but the result shouldn't have it.
-        if (drop_metric_name && metric_name_count_in_result != MetricNameCount::ZERO)
+        if (drop_metric_name && !metric_name_dropped_from_result)
         {
             /// For example `a + on(__name__) b`
             /// - here `join_group` has the __name__ tag, but the result shouldn't have it.
             new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
-            if (metric_name_count_in_result != MetricNameCount::ONE)
-                check_no_duplicate_groups = true;
-            metric_name_count_in_result = MetricNameCount::ZERO;
+            metric_name_dropped_from_result = true;
+            check_no_duplicate_groups = true;
         }
 
         return new_group;
@@ -250,10 +257,10 @@ namespace
         const std::vector<std::string_view> & tags_to_copy,
         bool drop_metric_name,
         const String & left_table,
-        MetricNameCount metric_name_count_in_left_argument,
+        bool metric_name_dropped_from_left_argument,
         const String & right_table,
-        MetricNameCount metric_name_count_in_right_argument,
-        MetricNameCount & metric_name_count_in_result,
+        bool metric_name_dropped_from_right_argument,
+        bool & metric_name_dropped_from_result,
         bool & check_no_duplicate_groups)
     {
         bool group_left = operator_node->group_left;
@@ -262,29 +269,28 @@ namespace
         /// There are two sides: "one" and "many".
         const String & side_many = group_left ? left_table : right_table;
         const String & side_one = group_left ? right_table : left_table;
-        MetricNameCount metric_name_count_in_side_many
-            = group_left ? metric_name_count_in_left_argument : metric_name_count_in_right_argument;
-        MetricNameCount metric_name_count_in_side_one
-            = group_left ? metric_name_count_in_right_argument : metric_name_count_in_left_argument;
+        bool metric_name_dropped_from_side_many
+            = group_left ? metric_name_dropped_from_left_argument : metric_name_dropped_from_right_argument;
+        bool metric_name_dropped_from_side_one
+            = group_left ? metric_name_dropped_from_right_argument : metric_name_dropped_from_left_argument;
 
         /// Drop the metric name from the side "many".
         ASTPtr new_group = make_intrusive<ASTIdentifier>(Strings{side_many, ColumnNames::OriginalGroup});
-        metric_name_count_in_result = metric_name_count_in_side_many;
+        metric_name_dropped_from_result = metric_name_dropped_from_side_many;
 
-        if (drop_metric_name && metric_name_count_in_result != MetricNameCount::ZERO)
+        if (drop_metric_name && !metric_name_dropped_from_result)
         {
             new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
-            if (metric_name_count_in_result != MetricNameCount::ONE)
-                check_no_duplicate_groups = true;
-            metric_name_count_in_result = MetricNameCount::ZERO;
+            metric_name_dropped_from_result = true;
+            check_no_duplicate_groups = true;
         }
 
         /// Add extra labels from the side "one".
         if (!operator_node->extra_labels.empty())
         {
-            /// `tags_to_copy` has `__name__` only if it is listed in `group_left` or `group_right`.
-            if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName))
-                metric_name_count_in_result = metric_name_count_in_side_one;
+            /// `tags_to_copy` has `__name__` only if copying the metric name is allowed.
+            if (std::binary_search(tags_to_copy.begin(), tags_to_copy.end(), kMetricName) && !metric_name_dropped_from_side_one)
+                metric_name_dropped_from_result = false;
 
             new_group = makeASTFunction(
                 "timeSeriesCopyTags",
@@ -429,7 +435,8 @@ namespace
         SQLQueryPiece && right_argument,
         ConverterContext & context,
         std::function<ASTPtr(ASTPtr, ASTPtr)> apply_function_to_ast,
-        bool drop_metric_name)
+        bool drop_metric_name,
+        bool allow_grouping_modifier_copy_metric_name)
     {
         /// If one of the arguments is empty then the result is also empty.
         if ((left_argument.store_method == StoreMethod::EMPTY) || (right_argument.store_method == StoreMethod::EMPTY))
@@ -449,7 +456,7 @@ namespace
 
         bool one_to_one = !operator_node->group_left && !operator_node->group_right;
 
-        std::vector<std::string_view> tags_to_copy = getTagsToCopy(operator_node);
+        std::vector<std::string_view> tags_to_copy = getTagsToCopy(operator_node, allow_grouping_modifier_copy_metric_name);
 
         /// Steps 1-2:
         /// new_left / new_right:
@@ -537,22 +544,14 @@ namespace
         /// If the grouping is applied then `values` becomes `anyForEach(arrayMap(...))`: series with the same result `group`
         /// are merged step by step and an exception is thrown only if two of them have values at the same step.
         ASTPtr result_ast;
-        MetricNameCount metric_name_count_in_result = MetricNameCount::UNKNOWN;
+        bool metric_name_dropped_from_result = false;
         {
             SelectQueryBuilder builder;
 
             const String & left = sides[0].table_name;
             const String & right = sides[1].table_name;
-
-            /// `join_group` keeps the metric name only with `on(__name__, ...)`, and then the matched series of the two sides
-            /// have the same metric name: if one side has a single metric name, so does the result.
-            MetricNameCount metric_name_count_in_join_group = MetricNameCount::UNKNOWN;
-            if ((sides[0].metric_name_count_in_join_group == MetricNameCount::ZERO)
-                || (sides[1].metric_name_count_in_join_group == MetricNameCount::ZERO))
-                metric_name_count_in_join_group = MetricNameCount::ZERO;
-            else if ((sides[0].metric_name_count_in_join_group == MetricNameCount::ONE)
-                || (sides[1].metric_name_count_in_join_group == MetricNameCount::ONE))
-                metric_name_count_in_join_group = MetricNameCount::ONE;
+            bool metric_name_dropped_from_join_group
+                = sides[0].metric_name_dropped_from_join_group || sides[1].metric_name_dropped_from_join_group;
 
             /// A side has several rows with the same `join_group` after steps 1-2 if `join_group` isn't unique and the rows
             /// aren't merged by it alone: either the side isn't merged, or it's merged by `join_group` and `extra_labels_group`.
@@ -575,9 +574,9 @@ namespace
                     drop_metric_name,
                     left,
                     sides[0].use_original_group,
-                    sides[0].metric_name_count_in_argument,
-                    metric_name_count_in_join_group,
-                    metric_name_count_in_result,
+                    sides[0].metric_name_dropped_from_argument,
+                    metric_name_dropped_from_join_group,
+                    metric_name_dropped_from_result,
                     check_no_duplicate_groups);
             }
             else
@@ -587,10 +586,10 @@ namespace
                     tags_to_copy,
                     drop_metric_name,
                     left,
-                    sides[0].metric_name_count_in_argument,
+                    sides[0].metric_name_dropped_from_argument,
                     right,
-                    sides[1].metric_name_count_in_argument,
-                    metric_name_count_in_result,
+                    sides[1].metric_name_dropped_from_argument,
+                    metric_name_dropped_from_result,
                     check_no_duplicate_groups);
             }
 
@@ -632,7 +631,7 @@ namespace
         }
 
         res.select_query = std::move(result_ast);
-        res.metric_name_count = metric_name_count_in_result;
+        res.metric_name_dropped = metric_name_dropped_from_result;
         return res;
     }
 }
@@ -644,7 +643,8 @@ SQLQueryPiece applySimpleBinaryOperator(
     SQLQueryPiece && right_argument,
     ConverterContext & context,
     std::function<ASTPtr(ASTPtr, ASTPtr)> apply_function_to_ast,
-    bool drop_metric_name)
+    bool drop_metric_name,
+    bool allow_grouping_modifier_copy_metric_name)
 {
     checkVectorMatching(operator_node, left_argument, right_argument);
 
@@ -664,7 +664,8 @@ SQLQueryPiece applySimpleBinaryOperator(
         std::move(right_argument),
         context,
         apply_function_to_ast,
-        drop_metric_name);
+        drop_metric_name,
+        allow_grouping_modifier_copy_metric_name);
 }
 
 }

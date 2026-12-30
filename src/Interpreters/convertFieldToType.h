@@ -1,10 +1,7 @@
 #pragma once
 
 #include <Core/Field.h>
-#include <DataTypes/IDataType_fwd.h>
 #include <Formats/FormatSettings.h>
-
-#include <string_view>
 
 
 namespace DB
@@ -67,20 +64,10 @@ class IDataType;
   * under `convert_inexact_floats`: such a caller stores the value rather than comparing against it, so it
   * gets what `CAST` gives for the same constant under `format_settings.date_time_overflow_behavior` -
   * an exception for `throw`, the nearest representable tick for `saturate` and the default `ignore`.
-  * An integer constant for `Date`, `Date32`, `DateTime` or `Time` under `convert_inexact_floats` follows the
-  * setting as well, but only for `throw` (an exception) and `saturate` (what `CAST` gives); the default
-  * `ignore` keeps rejecting it, so `values('x Date', toUInt64(65536))` is an `ARGUMENT_OUT_OF_BOUND` error.
-  * A typed `Date32` or `DateTime` source is not read as such an integer: a `Date32` stored into `Date` follows
-  * the setting the same way (with its day number), and a `DateTime` stored into `Time` is its time of day.
-  * The integer of a `Dynamic` constant (or of a `Variant` with a typed alternative, or an element of a composite
-  * wrapped in them) may be either, so under `throw` and `saturate` it is rejected (Null) when it is outside the
-  * range of the target type, and keeps the conversion of the default `ignore` mode otherwise. A `Date` / `Date32` whose timestamp is outside the range of `DateTime` is rejected for
-  * a `DateTime` target under the default `ignore` mode, also as an element of a composite.
   *
   * The strictness checks apply recursively inside composite types (Tuple, Array, Map), so e.g. a
   * Tuple(Decimal64(2)) element inside an Array is also checked for precision loss, and a Float32 element
-  * is rounded only when `convert_inexact_floats` is set. An element that does not fit makes the whole
-  * composite Null in both modes, also when the element type is `Nullable`.
+  * is rounded only when `convert_inexact_floats` is set.
   *
   * This makes the IN operator use exact value semantics:
   *   CAST(1, 'Bool') IN (1)   -> 1  (1 is representable as Bool, matches true)
@@ -116,22 +103,5 @@ Field convertFieldToTypeOrThrow(const Field & from_value, const IDataType & to_t
 /// scale. A string constant is parsed at the target's resolution and native numbers convert exactly, so
 /// those skip the round trip. Returns Null when the value is not representable.
 Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_type, const IDataType * from_type);
-
-/// For a string `src` that `convertFieldToType` rejects because an integer element does not fit an `Array`, `Tuple`
-/// or `Map` type: converts it with the integer elements widened to 256 bits and replaces `type` with the wider type.
-/// Returns Null otherwise, and when the integers fit neither `Int256` nor `UInt256` elements.
-Field convertFieldToTypeWithWiderIntegers(const Field & src, DataTypePtr & type, const IDataType * from_type_hint, const FormatSettings & format_settings);
-
-/// Where a decimal integer literal falls relative to the range of an integer type. `NotApplicable` also covers
-/// a non-integer type, a non-decimal literal, and `-0` against an unsigned type.
-enum class IntegerLiteralRange : uint8_t
-{
-    NotApplicable,
-    BelowMin,
-    InRange,
-    AboveMax,
-};
-
-IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const IDataType & to_type);
 
 }

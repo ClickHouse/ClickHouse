@@ -34,7 +34,7 @@ private:
     /// ETag observed at read setup; each GET response ETag is checked against it to catch an
     /// in-place overwrite mid-read (instead of stitching two object generations). Empty means skip.
     String expected_etag;
-    /// `getCacheTokenHash` of the ETag each GET response must have, when only the hash is known (on a
+    /// `getETagHash` of the ETag each GET response must have, when only the hash is known (on a
     /// distributed cache server). 0 means skip.
     UInt64 expected_etag_hash;
     const S3::S3RequestSettings request_settings;
@@ -124,11 +124,6 @@ private:
     /// Call inside catch() block if GetObject fails. Bumps metrics, logs the error.
     /// Returns true if the error looks retriable.
     bool processException(size_t read_offset, size_t attempt) const;
-
-    /// Call inside catch() block if GetObject fails. Calls `processException` and counts
-    /// `ReadBufferFromS3RequestsFailed` when the read will not be retried, including when
-    /// `processException` throws. Returns true if the read should be retried.
-    bool shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const;
 
     size_t getObjectSizeFromS3() const;
 

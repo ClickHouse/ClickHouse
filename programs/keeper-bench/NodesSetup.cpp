@@ -537,10 +537,7 @@ void NodesSetup::createNodes(const CreateRequestSink & sink)
     size_t path_idx = 0;
     for (const auto & node : root_nodes)
         for (size_t i = 0; i < node->repeat_count; ++i)
-        {
-            node->createAt(root_paths.at(path_idx), sink, default_acls, rng);
-            ++path_idx;
-        }
+            node->createAt(root_paths.at(path_idx++), sink, default_acls, rng);
 }
 
 size_t NodesSetup::countTotalNodes() const

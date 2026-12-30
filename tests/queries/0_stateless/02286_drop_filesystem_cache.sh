@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-parallel, no-random-settings, no-flaky-check, no-distributed-cache, no-msan
+# Tags: long, no-fasttest, no-parallel, no-random-settings, no-flaky-check, no-distributed-cache
 # Tag no-flaky-check -- access to system.remote_data_path is too slow with thread fuzzer enabled
 # Tag no-distributed-cache -- This test aims to test filesystem cache
-# min_bytes_for_full_part_storage = 0 -- the test counts the cache entries of the separate files of a part,
-# and on object storage a small part is in packed storage by default.
 
 # set -x
 
@@ -37,7 +35,7 @@ for disk in 's3_disk' 'local_disk' 'azure'; do
     $CLICKHOUSE_CLIENT --query "CREATE TABLE test_02286 (key UInt32, value String)
                                 Engine=MergeTree()
                                 ORDER BY key
-                                SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 10485760, min_bytes_for_full_part_storage = 0"
+                                SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 10485760"
 
     cache_name=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.disks WHERE cache_path LIKE '%$cache_path'")
 

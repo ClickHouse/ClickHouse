@@ -2,7 +2,7 @@
 public_1
 -- allowed: granted columns, lambda parameters, columns added by the same statement
 PUBLIC_1	public_11	public_11!	public_1
--- allowed: a grant on the column covers its subcolumns
+-- allowed: a grant on the subcolumn, which is checked by its own name
 a_1
 -- allowed after GRANT SELECT(secret)
 secret_1

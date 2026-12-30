@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
     extern const int ILLEGAL_COLUMN;
 }
@@ -231,38 +232,44 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<EncodeToBinaryRepresentation>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        /// Mirrors the set of types the legacy `getReturnTypeImpl` accepted on
-        /// master. Date / DateTime / DateTime64 columns are dispatched through
-        /// `tryExecuteUIntOrInt` (Date = `ColumnVector<UInt16>`, DateTime =
-        /// `ColumnVector<UInt32>`, DateTime64 = `ColumnDecimal<DateTime64>`,
-        /// printed as its underlying `Int64`).
-        return "(Number) -> String"
-               " OR (StringOrFixedString) -> String"
-               " OR (DateOrDateTime) -> String"
-               " OR (UUID) -> String"
-               " OR (IPv4) -> String"
-               " OR (IPv6) -> String"
-               " OR (AggregateFunction) -> String";
+        WhichDataType which(arguments[0]);
+
+        if (!which.isStringOrFixedString() &&
+            !which.isDate() &&
+            !which.isDateTime() &&
+            !which.isDateTime64() &&
+            !which.isUInt() &&
+            !which.isInt() &&
+            !which.isFloat() &&
+            !which.isDecimal() &&
+            !which.isUUID() &&
+            !which.isIPv4() &&
+            !which.isIPv6() &&
+            !which.isAggregateFunction())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}",
+                            arguments[0]->getName(), getName());
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
     {
         const IColumn * column = arguments[0].column.get();
         ColumnPtr res_column;
@@ -270,7 +277,7 @@ public:
         WhichDataType which(column->getDataType());
         if (which.isAggregateFunction())
         {
-            const ColumnPtr to_string = castColumn(arguments[0], make_intrusive<DataTypeString>());
+            const ColumnPtr to_string = castColumn(arguments[0], std::make_shared<DataTypeString>());
             const auto * str_column = checkAndGetColumn<ColumnString>(to_string.get());
             tryExecuteString(str_column, res_column);
             return res_column;
@@ -282,14 +289,12 @@ public:
             tryExecuteUIntOrInt<UInt64>(column, res_column) ||
             tryExecuteUIntOrInt<UInt128>(column, res_column) ||
             tryExecuteUIntOrInt<UInt256>(column, res_column) ||
-            tryExecuteUIntOrInt<UInt512>(column, res_column) ||
             tryExecuteUIntOrInt<Int8>(column, res_column) ||
             tryExecuteUIntOrInt<Int16>(column, res_column) ||
             tryExecuteUIntOrInt<Int32>(column, res_column) ||
             tryExecuteUIntOrInt<Int64>(column, res_column) ||
             tryExecuteUIntOrInt<Int128>(column, res_column) ||
             tryExecuteUIntOrInt<Int256>(column, res_column) ||
-            tryExecuteUIntOrInt<Int512>(column, res_column) ||
             tryExecuteString(column, res_column) ||
             tryExecuteFixedString(column, res_column) ||
             tryExecuteFloat<BFloat16>(column, res_column) ||
@@ -299,8 +304,6 @@ public:
             tryExecuteDecimal<Decimal64>(column, res_column) ||
             tryExecuteDecimal<Decimal128>(column, res_column) ||
             tryExecuteDecimal<Decimal256>(column, res_column) ||
-            tryExecuteDecimal<Decimal512>(column, res_column) ||
-            tryExecuteUIntOrInt<DateTime64>(column, res_column) ||
             tryExecuteUUID(column, res_column) ||
             tryExecuteIPv4(column, res_column) ||
             tryExecuteIPv6(column, res_column))
@@ -313,7 +316,7 @@ public:
     template <typename T>
     bool tryExecuteUIntOrInt(const IColumn * col, ColumnPtr & col_res) const
     {
-        const ColumnVectorOrDecimal<T> * col_vec = checkAndGetColumn<ColumnVectorOrDecimal<T>>(col);
+        const ColumnVector<T> * col_vec = checkAndGetColumn<ColumnVector<T>>(col);
 
         static constexpr size_t MAX_LENGTH = sizeof(T) * word_size;
 
@@ -323,7 +326,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            typename ColumnVectorOrDecimal<T>::ContainerView in_vec = col_vec->getData();
+            const typename ColumnVector<T>::Container & in_vec = col_vec->getData();
 
             size_t size = in_vec.size();
             out_offsets.resize(size);
@@ -338,7 +341,7 @@ public:
 
                 char * begin = reinterpret_cast<char *>(&out_vec[pos]);
                 char * end = begin;
-                Impl::template executeOneUIntOrInt<NativeType<T>>(in_vec[i], end);
+                Impl::executeOneUIntOrInt(in_vec[i], end);
 
                 pos += end - begin;
                 out_offsets[i] = pos;
@@ -362,8 +365,8 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            ColumnString::CharsView in_vec = col_str_in->getChars();
-            ColumnString::OffsetsView in_offsets = col_str_in->getOffsets();
+            const ColumnString::Chars & in_vec = col_str_in->getChars();
+            const ColumnString::Offsets & in_offsets = col_str_in->getOffsets();
 
             size_t size = in_offsets.size();
 
@@ -411,7 +414,7 @@ public:
         const ColumnDecimal<T> * col_dec = checkAndGetColumn<ColumnDecimal<T>>(col);
         if (col_dec)
         {
-            typename ColumnDecimal<T>::ContainerView in_vec = col_dec->getData();
+            const typename ColumnDecimal<T>::Container & in_vec = col_dec->getData();
             Impl::executeFloatAndDecimal(in_vec, col_res, sizeof(T));
             return true;
         }
@@ -429,7 +432,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            ColumnString::CharsView in_vec = col_fstr_in->getChars();
+            const ColumnString::Chars & in_vec = col_fstr_in->getChars();
 
             size_t size = col_fstr_in->size();
 
@@ -477,7 +480,7 @@ public:
         const ColumnVector<T> * col_vec = checkAndGetColumn<ColumnVector<T>>(col);
         if (col_vec)
         {
-            typename ColumnVector<T>::ContainerView in_vec = col_vec->getData();
+            const typename ColumnVector<T>::Container & in_vec = col_vec->getData();
             Impl::executeFloatAndDecimal(in_vec, col_res, sizeof(T));
             return true;
         }
@@ -497,7 +500,7 @@ public:
             ColumnString::Chars & out_vec = col_str->getChars();
             ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-            typename ColumnUUID::ContainerView in_vec = col_vec->getData();
+            const typename ColumnUUID::Container & in_vec = col_vec->getData();
             const UUID* uuid = in_vec.data();
 
             size_t size = in_vec.size();
@@ -544,7 +547,7 @@ public:
         ColumnString::Chars & out_vec = col_str->getChars();
         ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-        typename ColumnIPv6::ContainerView in_vec = col_vec->getData();
+        const typename ColumnIPv6::Container & in_vec = col_vec->getData();
         const IPv6* ip = in_vec.data();
 
         size_t size = in_vec.size();
@@ -600,7 +603,7 @@ public:
         ColumnString::Chars & out_vec = col_str->getChars();
         ColumnString::Offsets & out_offsets = col_str->getOffsets();
 
-        typename ColumnIPv4::ContainerView in_vec = col_vec->getData();
+        const typename ColumnIPv4::Container & in_vec = col_vec->getData();
         const IPv4* ip = in_vec.data();
 
         size_t size = in_vec.size();
@@ -638,25 +641,33 @@ public:
     static constexpr size_t word_size = Impl::word_size;
     static FunctionPtr create(ContextPtr) { return std::make_shared<DecodeFromBinaryRepresentation>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
     /// Not injective: decoding is deliberately tolerant. It is case-insensitive, and an incomplete leading
     /// group is padded, so `unhex('0a')`, `unhex('0A')` and `unhex('a')` all decode to the same byte.
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(StringOrFixedString) -> String"; }
-
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return make_intrusive<DataTypeString>();
+        WhichDataType which(arguments[0]);
+        if (!which.isStringOrFixedString())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}",
+                            arguments[0]->getName(), getName());
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return std::make_shared<DataTypeString>();
+    }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    bool useDefaultImplementationForConstants() const override { return true; }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr & column = arguments[0].column;
 
@@ -667,15 +678,15 @@ public:
             ColumnString::Chars & out_vec = col_res->getChars();
             ColumnString::Offsets & out_offsets = col_res->getOffsets();
 
-            ColumnString::CharsView in_vec = col->getChars();
-            ColumnString::OffsetsView in_offsets = col->getOffsets();
+            const ColumnString::Chars & in_vec = col->getChars();
+            const ColumnString::Offsets & in_offsets = col->getOffsets();
 
             out_offsets.resize(input_rows_count);
 
             size_t max_out_len = 0;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                const size_t len = in_offsets[i] - in_offsets[static_cast<ssize_t>(i) - 1];
+                const size_t len = in_offsets[i] - in_offsets[i - 1];
                 max_out_len += (len + word_size - 1) / word_size;
             }
             out_vec.resize(max_out_len);
@@ -714,7 +725,7 @@ public:
             ColumnString::Chars & out_vec = col_res->getChars();
             ColumnString::Offsets & out_offsets = col_res->getOffsets();
 
-            ColumnString::CharsView in_vec = col_fix_string->getChars();
+            const ColumnString::Chars & in_vec = col_fix_string->getChars();
             const size_t n = col_fix_string->getN();
 
             out_offsets.resize(input_rows_count);
@@ -781,7 +792,6 @@ to the following logic for different types:
 |----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `(U)Int*`                  | Prints hex digits ("nibbles") from the most significant to least significant (big-endian or "human-readable" order). It starts with the most significant non-zero byte (leading zero bytes are omitted) but always prints both digits of every byte even if the leading digit is zero. |
 | `Date` and `DateTime`      | Formatted as corresponding integers (the number of days since epoch for Date and the value of unix timestamp for DateTime).                                                                                                                                                            |
-| `DateTime64`               | Formatted as the underlying `Int64` (the number of ticks since epoch at the scale of the type), in the same way as `(U)Int*`.                                                                                                                                                          |
 | `String` and `FixedString` | All bytes are simply encoded as two hexadecimal numbers. Zero bytes are not omitted.                                                                                                                                                                                                   |
 | `Float*` and `Decimal`     | Encoded as their representation in memory. ClickHouse represents the values internally always as little endian, therefore they are encoded as such. Zero leading/trailing bytes are not omitted.                                                                                                                   |
 | `UUID`                     | Encoded as big-endian order string.                                                                                                                                                                                                                                                    |
@@ -789,7 +799,7 @@ to the following logic for different types:
 The function uses uppercase letters `A-F` and not using any prefixes (like `0x`) or suffixes (like `h`).
     )";
     FunctionDocumentation::Syntax hex_syntax = "hex(arg)";
-    FunctionDocumentation::Arguments hex_arguments = {{"arg", "A value to convert to hexadecimal.", {"String", "(U)Int*", "Float*", "Decimal", "Date", "DateTime", "DateTime64"}}};
+    FunctionDocumentation::Arguments hex_arguments = {{"arg", "A value to convert to hexadecimal.", {"String", "(U)Int*", "Float*", "Decimal", "Date", "DateTime"}}};
     FunctionDocumentation::ReturnedValue hex_returned_value = {"Returns a string with the hexadecimal representation of the argument.", {"String"}};
     FunctionDocumentation::Examples hex_examples =
     {
@@ -885,13 +895,12 @@ to the following logic for different types:
 |----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `(U)Int*`                  | Prints bin digits from the most significant to least significant (big-endian or "human-readable" order). It starts with the most significant non-zero byte (leading zero bytes are omitted) but always prints eight digits of every byte if the leading digit is zero.|
 | `Date` and `DateTime`      | Formatted as corresponding integers (the number of days since epoch for Date and the value of unix timestamp for DateTime).                                                                                                                                           |
-| `DateTime64`               | Formatted as the underlying `Int64` (the number of ticks since epoch at the scale of the type), in the same way as `(U)Int*`.                                                                                                                                         |
 | `String` and `FixedString` | All bytes are simply encoded as eight binary numbers. Zero bytes are not omitted.                                                                                                                                                                                     |
 | `Float*` and `Decimal`     | Encoded as their representation in memory. As we support little-endian architecture, they are encoded in little-endian. Zero leading/trailing bytes are not omitted.                                                                                                  |
 | `UUID`                     | Encoded as big-endian order string.                                                                                                                                                                                                                                   |
     )";
     FunctionDocumentation::Syntax bin_syntax = "bin(arg)";
-    FunctionDocumentation::Arguments bin_arguments = {{"arg", "A value to convert to binary.", {"String", "FixedString", "(U)Int*", "Float*", "Decimal", "Date", "DateTime", "DateTime64"}}};
+    FunctionDocumentation::Arguments bin_arguments = {{"arg", "A value to convert to binary.", {"String", "FixedString", "(U)Int*", "Float*", "Decimal", "Date", "DateTime"}}};
     FunctionDocumentation::ReturnedValue bin_returned_value = {"Returns a string with the binary representation of the argument.", {"String"}};
     FunctionDocumentation::Examples bin_examples =
     {

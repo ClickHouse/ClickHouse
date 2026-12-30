@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include <Common/CurrentThread.h>
-#include <Common/Scheduler/CurrentCPULease.h>
 
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
@@ -14,11 +13,9 @@
 #include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
-#include <IO/WriteHelpers.h>
 #include <Interpreters/FilesystemReadPrefetchesLog.h>
 #include <Interpreters/Context.h>
 #include <base/getThreadId.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace CurrentMetrics
@@ -64,7 +61,7 @@ AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     bool enable_prefetches_log_,
     AsyncReadCountersPtr async_read_counters_,
     FilesystemReadPrefetchesLogPtr prefetches_log_)
-    : ReadBufferFromFileBase(0, nullptr, 0, impl_->tryGetFileSize())
+    : ReadBufferFromFileBase(0, nullptr, 0, impl_->getFileSize())
     , impl(std::move(impl_))
     , base_priority(priority_)
     , page_cache_block_size(page_cache_block_size_)
@@ -89,7 +86,7 @@ AsynchronousBoundedReadBuffer::AsynchronousBoundedReadBuffer(
     {
         use_page_cache = true;
         buffer_size = page_cache_block_size;
-        clearBufferPadding();
+        padded = false;
     }
     LOG_TEST(log, "Using buffer size {} while reading {}", buffer_size, file_name);
 
@@ -119,7 +116,7 @@ bool AsynchronousBoundedReadBuffer::hasPendingDataToRead()
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Read beyond last offset ({} > {}): file size = {}, info: {}",
-                file_offset_of_buffer_end, *read_until_position, file_size ? toString(*file_size) : "unknown", impl->getInfoForLog());
+                file_offset_of_buffer_end, *read_until_position, getFileSize(), impl->getInfoForLog());
         }
     }
 
@@ -253,14 +250,13 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (!hasPendingDataToRead())
         return false;
 
+    chassert(file_offset_of_buffer_end <= getFileSize());
     size_t old_file_offset_of_buffer_end = file_offset_of_buffer_end;
 
     IAsynchronousReader::Result result;
     if (prefetch_future.valid())
     {
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
 
@@ -286,8 +282,6 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
             memory.resize(buffer_size);
 
         {
-            /// Park the CPU lease during the remote read
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousRemoteReadWaitMicroseconds);
             result = readSync(memory.data(), buffer_size);
         }
@@ -319,12 +313,13 @@ bool AsynchronousBoundedReadBuffer::nextImpl()
     if (bytes_read)
     {
         page_cache_cell = result.page_cache_cell;
-        working_buffer = use_page_cache ? WorkingBuffer(result.buf + result.offset, result.buf + result.size)
-                                        : WorkingBuffer::fromPaddedStorage(memory, result.offset, bytes_read);
+        working_buffer = Buffer(result.buf + result.offset, result.buf + result.size);
         pos = working_buffer.begin();
     }
 
     file_offset_of_buffer_end = result.file_offset_of_buffer_end;
+
+    chassert(file_offset_of_buffer_end <= getFileSize());
 
     if (read_until_position && (file_offset_of_buffer_end > *read_until_position))
     {
@@ -350,17 +345,12 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
     size_t new_pos = 0;
     if (whence == SEEK_SET)
     {
-        if (offset < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {}", offset);
-        new_pos = static_cast<size_t>(offset);
+        chassert(offset >= 0);
+        new_pos = offset;
     }
     else if (whence == SEEK_CUR)
     {
-        /// Keep the target signed until it is checked, so that a backward seek past the start cannot wrap around.
-        off_t target = 0;
-        if (common::addOverflow(getPosition(), offset, target) || target < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek position is out of bound: {} {:+}", getPosition(), offset);
-        new_pos = static_cast<size_t>(target);
+        new_pos = static_cast<size_t>(getPosition()) + offset;
     }
     else
     {
@@ -427,7 +417,7 @@ off_t AsynchronousBoundedReadBuffer::seek(off_t offset, int whence)
     * Note: we read in range [file_offset_of_buffer_end, read_until_position).
     */
     if (!impl->isSeekCheap() && file_offset_of_buffer_end && read_until_position && new_pos < *read_until_position
-        && new_pos > file_offset_of_buffer_end && new_pos - file_offset_of_buffer_end < min_bytes_for_seek)
+        && new_pos > file_offset_of_buffer_end && new_pos < file_offset_of_buffer_end + min_bytes_for_seek)
     {
         ProfileEvents::increment(ProfileEvents::RemoteFSLazySeeks);
         bytes_to_ignore = new_pos - file_offset_of_buffer_end;
@@ -457,9 +447,7 @@ AsynchronousBoundedReadBuffer::~AsynchronousBoundedReadBuffer()
     }
     catch (...)
     {
-        /// A killed query's prefetch fails with the query's own cancellation, which the query reports itself.
-        const bool query_killed = CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled();
-        tryLogCurrentException(log, "", query_killed ? LogsLevel::debug : LogsLevel::error);
+        tryLogCurrentException(log);
     }
 }
 
@@ -568,8 +556,6 @@ std::optional<Field> AsynchronousBoundedReadBuffer::getMetadata(const String & n
         std::lock_guard lock(prefetch_future_mutex);
         if (prefetch_future.valid())
         {
-            /// Park the CPU lease while waiting for the prefetch
-            CPULeaseParkGuard cpu_park;
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::AsynchronousRemoteReadWaitMicroseconds);
             CurrentMetrics::Increment metric_increment{CurrentMetrics::AsynchronousReadWait};
             prefetch_future.wait();

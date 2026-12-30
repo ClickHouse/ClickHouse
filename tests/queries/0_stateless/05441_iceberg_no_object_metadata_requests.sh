@@ -13,9 +13,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The reads go through the distributed cache by default where it is enabled, but the test checks the reads of this server.
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --table_engine_read_through_distributed_cache 0"
-
 TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}/t0"
 Q="${CLICKHOUSE_TEST_UNIQUE_NAME}_"
 
@@ -71,8 +68,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT
         q,
         sumIf(head, files = 6) - sumIf(head, files = 3),
-        sumIf(objects, files = 6) - sumIf(objects, files = 3),
-        sumIf(manifests, files = 6) - sumIf(manifests, files = 3)
+        sumIf(objects, files = 6) - sumIf(objects, files = 3)
     FROM
     (
         SELECT
@@ -80,8 +76,7 @@ ${CLICKHOUSE_CLIENT} --query "
             parts[1] AS q,
             toUInt32(parts[2]) AS files,
             ProfileEvents['S3HeadObject'] AS head,
-            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects,
-            ProfileEvents['IcebergManifestFilesRead'] AS manifests
+            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects
         FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish'
             AND startsWith(query_id, '${Q}') AND match(substring(query_id, length('${Q}') + 1), '^[abcd]_[36]$')

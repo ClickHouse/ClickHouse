@@ -6,24 +6,17 @@
 #include <Compression/CompressionFactory.h>
 #include <algorithm>
 #include <functional>
-#include <tuple>
 #include <unordered_map>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnFunction.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
-#include <Functions/FunctionsMiscellaneous.h>
-#include <Functions/IFunction.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
@@ -34,14 +27,12 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Parsers/StorageID.h>
-#include <Interpreters/ActionsDAGTraversal.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/addTypeConversionToAST.h>
-#include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -59,10 +50,7 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
-#include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
 #include <Analyzer/AggregationUtils.h>
@@ -78,7 +66,6 @@
 #include <Planner/Utils.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
-#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 
 namespace DB
@@ -91,7 +78,6 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
-    extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int ILLEGAL_COLUMN;
     extern const int CANNOT_PARSE_TEXT;
     extern const int THERE_IS_NO_DEFAULT_VALUE;
@@ -106,12 +92,12 @@ ColumnDescription::ColumnDescription(String name_, DataTypePtr type_)
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_))
+    : name(std::move(name_)), type(std::move(type_)), comment(comment_)
 {
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, ASTPtr codec_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_)), codec(codec_)
+    : name(std::move(name_)), type(std::move(type_)), comment(comment_), codec(codec_)
 {
 }
 
@@ -125,7 +111,6 @@ ColumnDescription & ColumnDescription::operator=(const ColumnDescription & other
     default_desc = other.default_desc;
     comment = other.comment;
     codec = other.codec ? other.codec->clone() : nullptr;
-    subcolumn_codecs = other.subcolumn_codecs;
     settings = other.settings;
     ttl = other.ttl ? other.ttl->clone() : nullptr;
     statistics = other.statistics;
@@ -146,8 +131,6 @@ ColumnDescription & ColumnDescription::operator=(ColumnDescription && other) ///
     codec = other.codec ? other.codec->clone() : nullptr;
     other.codec.reset();
 
-    subcolumn_codecs = std::move(other.subcolumn_codecs);
-
     settings = std::move(other.settings);
 
     ttl = other.ttl ? other.ttl->clone() : nullptr;
@@ -167,7 +150,6 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
         && default_desc == other.default_desc
         && statistics == other.statistics
         && ast_to_str(codec) == ast_to_str(other.codec)
-        && subcolumn_codecs == other.subcolumn_codecs
         && settings == other.settings
         && ast_to_str(ttl) == ast_to_str(other.ttl);
 }
@@ -184,7 +166,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -208,7 +190,7 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         writeEscapedString(formatASTStateAware(ast, state), buf);
     }
 
-    if (codec && include_codec)
+    if (codec)
     {
         writeChar('\t', buf);
         writeEscapedString(formatASTStateAware(*codec, state), buf);
@@ -249,7 +231,7 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
     String type_string;
     readEscapedString(type_string, buf);
-    type = getStoredDataType(type_string);
+    type = DataTypeFactory::instance().get(type_string);
 
     if (checkChar('\t', buf))
     {
@@ -403,6 +385,12 @@ static auto getNameRange(const ColumnsDescription::ColumnsContainer & columns, c
     return std::make_pair(begin, end);
 }
 
+namespace
+{
+
+/// If the column carries a `Quantized(...)` codec, attach the serialization that writes the quantized companion stream
+/// and exposes the `<column>.quantized` subcolumn. The customization is attached to this column's own (freshly parsed,
+/// non-shared) type instance, so it does not affect any other column of the same type.
 void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 {
     auto params = tryExtractQuantizedCodecParams(column.codec);
@@ -411,26 +399,20 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
+    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
     WhichDataType nested = array_type ? WhichDataType(array_type->getNestedType()) : WhichDataType(column.type);
-    const bool is_byte_vector = nested.isInt8() || (nested.isUInt8() && array_type && !isBool(array_type->getNestedType()));
-    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16() || is_byte_vector))
+    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16()))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64), "
-            "Array(BFloat16), Array(Int8) or Array(UInt8) columns, but its type is {}", column.name, column.type->getName());
-
-    /// Quantizing one-byte elements to one-byte `Int8` codes saves nothing.
-    if (is_byte_vector && (params->method == "int8" || params->method == "prefix_int8"))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} of type {} has a Quantized codec with method '{}', which is not supported for Array(Int8) and "
-            "Array(UInt8) columns", column.name, column.type->getName(),
-            params->method == "int8" ? "int8" : "prefix' with format 'int8");
+            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64) or "
+            "Array(BFloat16) columns, but its type is {}", column.name, column.type->getName());
 
     auto custom_serialization = std::make_shared<SerializationQuantizedVector>(column.type->getDefaultSerialization(), *params);
     column.type->setCustomization(std::make_unique<DataTypeCustomDesc>(nullptr, std::move(custom_serialization)));
+}
+
 }
 
 void attachQuantizeSerializations(NamesAndTypesList & columns, const ColumnsDescription & metadata)
@@ -607,7 +589,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
+            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -668,14 +650,6 @@ NamesAndTypesList ColumnsDescription::getEphemeral() const
             if (col.default_desc.kind == ColumnDefaultKind::Ephemeral)
                 ret.emplace_back(col.name, col.type);
     return ret;
-}
-
-ColumnsDescription ColumnsDescription::withEphemeralColumnsAsOrdinary() const
-{
-    ColumnsDescription res = *this;
-    for (const auto & column : getEphemeral())
-        res.modify(column.name, [](ColumnDescription & description) { description.default_desc = {}; });
-    return res;
 }
 
 NamesAndTypesList ColumnsDescription::getAll() const
@@ -789,13 +763,6 @@ NamesAndTypesList ColumnsDescription::get(const GetColumnsOptions & options) con
         case GetColumnsOptions::AllPhysical:
         {
             res = getAllPhysical();
-            break;
-        }
-        case GetColumnsOptions::AllPhysicalAndEphemeral:
-        {
-            res = getAllPhysical();
-            auto ephemeral = getEphemeral();
-            res.insert(res.end(), ephemeral.begin(), ephemeral.end());
             break;
         }
         case GetColumnsOptions::OrdinaryAndAliases:
@@ -927,44 +894,31 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
         table = table_id.getTableName();
     };
+    /// Whether `name` is granted and would be without a grant or revoke of its own.
+    auto is_granted_inherited = [&](const String & name)
+    {
+        return access_rights->isGranted(AccessType::SELECT, database, table, name)
+            && access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
+    };
+
     for (const auto & name : column_names)
     {
-        /// Map `name` to the storage column that identifier resolution actually reads from, so the
-        /// access check authorizes that column and nothing else. `tryGetColumnOrSubcolumn` enables
-        /// dynamic subcolumns (via `GetColumnsOptions::withSubcolumns`), so besides regular
-        /// subcolumns it also resolves `Dynamic` / `JSON` / dynamic `Map` paths (e.g. `json.a.b` or
-        /// `d.\`Tuple(a UInt64)\`.a`): they are resolved by the same type-aware, first-matching-prefix
-        /// logic as `ColumnsDescription::tryGetDynamicSubcolumn` and the analyzer's
-        /// `TableExpressionData::tryGetSubcolumnInfo`, and `getNameInStorage` returns their parent
-        /// column. A real column (including one whose name legitimately contains a dot) resolves to
-        /// itself.
-        ///
-        /// We must NOT fall back to the longest *existing* dotted prefix here: it is not type-aware
-        /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
-        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` JSON`), `json.a.b` resolves
-        /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
-        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
-        /// which fails closed for the access check.
-        /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
         String name_to_check = name;
-        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name); column && column->isSubcolumn())
+
+        /// A `REVOKE` on a column applies to its subcolumns that have no grant or revoke of their own.
+        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
         {
-            /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
-            /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
-            /// precedence, so the subcolumn name is checked as is when such an entry changes what the name inherits.
             init_access_rights();
-            const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
-                != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
-            if (!has_explicit_entry)
-                name_to_check = column->getNameInStorage();
+            auto name_in_storage = column->getNameInStorage();
+            if (is_granted_inherited(name) && !access_rights->isGranted(AccessType::SELECT, database, table, name_in_storage))
+                name_to_check = std::move(name_in_storage);
         }
 
         /// A `REVOKE` on the name of a flattened `Nested` structure applies to its columns that have no grant or revoke of their own.
         if (auto nested_names = getFlattenedNestedNames(name_to_check); !nested_names.empty())
         {
             init_access_rights();
-            if (access_rights->isGranted(AccessType::SELECT, database, table, name_to_check)
-                && access_rights->isGrantedInherited(AccessType::SELECT, database, table, name_to_check))
+            if (is_granted_inherited(name_to_check))
             {
                 auto denied = std::ranges::find_if(
                     nested_names,
@@ -989,23 +943,6 @@ Names ColumnsDescription::getFlattenedNestedNames(const String & column_name) co
     for (auto [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
         if (String name(nested_name); !tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), name))
             result.push_back(std::move(name));
-    return result;
-}
-
-Names ColumnsDescription::getSubcolumnsWithExplicitGrant(
-    const AccessRights & access_rights,
-    const AccessFlags & flags,
-    const String & database,
-    const String & table,
-    const String & column_name) const
-{
-    Names result;
-    for (auto & name : access_rights.getColumnsWithExplicitGrantAndPrefix(flags, database, table, column_name + '.'))
-    {
-        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-        if (subcolumn && subcolumn->isSubcolumn() && subcolumn->getNameInStorage() == column_name)
-            result.push_back(std::move(name));
-    }
     return result;
 }
 
@@ -1047,23 +984,6 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetColumnOrSubcolumn(GetCo
     return tryGetColumn(GetColumnsOptions(kind).withSubcolumns(), column_name);
 }
 
-ColumnWithTypeAndName ColumnsDescription::getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const
-{
-    auto column_in_table = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_name);
-    if (!column_in_table || !column_in_table->isSubcolumn())
-        return block.getSubcolumnByName(subcolumn_name);
-
-    const auto & column = block.getByName(column_in_table->getNameInStorage());
-    auto subcolumn_type = column.type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
-    auto subcolumn = column.type->tryGetSubcolumn(column_in_table->getSubcolumnName(), column.column);
-    if (!subcolumn_type || !subcolumn)
-        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
-            "Not found subcolumn {} of column {} in block. There are only columns: {}",
-            column_in_table->getSubcolumnName(), column_in_table->getNameInStorage(), block.dumpNames());
-
-    return ColumnWithTypeAndName(subcolumn, subcolumn_type, subcolumn_name);
-}
-
 std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescription(const GetColumnsOptions & options, const String & column_name) const
 {
     auto it = columns.get<1>().find(column_name);
@@ -1077,14 +997,6 @@ std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescripti
             return ColumnDescription{jt->name, jt->type};
     }
 
-    return {};
-}
-
-std::optional<NameAndTypePair> ColumnsDescription::tryGetSubcolumn(const String & subcolumn_name) const
-{
-    auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns(), subcolumn_name);
-    if (column && column->isSubcolumn())
-        return column;
     return {};
 }
 
@@ -1199,7 +1111,7 @@ bool ColumnsDescription::hasCompressionCodec(const String & column_name) const
 {
     const auto it = columns.get<1>().find(column_name);
 
-    return it != columns.get<1>().end() && (it->codec != nullptr || !it->subcolumn_codecs.empty());
+    return it != columns.get<1>().end() && it->codec != nullptr;
 }
 
 bool ColumnsDescription::hasExplicitDefaultCompressionCodec(const String & column_name) const
@@ -1237,18 +1149,6 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
-ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
-{
-    ColumnsDescription res;
-    for (const auto & column : columns)
-    {
-        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
-        copy.default_desc = column.default_desc;
-        res.add(std::move(copy));
-    }
-    return res;
-}
-
 void ColumnsDescription::clearColumnTTLs()
 {
     /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
@@ -1256,16 +1156,6 @@ void ColumnsDescription::clearColumnTTLs()
     for (auto it = columns.begin(); it != columns.end(); ++it)
         if (it->ttl)
             columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
-    invalidateGetCache();
-}
-
-void ColumnsDescription::clearSubcolumnCodecs()
-{
-    for (auto it = columns.begin(); it != columns.end(); ++it)
-    {
-        if (!it->subcolumn_codecs.empty())
-            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
-    }
     invalidateGetCache();
 }
 
@@ -1286,7 +1176,7 @@ void ColumnsDescription::resetColumnTTLs()
 }
 
 
-String ColumnsDescription::toString(bool include_comments, bool include_codecs) const
+String ColumnsDescription::toString(bool include_comments) const
 {
     WriteBufferFromOwnString buf;
     IAST::FormatState ast_format_state;
@@ -1296,22 +1186,7 @@ String ColumnsDescription::toString(bool include_comments, bool include_codecs) 
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments, include_codecs);
-
-    if (!include_codecs)
-        return buf.str();
-
-    /// Subcolumn codecs are written after the columns, in the form of `CREATE TABLE`.
-    for (const ColumnDescription & column : columns)
-    {
-        for (const auto & [subcolumn_name, codec] : column.subcolumn_codecs)
-        {
-            ASTCodecDeclaration declaration(column.name + "." + subcolumn_name, codec);
-            writeCString("CODEC ", buf);
-            writeEscapedString(formatASTStateAware(declaration, ast_format_state), buf);
-            writeChar('\n', buf);
-        }
-    }
+        column.writeText(buf, ast_format_state, include_comments);
 
     return buf.str();
 }
@@ -1334,31 +1209,7 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
         result.add(column);
     }
 
-    while (!buf.eof())
-    {
-        String line;
-        readEscapedStringUntilEOL(line, buf);
-        buf.ignore(1); /// ignore new line
-
-        ParserCodecDeclaration parser;
-        ASTPtr ast = parseQuery(
-            parser, line, "codec declaration parser", /* max_query_size = */ 0,
-            DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        const auto & declaration = ast->as<ASTCodecDeclaration &>();
-
-        auto subcolumn = result.tryGetSubcolumn(declaration.name);
-        if (!subcolumn)
-            throw Exception(ErrorCodes::CANNOT_PARSE_TEXT,
-                "Cannot parse codec declaration: {} is not a subcolumn", backQuote(declaration.name));
-
-        auto codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
-            declaration.getCodec(), subcolumn->type, CodecValidationSettings::trusted());
-        result.modify(subcolumn->getNameInStorage(), [&](ColumnDescription & column)
-        {
-            column.subcolumn_codecs.set(subcolumn->getSubcolumnName(), codec);
-        });
-    }
-
+    assertEOF(buf);
     return result;
 }
 
@@ -1437,8 +1288,7 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
     * expression (2). Referring to it made every error inside the default expression surface as a failure
     * to resolve that alias: `DEFAULT nosuch` reported `Unknown expression or function identifier
     * 'b_tmp_alter15627740530694008313'` - a name the user has never seen - and even offered it as the
-    * hint for itself. The two expressions are analysed, and at most executed on empty columns, so the copy costs
-    * nothing.
+    * hint for itself. The two expressions are only analysed, never executed, so the copy costs nothing.
     */
     if (col_decl.getType())
     {
@@ -1684,234 +1534,8 @@ void assertInsertTimeDefaultsDoNotReferenceVirtuals(
     }
 }
 
-bool isLambda(const ActionsDAG::Node & node) { return typeid_cast<const DataTypeFunction *>(node.result_type.get()) != nullptr; }
-
-void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::NodeRawConstPtrs & outputs);
-
-/// Throws if a lambda body fails on empty columns. An unexpected shape skips the check, which only lets the default through.
-void assertNotAlwaysFailingLambdaBody(const IColumn & lambda_value, const String & lambda_name)
+std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
 {
-    checkStackSize();
-    const IColumn * data = &lambda_value;
-    if (const auto * column_const = checkAndGetColumn<ColumnConst>(data))
-        data = &column_const->getDataColumn();
-
-    const auto * column_function = checkAndGetColumn<ColumnFunction>(data);
-    chassert(column_function, "the value of a lambda is a `ColumnFunction`");
-    if (!column_function)
-        return;
-
-    const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get());
-    chassert(function_expression, "the function of a lambda value is a `FunctionExpression`");
-    if (!function_expression)
-        return;
-
-    const auto & lambda_body = function_expression->getActionsDAGForSemanticAnalysis();
-    const auto & lambda_outputs = lambda_body.getOutputs();
-    const auto & lambda_capture = function_expression->getCapture();
-    const auto & captured_columns = column_function->getCapturedColumns();
-    ActionsDAG::IntermediateExecutionResult body_columns;
-    for (const auto * input : lambda_body.getInputs())
-    {
-        auto it = std::ranges::find(lambda_capture.captured_names, input->result_name);
-        if (it != lambda_capture.captured_names.end())
-        {
-            const auto i = std::ranges::distance(lambda_capture.captured_names.begin(), it);
-            body_columns[input] = {captured_columns[i].column->cloneResized(0), input->result_type, input->result_name};
-            if (isLambda(*input))
-                assertNotAlwaysFailingLambdaBody(*captured_columns[i].column, input->result_name);
-        }
-        else
-        {
-            chassert(
-                lambda_capture.lambda_arguments.contains(input->result_name),
-                "an input of a lambda body is a captured column or a lambda argument");
-            if (isLambda(*input))
-            {
-                chassert(false, "a lambda argument is never a function");
-                return;
-            }
-
-            body_columns[input] = {input->result_type->createColumn(), input->result_type, input->result_name};
-        }
-    }
-
-    try
-    {
-        assertNotAlwaysFailingOutputs(body_columns, lambda_outputs);
-    }
-    catch (Exception & e)
-    {
-        e.addMessage("in the lambda function {}, which fails whenever it runs", backQuote(lambda_name));
-        throw;
-    }
-}
-
-/// The closure of a lambda node, built from its captured columns without running the body.
-/// Null for an alias or when a captured value is unknown, such as a constant folded from `dictGet`: the body is then not checked.
-ColumnPtr getLambdaValue(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::Node * node)
-{
-    if (node->type == ActionsDAG::ActionType::COLUMN)
-        return node->column;
-
-    if (node->type == ActionsDAG::ActionType::FUNCTION)
-    {
-        auto evaluation_result = ActionsDAG::evaluatePartialResult(node_to_column, {node}, /*input_rows_count=*/0);
-        return std::move(evaluation_result[0].column);
-    }
-
-    if (node->type == ActionsDAG::ActionType::ALIAS)
-        return nullptr;
-
-    chassert(false, "Lambda nodes can only be of type `COLUMN`, `FUNCTION`, or `ALIAS`");
-    return nullptr;
-}
-
-/// Throws if an expression under `outputs` fails on empty columns. A function is unsafe if it is not deterministic, not
-/// suitable for constant folding, or calls an unsafe lambda; it is not run and gets a placeholder.
-void assertNotAlwaysFailingOutputs(ActionsDAG::IntermediateExecutionResult & node_to_column, const ActionsDAG::NodeRawConstPtrs & outputs)
-{
-    auto is_safe_function
-        = [](const IFunctionBase & function) { return function.isSuitableForConstantFolding() && function.isDeterministic(); };
-    /// An unsafe lambda makes its caller unsafe: with constant arguments, the caller runs it even without rows.
-    auto is_unsafe = [&](const ActionsDAG::Node & node)
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION || isLambda(node))
-            return false;
-        return !is_safe_function(*node.function_base)
-            || std::ranges::any_of(
-                node.children,
-                [&](const ActionsDAG::Node * child) { return isLambda(*child) && !allNodeFunctions(*child, is_safe_function); });
-    };
-
-    auto is_cast_to_constant_type = [](const ActionsDAG::Node & node)
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
-            return false;
-
-        const auto function_name = node.function_base->getName();
-        return (function_name == "CAST" || function_name == "_CAST") && node.children[1]->column;
-    };
-
-    /// The visit seeds unknown values and placeholders and checks casts and lambda bodies; the call after it evaluates the rest.
-    visitNodesPostOrder(
-        outputs,
-        [&](const ActionsDAG::Node * node)
-        {
-            /// A constant folded from a non-deterministic function, such as `dictGet`, can differ at INSERT: its value is unknown.
-            if (node->type == ActionsDAG::ActionType::COLUMN && !node->is_deterministic_constant)
-            {
-                node_to_column[node] = {nullptr, node->result_type, node->result_name};
-                return;
-            }
-
-            /// A cast fails or passes by its types alone, so run it on an empty column when its value is unknown; the cast stays unknown.
-            if (is_cast_to_constant_type(*node))
-            {
-                const auto * value = node->children[0];
-                const auto * type = node->children[1];
-
-                const auto value_result = ActionsDAG::evaluatePartialResult(node_to_column, {value}, /*input_rows_count=*/0);
-
-                if (!value_result[0].column)
-                {
-                    ColumnsWithTypeAndName arguments{
-                        {value->result_type->createColumn(), value->result_type, value->result_name},
-                        {type->column, type->result_type, type->result_name}};
-
-                    std::ignore = node->function->execute(arguments, node->result_type, /*input_rows_count=*/0, /*dry_run=*/true);
-                }
-                return;
-            }
-
-            if (isLambda(*node))
-            {
-                const auto lambda_column = getLambdaValue(node_to_column, node);
-                if (lambda_column != nullptr)
-                    assertNotAlwaysFailingLambdaBody(*lambda_column, node->result_name);
-            }
-
-            if (!is_unsafe(*node))
-                return;
-
-            /// Evaluate the arguments but not the lambdas: only the function, which does not run here, calls them.
-            ActionsDAG::NodeRawConstPtrs arguments;
-            for (const auto * child : node->children)
-                if (!isLambda(*child))
-                    arguments.push_back(child);
-            std::ignore = ActionsDAG::evaluatePartialResult(node_to_column, arguments, /*input_rows_count=*/0);
-
-            /// Unknown if the analysis folded it, as its value can change before INSERT; else an empty column.
-            ColumnPtr placeholder = node->column ? nullptr : node->result_type->createColumn();
-            node_to_column[node] = {placeholder, node->result_type, node->result_name};
-        },
-        [&](const ActionsDAG::Node * node) { return node_to_column.contains(node); });
-
-    std::ignore = ActionsDAG::evaluatePartialResult(node_to_column, outputs, /*input_rows_count=*/0);
-}
-
-/// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
-/// empty columns finds that.
-void assertNoDefaultAlwaysFails(
-    const ActionsDAG & actions,
-    const NamesAndTypes & projection_columns,
-    const NameSet & table_column_names,
-    const NamesAndTypesList & all_columns)
-{
-    const auto & outputs = actions.getOutputs();
-
-    ActionsDAG::IntermediateExecutionResult node_to_column;
-    for (const auto & node : actions.getNodes())
-        if (node.type == ActionsDAG::ActionType::INPUT)
-            node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
-
-    /// Children first, so a failure names the innermost default; keyed by the node under the aliases, which other defaults reach.
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
-    for (size_t i = 0; i != outputs.size(); ++i)
-        outputs_of_node[skipAliases(outputs[i])].push_back(i);
-
-    visitNodesPostOrder(
-        outputs,
-        [&](const ActionsDAG::Node * computing_node)
-        {
-            auto it = outputs_of_node.find(computing_node);
-            if (it == outputs_of_node.end())
-                return;
-
-            for (const size_t i : it->second)
-            {
-                try
-                {
-                    assertNotAlwaysFailingOutputs(node_to_column, {outputs[i]});
-                }
-                catch (Exception & e)
-                {
-                    /// `<column>_tmp_alter<random>` is the output before the conversion to the type: report it for its column.
-                    String column_name = projection_columns[i].name;
-                    if (!table_column_names.contains(column_name))
-                        column_name = column_name.substr(0, column_name.rfind("_tmp_alter"));
-                    /// Null for a flattened `Nested` column: its default is checked under the name of the whole column.
-                    const auto column = all_columns.tryGetByName(column_name);
-                    e.addMessage(
-                        "in the default expression of column {}{} (it fails whatever the values are; set "
-                        "`allow_default_expressions_that_always_fail = 1` to allow it)",
-                        backQuote(column_name),
-                        column ? " of type " + backQuote(column->type->getName()) : "");
-                    throw;
-                }
-            }
-        });
-}
-
-std::optional<Block> validateDefaultsWithAnalyzer(
-    ASTPtr default_expr_list,
-    const NamesAndTypesList & all_columns,
-    ContextPtr context,
-    bool get_sample_block,
-    const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
-{
-    chassert(get_sample_block || !reject_always_failing_defaults);
     if (!default_expr_list || default_expr_list->children.empty())
     {
         if (!get_sample_block)
@@ -1920,8 +1544,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     }
 
     auto execution_context = Context::createCopy(context);
-    /// Column defaults are stored SQL: read table names in them as written.
-    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());
@@ -1984,16 +1606,16 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},
         planner_context,
         empty_correlated_columns_set);
 
+    // Get all projected column names from actions dag and rename/alias each output result to match the original column names in the sample output block.
     const auto & projection_columns = query_node->getProjectionColumns();
     auto & outputs = actions.getOutputs();
-
     NamesWithAliases rename_pairs;
     rename_pairs.reserve(outputs.size());
 
@@ -2007,9 +1629,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
-    if (reject_always_failing_defaults)
-        assertNoDefaultAlwaysFails(actions, projection_columns, table_column_names, all_columns);
-
     Block result_block;
     for (const auto * output : outputs)
         result_block.insert(ColumnWithTypeAndName{output->column, output->result_type, output->result_name});
@@ -2017,13 +1636,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     return result_block;
 }
 
-std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
-    ASTPtr default_expr_list,
-    const NamesAndTypesList & all_columns,
-    ContextPtr context,
-    bool get_sample_block,
-    const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
+std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -2038,8 +1651,7 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
 
     try
     {
-        return validateDefaultsWithAnalyzer(
-            default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns, reject_always_failing_defaults);
+        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
     }
     catch (Exception & ex)
     {
@@ -2052,29 +1664,12 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
 {
     /// Do not execute the default expressions as they might be heavy, e.g.: access remote servers, etc.
-    validateColumnsDefaultsAndGetSampleBlockImpl(
-        default_expr_list,
-        all_columns,
-        context,
-        /*get_sample_block=*/false,
-        insert_time_default_columns,
-        /*reject_always_failing_defaults=*/false);
+    validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/false, insert_time_default_columns);
 }
 
-Block validateColumnsDefaultsAndGetSampleBlock(
-    ASTPtr default_expr_list,
-    const NamesAndTypesList & all_columns,
-    ContextPtr context,
-    const NameSet & insert_time_default_columns,
-    bool reject_always_failing_defaults)
+Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
 {
-    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(
-        default_expr_list,
-        all_columns,
-        context,
-        /*get_sample_block=*/true,
-        insert_time_default_columns,
-        reject_always_failing_defaults);
+    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns);
     chassert(result.has_value());
     return std::move(*result);
 }

@@ -44,8 +44,9 @@ public:
         res->children.clear();
 
         /// `ParserOptimizeQuery` adds the children in this order: the partition, the parts list,
-        /// the columns of `DEDUPLICATE BY`, then the database/table, and `ParserQueryWithOutput`
-        /// appends the output options last. Reproduce that shape so the clone has the same tree hash.
+        /// then the database/table, and `ParserQueryWithOutput` appends the output options last.
+        /// `deduplicate_by_columns` is not a child: the parser puts it into the member only.
+        /// Reproduce that shape so the clone has the same tree hash.
         if (partition)
         {
             res->partition = partition->clone();
@@ -59,10 +60,7 @@ public:
         }
 
         if (deduplicate_by_columns)
-        {
             res->deduplicate_by_columns = deduplicate_by_columns->clone();
-            res->children.push_back(res->deduplicate_by_columns);
-        }
 
         cloneTableOptions(*res);
         cloneOutputOptions(*res);
@@ -72,14 +70,14 @@ public:
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override
     {
-        /// `cluster` is not a child, so without hashing it `ON CLUSTER c1` and `... c2` would hash
-        /// the same. The remaining non-child members (`final`, `deduplicate`, `cleanup`, `dry_run`,
-        /// `manifest`) are part of `getID`, which the default implementation hashes.
-        /// The partition, the parts list and the columns of `DEDUPLICATE BY` are children and are
-        /// hashed as such; their presence tells which child is which.
-        hash_state.update(partition != nullptr);
-        hash_state.update(parts_list != nullptr);
+        /// `deduplicate_by_columns` and `cluster` are not children, so without hashing them
+        /// `OPTIMIZE TABLE t DEDUPLICATE BY a` and `... BY b`, or `ON CLUSTER c1` and `... c2`,
+        /// would hash the same. The remaining non-child members (`final`, `deduplicate`,
+        /// `cleanup`, `dry_run`, `manifest`) are part of `getID`, which the default implementation
+        /// hashes.
         hash_state.update(deduplicate_by_columns != nullptr);
+        if (deduplicate_by_columns)
+            deduplicate_by_columns->updateTreeHash(hash_state, ignore_aliases);
         hash_state.update(cluster.size());
         hash_state.update(cluster);
         ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
@@ -95,15 +93,6 @@ public:
     }
 
     QueryKind getQueryKind() const override { return QueryKind::Optimize; }
-
-    /// These members are separate pointers to nodes that `children` holds too, so a visitor that
-    /// replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
-    {
-        f(nullptr, &partition);
-        f(nullptr, &parts_list);
-        f(nullptr, &deduplicate_by_columns);
-    }
 };
 
 }

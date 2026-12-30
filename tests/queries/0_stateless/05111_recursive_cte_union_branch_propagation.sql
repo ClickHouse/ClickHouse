@@ -5,6 +5,7 @@
 -- enclosing CTE of the same name existed, that one instead, which returned a wrong value with no error.
 -- CREATE VIEW stored the copied branch without RECURSIVE too, making the loss durable.
 
+SET enable_analyzer = 1;
 SET enable_global_with_statement = 1;
 
 -- The recursive CTE used throughout yields ids 1, 2, 3, so sum(id) = 6 and count() = 3. Branches that must
@@ -60,7 +61,7 @@ SELECT * FROM
 ORDER BY s;
 
 -- The stored definition is asserted as text rather than by reading the view back: the read-back value
--- additionally depends on how ApplyWithSubqueryVisitor expands an enclosing same-named plain CTE.
+-- additionally depends on ApplyWithSubqueryVisitor, which does not consult `recursive_with` at all.
 SELECT 'RECURSIVE survives in a stored view definition';
 DROP VIEW IF EXISTS v_05111;
 CREATE VIEW v_05111 AS

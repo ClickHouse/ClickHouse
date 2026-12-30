@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -93,3 +97,5 @@ SELECT hex(aes_encrypt_mysql('aes-256-ofb', 'Secret', '1234567891012131415161718
 }
 
 }
+
+#endif

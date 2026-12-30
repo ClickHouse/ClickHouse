@@ -83,8 +83,8 @@ echo "a port not followed by / in the connection string: $(check 'READ ON AZURE'
 echo "DESCRIBE in another container: $(check 'READ ON AZURE' "DESCRIBE TABLE azureBlobStorage('$url', 'other-$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV')")"
 echo "the cluster function, granted location: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
 echo "the cluster function, a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/old/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
-# Passes the grant, then is refused for the server's own identity before any request.
-echo "url('abfss://...'), granted location: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/data/a.csv', 'CSV', 'x UInt8') SETTINGS s3_allow_server_credentials_in_user_queries = 0")"
+# Passes the grant; the read itself then fails, as the server has no Azure identity here.
+echo "url('abfss://...'), granted location: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/data/a.csv', 'CSV', 'x UInt8')" | cut -d, -f1)"
 echo "url('abfss://...'), a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/old/a.csv', 'CSV', 'x UInt8')")"
 echo "a OneLake DFS endpoint elsewhere, write: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION azureBlobStorage('$fabric', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8') SETTINGS azure_truncate_on_insert = 1 SELECT 1")"
 

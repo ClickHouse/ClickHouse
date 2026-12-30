@@ -69,20 +69,7 @@ SELECT count() FROM (EXPLAIN actions = 1
 WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
     AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %in(%s, %';
 
--- The same with `s = ''`, which the analyzer rewrites to `empty(s)`.
-SELECT count() FROM (EXPLAIN actions = 1
-    SELECT count() FROM t_range WHERE ts = '2026-11-12 01:00:00' AND s = '' AND h = 'h1' AND c1 LIKE 'k_a%')
-WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
-    AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %empty(%s)%';
-
--- The same with `has`, which is rewritten to `IN` of `CAST(s, 'String')` for a `LowCardinality` column ...
-SET optimize_rewrite_has_to_in = 1;
-SELECT count() FROM (EXPLAIN actions = 1
-    SELECT count() FROM t_range WHERE ts = '2026-11-12 01:00:00' AND has(['s1', 's2'], s) AND h = 'h1' AND c1 LIKE 'k_a%')
-WHERE explain ILIKE '%Prewhere filter column: and(%like(%c1, %h, \'h1\'%'
-    AND explain ILIKE '%Prewhere filter column: and(%like(%c1, %in(%CAST(%s, %';
-
--- ... and without the rewrite.
+-- The same with `has`.
 SET optimize_rewrite_has_to_in = 0;
 SELECT count() FROM (EXPLAIN actions = 1
     SELECT count() FROM t_range WHERE ts = '2026-11-12 01:00:00' AND has(['s1', 's2'], s) AND h = 'h1' AND c1 LIKE 'k_a%')

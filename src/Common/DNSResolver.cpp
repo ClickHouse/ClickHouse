@@ -18,9 +18,6 @@
 #include <Common/MultiVersion.h>
 #include <unordered_set>
 #include <Common/DNSPTRResolverProvider.h>
-#include <Common/Silk/FiberScheduler.h>
-
-#include "config.h"
 
 namespace ProfileEvents
 {
@@ -82,10 +79,7 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     {
         ++it;
         while (it != end && *it != ']')
-        {
-            out_host += *it;
-            ++it;
-        }
+            out_host += *it++;
         if (it == end)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed IPv6 address");
         ++it;
@@ -93,20 +87,14 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     else /// Case '<IPv4 or domain name or something else>:<port>'
     {
         while (it != end && *it != ':')
-        {
-            out_host += *it;
-            ++it;
-        }
+            out_host += *it++;
     }
 
     if (it != end && *it == ':')
     {
         ++it;
         while (it != end)
-        {
-            port_str += *it;
-            ++it;
-        }
+            port_str += *it++;
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing port number");
@@ -135,7 +123,6 @@ DNSResolver::IPAddresses hostByName(const std::string & host)
 
         try
         {
-            Silk::ThreadModeScope thread_mode;
             addresses = Poco::Net::DNS::hostByName(host, flags).addresses();
         }
         catch (const Poco::Net::DNSException & e)
@@ -170,7 +157,8 @@ DNSResolver::IPAddresses resolveIPAddressImpl(const std::string & host)
     /// - Poco::Net::IPAddress::tryParse() expect hex string for IPv6 (without brackets)
     if (host.starts_with('['))
     {
-        if (host.size() >= 2 && host.ends_with(']') && Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
+        chassert(host.ends_with(']'));
+        if (Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
             return DNSResolver::IPAddresses(1, ip);
     }
     else

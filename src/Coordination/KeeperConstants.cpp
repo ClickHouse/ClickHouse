@@ -259,11 +259,10 @@
     M(KeeperStorageSharedLockWaitMicroseconds) \
     M(KeeperChangelogLockWaitMicroseconds) \
     M(KeeperServerWriteLockWaitMicroseconds) \
+    M(KeeperSessionCallbackLockWaitMicroseconds) \
+    M(KeeperReadRequestQueueLockWaitMicroseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds) \
-    M(KeeperLogStoreAppend) \
-    M(KeeperLogStoreAppendMicroseconds) \
-    M(KeeperSnapshotWriteMicroseconds) \
-    M(KeeperSnapshotApplyMicroseconds) \
+    M(KeeperCommitWaitElapsedMicroseconds) \
     M(KeeperBatchMaxCount) \
     M(KeeperBatchMaxTotalSize) \
     M(KeeperBatchMaxReadCount) \
@@ -282,14 +281,12 @@
     M(KeeperReadSnapshotObject) \
     M(KeeperReadSnapshotFailed) \
     M(KeeperReadSnapshotDeferred) \
-    M(KeeperReadSnapshotStreamingSeeks) \
     M(KeeperSaveSnapshotObject) \
     M(KeeperSaveSnapshotFailed) \
     M(KeeperSaveSnapshot) \
     M(KeeperCreateRequest) \
     M(KeeperRemoveRequest) \
     M(KeeperSetRequest) \
-    M(KeeperIncrementRequest) \
     M(KeeperReconfigRequest) \
     M(KeeperCheckRequest) \
     M(KeeperMultiRequest) \
@@ -306,20 +303,12 @@
     M(KeeperWatchTriggeredNodeDeleted) \
     M(KeeperWatchTriggeredNodeDataChanged) \
     M(KeeperWatchTriggeredNodeChildrenChanged) \
-    M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
-    M(KeeperChangelogCompactions) \
-    M(KeeperChangelogCompactMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
     M(KeeperChangelogStartupReadBytes) \
-    M(KeeperChangelogZeroFillBytes) \
-    M(KeeperChangelogZeroFillMicroseconds) \
-    M(KeeperChangelogPrefilledFiles) \
-    M(KeeperChangelogPrefilledFileNotReady) \
-    M(KeeperChangelogZeroTailTruncations) \
     M(KeeperSnapshotWrittenBytes) \
     M(KeeperSnapshotFileSyncMicroseconds) \
     M(KeeperSnapshotRemoteLoaderErrors) \
@@ -409,6 +398,7 @@
 \
     M(KeeperRequestRejectedDueToSoftMemoryLimitCount) \
     M(KeeperStaleRequestsSkipped) \
+    M(KeeperLiveSessionsLockWaitMicroseconds) \
 
 namespace ProfileEvents
 {
@@ -417,7 +407,7 @@ namespace ProfileEvents
 #undef M
 
 #define M(NAME) NAME,
-[[clang::no_destroy]] extern const std::vector<Event> keeper_profile_events
+extern const std::vector<Event> keeper_profile_events
 {
     APPLY_FOR_KEEPER_PROFILE_EVENTS(M)
 };
@@ -480,7 +470,6 @@ namespace ProfileEvents
     M(AsynchronousReadWait) \
     M(S3Requests) \
     M(KeeperAliveConnections) \
-    M(KeeperRaftThreadsWaitingForLogsPreprocessing) \
     M(KeeperOutstandingRequests) \
     M(KeeperTTLNodes) \
     M(KeeperChangelogReadAheadThreads) \
@@ -503,7 +492,7 @@ namespace CurrentMetrics
 #undef M
 
 #define M(NAME) NAME,
-[[clang::no_destroy]] extern const std::vector<Metric> keeper_metrics
+extern const std::vector<Metric> keeper_metrics
 {
     APPLY_FOR_KEEPER_METRICS(M)
 };
@@ -531,20 +520,12 @@ namespace HistogramMetrics
 #undef M
 
 
-/// The caller declares this in PrometheusMetricsWriter.cpp. -Wmissing-prototypes requires a declaration here too.
-const std::vector<MetricFamily *> & getKeeperHistograms();
-
-const std::vector<MetricFamily *> & getKeeperHistograms()
+std::vector<MetricFamily *> keeper_histograms
 {
-    /// Resolve family references on first use, after static initialization has completed.
-    static const std::vector<MetricFamily *> histograms
-    {
 #define M(NAME) &(NAME),
-        APPLY_FOR_KEEPER_HISTOGRAMS(M)
+    APPLY_FOR_KEEPER_HISTOGRAMS(M)
 #undef M
-    };
-    return histograms;
-}
+};
 
 }
 

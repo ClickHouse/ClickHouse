@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -87,3 +91,5 @@ aes-256-cbc no IV	FC552E5096F1455997B2732FB31DCFEB
 }
 
 }
+
+#endif

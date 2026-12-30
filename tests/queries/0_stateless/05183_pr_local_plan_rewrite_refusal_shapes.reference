@@ -10,5 +10,5 @@ Read type: Default
 1000
 untuple: the rewrite takes it, so the condition goes in and orders the read
 Read type: InOrder
-Prewhere filter column: tenant = 5
+Prewhere filter column:  tenant = 5
 1000

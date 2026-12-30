@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Common/Config/ConfigHelper.h>
 #include <Common/Logger.h>
 #include <Loggers/Loggers.h>
 
@@ -10,6 +9,7 @@
 #include <Poco/Message.h>
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -26,9 +26,10 @@ using ConfigPtr = Poco::AutoPtr<Poco::Util::XMLConfiguration>;
 /// No log files, no console, synchronous: the loggers of the tests write nowhere.
 ConfigPtr makeConfig(const std::string & level, const std::string & levels = "")
 {
-    return DB::ConfigHelper::createFromXMLString(
+    std::istringstream xml( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
         "<clickhouse><logger><level>" + level + "</level><console>0</console><async>0</async><levels>" + levels
         + "</levels></logger></clickhouse>");
+    return new Poco::Util::XMLConfiguration(xml);
 }
 
 std::string explicitLevel(const std::string & name, const std::string & level)

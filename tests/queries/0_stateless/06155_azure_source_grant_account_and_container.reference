@@ -9,13 +9,13 @@ another path: denied READ ON AZURE
 a filter of the blob path alone: denied READ ON AZURE
 a system container: not denied, HTTP 404
 a leading slash in the blob path: denied READ ON AZURE
-a SAS in the account URL: not denied, HTTP 403
-a SAS in the connection string: not denied, HTTP 403
+a SAS in the account URL: not denied, HTTP 401
+a SAS in the connection string: not denied, HTTP 401
 a port not followed by / in the connection string: denied READ ON AZURE
 DESCRIBE in another container: denied READ ON AZURE
 the cluster function, granted location: 1
 the cluster function, a filter of the blob path alone: denied READ ON AZURE
-url('abfss://...'), granted location: not denied, ACCESS_DENIED
+url('abfss://...'), granted location: not denied
 url('abfss://...'), a filter of the blob path alone: denied READ ON AZURE
 a OneLake DFS endpoint elsewhere, write: denied WRITE ON AZURE
 partitions with an escape in the path: [0,1]

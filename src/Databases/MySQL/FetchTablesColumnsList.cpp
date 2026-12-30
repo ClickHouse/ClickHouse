@@ -59,15 +59,15 @@ std::map<String, ColumnsDescription> fetchTablesColumnsList(
 
     Block tables_columns_sample_block
     {
-        { make_intrusive<DataTypeString>(),   "table_name" },
-        { make_intrusive<DataTypeString>(),   "column_name" },
-        { make_intrusive<DataTypeString>(),   "column_type" },
-        { make_intrusive<DataTypeUInt8>(),    "is_nullable" },
-        { make_intrusive<DataTypeUInt8>(),    "is_unsigned" },
-        { make_intrusive<DataTypeUInt64>(),   "length" },
-        { make_intrusive<DataTypeUInt64>(),   "precision" },
-        { make_intrusive<DataTypeUInt64>(),   "scale" },
-        { make_intrusive<DataTypeString>(),   "column_comment" },
+        { std::make_shared<DataTypeString>(),   "table_name" },
+        { std::make_shared<DataTypeString>(),   "column_name" },
+        { std::make_shared<DataTypeString>(),   "column_type" },
+        { std::make_shared<DataTypeUInt8>(),    "is_nullable" },
+        { std::make_shared<DataTypeUInt8>(),    "is_unsigned" },
+        { std::make_shared<DataTypeUInt64>(),   "length" },
+        { std::make_shared<DataTypeUInt64>(),   "precision" },
+        { std::make_shared<DataTypeUInt64>(),   "scale" },
+        { std::make_shared<DataTypeString>(),   "column_comment" },
     };
 
     WriteBufferFromOwnString query;

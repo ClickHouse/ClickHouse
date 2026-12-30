@@ -32,18 +32,14 @@ public:
     static constexpr auto name = "geoToUTM";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeoToUTM>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
-    {
-        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
-    }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"longitude", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isFloat), nullptr, "Float*"},
@@ -52,20 +48,20 @@ public:
             {"zone", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int*"}};
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return make_intrusive<DataTypeTuple>(
+        return std::make_shared<DataTypeTuple>(
             DataTypes{
-                make_intrusive<DataTypeFloat64>(),
-                make_intrusive<DataTypeFloat64>(),
-                make_intrusive<DataTypeUInt8>(),
-                make_intrusive<DataTypeFixedString>(1)},
+                std::make_shared<DataTypeFloat64>(),
+                std::make_shared<DataTypeFloat64>(),
+                std::make_shared<DataTypeUInt8>(),
+                std::make_shared<DataTypeFixedString>(1)},
             Strings{"easting", "northing", "zone", "band"});
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_column = arguments[0].column.get();
         const IColumn * lat_column = arguments[1].column.get();
-        const ColumnPtr zone_column = arguments.size() >= 3 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
+        const IColumn * zone_column = arguments.size() >= 3 ? arguments[2].column.get() : nullptr;
 
         auto col_easting = ColumnFloat64::create(input_rows_count);
         auto col_northing = ColumnFloat64::create(input_rows_count);

@@ -1,12 +1,9 @@
 #include <Common/typeid_cast.h>
-#include <base/arithmeticOverflow.h>
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnNothing.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -28,18 +25,18 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
-    extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
-boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
+std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type)
 {
-    if (typeid_cast<const DataTypeArray *>(type.get()))
-        return boost::static_pointer_cast<const DataTypeArray>(type);
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return std::shared_ptr<const DataTypeArray>{type, array_type};
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
     {
         const auto & nested_type = map_type->getNestedType();
-        return boost::static_pointer_cast<const DataTypeArray>(nested_type);
+        const auto * nested_array_type = typeid_cast<const DataTypeArray *>(nested_type.get());
+        return std::shared_ptr<const DataTypeArray>{nested_type, nested_array_type};
     }
     return nullptr;
 }
@@ -120,37 +117,6 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
     }
 }
 
-/// Use `Array(Nothing)` to check offsets without materializing elements.
-static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
-{
-    auto full_column = column.column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
-    const auto * replicated = typeid_cast<const ColumnReplicated *>(full_column.get());
-    const auto & values = replicated ? replicated->getNestedColumn() : full_column;
-
-    const auto * sizes = typeid_cast<const ColumnUInt64 *>(values.get());
-    const auto * array = sizes ? nullptr : getArrayJoinColumnRawPtr(values);
-    if (!sizes && !array)
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array or map argument, or the sizes of an array");
-
-    auto offsets_column = ColumnArray::ColumnOffsets::create(full_column->size());
-    auto & offsets = offsets_column->getData();
-    UInt64 total = 0;
-    for (size_t row = 0; row < offsets.size(); ++row)
-    {
-        const size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
-        const UInt64 size = sizes ? sizes->getData()[index] : array->getSize(index);
-        /// A serialized plan can supply arbitrary `UInt64` sizes.
-        if (common::addOverflow(total, is_left ? std::max<UInt64>(size, 1) : size, total))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "The total size of the arrays in ARRAY JOIN is too large");
-        offsets[row] = total;
-    }
-
-    return {
-        ColumnArray::create(ColumnNothing::create(total), std::move(offsets_column)),
-        make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>()),
-        column.name};
-}
-
 ArrayJoinResultIteratorPtr ArrayJoinAction::execute(Block block)
 {
     if (columns.empty())
@@ -199,12 +165,6 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     const auto & function_array_resize = array_join->function_array_resize;
     const auto & function_builder = array_join->function_builder;
 
-    for (const auto & name : array_join->only_sizes_columns)
-    {
-        auto & column = block.getByName(name);
-        column = getArrayOfSizes(column, is_left);
-    }
-
     any_array_map_ptr = block.getByName(*columns.begin()).column->convertToFullColumnIfConst();
     initAnyArray();
 
@@ -212,7 +172,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
         auto rows = block.rows();
-        auto uint64 = make_intrusive<DataTypeUInt64>();
+        auto uint64 = std::make_shared<DataTypeUInt64>();
         auto max_length = ColumnUInt64::create(rows, (is_left ? 1u : 0u));
 
         for (const auto & name : columns)
@@ -245,11 +205,6 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         for (const auto & name : columns)
         {
             const auto & src_col = block.getByName(name);
-            if (array_join->only_sizes_columns.contains(name))
-            {
-                non_empty_array_columns[name] = src_col.column;
-                continue;
-            }
             /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
             ColumnWithTypeAndName array_col{getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
             ColumnsWithTypeAndName tmp_block{array_col};
@@ -280,12 +235,12 @@ void ArrayJoinResultIterator::initAnyArray()
     for (size_t row = 0; row < replicated_offsets.size(); ++row)
     {
         size_t index = indexes.getIndexAt(row);
-        accumulated += nested_offsets[index] - nested_offsets[static_cast<ssize_t>(index) - 1];
+        accumulated += nested_offsets[index] - nested_offsets[index - 1];
         replicated_offsets[row] = accumulated;
     }
 }
 
-IColumn::OffsetsView ArrayJoinResultIterator::anyOffsets() const
+const IColumn::Offsets & ArrayJoinResultIterator::anyOffsets() const
 {
     return any_array ? any_array->getOffsets() : replicated_offsets;
 }
@@ -329,7 +284,7 @@ Block ArrayJoinResultIterator::next()
     size_t next_row = current_row;
     for (; next_row < total_rows; ++next_row)
     {
-        if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+        if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
             break;
     }
     if (next_row == current_row)
@@ -359,9 +314,6 @@ Block ArrayJoinResultIterator::next()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
-            if (array_join->only_sizes_columns.contains(current.name))
-                continue;
-
             current.column = array.getDataPtr();
             current.type = type->getNestedType();
         }
@@ -378,8 +330,6 @@ Block ArrayJoinResultIterator::next()
     }
 
     current_row = next_row;
-    if (!res.columns())
-        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
     return res;
 }
 
@@ -395,7 +345,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
     {
         size_t next_row = current_row;
         for (; next_row < total_rows; ++next_row)
-            if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+            if (offsets[next_row] - offsets[current_row - 1] >= max_block_size)
                 break;
         if (next_row == current_row)
             ++next_row;
@@ -440,23 +390,23 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// Avoids copying the whole filter into a fresh vector on every window.
         IColumn::Filter constant_mask;
         std::optional<FilterDescription> filter_description;
-        std::optional<IColumn::FilterView> mask_data;
+        const IColumn::Filter * mask_data = nullptr;
         if (constant_filter.always_true)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(1));
-            mask_data = constant_mask;
+            mask_data = &constant_mask;
         }
         else if (constant_filter.always_false)
         {
             constant_mask.assign(num_elements, static_cast<UInt8>(0));
-            mask_data = constant_mask;
+            mask_data = &constant_mask;
         }
         else
         {
             filter_description.emplace(*filter_column);
             mask_data = filter_description->data;
         }
-        IColumn::FilterView mask = *mask_data;
+        const IColumn::Filter & mask = *mask_data;
 
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
@@ -473,7 +423,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         /// first use: a query without eagerly-replicated passengers (e.g. count()) never needs them.
         IColumn::Offsets new_offsets;
         bool new_offsets_built = false;
-        auto get_result_offsets = [&]() -> IColumn::OffsetsView
+        auto get_result_offsets = [&]() -> const IColumn::Offsets &
         {
             if (all_survive)
                 return win_offsets;
@@ -483,7 +433,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
                 size_t accumulated = 0;
                 for (size_t row = 0; row != window_rows; ++row)
                 {
-                    for (size_t pos = win_offsets[static_cast<ssize_t>(row) - 1]; pos != win_offsets[row]; ++pos)
+                    for (size_t pos = win_offsets[row - 1]; pos != win_offsets[row]; ++pos)
                         accumulated += (mask[pos] != 0);
                     new_offsets[row] = accumulated;
                 }

@@ -1,17 +1,31 @@
+#include <algorithm>
 #include <ctime>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Processors/Executors/Runtime/V1/ExecutionThreadContext.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/IProcessor.h>
-#include <Common/Scheduler/CurrentCPULease.h>
+#include <Processors/ISpillable.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <base/types.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
+#include <Common/Logger.h>
+#include <Common/MemorySpillScheduler.h>
+#include <Common/CurrentThread.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Scheduler/MemoryReservation.h>
+#include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
+
+namespace ProfileEvents
+{
+    extern const Event MemoryReservationSpilledBytes;
+    extern const Event MemoryReservationSpillingMicroseconds;
+}
 
 namespace DB
 {
@@ -45,27 +59,12 @@ void ExecutionThreadContext::wait(std::atomic_bool & finished)
 {
     std::unique_lock lock(mutex);
 
-    /// Avoid excessive CPU lease parking
-    if (finished || wake_flag)
-    {
-        wake_flag = false;
-        return;
-    }
-
-    /// Park the CPU lease while sleeping, without holding the mutex
-    lock.unlock();
-    CPULeaseParkGuard park_guard;
-    lock.lock();
-
     condvar.wait(lock, [&]
     {
         return finished || wake_flag;
     });
 
     wake_flag = false;
-
-    /// Do not hold mutex during unparking
-    lock.unlock();
 }
 
 void ExecutionThreadContext::wakeUp()
@@ -99,8 +98,35 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
             {
                 const auto spillable_bytes = reservation->updateReclaimable(spillable);
                 if (auto spill_request = reservation->takeSpillRequest(spillable, spillable_bytes, spill_target ? &processor : nullptr))
-                    reservation->runSpill(spillable, spill_request, spillable_bytes, process_list_element->getMemoryTracker());
+                {
+                    SCOPE_EXIT({ if (spill_request) reservation->cancelSpill(spillable, spill_request); });
+                    auto * memory_tracker = process_list_element->getMemoryTracker();
+                    const auto & logger = getLogger("Scheduler");
+
+                    /// Round up the spill target, but cancel or settle only the original scheduler claim.
+                    const auto spill_bytes = std::max(spill_request, reservation->getMinBytesToSpill());
+                    LOG_TRACE(logger, "Spilling {}, of {} (tracked {}, claimed {})",
+                        formatReadableSizeWithBinarySuffix(spill_bytes),
+                        formatReadableSizeWithBinarySuffix(spillable_bytes),
+                        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
+                        formatReadableSizeWithBinarySuffix(spill_request));
+
+                    Stopwatch watch;
+                    const size_t spilled = spillable->spill(spill_bytes);
+                    reservation->syncWithMemoryTracker(memory_tracker);
+                    const auto new_spillable_memory_bytes = reservation->finishSpill(spillable, std::exchange(spill_request, 0));
+
+                    LOG_TRACE(logger, "Spilled {}, remaining {}, tracked {} (took {} ms)",
+                        formatReadableSizeWithBinarySuffix(spilled),
+                        formatReadableSizeWithBinarySuffix(new_spillable_memory_bytes),
+                        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
+                        watch.elapsedMilliseconds());
+                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpilledBytes, spilled);
+                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
+                }
             }
+            else if (CurrentThread::getGroup())
+                CurrentThread::getGroup()->memory_spill_scheduler->checkAndSpill(spillable);
         }
 
         if (!spill_target)
@@ -115,7 +141,10 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
         if (spill_target)
             return;
 
-        if (read_progress_callback)
+        /// Update read progress only for source nodes.
+        bool is_source = processor.getInputs().empty();
+
+        if (is_source && read_progress_callback)
         {
             if (auto read_progress = processor.getReadProgress())
             {
@@ -147,15 +176,12 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
 
 bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
 {
-    IProcessor * processor = node->processor();
-
     std::unique_ptr<OpenTelemetry::SpanHolder> span;
 
     if (trace_processors)
     {
         span = std::make_unique<OpenTelemetry::SpanHolder>(processor->getUniqID());
         span->addAttribute("thread_number", thread_number);
-        span->addAttribute("processor_id", processor->processor_index);
     }
 
     std::optional<Stopwatch> execution_time_watch;
@@ -171,7 +197,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)
-            cached_clock = step_profiler->findClockForStep(processor->getQueryPlanStepIndex(), group);
+            cached_clock = step_profiler->findClockForStep(step, group);
 
         clock = cached_clock;
         if (clock)
@@ -205,14 +231,14 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         elapsed_ns = execution_time_watch->elapsedNanoseconds();
         processor->elapsed_ns += elapsed_ns;
         if (trace_processors)
-            span->addAttribute("execution_time_ms", elapsed_ns / 1'000'000U);
+            span->addAttribute("execution_time_ms", elapsed_ns / 1000U);
     }
 
     if (clock)
         clock->onLeave();
 
     if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
+        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, step);
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();
@@ -231,6 +257,12 @@ void ExecutionThreadContext::setException(std::exception_ptr exception_)
 std::exception_ptr ExecutionThreadContext::getException()
 {
     return exception;
+}
+
+void ExecutionThreadContext::rethrowExceptionIfHas()
+{
+    if (exception)
+        std::rethrow_exception(exception);
 }
 
 void ExecutionThreadContext::flushWorkIntervals()

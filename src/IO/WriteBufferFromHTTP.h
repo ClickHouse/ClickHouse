@@ -55,7 +55,7 @@ class WriteBufferFromHTTP : private detail::WriteBufferFromHTTPRequestSender, pu
                                  const HTTPHeaderEntries & additional_headers = {},
                                  const ConnectionTimeouts & timeouts = {},
                                  size_t buffer_size_ = DBMS_DEFAULT_BUFFER_SIZE,
-                                 const ProxyConfiguration & proxy_configuration = {});
+                                 ProxyConfiguration proxy_configuration = {});
 
     // Counts the counter WriteBufferFromHTTPBytes
     void nextImpl() override;

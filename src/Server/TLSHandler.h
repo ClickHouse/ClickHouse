@@ -4,18 +4,24 @@
 #include <Server/TCPProtocolStackData.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
-#include <Poco/Net/Context.h>
-#include <Poco/Net/SecureStreamSocket.h>
-#include <Poco/Net/SSLManager.h>
+#include "config.h"
+
+#if USE_SSL
+#   include <Poco/Net/Context.h>
+#   include <Poco/Net/SecureStreamSocket.h>
+#   include <Poco/Net/SSLManager.h>
+#endif
 
 namespace DB
 {
 
 class TLSHandler : public Poco::Net::TCPServerConnection
 {
+#if USE_SSL
     using SecureStreamSocket = Poco::Net::SecureStreamSocket;
     using SSLManager = Poco::Net::SSLManager;
     using Context = Poco::Net::Context;
+#endif
     using StreamSocket = Poco::Net::StreamSocket;
     using LayeredConfiguration = Poco::Util::LayeredConfiguration;
 public:
@@ -24,14 +30,16 @@ public:
     void run() override;
 
 private:
-    Context::Params params;
-    Context::Usage usage;
+#if USE_SSL
+    Context::Params params [[maybe_unused]];
+    Context::Usage usage [[maybe_unused]];
     int disabled_protocols = 0;
     bool extended_verification = false;
     bool prefer_server_ciphers = false;
-    const LayeredConfiguration & config;
-    std::string prefix;
-    TCPProtocolStackData & stack_data;
+    const LayeredConfiguration & config [[maybe_unused]];
+    std::string prefix [[maybe_unused]];
+#endif
+    TCPProtocolStackData & stack_data [[maybe_unused]];
 };
 
 

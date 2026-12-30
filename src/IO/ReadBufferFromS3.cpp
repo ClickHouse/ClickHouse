@@ -21,7 +21,6 @@
 #include <Common/FailPoint.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/CurrentThread.h>
-#include <Common/HTTPConnectionInfo.h>
 #include <base/sleep.h>
 
 #include <cstdint>
@@ -34,7 +33,6 @@ namespace ProfileEvents
     extern const Event ReadBufferFromS3InitMicroseconds;
     extern const Event ReadBufferFromS3Bytes;
     extern const Event ReadBufferFromS3RequestsErrors;
-    extern const Event ReadBufferFromS3RequestsFailed;
     extern const Event ReadBufferFromS3RequestsCut;
     extern const Event ReadBufferSeekCancelConnection;
     extern const Event S3GetObject;
@@ -225,7 +223,7 @@ bool ReadBufferFromS3::nextImpl()
                 else
                 {
                     /// use the buffer returned by `impl`
-                    setWorkingBuffer(impl->buffer(), impl->offset());
+                    BufferBase::set(impl->buffer().begin(), impl->buffer().size(), impl->offset());
                 }
             }
 
@@ -235,7 +233,7 @@ bool ReadBufferFromS3::nextImpl()
         }
         catch (...)
         {
-            if (!shouldRetryAfterException(getPosition(), attempt, last_attempt))
+            if (!processException(getPosition(), attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
@@ -278,7 +276,7 @@ bool ReadBufferFromS3::nextImpl()
     /// `readMetadataFile`) inherits the corrupt bounds.
     if (use_external_buffer)
         assertWorkingBufferContainedIn(impl->buffer(), internal_buffer);
-    setWorkingBuffer(impl->buffer(), impl->offset());
+    BufferBase::set(impl->buffer().begin(), impl->buffer().size(), impl->offset());
 
     ProfileEvents::increment(ProfileEvents::ReadBufferFromS3Bytes, working_buffer.size());
     offset += working_buffer.size();
@@ -357,7 +355,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         {
             observe_request_metrics();
 
-            if (!shouldRetryAfterException(range_begin, attempt, last_attempt))
+            if (!processException(range_begin, attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing, for the same reason as in `nextImpl`: its
@@ -379,26 +377,6 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     return initial_n;
 }
 
-bool ReadBufferFromS3::shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const
-{
-    /// `processException` itself can throw, e.g. when the query is cancelled or the credentials refresh fails.
-    /// The read has failed in that case as well, so it is counted the same way.
-    bool retry = false;
-    try
-    {
-        retry = processException(read_offset, attempt) && !last_attempt;
-    }
-    catch (...)
-    {
-        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
-        throw;
-    }
-
-    if (!retry)
-        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
-    return retry;
-}
-
 bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) const
 {
     ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsErrors, 1);
@@ -410,9 +388,6 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         bucket, key, version_id.empty() ? "Latest" : version_id, read_offset, attempt, request_settings[S3RequestSetting::max_single_read_retries].value,
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
-
-    /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
-    CurrentThread::checkIfNotCancelled();
 
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
@@ -518,13 +493,7 @@ std::optional<size_t> ReadBufferFromS3::tryGetFileSize()
     if (file_size)
         return file_size;
 
-    /// Without `Content-Length` in the `HEAD` response (e.g. GCS decompressive transcoding) the size is unknown,
-    /// and the zero in `ObjectInfo::size` must not be taken for an empty object.
-    const auto object_info = S3::getObjectInfo(*client_ptr, bucket, key, version_id, /*with_metadata=*/ false, /*with_tags=*/ false);
-    if (!object_info.is_size_known)
-        return std::nullopt;
-
-    file_size = object_info.size;
+    file_size = getObjectSizeFromS3();
     return file_size;
 }
 
@@ -704,7 +673,6 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
     /// Measures time-to-first-byte: just the GetObject API call, not data transfer.
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.
-    HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch blob_log_watch;
     Aws::S3::Model::GetObjectOutcome outcome = client_ptr->GetObject(req);
 
@@ -712,13 +680,13 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     {
         auto result = outcome.GetResultWithOwnership();
 
-        auto response_etag = result.GetETag();
+        String response_etag = result.GetETag();
         fiu_do_on(FailPoints::s3_read_inject_etag_mismatch, { response_etag = "<injected-etag-mismatch>"; });
 
         /// Defense-in-depth for backends that ignore If-Match and return the new bytes with 200: reject
         /// on ETag drift. Skip ?versionId= reads (pinned to an immutable version that expected_etag,
         /// taken from the current version, would falsely mismatch) and empty response ETags.
-        if (version_id.empty() && !expected_etag.empty() && !response_etag.empty() && std::string_view(response_etag) != expected_etag)
+        if (version_id.empty() && !expected_etag.empty() && !response_etag.empty() && response_etag != expected_etag)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (etag changed from {} to {}); "
@@ -727,7 +695,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
         /// With only the hash there is no If-Match, so nothing else pins this GET: an empty response
         /// ETag fails too.
-        if (version_id.empty() && expected_etag_hash && getCacheTokenHash(String(response_etag)) != expected_etag_hash)
+        if (version_id.empty() && expected_etag_hash && getETagHash(response_etag) != expected_etag_hash)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (expected etag hash {}, got etag {}); retry the query",

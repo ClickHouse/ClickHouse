@@ -1,6 +1,6 @@
 #pragma once
 
-#include <base/pathToString.h>
+#include <filesystem>
 #include <optional>
 #include <mutex>
 #include <unordered_set>
@@ -19,6 +19,7 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/SettingsChanges.h>
 
+namespace fs = std::filesystem;
 namespace Poco { class Logger; }
 
 namespace DB
@@ -76,7 +77,7 @@ public:
     ObjectStorageQueueMetadata(
         ObjectStorageType storage_type_,
         const std::string & zookeeper_name_,
-        const std::string & zookeeper_path_,
+        const fs::path & zookeeper_path_,
         const ObjectStorageQueueTableMetadata & table_metadata_,
         size_t cleanup_interval_min_ms_,
         size_t cleanup_interval_max_ms_,
@@ -106,7 +107,7 @@ public:
     /// - if keeper has no `source` (metadata written by an older version), save the table's `source` there;
     static ObjectStorageQueueTableMetadata syncWithKeeper(
         const String & zookeeper_name,
-        const std::string & zookeeper_path,
+        const fs::path & zookeeper_path,
         const ObjectStorageQueueSettings & settings,
         const ColumnsDescription & columns,
         const std::string & format,
@@ -216,9 +217,6 @@ public:
     void updateNewestSeenTimestamp(time_t timestamp, const StorageID & storage_id);
     /// Update the "newest object committed" watermark, see updateNewestSeenTimestamp().
     void updateNewestCommittedTimestamp(time_t timestamp, const StorageID & storage_id);
-    /// Forget both watermarks of the table and remove their metrics, so that a table which was shut down
-    /// does not leave stale series. A later update starts again from an empty watermark.
-    void removePipelineLagMetrics(const StorageID & storage_id);
 
 private:
     void cleanupThreadFunc();
@@ -240,9 +238,7 @@ private:
     const ObjectStorageQueueBucketingMode bucketing_mode;
     const ObjectStorageQueuePartitioningMode partitioning_mode;
     const std::string zookeeper_name;
-    /// A Keeper path, not a filesystem path: kept as a UTF-8 `String` end to end, so that no
-    /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
-    const std::string zookeeper_path;
+    const fs::path zookeeper_path;
     const size_t keeper_multiread_batch_size;
 
     const bool cleanup_processed_files = false;
