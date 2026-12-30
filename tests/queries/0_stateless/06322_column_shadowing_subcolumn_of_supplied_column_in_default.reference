@@ -42,3 +42,17 @@ parameter:                      2002
 1	2000	44
 2	0	44
 3	1044	44
+-- an alias in the default has the name of the subcolumn of an omitted EPHEMERAL column
+1	86	2000
+2	86	2000
+3	86	1044
+4	86	2000
+5	49	2000
+6	86	2000
+7	49	1007
+8	86	1044
+-- such an alias next to a subcolumn of a column with a non-deterministic default, both missing in the part
+20
+-- an alias of a value binds the name, so the parent can read the column
+1	77	77
+2	84	84

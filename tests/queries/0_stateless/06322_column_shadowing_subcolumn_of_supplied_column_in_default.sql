@@ -201,3 +201,47 @@ INSERT INTO t_shadow_alias_in_another_default (id, a, `a.key_x`) VALUES (3, map(
 SET prefer_column_name_to_alias = 0;
 SELECT id, value, d FROM t_shadow_alias_in_another_default ORDER BY id;
 DROP TABLE t_shadow_alias_in_another_default;
+
+SELECT '-- an alias in the default has the name of the subcolumn of an omitted EPHEMERAL column';
+DROP TABLE IF EXISTS t_shadow_alias_ephemeral;
+CREATE TABLE t_shadow_alias_ephemeral
+(
+    id UInt64,
+    a Map(String, UInt64),
+    `a.key_x` Tuple(y UInt8) EPHEMERAL tuple(44),
+    callable UInt64 DEFAULT arrayMap(z -> arrayMap((x -> 42) AS `a.key_x.y`, [1])[1] + `a.key_x.y`, [1])[1]
+        TTL if(id = 4, toDateTime('2000-01-01'), toDateTime('2100-01-01')),
+    value UInt64 DEFAULT (toUInt64(1000) AS `a.key_x.y`) + `a.key_x.y`
+)
+-- Compact parts: a wide part does not store an expired column, and then its default is calculated on read, not by the TTL.
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = '10G';
+INSERT INTO t_shadow_alias_ephemeral (id, a, `a.key_x`) VALUES (1, map('x.y', 11), tuple(44));
+INSERT INTO t_shadow_alias_ephemeral (id, a) VALUES (2, map('x.y', 11));
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_alias_ephemeral (id, a) VALUES (3, map('x.y', 11));
+SET prefer_column_name_to_alias = 0;
+INSERT INTO t_shadow_alias_ephemeral (id, a, callable) VALUES (4, map('x.y', 11), 100);
+-- The parent is supplied only for the first of the two rows.
+INSERT INTO t_shadow_alias_ephemeral (id, a, `a.key_x`, callable) VALUES (5, map('x.y', 11), tuple(7), DEFAULT), (6, map('x.y', 11), DEFAULT, DEFAULT);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_alias_ephemeral (id, a, `a.key_x`, value) VALUES (7, map('x.y', 11), tuple(7), DEFAULT), (8, map('x.y', 11), DEFAULT, DEFAULT);
+SET prefer_column_name_to_alias = 0;
+OPTIMIZE TABLE t_shadow_alias_ephemeral FINAL;
+SELECT id, callable, value FROM t_shadow_alias_ephemeral ORDER BY id;
+DROP TABLE t_shadow_alias_ephemeral;
+
+SELECT '-- such an alias next to a subcolumn of a column with a non-deterministic default, both missing in the part';
+DROP TABLE IF EXISTS t_shadow_alias_random;
+CREATE TABLE t_shadow_alias_random (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_shadow_alias_random SELECT number FROM numbers(1000);
+ALTER TABLE t_shadow_alias_random ADD COLUMN p Tuple(x UInt64) DEFAULT tuple(rand64()), ADD COLUMN d UInt64 DEFAULT arrayMap((x -> 42) AS `p.x`, [1])[1] + `p.x`;
+SELECT countIf(d = x + 42) FROM (SELECT p.x AS x, d FROM t_shadow_alias_random ORDER BY x LIMIT 20)
+SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 100;
+DROP TABLE t_shadow_alias_random;
+
+SELECT '-- an alias of a value binds the name, so the parent can read the column';
+DROP TABLE IF EXISTS t_shadow_alias_no_cycle;
+CREATE TABLE t_shadow_alias_no_cycle (id UInt64, p Tuple(x UInt64) DEFAULT tuple(d), d UInt64 DEFAULT (toUInt64(42) AS `p.x`) + `p.x`) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_no_cycle VALUES (1, DEFAULT, 77), (2, DEFAULT, DEFAULT);
+SELECT id, p.x, d FROM t_shadow_alias_no_cycle ORDER BY id;
+DROP TABLE t_shadow_alias_no_cycle;
