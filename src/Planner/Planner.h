@@ -86,6 +86,7 @@ private:
     void buildPlanForUnionNode();
 
     void buildPlanForQueryNode();
+    void buildPlanForStreamingQueryNode();
 
     LoggerPtr log = getLogger("Planner");
     QueryTreeNodePtr query_tree;

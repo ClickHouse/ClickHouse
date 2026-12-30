@@ -1,6 +1,5 @@
 #include <Planner/Streaming/PlannerStreamingQuery.h>
 #include <Planner/Streaming/PlannerStreamingAggregation.h>
-#include <Planner/Streaming/validateStreamingQueryNode.h>
 
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerExpressionAnalysis.h>
@@ -22,12 +21,9 @@ void buildStreamingPlan(
     UsefulSets & useful_sets,
     const QueryTreeNodePtr & query_tree,
     const SelectQueryOptions & select_query_options,
-    const PlannerQueryProcessingInfo & query_processing_info,
     const QueryAnalysisResult & query_analysis_result,
     const OrderedMaterializedCTEs & materialized_ctes)
 {
-    validateStreamingQueryNode(query_tree, query_processing_info, select_query_options);
-
     const auto & query_node = query_tree->as<QueryNode &>();
     auto & projection = expression_analysis_result.getProjection();
 

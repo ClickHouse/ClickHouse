@@ -1,7 +1,6 @@
-#include <Planner/Streaming/validateStreamingQueryNode.h>
+#include <Planner/Streaming/PlannerStreamingValidation.h>
 #include <Planner/Streaming/PlannerStreamingAggregation.h>
 
-#include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/Utils.h>
 
 #include <Analyzer/AggregationUtils.h>
@@ -74,10 +73,7 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
 
 }
 
-void validateStreamingQueryNode(
-    const QueryTreeNodePtr & query_tree,
-    const PlannerQueryProcessingInfo & query_processing_info,
-    const SelectQueryOptions & select_query_options)
+void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const SelectQueryOptions & select_query_options)
 {
     const auto & query_node = query_tree->as<QueryNode &>();
     const auto & join_tree = query_node.getJoinTreeNode();
@@ -110,8 +106,13 @@ void validateStreamingQueryNode(
     rejectIf(query_node.hasLimit() && settings[Setting::exact_rows_before_limit], "LIMIT with the setting exact_rows_before_limit");
     rejectIf(settings[Setting::extremes] && !select_query_options.only_analyze, "The setting extremes");
     rejectIf(settings[Setting::use_query_cache], "The setting use_query_cache");
-    rejectIf(query_processing_info.getFromStage() != QueryProcessingStage::FetchColumns, "A read up to a stage other than FetchColumns");
-    rejectIf(query_processing_info.getToStage() != QueryProcessingStage::Complete, "A processing stage other than Complete");
+    rejectIf(select_query_options.to_stage != QueryProcessingStage::Complete, "A processing stage other than Complete");
+    rejectIf(select_query_options.build_logical_plan, "A logical plan for another server");
+}
+
+void validateStreamingReadStage(QueryProcessingStage::Enum from_stage)
+{
+    rejectIf(from_stage != QueryProcessingStage::FetchColumns, "A read up to a stage other than FetchColumns");
 }
 
 }

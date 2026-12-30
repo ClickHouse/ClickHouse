@@ -113,6 +113,7 @@
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Streaming/PlannerStreamingQuery.h>
+#include <Planner/Streaming/PlannerStreamingValidation.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -231,6 +232,62 @@ void checkParallelReplicasInsideTransaction(const PlannerContextPtr & planner_co
             "Parallel replicas are not supported inside a transaction: other replicas cannot read its snapshot");
 
     LOG_DEBUG(getLogger("Planner"), "Parallel replicas are not used inside a transaction. Query will be executed without using them.");
+}
+
+void disableParallelReplicasForStreamingQueryNode(const PlannerContextPtr & planner_context)
+{
+    const auto & query_context = planner_context->getQueryContext();
+    const auto & settings = query_context->getSettingsRef();
+    if (query_context->getClientInfo().collaborate_with_initiator || settings[Setting::allow_experimental_parallel_reading_from_replicas] == 0)
+        return;
+
+    const bool could_use_parallel_replicas
+        = query_context->canUseParallelReplicasOnInitiatorIgnoringTransaction() || query_context->canUseParallelReplicasCustomKey();
+    if (could_use_parallel_replicas && settings[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "STREAM modifier is not supported with parallel replicas");
+
+    planner_context->getMutableQueryContext()->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+}
+
+void mergeFilterClauses(QueryNode & query_node, const SelectQueryInfo & select_query_info, const ContextPtr & query_context)
+{
+    if (!select_query_info.has_window && query_node.hasQualify())
+    {
+        if (query_node.hasHaving())
+            query_node.getHaving() = mergeConditionNodes({query_node.getHaving(), query_node.getQualify()}, query_context);
+        else
+            query_node.getHaving() = query_node.getQualify();
+
+        query_node.getQualify() = {};
+    }
+
+    if (!select_query_info.need_aggregate && query_node.hasHaving())
+    {
+        if (query_node.hasWhere())
+            query_node.getWhere() = mergeConditionNodes({query_node.getWhere(), query_node.getHaving()}, query_context);
+        else
+            query_node.getWhere() = query_node.getHaving();
+
+        query_node.getHaving() = {};
+    }
+}
+
+void applyAnalysisFilters(const PlannerContextPtr & planner_context, const SelectQueryOptions & select_query_options)
+{
+    const auto & table_filters = planner_context->getGlobalPlannerContext()->filters_for_table_expressions;
+    if (!select_query_options.only_analyze && !table_filters.empty())
+    {
+        for (auto & [table_node, table_expression_data] : planner_context->getTableExpressionNodeToData())
+        {
+            auto it = table_filters.find(table_node);
+            if (it != table_filters.end())
+            {
+                const auto & filters = it->second;
+                table_expression_data.setFilterActions(filters.filter_actions->clone());
+                table_expression_data.setPrewhereInfo(filters.prewhere_info);
+            }
+        }
+    }
 }
 
 /// Extend lifetime of query context, storages, and table locks
@@ -458,9 +515,16 @@ void Planner::buildQueryPlanIfNeeded()
         select_query_options.only_analyze ? " only analyze" : "");
 
     if (query_tree->getNodeType() == QueryTreeNodeType::UNION)
+    {
         buildPlanForUnionNode();
+    }
     else
-        buildPlanForQueryNode();
+    {
+        if (isUnboundedStream(query_tree))
+            buildPlanForStreamingQueryNode();
+        else
+            buildPlanForQueryNode();
+    }
 
     /// The quota exemption of a system table does not cover the subqueries the query runs.
     if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
@@ -1124,35 +1188,7 @@ void Planner::buildPlanForQueryNode()
             select_query_options, insert_token))
         return;
 
-    StorageLimitsList current_storage_limits = storage_limits;
-    select_query_info.local_storage_limits = buildStorageLimits(*query_context, select_query_options);
-    current_storage_limits.push_back(select_query_info.local_storage_limits);
-    select_query_info.storage_limits = std::make_shared<StorageLimitsList>(current_storage_limits);
-    /// `SHUFFLE` reorders the rows like `ORDER BY`, so the storage must not stop reading after `LIMIT` rows.
-    select_query_info.has_order_by = query_node.hasOrderBy() || query_node.isShuffle();
-    select_query_info.has_window = hasWindowFunctionNodes(query_tree);
-    select_query_info.has_aggregates = hasAggregateFunctionNodes(query_tree);
-    select_query_info.need_aggregate = query_node.hasGroupBy() || select_query_info.has_aggregates;
-
-    if (!select_query_info.has_window && query_node.hasQualify())
-    {
-        if (query_node.hasHaving())
-            query_node.getHaving() = mergeConditionNodes({query_node.getHaving(), query_node.getQualify()}, query_context);
-        else
-            query_node.getHaving() = query_node.getQualify();
-
-        query_node.getQualify() = {};
-    }
-
-    if (!select_query_info.need_aggregate && query_node.hasHaving())
-    {
-        if (query_node.hasWhere())
-            query_node.getWhere() = mergeConditionNodes({query_node.getWhere(), query_node.getHaving()}, query_context);
-        else
-            query_node.getWhere() = query_node.getHaving();
-
-        query_node.getHaving() = {};
-    }
+    mergeFilterClauses(query_node, select_query_info, query_context);
 
     /// When the query is processed only up to `WithMergeableState` (for example, on a shard of a `Distributed` table),
     /// `HAVING` is not executed here: it is applied by the initiator after merging the aggregation states.
@@ -1234,20 +1270,7 @@ void Planner::buildPlanForQueryNode()
     checkStoragesSupportTransactions(planner_context);
     checkParallelReplicasInsideTransaction(planner_context);
 
-    const auto & table_filters = planner_context->getGlobalPlannerContext()->filters_for_table_expressions;
-    if (!select_query_options.only_analyze && !table_filters.empty())
-    {
-        for (auto & [table_node, table_expression_data] : planner_context->getTableExpressionNodeToData())
-        {
-            auto it = table_filters.find(table_node);
-            if (it != table_filters.end())
-            {
-                const auto & filters = it->second;
-                table_expression_data.setFilterActions(filters.filter_actions->clone());
-                table_expression_data.setPrewhereInfo(filters.prewhere_info);
-            }
-        }
-    }
+    applyAnalysisFilters(planner_context, select_query_options);
 
     if (query_context->canUseTaskBasedParallelReplicas())
     {
@@ -1365,23 +1388,6 @@ void Planner::buildPlanForQueryNode()
         planner_context,
         query_processing_info,
         join_tree_query_plan.source_constants);
-
-    if (isUnboundedStream(query_tree))
-    {
-        buildStreamingPlan(
-            query_plan,
-            planner_context,
-            expression_analysis_result,
-            useful_sets,
-            query_tree,
-            select_query_options,
-            query_processing_info,
-            query_analysis_result,
-            materialized_ctes);
-
-        query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
-        return;
-    }
 
     if (query_processing_info.isIntermediateStage())
     {
@@ -1840,10 +1846,82 @@ void Planner::buildPlanForQueryNode()
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
 }
 
+void Planner::buildPlanForStreamingQueryNode()
+{
+    ProfileEvents::increment(ProfileEvents::SelectQueriesWithSubqueries);
+    ProfileEvents::increment(ProfileEvents::QueriesWithSubqueries);
+
+    auto & query_node = query_tree->as<QueryNode &>();
+    SelectQueryInfo select_query_info = buildSelectQueryInfo();
+
+    mergeFilterClauses(query_node, select_query_info, planner_context->getQueryContext());
+    validateStreamingQueryNode(query_tree, select_query_options);
+    disableParallelReplicasForStreamingQueryNode(planner_context);
+
+    collectSets(query_tree, *planner_context);
+    auto materialized_ctes = collectMaterializedCTEs(query_tree, select_query_options);
+
+    collectTableExpressionData(query_tree, planner_context);
+    checkStoragesSupportTransactions(planner_context);
+    applyAnalysisFilters(planner_context, select_query_options);
+
+    auto top_level_identifiers = collectTopLevelColumnIdentifiers(query_tree, planner_context);
+    auto join_tree_query_plan = buildJoinTreeQueryPlan(query_tree, select_query_info, select_query_options, top_level_identifiers, planner_context);
+    validateStreamingReadStage(join_tree_query_plan.stage);
+
+    query_plan = std::move(join_tree_query_plan.query_plan);
+    used_row_policies = std::move(join_tree_query_plan.used_row_policies);
+    const auto & mapping = join_tree_query_plan.query_node_to_plan_step_mapping;
+    query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
+
+    auto useful_sets = std::move(join_tree_query_plan.useful_sets);
+    for (auto & [_, table_expression_data] : planner_context->getTableExpressionNodeToData())
+    {
+        if (table_expression_data.getPrewhereFilterActions())
+            appendSetsFromActionsDAG(*table_expression_data.getPrewhereFilterActions(), useful_sets);
+
+        if (table_expression_data.getRowLevelFilterActions())
+            appendSetsFromActionsDAG(*table_expression_data.getRowLevelFilterActions(), useful_sets);
+    }
+
+    PlannerQueryProcessingInfo query_processing_info(join_tree_query_plan.stage, select_query_options.to_stage);
+    auto query_analysis_result = QueryAnalysisResult::create(query_tree, query_processing_info, planner_context);
+    auto expression_analysis_result = buildExpressionAnalysisResult(query_tree,
+        query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+        planner_context,
+        query_processing_info,
+        join_tree_query_plan.source_constants);
+
+    buildStreamingPlan(
+        query_plan,
+        planner_context,
+        expression_analysis_result,
+        useful_sets,
+        query_tree,
+        select_query_options,
+        query_analysis_result,
+        materialized_ctes);
+
+    query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
+}
+
 SelectQueryInfo Planner::buildSelectQueryInfo() const
 {
+    const auto & query_node = query_tree->as<QueryNode &>();
+
     auto select_query_info = ::DB::buildSelectQueryInfo(query_tree, planner_context);
     select_query_info.is_secondary_query_root = select_query_options.is_secondary_query_root;
+
+    StorageLimitsList current_storage_limits = storage_limits;
+    select_query_info.local_storage_limits = buildStorageLimits(*planner_context->getQueryContext(), select_query_options);
+    current_storage_limits.push_back(select_query_info.local_storage_limits);
+    select_query_info.storage_limits = std::make_shared<StorageLimitsList>(current_storage_limits);
+    /// `SHUFFLE` reorders the rows like `ORDER BY`, so the storage must not stop reading after `LIMIT` rows.
+    select_query_info.has_order_by = query_node.hasOrderBy() || query_node.isShuffle();
+    select_query_info.has_window = hasWindowFunctionNodes(query_tree);
+    select_query_info.has_aggregates = hasAggregateFunctionNodes(query_tree);
+    select_query_info.need_aggregate = query_node.hasGroupBy() || select_query_info.has_aggregates;
+
     return select_query_info;
 }
 
