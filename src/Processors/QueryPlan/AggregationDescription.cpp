@@ -1,10 +1,18 @@
 #include <Processors/QueryPlan/AggregationDescription.h>
 
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Core/Block.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Common/Exception.h>
+
+#include <algorithm>
+#include <numeric>
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -19,6 +27,7 @@ namespace QueryPlanSerializationSetting
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 AggregationMethods aggregationMethodsOf(const Aggregator::Params & params)
@@ -79,10 +88,12 @@ AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSe
 }
 
 AggregationDescription::AggregationDescription(
-    const Aggregator::Params & params, GroupingSetsParamsList grouping_sets_, bool final_, bool group_by_use_nulls_)
-    : keys(params.keys)
-    , grouping_sets(std::move(grouping_sets_))
-    , aggregates(params.aggregates)
+    SharedHeader input_header_,
+    const Aggregator::Params & params,
+    const GroupingSetsParamsList & grouping_sets_,
+    bool final_,
+    bool group_by_use_nulls_)
+    : input_header(std::move(input_header_))
     , final(final_)
     , only_merge(params.only_merge)
     , overflow_row(params.overflow_row)
@@ -92,11 +103,151 @@ AggregationDescription::AggregationDescription(
 {
     if (top_k)
         top_k->threshold_tracker = nullptr;
+
+    grouping_sets.reserve(grouping_sets_.size());
+    for (const auto & grouping_set : grouping_sets_)
+    {
+        auto & used_keys = grouping_sets.emplace_back();
+        used_keys.reserve(grouping_set.used_keys.size());
+        for (const auto & name : grouping_set.used_keys)
+        {
+            const auto it = std::ranges::find(params.keys, name);
+            if (it == params.keys.end())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of a grouping set is not a key of the aggregation", name);
+            used_keys.push_back(it - params.keys.begin());
+        }
+    }
+
+    bind(params.keys, params.aggregates);
 }
 
-Block AggregationDescription::getAggregatedHeader(const Block & input_header) const
+void AggregationDescription::bind(const Names & key_names, const AggregateDescriptions & named_aggregates)
 {
-    return Aggregator::Params::getHeader(input_header, only_merge, keys, aggregates, final);
+    PositionalAggregateDescriptions new_aggregates;
+    new_aggregates.reserve(named_aggregates.size());
+    for (const auto & aggregate : named_aggregates)
+        new_aggregates.push_back({
+            .function = aggregate.function,
+            .parameters = aggregate.parameters,
+            .arguments = only_merge ? ColumnNumbers{} : bindColumnNames(aggregate.argument_names, *input_header),
+            .argument_labels = only_merge ? aggregate.argument_names : Names{},
+            .column_name = aggregate.column_name});
+
+    if (only_merge)
+    {
+        Names expected_names = key_names;
+        for (const auto & aggregate : named_aggregates)
+            expected_names.push_back(aggregate.column_name);
+
+        for (size_t i = 0; i < expected_names.size(); ++i)
+            if (i >= input_header->columns() || input_header->getByPosition(i).name != expected_names[i])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The input of an aggregation that merges states must start with the columns {}, got {}",
+                    fmt::join(expected_names, ", "), input_header->dumpNames());
+
+        keys.resize(key_names.size());
+        std::iota(keys.begin(), keys.end(), 0);
+    }
+    else
+        keys = bindColumnNames(key_names, *input_header);
+
+    aggregates = std::move(new_aggregates);
+}
+
+void AggregationDescription::rebind(SharedHeader new_input_header)
+{
+    if (new_input_header != input_header)
+        rebind(std::move(new_input_header), getKeyNames());
+}
+
+void AggregationDescription::rebind(SharedHeader new_input_header, const Names & key_names)
+{
+    const auto named_aggregates = getAggregateDescriptions();
+    input_header = std::move(new_input_header);
+    bind(key_names, named_aggregates);
+}
+
+void AggregationDescription::rebindToStates(SharedHeader new_input_header)
+{
+    const auto key_names = getKeyNames();
+    const auto named_aggregates = getAggregateDescriptions();
+    only_merge = true;
+    input_header = std::move(new_input_header);
+    bind(key_names, named_aggregates);
+}
+
+void AggregationDescription::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names)
+{
+    auto & description = aggregates[aggregate];
+    description.function = std::move(function);
+    if (only_merge)
+        description.argument_labels = argument_names;
+    else
+        description.arguments = bindColumnNames(argument_names, *input_header);
+}
+
+Names AggregationDescription::getKeyNames() const
+{
+    return getNamesByPositions(keys, *input_header);
+}
+
+AggregateDescriptions AggregationDescription::getAggregateDescriptions() const
+{
+    AggregateDescriptions result;
+    result.reserve(aggregates.size());
+    for (const auto & aggregate : aggregates)
+        result.push_back({
+            .function = aggregate.function,
+            .parameters = aggregate.parameters,
+            .argument_names = only_merge ? aggregate.argument_labels : getNamesByPositions(aggregate.arguments, *input_header),
+            .column_name = aggregate.column_name});
+    return result;
+}
+
+GroupingSetsParamsList AggregationDescription::getGroupingSetsParams() const
+{
+    const auto key_names = getKeyNames();
+
+    GroupingSetsParamsList result;
+    result.reserve(grouping_sets.size());
+    for (const auto & used_keys : grouping_sets)
+    {
+        auto & grouping_set = result.emplace_back();
+        for (const size_t key : used_keys)
+            grouping_set.used_keys.push_back(key_names[key]);
+        for (size_t key = 0; key < key_names.size(); ++key)
+            if (!std::ranges::contains(used_keys, key))
+                grouping_set.missing_keys.push_back(key_names[key]);
+    }
+    return result;
+}
+
+Block AggregationDescription::getAggregatedHeader() const
+{
+    Block res;
+    for (const size_t key : keys)
+        res.insert(input_header->getByPosition(key).cloneEmpty());
+
+    for (size_t i = 0; i < aggregates.size(); ++i)
+    {
+        const auto & aggregate = aggregates[i];
+        DataTypePtr type;
+        if (final)
+            type = aggregate.function->getResultType();
+        else if (only_merge)
+            type = input_header->getByPosition(keys.size() + i).type;
+        else
+        {
+            DataTypes argument_types;
+            argument_types.reserve(aggregate.arguments.size());
+            for (const size_t argument : aggregate.arguments)
+                argument_types.push_back(input_header->getByPosition(argument).type);
+            type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+        }
+        res.insert({type, aggregate.column_name});
+    }
+
+    return materializeBlock(res);
 }
 
 AggregationSettings::AggregationSettings(const Aggregator::Params & params)

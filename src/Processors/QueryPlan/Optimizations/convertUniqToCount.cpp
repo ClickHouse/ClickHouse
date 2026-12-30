@@ -74,7 +74,7 @@ size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & /
             continue;
 
         auto [count_function, count_arguments] = makeCountFunctionReplacement(aggregates[i]);
-        aggregating_step->replaceAggregateFunction(i, std::move(count_function), std::move(count_arguments));
+        aggregating_step->replaceAggregateFunction(i, std::move(count_function), count_arguments);
         converted = true;
     }
 

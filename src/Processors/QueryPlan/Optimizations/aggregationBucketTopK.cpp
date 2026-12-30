@@ -181,9 +181,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         if (typeid_cast<const DataTypeLowCardinality *>(header->getByName(key).type.get()))
             has_low_cardinality_key = true;
 
-    for (size_t i = 0; i < aggregation.aggregates.size(); ++i)
+    const AggregateDescriptions aggregates = aggregation.getAggregateDescriptions();
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        const auto & aggregate = aggregation.aggregates[i];
+        const auto & aggregate = aggregates[i];
         if (aggregate.column_name != traced.front().column_name)
             continue;
 

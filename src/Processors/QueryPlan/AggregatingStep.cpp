@@ -263,10 +263,10 @@ AggregatingStep::AggregatingStep(
     bool explicit_sorting_required_for_aggregation_in_order_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(appendGroupingColumn(params_.getHeader(*input_header_, final_), params_.keys, !grouping_sets_params_.empty(), group_by_use_nulls_)),
+        /*output_header=*/nullptr, /// Made from the description below.
         getTraits(should_produce_results_in_order_of_bucket_number_),
         false)
-    , description(params_, std::move(grouping_sets_params_), final_, group_by_use_nulls_)
+    , description(input_header_, params_, grouping_sets_params_, final_, group_by_use_nulls_)
     , aggregation_settings(params_)
     , hints(params_)
     , sort_description_for_merging(std::move(sort_description_for_merging_))
@@ -280,6 +280,7 @@ AggregatingStep::AggregatingStep(
     , storage_has_evenly_distributed_read(storage_has_evenly_distributed_read_)
 {
     aggregation_settings.max_block_size = max_block_size_;
+    output_header = makeOutputHeader();
 }
 
 void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, SortDescription group_by_sort_description_)
@@ -553,7 +554,7 @@ bool AggregatingStep::canUseRadixUniqExact() const
         aggregate.function->getArgumentTypes().end(),
         [](const auto & type) { return canContainNull(*type) && !type->isNullable(); });
     return !has_internal_nulls
-        && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.argument_names.size() == 1
+        && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.arguments.size() == 1
         && WhichDataType(aggregate.function->getResultType()).isUInt64();
 }
 
@@ -1281,7 +1282,7 @@ void AggregatingStep::requestOnlyMergeForAggregateProjection(const SharedHeader 
     }
 
     input_headers.front() = adapted_header;
-    description.only_merge = true;
+    description.rebindToStates(input_headers.front());
     updateOutputHeader();
     assertBlocksHaveEqualStructure(*output_header, *getOutputHeader(), "AggregatingStep");
 }
@@ -1311,8 +1312,14 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
 
 void AggregatingStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(appendGroupingColumn(
-        description.getAggregatedHeader(*input_headers.front()),
+    description.rebind(input_headers.front());
+    output_header = makeOutputHeader();
+}
+
+SharedHeader AggregatingStep::makeOutputHeader() const
+{
+    return std::make_shared<const Block>(appendGroupingColumn(
+        description.getAggregatedHeader(),
         description.getKeyNames(),
         !description.grouping_sets.empty(),
         description.group_by_use_nulls));
@@ -1685,6 +1692,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
+            for (const auto & used_key : grouping_set.used_keys)
+                if (!std::ranges::contains(keys, used_key))
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Column {} of a grouping set in a serialized query plan is not a key of the aggregation", used_key);
             if (num_keys > num_used_keys)
                 grouping_set.missing_keys.reserve(num_keys - num_used_keys);
             for (const auto & key : keys)
@@ -1919,20 +1930,19 @@ void AggregatingStep::setFinal(bool new_value)
     updateOutputHeader();
 }
 
-void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names)
+void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names)
 {
-    description.aggregates[aggregate].function = std::move(function);
-    description.aggregates[aggregate].argument_names = std::move(argument_names);
+    description.replaceAggregateFunction(aggregate, std::move(function), argument_names);
     updateOutputHeader();
 }
 
-void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
+void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys)
 {
     /// The sort descriptions are not rebased and could name dropped keys; the only caller
     /// (`AggregationPushdown`) rejects in-order aggregation in `checkPattern`.
     chassert(sort_description_for_merging.empty() && group_by_sort_description.empty()
         && !explicit_sorting_required_for_aggregation_in_order);
-    description.keys = std::move(new_keys);
+    description.rebind(new_input_header, new_keys);
     updateInputHeader(new_input_header);
 }
 

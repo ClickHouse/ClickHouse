@@ -177,7 +177,7 @@ size_t tryPushHavingPrefilterIntoAggregation(
                 continue;
             /// Only a no-argument `count()` has the bare UInt64 state the conversion reads: `count(x)` can acquire
             /// a nullable adapter and a combinator changes the layout.
-            if (aggregate.function->getName() != "count" || !aggregate.argument_names.empty()
+            if (aggregate.function->getName() != "count" || !aggregate.arguments.empty()
                 || !aggregate.parameters.empty())
                 break;
 

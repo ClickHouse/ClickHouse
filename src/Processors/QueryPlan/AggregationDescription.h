@@ -1,7 +1,9 @@
 #pragma once
 
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/Aggregator.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -30,17 +32,43 @@ AggregationMethods deserializeAggregationMethods(ReadBuffer & in);
 /// Such a peer may still send `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
 AggregationMethods aggregationMethodsFromSettings(const QueryPlanSerializationSettings & settings);
 
+/// `AggregateDescription` with positions of the arguments instead of their names.
+struct PositionalAggregateDescription
+{
+    AggregateFunctionPtr function;
+    Array parameters;
+    ColumnNumbers arguments;
+    /// The names of the arguments of the source aggregation when the input has the states (see
+    /// `AggregationDescription::only_merge`). There are no such columns in the input: the names are for `EXPLAIN` and for
+    /// the serialized plan. Otherwise empty.
+    Names argument_labels;
+    String column_name;
+};
+
+using PositionalAggregateDescriptions = VectorWithMemoryTracking<PositionalAggregateDescription>;
+
 /// What a plan step aggregates: all that defines the result and the columns of the output. The step writes it in its bytes.
+/// The columns are positions in `input_header`. When a step gets another header, it calls `rebind`.
 struct AggregationDescription
 {
-    AggregationDescription(const Aggregator::Params & params, GroupingSetsParamsList grouping_sets_, bool final_, bool group_by_use_nulls_);
+    /// Finds the columns of `params` and `grouping_sets_` in the header. A name that several columns have is the first of them.
+    AggregationDescription(
+        SharedHeader input_header_,
+        const Aggregator::Params & params,
+        const GroupingSetsParamsList & grouping_sets_,
+        bool final_,
+        bool group_by_use_nulls_);
 
-    Names keys;
-    GroupingSetsParamsList grouping_sets;
-    AggregateDescriptions aggregates;
+    SharedHeader input_header;
+
+    ColumnNumbers keys;
+    /// The keys of each grouping set, as indexes in `keys`. The set does not have the other keys.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> grouping_sets;
+    PositionalAggregateDescriptions aggregates;
 
     bool final = false;
-    /// The input has the states of the aggregates, not their arguments.
+    /// The input has the states of the aggregates, not their arguments. Its first columns are the keys and then the
+    /// states, in the order of the description, because `Aggregator` reads such an input in this way.
     bool only_merge = false;
     bool overflow_row = false;
     bool group_by_use_nulls = false;
@@ -49,12 +77,24 @@ struct AggregationDescription
     std::optional<Aggregator::Params::TopKParams> top_k;
     AggregationMethods methods;
 
-    [[nodiscard]] Names getKeyNames() const { return keys; }
-    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return aggregates; }
-    [[nodiscard]] GroupingSetsParamsList getGroupingSetsParams() const { return grouping_sets; }
+    [[nodiscard]] Names getKeyNames() const;
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const;
+    [[nodiscard]] GroupingSetsParamsList getGroupingSetsParams() const;
 
     /// The keys and the aggregates, without `__grouping_set`.
-    [[nodiscard]] Block getAggregatedHeader(const Block & input_header) const;
+    [[nodiscard]] Block getAggregatedHeader() const;
+
+    /// Finds the columns with the same names in the new header.
+    void rebind(SharedHeader new_input_header);
+    /// The same with other keys.
+    void rebind(SharedHeader new_input_header, const Names & key_names);
+    /// The new input has the states of the same aggregation, so the step only merges them.
+    void rebindToStates(SharedHeader new_input_header);
+
+    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
+
+private:
+    void bind(const Names & key_names, const AggregateDescriptions & named_aggregates);
 };
 
 /// How a plan step aggregates: the limits and the switches of the user. A serialized plan carries them as plan settings.

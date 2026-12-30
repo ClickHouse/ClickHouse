@@ -227,9 +227,9 @@ public:
     void setFinal(bool new_value);
     void setProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
     /// Replaces the function and the arguments of one aggregate; the name and the type of its result column stay.
-    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names);
+    void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, const Names & argument_names);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
-    void rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys);
+    void rebaseOntoInput(const SharedHeader & new_input_header, const Names & new_keys);
     [[nodiscard]] size_t getMaxBlockSize() const noexcept { return aggregation_settings.max_block_size; }
     [[nodiscard]] size_t getMaxBlockSizeForAggregationInOrder() const noexcept { return aggregation_in_order_max_block_bytes; }
     [[nodiscard]] size_t getMergeThreads() const noexcept { return merge_threads; }
@@ -242,6 +242,7 @@ public:
 
 private:
     void updateOutputHeader() override;
+    [[nodiscard]] SharedHeader makeOutputHeader() const;
 
     void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
 
