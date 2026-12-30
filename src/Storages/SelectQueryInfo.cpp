@@ -142,14 +142,18 @@ NameToNameVector deserializeColumnIdentifiers(ReadBuffer & in)
             "Suspiciously many column identifiers ({}) in a serialized query plan (maximum: {})",
             size, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
 
-    NameToNameVector identifiers(size);
-    NameSet seen;
-    for (auto & [identifier, name] : identifiers)
+    NameToNameVector identifiers;
+    for (UInt64 i = 0; i < size; ++i)
     {
+        String identifier;
+        String name;
         readStringBinary(identifier, in);
         readStringBinary(name, in);
-        if (!seen.insert(identifier).second)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate column identifier {} in a serialized query plan", identifier);
+        if (!identifiers.empty() && identifiers.back().first >= identifier)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Column identifiers in a serialized query plan must be sorted and unique, got {} after {}",
+                identifier, identifiers.back().first);
+        identifiers.emplace_back(std::move(identifier), std::move(name));
     }
     return identifiers;
 }
