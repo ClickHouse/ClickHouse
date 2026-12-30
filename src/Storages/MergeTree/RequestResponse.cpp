@@ -123,6 +123,24 @@ void ParallelReadResponse::deserialize(ReadBuffer & in, UInt64 replica_pr_protoc
         readStringBinary(stream_id, in);
 }
 
+void ParallelReplicasDataflowStatistics::serialize(WriteBuffer & out) const
+{
+    writeIntBinary(key, out);
+    writeVarUInt(statistics.input_bytes, out);
+    writeVarUInt(statistics.duplicated_bytes, out);
+    writeVarUInt(statistics.output_bytes, out);
+    writeVarUInt(statistics.total_rows_to_read, out);
+}
+
+void ParallelReplicasDataflowStatistics::deserialize(ReadBuffer & in)
+{
+    readIntBinary(key, in);
+    readVarUInt(statistics.input_bytes, in);
+    readVarUInt(statistics.duplicated_bytes, in);
+    readVarUInt(statistics.output_bytes, in);
+    readVarUInt(statistics.total_rows_to_read, in);
+}
+
 
 void InitialAllRangesAnnouncement::serialize(
     WriteBuffer & out, UInt64 initiator_pr_protocol_version, UInt64 initiator_tcp_protocol_version) const

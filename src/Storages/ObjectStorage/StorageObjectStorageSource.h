@@ -16,6 +16,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
@@ -154,7 +155,9 @@ public:
         std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
         /// When set, the source shares the readers that it creates ahead with the other sources
         /// that have it, which take the files of the same iterator, see `createReaderAhead`.
-        ReadersAheadPtr readers_ahead_ = nullptr);
+        ReadersAheadPtr readers_ahead_ = nullptr,
+        /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -271,7 +274,8 @@ protected:
             std::unique_ptr<ReadBuffer> read_buf_,
             std::shared_ptr<ISource> source_,
             std::unique_ptr<QueryPipeline> pipeline_,
-            std::unique_ptr<PullingPipelineExecutor> reader_);
+            std::unique_ptr<PullingPipelineExecutor> reader_,
+            std::optional<size_t> num_rows_from_cache_);
         /// Reads `input_format` directly, without a pipeline.
         ReaderHolder(ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_);
 
@@ -293,6 +297,8 @@ protected:
         bool skipped_row_groups_by_top_k_entry = false;
         [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
         [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
+        /// The rows that the reader will read, if known. A format knows them after the first `pull`, which reads the metadata.
+        [[nodiscard]] std::optional<size_t> getApproxTotalRowsToRead() const;
 
     private:
         ObjectInfoPtr object_info;
@@ -301,6 +307,8 @@ protected:
         std::unique_ptr<QueryPipeline> pipeline;
         std::unique_ptr<PullingPipelineExecutor> reader;
         NamesAndTypesList columns_to_extract;
+        /// Set if the rows are only counted, and their number comes from the cache.
+        std::optional<size_t> num_rows_from_cache;
     };
 
 public:
@@ -331,6 +339,8 @@ protected:
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
     /// Private to the source if none was given to it.
     const ReadersAheadPtr readers_ahead;
+    const RowsToReadTotalPtr rows_to_read_total;
+    RowsToReadCounter rows_to_read_counter;
     /// Whether the source is counted in `ReadersAhead::sources_reading`.
     bool is_counted_as_reading = false;
     /// A task of this source is creating a reader ahead. Set by the source, unset by the task.
@@ -395,6 +405,7 @@ protected:
     /// The reader of the next file for this source: one of the readers created ahead, or a new one.
     /// A source that starts creates a new one first, so that the readers created ahead are left to
     /// the sources that have read their files. Returns an empty holder if there are no more files.
+    /// Tells `rows_to_read_counter` about the file.
     ReaderHolder takeNextReader(bool created_ahead_first);
     /// Takes away the readers that this source created ahead and nobody took. Waits for them to be created.
     void removeReadersCreatedAhead();
