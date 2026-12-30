@@ -1413,7 +1413,7 @@ namespace
     /// Wraps the query reading the tags table (for 'id_tags', 'tag_name' and 'tag_value') or the samples table into the final SELECT,
     /// which returns the columns named by `config.return_columns` with the data types declared by this storage:
     ///
-    /// SELECT [_CAST(id, '<id type>') AS id,] <columns>
+    /// SELECT [_CAST(id, '<id type>') AS id,] <columns>   -- just `id` if `cast_id` is false
     /// FROM (select_query)
     /// [WHERE <conditions skipping empty values>]
     ///
@@ -1427,6 +1427,7 @@ namespace
     /// The bounds of `time_range_to_filter_samples` have the scale of `config.table_timestamp_type`, `samples_bucket_step_seconds`
     /// is the step of the buckets of the table being read, zero for a table storing one sample per row.
     ASTPtr convertToReturnColumns(ASTPtr select_query,
+                                  bool cast_id,
                                   const StorageTimeSeriesSelector::Configuration & config,
                                   const std::unordered_map<String, String> & column_name_by_tag_name,
                                   const std::vector<SamplesColumnToRead> & columns_read,
@@ -1463,8 +1464,12 @@ namespace
             /// _CAST(<id>, '<id type>') AS id
             /// The same type of `id` for every value of `return_columns` lets join the results of the table function by `id`.
             /// The cast is the last: timeSeriesStoreTags returns its argument without LowCardinality.
-            select_list.push_back(make_cast(std::move(id), config.table_id_type));
-            select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+            if (cast_id)
+            {
+                id = make_cast(std::move(id), config.table_id_type);
+                id->setAlias(TimeSeriesColumnNames::ID);
+            }
+            select_list.push_back(std::move(id));
         }
 
         if (config.return_columns == ReturnColumns::IDTags)
@@ -1871,6 +1876,8 @@ void StorageTimeSeriesSelector::readImpl(
             tags_table_settings);
     }
 
+    bool cast_id = true;
+
     if (needs_samples_table)
     {
         /// A table storing one sample per row (see `TimeSeriesSettings::hasBucketedSamples`) can read the samples table by a primary-key
@@ -1914,6 +1921,17 @@ void StorageTimeSeriesSelector::readImpl(
             && (time_range_to_filter_samples.min_time || time_range_to_filter_samples.max_time)
             && !context->getSettingsRef().isChanged("optimize_move_to_prewhere") && samples_table->supportsPrewhere();
 
+        /// Without `filter_by_selector` the outer query filters by `id`. That condition is moved to this PREWHERE too,
+        /// otherwise the arrays of samples would be read for all the time series. A cast of `id` would prevent it,
+        /// because a function which can throw stays after the conditions written before it.
+        if (filter_in_prewhere && !config.filter_by_selector
+            && samples_table_metadata->getColumns().get(TimeSeriesColumnNames::ID).type->equals(*config.table_id_type))
+        {
+            cast_id = false;
+            modified_context->setSetting("optimize_prewhere_after_pushdown", true);
+            modified_context->setSetting("enable_multiple_prewhere_read_steps", false);
+        }
+
         select_query = makeSelectQueryFromSamplesTable(
             samples_table_id,
             columns_to_read,
@@ -1927,7 +1945,7 @@ void StorageTimeSeriesSelector::readImpl(
     }
 
     select_query = convertToReturnColumns(
-        std::move(select_query), config, column_name_by_tag_name, columns_to_read, time_range_to_filter_samples, samples_bucket_step_seconds);
+        std::move(select_query), cast_id, config, column_name_by_tag_name, columns_to_read, time_range_to_filter_samples, samples_bucket_step_seconds);
 
     LOG_DEBUG(log, "Building SQL for selector: {}", toStringForLog(config.selectors));
     LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());

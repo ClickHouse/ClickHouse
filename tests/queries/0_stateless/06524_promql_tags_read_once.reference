@@ -51,3 +51,12 @@ enable_parallel_replicas = 1	2	0
 1
 {'__name__':'m','host':'h3'}	6
 16	16
+1
+-- the samples of a range query are built once and before sorting, so by many threads
+1	0
+-- the condition on `le` is checked after `sum by (le)`
+0
+{'host':'h1'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:01:50.000',1)]
+{'host':'h1'}	[('1970-01-01 00:01:40.000',inf),('1970-01-01 00:01:50.000',inf)]
+0
+0

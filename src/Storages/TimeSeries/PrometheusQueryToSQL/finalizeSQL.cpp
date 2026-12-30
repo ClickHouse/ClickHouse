@@ -405,7 +405,7 @@ namespace
                 /// SELECT tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>, values::Array(Nullable(Float64))) AS samples
                 /// FROM <vector_grid>
-                /// WHERE notEmpty(samples)
+                /// WHERE arrayExists(x -> isNotNull(x), values)
 
                 tags = make_intrusive<ASTIdentifier>(ColumnNames::Tags);
 
@@ -415,7 +415,15 @@ namespace
                     make_intrusive<ASTIdentifier>(ColumnNames::Values),
                     make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
 
-                where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(samples_outer_column_name));
+                /// Not `notEmpty(samples)`: the planner can evaluate this condition apart from the SELECT list,
+                /// and then it would build `samples` twice.
+                where = makeASTFunction(
+                    "arrayExists",
+                    makeASTFunction(
+                        "lambda",
+                        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
+                        makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>("x"))),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Values));
                 break;
             }
 
@@ -515,6 +523,10 @@ namespace
 
         /// Data from range queries comes sorted alphabetically by tags.
         builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+
+        /// A sorting key is computed before sorting, by many threads, any other column can be computed after it, by one thread.
+        if (result.store_method == StoreMethod::VECTOR_GRID)
+            builder.order_by.push_back(make_intrusive<ASTIdentifier>(samples_outer_column_name));
         builder.order_direction = 1;
 
         builder.with = std::move(context.subqueries);
