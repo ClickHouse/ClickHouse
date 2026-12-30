@@ -26,7 +26,10 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
+#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/StringUtils.h>
@@ -36,6 +39,7 @@
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
 #include <base/errnoToString.h>
+#include <base/scope_guard.h>
 
 #include <sys/stat.h>
 
@@ -122,10 +126,13 @@ private:
     Pipe makePipe() final
     {
         auto & file_log = storage->as<StorageFileLog &>();
-        if (file_log.mv_attached)
+        if (file_log.getTableDependentCount())
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageFileLog with attached materialized views");
 
         std::lock_guard lock(file_log.file_infos_mutex);
+        /// Again: a view attached while this query waited for the mutex may have streamed already.
+        if (file_log.getTableDependentCount())
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageFileLog with attached materialized views");
         if (file_log.running_streams)
             throw Exception(ErrorCodes::CANNOT_SELECT, "Another select query is running on this table, need to wait it finish.");
 
@@ -135,11 +142,8 @@ private:
         if (file_log.file_infos.file_names.empty())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
-            Block header;
-            auto column_names_and_types = storage_snapshot->getColumnsByNames(GetColumnsOptions::All, column_names);
-            for (const auto & [name, type] : column_names_and_types)
-                header.insert(ColumnWithTypeAndName(type, name));
-            return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
+            return Pipe(
+                std::make_unique<NullSource>(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
         }
 
         auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
@@ -238,21 +242,12 @@ StorageFileLog::StorageFileLog(
         }
 
         loadMetaFiles(expectsExistingState(mode));
-        loadFiles();
 
-        chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
-        chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
-
-        if (path_is_directory)
-        {
-            std::unordered_map<UInt64, String> read_files;
-            for (const auto & [inode, meta] : file_infos.meta_by_inode)
-                read_files.emplace(inode, meta.file_name);
-            directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
-        }
-
+        /// Must exist before `loadPath`, which it retries if it throws at the server start.
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
+
+        loadPath();
     }
     catch (...)
     {
@@ -300,6 +295,55 @@ void StorageFileLog::loadMetaFiles(bool attach)
     }
 }
 
+void StorageFileLog::loadPath()
+{
+    /// Readers must not see the files of an attempt that failed half-way.
+    SCOPE_EXIT({
+        if (!path_loaded)
+        {
+            file_infos.context_by_name.clear();
+            file_infos.file_names.clear();
+        }
+    });
+
+    loadFiles();
+
+    chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
+    chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
+
+    if (path_is_directory)
+    {
+        std::unordered_map<UInt64, String> read_files;
+        for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            read_files.emplace(inode, meta.file_name);
+        directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
+    }
+
+    path_loaded = true;
+}
+
+bool StorageFileLog::tryLoadPath()
+{
+    try
+    {
+        std::lock_guard lock(file_infos_mutex);
+        loadPath();
+    }
+    catch (...)
+    {
+        /// The path is still missing, which the constructor has reported.
+        if (getCurrentExceptionCode() == ErrorCodes::BAD_ARGUMENTS)
+            LOG_DEBUG(log, "Will retry: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        else
+            tryLogCurrentException(log, "Cannot load the files of the table, will retry");
+        return false;
+    }
+
+    LOG_INFO(log, "Found {}, reading it", path);
+    milliseconds_to_wait = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds();
+    return true;
+}
+
 void StorageFileLog::loadFiles()
 {
     auto absolute_path = std::filesystem::absolute(path);
@@ -318,6 +362,8 @@ void StorageFileLog::loadFiles()
     }
     else
     {
+        path_is_directory = true;
+        file_name_matcher.reset();
         if (std::filesystem::is_directory(absolute_path))
         {
             root_data_path = absolute_path;
@@ -545,6 +591,9 @@ void StorageFileLog::reduceStreams()
 
 void StorageFileLog::drop()
 {
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), /*bypass_metadata_cache=*/ false);
+    metadata_handle->removeDefinerDependency(getStorageID());
+
     try
     {
         disk->removeRecursive(metadata_base_path);
@@ -553,6 +602,18 @@ void StorageFileLog::drop()
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
+}
+
+void StorageFileLog::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*context*/) const
+{
+    StreamingSQLSecurity::checkAlter(commands, getName());
+}
+
+void StorageFileLog::alter(const AlterCommands & commands, ContextPtr local_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard)
+{
+    IStorage::alter(commands, local_context, table_lock_holder, ddl_guard);
+    const auto metadata_handle = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+    metadata_handle->updateDefinerDependency(getStorageID());
 }
 
 void StorageFileLog::startup()
@@ -815,8 +876,23 @@ size_t StorageFileLog::getTableDependentCount() const
     return DatabaseCatalog::instance().getDependentViews(table_id).size();
 }
 
+void StorageFileLog::increaseWaitTime()
+{
+    if (milliseconds_to_wait
+        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
+        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+}
+
 void StorageFileLog::threadFunc()
 {
+    if (!path_loaded && !tryLoadPath())
+    {
+        increaseWaitTime();
+        if (!task->stream_cancelled)
+            task->holder->scheduleAfter(milliseconds_to_wait);
+        return;
+    }
+
     bool reschedule = false;
     try
     {
@@ -829,7 +905,6 @@ void StorageFileLog::threadFunc()
         {
             auto start_time = std::chrono::steady_clock::now();
 
-            mv_attached.store(true);
             // Keep streaming as long as there are attached views and streaming is not cancelled
             while (!task->stream_cancelled)
             {
@@ -845,9 +920,7 @@ void StorageFileLog::threadFunc()
                 if (streamToViews())
                 {
                     LOG_TRACE(log, "Stream stalled. Reschedule.");
-                    if (milliseconds_to_wait
-                        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
-                        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+                    increaseWaitTime();
                     break;
                 }
 
@@ -869,8 +942,6 @@ void StorageFileLog::threadFunc()
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
-
-    mv_attached.store(false);
 
     // Wait for attached views
     if (!task->stream_cancelled)
@@ -950,6 +1021,13 @@ bool StorageFileLog::streamToViews()
 
     auto block_io = interpreter.execute();
 
+    /// Parse the data with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = StreamingSQLSecurity::makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    /// `FileLog` reads local files and never takes a definer key from a named collection.
+    const auto parsing_format_settings = StreamingSQLSecurity::makeParsingFormatSettings(
+        new_context, *metadata_snapshot, /*takes_definer_key_from_named_collection=*/ false);
+
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
     openFilesAndSetPos();
@@ -958,17 +1036,19 @@ bool StorageFileLog::streamToViews()
     pipes.reserve(max_streams_number);
     for (size_t stream_number = 0; stream_number < max_streams_number; ++stream_number)
     {
-        pipes.emplace_back(std::make_shared<FileLogSource>(
+        auto source = std::make_shared<FileLogSource>(
             *this,
             storage_snapshot,
-            new_context,
+            parsing_context,
             block_io.pipeline.getHeader().getNames(),
             getPollMaxBatchSize(),
             getPollTimeoutMillisecond(),
             stream_number,
             max_streams_number,
             (*filelog_settings)[FileLogSetting::handle_error_mode],
-            /* skip_broken_records */ true));
+            /* skip_broken_records */ true);
+        source->setParsingFormatSettings(parsing_format_settings);
+        pipes.emplace_back(std::move(source));
     }
 
     auto input= Pipe::unitePipes(std::move(pipes));
@@ -1089,6 +1169,7 @@ void registerStorageFileLog(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .has_builtin_setting_fn = FileLogSettings::hasBuiltin,
         },
@@ -1141,7 +1222,7 @@ Optional parameters:
 
 The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them.
 
-A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
+A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it. Since version 27.1, a table whose file or directory does not exist when the server starts waits for it, and starts reading once it appears. A file that is found at that moment and that the table has read before continues from its saved offset.
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
@@ -1211,7 +1292,7 @@ Additional virtual columns when `handle_error_mode='stream'`:
 
 Note: `_raw_record` and `_error` virtual columns are filled only in case of exception during parsing, they are always `NULL` when message was parsed successfully.
 
-## Data durability {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("FileLog('path_to_logs', 'format')") + R"DOCS_MD(## Data durability {#data-durability}
 
 The `FileLog` engine records the offset it has consumed for a chunk before the insert that chunk belongs to has been committed, so an interrupted server can leave the recorded offset ahead of the data that reached the target table. On restart each log file resumes from the offset recorded in its metadata directory, so those rows are never re-read: they are lost with no error and `count()` is simply smaller. An ordinary process failure is enough to expose this, and it does not require a power loss, because the offset is recorded in a metadata file that is renamed into place while the target part is still being written.
 
@@ -1479,6 +1560,17 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot reset table {} while a SELECT query reads from it", getStorageID().getNameForLogs());
 
         updateFileInfos();
+
+        /// The path is not found yet, so there are only the saved offsets of the files to forget.
+        if (!path_loaded && !file_name)
+        {
+            for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            {
+                disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+                LOG_INFO(log, "File {} will be read from offset 0", meta.file_name);
+            }
+            file_infos.meta_by_inode.clear();
+        }
 
         struct Target
         {

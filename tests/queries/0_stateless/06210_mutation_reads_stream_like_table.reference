@@ -1,0 +1,11 @@
+0
+3
+refused: scalar subquery
+refused: scalar subquery with an Array result
+refused: IN subquery
+refused: lightweight DELETE
+refused: Kafka
+refused: ReplicatedMergeTree
+TableProxy
+refused: Kafka in a lazy database
+0

@@ -146,7 +146,7 @@ echo '--- the built picture takes the whole width and keeps its proportions as w
 echo "$page" | grep -o -E "svg\.style\.(width = '100%'|height = 'auto');" | sort -u
 
 echo '--- the colors of the dark theme of the picture follow the theme of the page'
-echo "$page" | grep -o -F "this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);" | head -n1
+echo "$page" | grep -o -F "? [style_sheet, dark_style_sheet, svgPictureInteractionStyleSheet()]" | head -n1
 echo "$page" | grep -c -F "el.applyThemeToImage();"
 
 rm -rf "$dir"

@@ -166,7 +166,9 @@ ${CLICKHOUSE_CLIENT} --query "
 
     -- Two objects, read in key order. In each one every row group holds the same values, so its row groups are not
     -- ordered and are checked against the threshold only once they were started. All values of a.parquet are larger
-    -- than those of b.parquet, so every row group of b.parquet is skipped.
+    -- than those of b.parquet, so every row group of b.parquet is skipped. With one sort column, once the threshold
+    -- reaches c099 (after three row groups of a.parquet) the other seven row groups of a.parquet, whose maximum equals
+    -- the threshold, are skipped too.
     INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_GLOB}/a.parquet', format = Parquet)
     SELECT concat('c', leftPad(toString(number % 100), 3, '0')) AS s, number AS v FROM numbers(1000)
         SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 100, output_format_parallel_formatting = 0,

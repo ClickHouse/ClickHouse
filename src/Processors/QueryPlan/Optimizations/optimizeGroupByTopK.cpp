@@ -5,7 +5,10 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Databases/enableAllExperimentalSettings.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -56,21 +59,21 @@ static AggregatingStep * validateAggregatingStep(QueryPlan::Node * node, bool fi
     if (aggregating_step->isFinal() != final)
         return nullptr;
 
-    const auto & params = aggregating_step->getParams();
+    const auto & description = aggregating_step->getDescription();
 
-    if (params.top_k)
+    if (description.top_k)
         return nullptr;
 
-    if (params.only_merge)
+    if (description.only_merge)
         return nullptr;
 
-    if (params.overflow_row)
+    if (description.overflow_row)
         return nullptr;
 
-    if (params.max_rows_to_group_by > 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by > 0)
         return nullptr;
 
-    if (params.keys.empty())
+    if (description.keys.empty())
         return nullptr;
 
     return aggregating_step;
@@ -129,6 +132,46 @@ static bool outputsAreDeterministic(const ActionsDAG & dag, const NameSet & name
     return true;
 }
 
+static bool hasNonDeterministicOutput(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(
+        dag.getOutputs(), [](const ActionsDAG::Node * output) { return !VirtualColumnUtils::isDeterministic(output); });
+}
+
+/// The defaults the reader evaluates, with its context, for the read columns it fills from them in some part. Throws if one does not resolve.
+static std::optional<ActionsDAG> buildMissingDefaults(const ReadFromMergeTree & read)
+{
+    const auto & columns = read.getStorageMetadata()->getColumns();
+    auto missing_in_some_part = [&](const String & name)
+    {
+        return columns.getDefault(name) && read.fillsColumnFromDefaultInSomePart(name);
+    };
+
+    NameSet read_columns;
+    NamesAndTypesList missing_read_columns;
+    for (const auto & name : read.getAllColumnNames())
+    {
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        if (!column)
+            continue;
+        String name_in_storage = column->getNameInStorage();
+        if (read_columns.insert(name_in_storage).second && missing_in_some_part(name_in_storage))
+            missing_read_columns.push_back(columns.getPhysical(name_in_storage));
+    }
+
+    if (missing_read_columns.empty())
+        return {};
+
+    Block present_in_all_parts;
+    for (const auto & column : columns.getAllPhysical())
+        if (!missing_in_some_part(column.name))
+            present_in_all_parts.insert(ColumnWithTypeAndName(column.type, column.name));
+
+    auto context = Context::createCopy(read.getMergeTreeData().getContext());
+    enableAllExperimentalSettings(context);
+    return evaluateMissingDefaults(present_in_all_parts, missing_read_columns, columns, context);
+}
+
 static UInt64 groupByTopKPlanHash(
     const String & key_name,
     const DataTypePtr & key_type,
@@ -136,6 +179,7 @@ static UInt64 groupByTopKPlanHash(
     size_t limit,
     const AggregatingStep & aggregating_step,
     const VectorWithMemoryTracking<const ActionsDAG *> & path_expressions,
+    const ActionsDAG * missing_defaults,
     const VectorWithMemoryTracking<int> & directions,
     const VectorWithMemoryTracking<int> & nulls_directions)
 {
@@ -147,7 +191,7 @@ static UInt64 groupByTopKPlanHash(
     hash.update(num_key_columns);
     hash.update(limit);
 
-    const auto & aggregation_keys = aggregating_step.getParams().keys;
+    const Names aggregation_keys = aggregating_step.getKeyNames();
     const auto & aggregation_input_header = *aggregating_step.getInputHeaders().front();
     hash.update(aggregation_keys.size());
     for (const auto & aggregation_key : aggregation_keys)
@@ -159,6 +203,8 @@ static UInt64 groupByTopKPlanHash(
     hash.update(path_expressions.size());
     for (const auto * expression : path_expressions)
         expression->updateHash(hash);
+    if (missing_defaults)
+        missing_defaults->updateHash(hash);
 
     hash.update(directions.size());
     for (size_t i = 0; i < directions.size(); ++i)
@@ -281,7 +327,7 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
 
     /// The name of the key column at the current step; it changes on the way down, as the steps
     /// may alias the column (`__table1.a` at the aggregation is `a` at the read).
-    String key_name = aggregating_step.getParams().keys.front();
+    String key_name = aggregating_step.getKeyNames().front();
     auto log = getLogger("optimizeGroupByTopK");
 
     /// Descend through the steps that pass the key column through without computing anything
@@ -289,13 +335,12 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     QueryPlan::Node * node = aggregating_node->children.front();
     FilterStep * closest_filter_step = nullptr;
     ReadFromMergeTree * read_step = nullptr;
-    /// A filter that is deterministic only within one query (a join runtime filter `__applyFilter` pushed below
-    /// the aggregation, `now`) changes which rows reach the heap, and so the boundary, but its contents are not
-    /// part of the query condition cache key.
+    /// An expression deterministic only within one query (`__applyFilter`, `now`, `joinGet`, also as a column default or a virtual column
+    /// like `_disk_name`) changes the boundary, as a filter or a grouping key, through data the query condition cache key does not include.
     bool has_non_deterministic_expression = false;
     /// The expressions between the read and the aggregation, for the query condition cache salt below.
     VectorWithMemoryTracking<const ActionsDAG *> path_expressions;
-    const auto & aggregation_keys = aggregating_step.getParams().keys;
+    const Names aggregation_keys = aggregating_step.getKeyNames();
     NameSet columns_deciding_threshold(aggregation_keys.begin(), aggregation_keys.end());
 
     while (!read_step)
@@ -359,8 +404,8 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
         {
             UInt64 plan_hash = groupByTopKPlanHash(
                 key_name,
-                aggregating_step.getInputHeaders().front()->getByName(aggregating_step.getParams().keys.front()).type,
-                num_key_columns, limit, aggregating_step, path_expressions, directions, nulls_directions);
+                aggregating_step.getInputHeaders().front()->getByName(aggregation_keys.front()).type,
+                num_key_columns, limit, aggregating_step, path_expressions, /*missing_defaults=*/ nullptr, directions, nulls_directions);
             return tryAttachFormatDynamicFilter(
                 *node->step, key_name, direction, nulls_direction, plan_hash, columns_deciding_threshold,
                 has_non_deterministic_expression, settings, log);
@@ -409,6 +454,36 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     {
         LOG_TRACE(log, "No dynamic filter: the key {} has type {}", key_name, key_column.type->getName());
         return nullptr;
+    }
+
+    std::optional<ActionsDAG> missing_defaults;
+    try
+    {
+        missing_defaults = buildMissingDefaults(*read_step);
+    }
+    catch (const Exception &)
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read does not resolve");
+        return nullptr;
+    }
+
+    /// The reader evaluates the defaults on the block the filter shrank, like the steps above.
+    if (missing_defaults && dependsOnItsBlock(*missing_defaults))
+    {
+        LOG_TRACE(log, "No dynamic filter: a column default of the read depends on its block");
+        return nullptr;
+    }
+
+    if (missing_defaults && hasNonDeterministicOutput(*missing_defaults))
+        has_non_deterministic_expression = true;
+
+    const auto & virtuals = read_step->getStorageMetadata()->virtuals;
+    for (const auto & name : read_columns)
+    {
+        const auto * virtual_column
+            = virtuals.tryGetDescription(name, VirtualsKind::All, VirtualsMaterializationPlace::All);
+        if (virtual_column && !virtual_column->deterministic)
+            has_non_deterministic_expression = true;
     }
 
     SortColumnDescription key_sort_description(key_name, direction, nulls_direction);
@@ -460,19 +535,20 @@ static TopKThresholdTrackerPtr tryAttachDynamicFilter(
     /// (`GROUP BY a, g` over `SELECT a, b % 100 AS g`), and the name of a computed key does not always identify its
     /// expression (a column of a subquery), so the salt also includes every expression between the read and the aggregation.
     info.condition_hash = groupByTopKPlanHash(
-        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions, directions, nulls_directions);
+        info.column_name, info.data_type, info.num_sort_columns, info.limit_n, aggregating_step, path_expressions,
+        missing_defaults ? &*missing_defaults : nullptr, directions, nulls_directions);
 
     read_step->setTopKColumn(info);
 
     /// This pass runs after `disableTopKQueryConditionCacheUnderNonDeterministicFilters`, so it applies the same
-    /// protection itself: under such a filter the boundary-dependent PREWHERE entries must be neither reused nor written.
+    /// protection itself: under such an expression the boundary-dependent PREWHERE entries must be neither reused nor written.
     if (has_non_deterministic_expression)
         read_step->disableTopKPrewhereQueryConditionCache();
 
     /// `updateQueryConditionCache` tagged the WHERE filter with the hash of the plain predicate. Under the running
     /// filter the granules it sees are only those the boundary let through, so the entry must be salted with the
     /// top-K parameters (the same way `updateQueryConditionCache` salts a read stamped by `tryOptimizeTopK`), or
-    /// dropped when the cache is not to be used for top-K reads at all or a filter above the read is not deterministic.
+    /// dropped when the cache is not to be used for top-K reads at all or an expression above the read is not deterministic.
     if (closest_filter_step && closest_filter_step->hasConditionForQueryConditionCache())
     {
         if (settings.use_query_condition_cache_for_top_k && !has_non_deterministic_expression)
@@ -540,10 +616,10 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     QueryPlan::Nodes & nodes)
 {
     const auto & merging_step = typeid_cast<const MergingAggregatedStep &>(*merging_node->step);
-    const auto & params = merging_step.getParams();
+    const auto & description = merging_step.getDescription();
     /// Under `max_rows_to_group_by` no replica would take the heap, and the sort would only cost.
-    if (!merging_step.isFinal() || merging_step.isGroupingSets() || params.overflow_row || settings.max_rows_to_group_by > 0
-        || params.keys.empty() || merging_node->children.size() != 1)
+    if (!merging_step.isFinal() || merging_step.isGroupingSets() || description.overflow_row || settings.max_rows_to_group_by > 0
+        || description.keys.empty() || merging_node->children.size() != 1)
         return;
 
     /// The merge streams in the order of the keys and lets `LIMIT` stop it early, and the replicas aggregate in order,
@@ -581,8 +657,8 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         return;
 
     SortDescription sort_description;
-    sort_description.reserve(params.keys.size());
-    for (const auto & key : params.keys)
+    sort_description.reserve(description.keys.size());
+    for (const auto & key : description.getKeyNames())
         sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
     auto synthesized_sort = std::make_unique<SortingStep>(
@@ -606,7 +682,7 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     for (auto * aggregating_node : local_aggregating_nodes)
     {
         auto & aggregating_step = typeid_cast<AggregatingStep &>(*aggregating_node->step);
-        auto top_k_params = topKByAllKeys(aggregating_step.getParams().keys.size(), limit, settings);
+        auto top_k_params = topKByAllKeys(aggregating_step.getDescription().keys.size(), limit, settings);
         applyTopK(aggregating_node, aggregating_step, std::move(top_k_params), settings, nodes);
     }
 }
@@ -641,16 +717,16 @@ static size_t tryOptimizeGroupByTopKImpl(
     /// so only the link to the reading step is added here.
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(parent_node->step.get()))
     {
-        const auto & params = aggregating_step->getParams();
-        if (params.top_k && !params.top_k->threshold_tracker)
+        const auto & top_k = aggregating_step->getDescription().top_k;
+        if (top_k && !aggregating_step->getHints().top_k_threshold_tracker)
         {
             auto threshold_tracker = tryAttachDynamicFilter(
                 parent_node,
                 *aggregating_step,
-                params.top_k->k,
-                params.top_k->key_columns,
-                params.top_k->directions,
-                params.top_k->nulls_directions,
+                top_k->k,
+                top_k->key_columns,
+                top_k->directions,
+                top_k->nulls_directions,
                 settings,
                 nodes);
             if (threshold_tracker)
@@ -734,11 +810,12 @@ static size_t tryOptimizeGroupByTopKImpl(
         return 0;
 
     QueryPlan::Node * aggregating_node = next_node;
-    const auto & params = aggregating_step->getParams();
+    const Names keys = aggregating_step->getKeyNames();
+    const auto & stats_collecting_params = aggregating_step->getSettings().stats_collecting_params;
 
-    if (!settings.is_explain && params.stats_collecting_params.isCollectionAndUseEnabled())
+    if (!settings.is_explain && stats_collecting_params.isCollectionAndUseEnabled())
     {
-        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
+        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_collecting_params);
         if (hint && static_cast<Float64>(hint->sum_of_sizes) <= static_cast<Float64>(limit) * 1.5)
             return 0;
     }
@@ -753,17 +830,17 @@ static size_t tryOptimizeGroupByTopKImpl(
         if (sort_description.empty())
             return 0;
 
-        num_key_columns = std::min(sort_description.size(), params.keys.size());
+        num_key_columns = std::min(sort_description.size(), keys.size());
 
         directions.reserve(num_key_columns);
         nulls_directions.reserve(num_key_columns);
 
         for (size_t i = 0; i < num_key_columns; ++i)
         {
-            if (sort_description[i].column_name != params.keys[i])
+            if (sort_description[i].column_name != keys[i])
                 return 0;
 
-            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), params.keys[i]))
+            if (expression_step && !isSortKeyPassThrough(expression_step->getExpression(), keys[i]))
                 return 0;
 
             if (sort_description[i].collator)
@@ -775,14 +852,14 @@ static size_t tryOptimizeGroupByTopKImpl(
     }
     else
     {
-        num_key_columns = params.keys.size();
+        num_key_columns = keys.size();
         directions.assign(num_key_columns, 1);
         nulls_directions.assign(num_key_columns, 1);
 
         SortDescription sort_description;
         sort_description.reserve(num_key_columns);
 
-        for (const auto & key : params.keys)
+        for (const auto & key : keys)
             sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
         auto synthesized_sort = std::make_unique<SortingStep>(
@@ -867,7 +944,7 @@ void applyGroupByTopKOfInitiator(
         node = node->children.front();
 
     if (auto * aggregating_step = validateAggregatingStep(node, /*final=*/ false))
-        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getParams().keys.size(), limit, settings), settings, nodes);
+        applyTopK(node, *aggregating_step, topKByAllKeys(aggregating_step->getDescription().keys.size(), limit, settings), settings, nodes);
 }
 
 }

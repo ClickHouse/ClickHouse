@@ -284,6 +284,7 @@ String escapeSQLString(const String & s, char escape_char = '\'', bool escape_ba
 String urlEncodeQueryParam(const String & s);
 
 class RandomGenerator;
+struct SQLBase;
 
 class FuzzConfig
 {
@@ -296,6 +297,8 @@ public:
 
     LoggerPtr log;
     std::ofstream outf;
+    std::ofstream restore_plan_log;
+    uint64_t restore_plan_index = 0;
     DB::Strings collations;
     /// Formats loaded from `system.formats`. The defaults are used until the server is queried.
     DB::Strings in_formats = {"CSV", "TabSeparated", "Values", "JSONEachRow", "Native"};
@@ -370,6 +373,7 @@ public:
     bool set_smt_disk = true;
     bool has_distributed_cache = false;
     bool allow_query_oracles = true;
+    bool emit_restore_plans = false;
     bool allow_health_check = true;
     bool enable_compatibility_settings = false;
     bool enable_memory_settings = false;
@@ -429,6 +433,7 @@ public:
 
     FuzzConfig(DB::ClientBase * c, const String & path);
 
+    void logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject);
     bool processServerQuery(bool outlog, const String & query);
     static const std::vector<std::pair<String, String>> helper_query_settings;
     /// `query` into the out file, with the session settings that break helper queries reset and `settings` appended

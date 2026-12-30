@@ -14,12 +14,15 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
+#include <limits>
 #include <mutex>
 
 namespace DB
 {
-class TableJoin;
+struct JoinParameters;
 class HashJoin;
+class GraceJoinBloomFilter;
+struct JoinBloomFilterCandidate;
 
 /**
  * Efficient and highly parallel implementation of external memory JOIN based on HashJoin.
@@ -27,25 +30,25 @@ class HashJoin;
  *
  * The joining algorithm consists of three stages:
  *
- * 1) During the first stage we accumulate blocks of the right table via @addBlockToJoin.
+ * 1) During the first stage we accumulate blocks of the right table via @addChunk.
  * Each input block is split into multiple buckets based on the hash of the row join keys.
  * The first bucket is added to the in-memory HashJoin, and the remaining buckets are written to disk for further processing.
  * When the size of HashJoin exceeds the limits, we double the number of buckets.
- * There can be multiple threads calling addBlockToJoin, just like HashJoin.
+ * There can be multiple threads calling addChunk, just like HashJoin.
  *
- * 2) At the second stage we process left table blocks via @joinBlock.
+ * 2) At the second stage we process left table blocks via @joinChunk.
  * Again, each input block is split into multiple buckets by hash.
- * The first bucket is joined in-memory via HashJoin::joinBlock, and the remaining buckets are written to the disk.
+ * The first bucket is joined in-memory via HashJoin::joinChunk, and the remaining buckets are written to the disk.
  *
  * 3) When the last thread reading left table block finishes, the last stage begins.
- * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedBlocks until there are no more unfinished buckets left.
- * Inside @getDelayedBlocks we select the next unprocessed bucket, load right table blocks from disk into in-memory HashJoin,
+ * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedChunks until there are no more unfinished buckets left.
+ * Inside @getDelayedChunks we select the next unprocessed bucket, load right table blocks from disk into in-memory HashJoin,
  * And then join them with left table blocks.
  *
  * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
  * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
  * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
- * and @getDelayedBlocks then finishes the bucket. The join starts no threads for it.
+ * and @getDelayedChunks then finishes the bucket. The join starts no threads for it.
  *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
  * Note that non-joined rows are processed in multiple threads, unlike MergeJoin.
@@ -84,7 +87,7 @@ public:
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader left_sample_block_, SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
@@ -96,17 +99,15 @@ public:
     std::string getName() const override { return "GraceHashJoin"; }
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::GRACE_HASH); }
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    void initialize(const Block & sample_block) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
-    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
-    void checkTypesOfKeys(const Block & block) const override;
-    JoinResultPtr joinBlock(Block block) override;
-
-    void setTotals(const Block & block) override;
-    const Block & getTotals() const override;
+    void setTotals(Chunk chunk) override;
+    const std::optional<Chunk> & getTotals() const override;
 
     size_t getTotalRowCount() const override;
     size_t getTotalByteCount() const override;
@@ -116,20 +117,23 @@ public:
     bool supportParallelJoin() const override { return true; }
     size_t getMaxBuildThreads() const override { return max_threads; }
 
-    IBlocksStreamPtr
-    getNonJoinedBlocks(const Block & left_sample_block_, const Block & result_sample_block_, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
-    /// Open iterator over joined blocks.
-    /// Must be called after all @joinBlock calls.
-    IBlocksStreamPtr getDelayedBlocks() override;
+    /// Open iterator over joined chunks.
+    /// Must be called after all @joinChunk calls.
+    ChunksStreamPtr getDelayedChunks() override;
     /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
-    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    /// or nullptr when `getDelayedChunks` loads the bucket itself.
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
     void onBuildPhaseFinish() override;
 
-    static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
+    void takeOverJoinBloomFilters() override;
+    /// Call before the first right block, including blocks replayed during a spill.
+    void prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates);
+
+    static bool isSupported(const JoinSpec & spec);
 
     ISpillable * getSpillable() override { return &spillable; }
     ProcessorMemoryStats getMemoryStats() const;
@@ -142,8 +146,9 @@ private:
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
-    /// Add right table block to the @join. Calls @rehash on overflow.
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
+    /// Add right table chunk to the @join. Calls @rehash on overflow.
+    /// `chunk` has the layout of the saved sample of the in-memory join (`HashJoin::prepareRightColumns`).
+    void addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -159,10 +164,10 @@ private:
     bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
+    void repartitionCurrentBucket(size_t prev_keys_num, Chunk leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
-    /// Check that join satisfies limits on rows/bytes in table_join.
+    /// Check that join satisfies limits on rows/bytes in parameters.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -176,9 +181,6 @@ private:
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
     Buckets rehashBuckets();
 
-    /// Perform some bookkeeping after all calls to @joinBlock.
-    void startReadingDelayedBlocks();
-
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
     bool checkSizeLimits() const;
@@ -188,27 +190,24 @@ private:
 
     GraceHashJoinStats collectStats() const;
 
-    /// Structure block to store in the HashJoin according to sample_block.
-    Block prepareRightBlock(const Block & block);
-
-    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
-    bool hasRightRowsWithoutKeys(const Block & block) const;
+    /// Records where the rows of `chunk`, which joins the bucket in memory, go after all allowed splits.
+    void noteBucketChunk(const Chunk & chunk);
+    /// Whether some split can separate the rows of the bucket in memory.
+    bool bucketCanSplit() const { return bucket_destination.load(std::memory_order_relaxed) == mixed_destinations; }
 
     LoggerPtr log;
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     SharedHeader left_sample_block;
     SharedHeader right_sample_block;
-    Block output_sample_block;
     bool any_take_last_row;
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
     const size_t max_threads;
 
-    Names left_key_names;
-    Names right_key_names;
-    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
-    bool all_right_rows_have_keys = false;
+    /// The keys of the clause: positions in a left block, and in a right block with the layout of `hash_join_sample_block`.
+    VectorWithMemoryTracking<size_t> left_key_positions;
+    VectorWithMemoryTracking<size_t> right_key_positions;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -217,23 +216,28 @@ private:
 
     FileBucket * current_bucket = nullptr;
     /// A bucket crossed the hard cap under `join_overflow_mode = 'break'`: emit it, then stop.
-    /// Set from the concurrent build phase (`addBlockToJoin`) as well as from `getDelayedBlocks`.
+    /// Set from the concurrent build phase (`addChunk`) as well as from `getDelayedChunks`.
     std::atomic<bool> stop_after_current_bucket = false;
 
     mutable std::mutex current_bucket_mutex;
 
-    /// `startNextBucket` has selected a bucket that `getDelayedBlocks` has not finished yet, and the load of
+    /// `startNextBucket` has selected a bucket that `getDelayedChunks` has not finished yet, and the load of
     /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
     bool bucket_started = false;
     std::shared_ptr<BucketLoad> bucket_load;
 
+    std::unique_ptr<GraceJoinBloomFilter> join_bloom_filter;
+
     InMemoryJoinPtr hash_join;
-    /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
-    /// Atomic, because the streams that load a bucket together set it while they hold `load_mutex` only shared.
-    /// Whatever decides on a split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such
-    /// a load, so it sees every row added before.
-    std::atomic<bool> hash_join_has_rows_without_keys = false;
+    /// The bucket that every row of `hash_join` reaches after all allowed splits. Two different keys can share one, and
+    /// so do all rows with a NULL key. Atomic, because the streams that load a bucket together update it while they hold
+    /// `load_mutex` only shared.
+    static constexpr UInt64 no_destination = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_destinations = no_destination - 1;
+    std::atomic<UInt64> bucket_destination{no_destination};
     Block hash_join_sample_block;
+    /// The position in the right header of each column of `hash_join_sample_block`.
+    VectorWithMemoryTracking<size_t> hash_join_sample_positions;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.

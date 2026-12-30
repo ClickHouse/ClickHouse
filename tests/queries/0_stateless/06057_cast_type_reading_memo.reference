@@ -1,0 +1,2 @@
+SELECT CAST(\'1\', \'AggregateFunction(quantile(CAST(\\\'0.5\\\', \\\'Float64\\\')), UInt8)\'), CAST([NULL], \'Array(Nullable(UInt8))\'), CAST(\'-1\', \'Int8\'), CAST(1, \'UInt8\')
+AggregateFunction(quantile(0.5), UInt8)

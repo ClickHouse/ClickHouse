@@ -45,7 +45,7 @@ private:
     using FromBLOB = std::function<ColumnPtr(const BLOB &)>;
 
     ColumnBLOB(
-        ColumnWithTypeAndName wrapped_column_, CompressionCodecPtr codec, UInt64 client_revision, const FormatSettings & format_settings)
+        const ColumnWithTypeAndName & wrapped_column_, CompressionCodecPtr codec, UInt64 client_revision, const FormatSettings & format_settings)
         : rows(wrapped_column_.column->size())
         , wrapped_column(wrapped_column_.column)
     {
@@ -147,20 +147,22 @@ public:
     {
         ReadBufferFromMemory rbuf(blob.data(), blob.size());
         CompressedReadBuffer decompressed_buffer(rbuf);
+        /// The blob is received from another server, which compresses it with a network codec, see `toBLOB`.
+        decompressed_buffer.refuseGatedCodecs();
         chassert(nested->empty());
         NativeReader::readData(*nested_serialization, *nested, decompressed_buffer, format_settings, rows, nullptr, nullptr);
         return nested;
     }
 
-    void addCast(DataTypePtr from, DataTypePtr to)
+    void addCast(DataTypePtr from, DataTypePtr to, const ContextPtr & context)
     {
         chassert(from_blob_task);
-        from_blob_task = [from_task = std::move(from_blob_task), from, to](const BLOB & blob_arg)
+        from_blob_task = [from_task = std::move(from_blob_task), from, to, context](const BLOB & blob_arg)
         {
             ColumnWithTypeAndName col;
             col.column = from_task(blob_arg);
             col.type = from;
-            return castColumn(col, to);
+            return castColumn(col, to, context);
         };
     }
 

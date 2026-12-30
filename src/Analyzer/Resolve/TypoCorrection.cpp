@@ -3,10 +3,20 @@
 #include <Analyzer/Utils.h>
 
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <DataTypes/IDataType.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
+
+#include <Poco/String.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -42,9 +52,10 @@ void TypoCorrection::collectTableExpressionValidIdentifiers(
     std::unordered_set<Identifier> & valid_identifiers_result)
 {
     /// Typo correction is on the error path: build the full map so we can iterate `ColumnNode`s.
-    for (const auto & [column_name, column_node] : table_expression_data.getColumnNodeMap())
+    for (const auto & [_, column_node] : table_expression_data.getColumnNodeMap())
     {
-        Identifier column_identifier(column_name);
+        /// The real name: the key of the map can be lower-cased.
+        Identifier column_identifier(column_node->getColumnName());
         if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
             valid_identifiers_result.insert(column_identifier);
 
@@ -137,6 +148,9 @@ void TypoCorrection::collectScopeValidIdentifiers(
 
         for (const auto & [table_expression, table_expression_data] : scope.table_expression_node_to_data)
         {
+            if (IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression.get(), scope))
+                continue;
+
             collectTableExpressionValidIdentifiers(unresolved_identifier,
                 *table_expression,
                 table_expression_data,
@@ -222,6 +236,35 @@ VectorWithMemoryTracking<String> TypoCorrection::collectIdentifierTypoHints(cons
         prompting_strings.push_back(valid_identifier.getFullName());
 
     return NamePrompter<1>::getHints(unresolved_identifier.getFullName(), prompting_strings);
+}
+
+VectorWithMemoryTracking<String> TypoCorrection::collectFunctionNames(const ContextPtr & context)
+{
+    VectorWithMemoryTracking<String> function_names;
+    function_names.append_range(UserDefinedExecutableFunctionFactory::getRegisteredNames(context));
+    function_names.append_range(UserDefinedSQLFunctionFactory::instance().getAllRegisteredNames());
+    function_names.append_range(FunctionFactory::instance().getAllRegisteredNames());
+    function_names.append_range(AggregateFunctionFactory::instance().getAllRegisteredNames());
+    function_names.append_range(WindowFunctionFactory::instance().getAllRegisteredNames());
+    return function_names;
+}
+
+VectorWithMemoryTracking<String> TypoCorrection::collectFunctionCallHints(const Identifier & unresolved_identifier, const ContextPtr & context)
+{
+    const auto & name = unresolved_identifier.getFullName();
+    VectorWithMemoryTracking<String> hints;
+    for (auto & function_name : collectFunctionNames(context))
+    {
+        if (function_name == name)
+            return {name + "()"};
+        if (Poco::icompare(function_name, name) == 0)
+            hints.push_back(std::move(function_name));
+    }
+    std::ranges::sort(hints);
+    hints.erase(std::ranges::unique(hints).begin(), hints.end());
+    for (auto & hint : hints)
+        hint += "()";
+    return hints;
 }
 
 }
