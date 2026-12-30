@@ -1,3 +1,5 @@
 tuple	10	210
 two blocks	10	45
 long values	600	17702700
+one large value	10	1000005
+one large value, no dictionary	10	1000005

@@ -33,3 +33,18 @@ INNER JOIN
     SELECT toLowCardinality(toString(number % 1000) || repeat('x', 2000)) AS k, number AS v FROM numbers(60000)
 ) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'grace_hash';
+
+-- One value is larger than the spill threshold. No split makes its bucket fit, and the other buckets must not keep the value.
+SELECT 'one large value', count(), sum(length(r.v)) FROM (SELECT number AS k FROM numbers(10)) AS l
+INNER JOIN
+(
+    SELECT number AS k, toLowCardinality(repeat('x', if(number = 0, 1000000, number % 2))) AS v FROM numbers(60000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 300000;
+
+SELECT 'one large value, no dictionary', count(), sum(length(r.v)) FROM (SELECT number AS k FROM numbers(10)) AS l
+INNER JOIN
+(
+    SELECT number AS k, repeat('x', if(number = 0, 1000000, number % 2)) AS v FROM numbers(60000)
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 300000;

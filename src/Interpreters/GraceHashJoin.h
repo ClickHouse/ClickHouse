@@ -270,6 +270,8 @@ private:
     static constexpr UInt64 mixed_destinations = no_destination - 1;
     std::atomic<UInt64> bucket_destination{no_destination};
     std::atomic<size_t> split_scratch{0};
+    /// The largest row of `hash_join` that takes at least a quarter of the spill threshold, or 0.
+    std::atomic<size_t> large_row_bytes{0};
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
     /// Why a split lost rows of `hash_join`. Under `hash_join_mutex` or, during a parallel load, `load_mutex`.

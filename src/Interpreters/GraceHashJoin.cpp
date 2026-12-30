@@ -1051,6 +1051,7 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     empty_join_bytes = hash_join->getEmptyJoinBytes();
     bucket_destination.store(no_destination, std::memory_order_relaxed);
     split_scratch.store(0, std::memory_order_relaxed);
+    large_row_bytes.store(0, std::memory_order_relaxed);
     bucket_build_step_open = false;
     bucket_sealed = false;
 }
@@ -1060,12 +1061,29 @@ void GraceHashJoin::noteBucketBlock(const Block & block, const std::optional<siz
     if (!block.rows())
         return;
 
+    const auto raise = [](std::atomic<size_t> & largest, size_t bytes)
+    {
+        size_t current = largest.load(std::memory_order_relaxed);
+        while (current < bytes && !largest.compare_exchange_weak(current, bytes, std::memory_order_relaxed))
+        {
+        }
+    };
     /// A split copies columns one block at a time. Allow for the destination buffers
     /// doubling while a previous allocation is still live.
-    const size_t bytes = block.allocatedBytes() + block.bytes() * 2;
-    size_t largest = split_scratch.load(std::memory_order_relaxed);
-    while (largest < bytes && !split_scratch.compare_exchange_weak(largest, bytes, std::memory_order_relaxed))
+    raise(split_scratch, block.allocatedBytes() + block.bytes() * 2);
+
+    /// See `planSplit`. Only a block of this size can hold such a row.
+    const size_t min_large_row_bytes = spill_budget->getLimit() / 4;
+    if (block.allocatedBytes() >= min_large_row_bytes)
     {
+        for (size_t row = 0; row < block.rows(); ++row)
+        {
+            size_t bytes = 0;
+            for (const auto & element : block)
+                bytes += element.column->byteSizeAt(row);
+            if (bytes >= min_large_row_bytes)
+                raise(large_row_bytes, bytes);
+        }
     }
 
     UInt64 state = bucket_destination.load(std::memory_order_relaxed);
@@ -1086,6 +1104,11 @@ GraceHashJoin::SplitPlan GraceHashJoin::planSplit(bool before_round) const
         return {};
     const size_t count = getNumBuckets();
     if (count > max_num_buckets / 2)
+        return {};
+    /// A split moves a large row but does not make it smaller, so the bucket gets room for that row above the threshold. The
+    /// column of the row can have twice the capacity that it needs.
+    const size_t large_row = large_row_bytes.load(std::memory_order_relaxed);
+    if (large_row && spill_budget->getUsed() <= spill_budget->getLimit() + 2 * large_row)
         return {};
 
     /// Half the rows move to disk on average. Each new bucket needs a file for each side.
@@ -1132,13 +1155,16 @@ static void compactSharedDictionaries(Block & block)
         auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(&column);
         if (!low_cardinality || !low_cardinality->isSharedDictionary())
             return;
-        /// Worth it when less than half of the values are used: a compacted dictionary also has a lookup index.
-        const size_t values = std::as_const(*low_cardinality).getDictionary().size();
-        if (values <= 2 * column.size())
+        /// Worth it when the used values take less than half of the bytes: a compacted dictionary also has a lookup index.
+        const IColumn & values = *std::as_const(*low_cardinality).getDictionary().getNestedNotNullableColumn();
+        if (values.size() <= 2 * column.size())
         {
             const auto rows_of_value = low_cardinality->countKeys();
-            const size_t unused = std::ranges::count(assert_cast<const ColumnUInt64 &>(*rows_of_value).getData(), 0);
-            if (unused <= values / 2)
+            const auto & counts = assert_cast<const ColumnUInt64 &>(*rows_of_value).getData();
+            size_t used_bytes = 0;
+            for (size_t i = 0; i < counts.size(); ++i)
+                used_bytes += counts[i] ? values.byteSizeAt(i) : 0;
+            if (used_bytes >= values.byteSize() / 2)
                 return;
         }
         low_cardinality->compactDictionaryInplace();
