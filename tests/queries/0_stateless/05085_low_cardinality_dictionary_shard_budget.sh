@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: long
+# A single run takes about 10s, but a flaky check runs many copies of this 64-part setup at once.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
