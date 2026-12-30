@@ -2880,6 +2880,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "mutations_max_literal_size_to_replace",
            "output_format_arrow_record_batch_size_bytes",
            "output_format_parquet_row_group_size_bytes",
+           "s3_max_single_part_upload_size",
            "write_through_distributed_cache_buffer_size"};
     DB::Strings nonzero_rows_values_no_oracle
         = {"delta_lake_insert_max_rows_in_data_file",

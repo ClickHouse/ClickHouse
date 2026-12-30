@@ -891,6 +891,9 @@ private:
         uint32_t added_partition_columns_in_data_file = 0;
         uint32_t added_structure = 0;
         uint32_t added_storage_class_name = 0;
+        uint32_t added_no_sign_request = 0;
+        uint32_t added_delete_checksum = 0;
+        uint32_t added_blob_metadata = 0;
         const uint32_t toadd_path = 1;
         const uint32_t toadd_format = (b.file_format.has_value() && !this->allow_not_deterministic)
             || (this->allow_not_deterministic && rg.nextMediumNumber() < 91);
@@ -903,9 +906,13 @@ private:
             || ((b.isS3Engine() || b.isAzureEngine()) && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
         const uint32_t toadd_storage_class_name = (b.storage_class_name.has_value() && !this->allow_not_deterministic)
             || (b.isS3Engine() && this->allow_not_deterministic && rg.nextMediumNumber() < 21);
+        const uint32_t toadd_no_sign_request = b.isOnS3() && this->allow_not_deterministic && rg.nextMediumNumber() < 4;
+        const uint32_t toadd_delete_checksum = b.isOnS3() && rg.nextMediumNumber() < 11;
+        const uint32_t toadd_blob_metadata = b.isOnAzure() && rg.nextMediumNumber() < 11;
         const uint32_t toadd_structure = !std::is_same_v<U, TableEngine> && (!this->allow_not_deterministic || rg.nextMediumNumber() < 91);
         const uint32_t total_to_add = toadd_path + toadd_format + toadd_compression + toadd_partition_strategy
-            + toadd_partition_columns_in_data_file + toadd_storage_class_name + toadd_structure;
+            + toadd_partition_columns_in_data_file + toadd_storage_class_name + toadd_no_sign_request + toadd_delete_checksum
+            + toadd_blob_metadata + toadd_structure;
         /// Picked first, so the structure can declare the partition keys of a hive path
         const String path = b.getTablePath(rg, this->allow_not_deterministic);
 
@@ -919,6 +926,9 @@ private:
             const uint32_t add_partition_columns_in_data_file
                 = 2 * static_cast<uint32_t>(added_partition_columns_in_data_file < toadd_partition_columns_in_data_file);
             const uint32_t add_storage_class_name = 2 * static_cast<uint32_t>(added_storage_class_name < toadd_storage_class_name);
+            const uint32_t add_no_sign_request = 2 * static_cast<uint32_t>(added_no_sign_request < toadd_no_sign_request);
+            const uint32_t add_delete_checksum = 2 * static_cast<uint32_t>(added_delete_checksum < toadd_delete_checksum);
+            const uint32_t add_blob_metadata = 2 * static_cast<uint32_t>(added_blob_metadata < toadd_blob_metadata);
             const uint32_t add_structure = 4 * static_cast<uint32_t>(added_structure < toadd_structure);
 
             if constexpr (std::is_same_v<U, TableEngine>)
@@ -1004,6 +1014,32 @@ private:
                       next->set_key("storage_class_name");
                       next->set_value(next_scn);
                       added_storage_class_name++;
+                  }},
+                 {add_no_sign_request,
+                  [&]
+                  {
+                      /// Anonymous access, `NOSIGN` for named collections
+                      next->set_key("no_sign_request");
+                      next->set_value("1");
+                      added_no_sign_request++;
+                  }},
+                 {add_delete_checksum,
+                  [&]
+                  {
+                      /// Checksum of S3 batch deletes, there is no session setting for it
+                      static const DB::Strings choices = {"CRC32", "MD5", "SHA256"};
+
+                      next->set_key("delete_checksum_algorithm");
+                      next->set_value(rg.pickRandomly(choices));
+                      added_delete_checksum++;
+                  }},
+                 {add_blob_metadata,
+                  [&]
+                  {
+                      /// User-defined metadata of the written Azure blobs
+                      next->set_key("metadata.c" + std::to_string(rg.randomInt<uint32_t>(0, 4)));
+                      next->set_value(std::to_string(rg.nextMediumNumber()));
+                      added_blob_metadata++;
                   }},
                  {add_structure,
                   [&]
