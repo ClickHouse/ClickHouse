@@ -415,6 +415,16 @@ calculateMinMarksPerTask(
     if (pool_settings.max_min_marks_per_task)
         min_marks_per_task = std::min(min_marks_per_task, pool_settings.max_min_marks_per_task);
 
+    if (pool_settings.min_bytes_per_task && avg_mark_bytes)
+    {
+        /// A task smaller than that costs more in requests than it gives in balance. The limit is the same as above:
+        /// two tasks for every thread of every replica at least, so that there is something to steal.
+        const size_t min_marks_by_bytes = std::min<size_t>(
+            pool_settings.sum_marks / std::max<size_t>(pool_settings.threads * pool_settings.total_query_nodes, 1) / 2,
+            pool_settings.min_bytes_per_task / avg_mark_bytes);
+        min_marks_per_task = std::max(min_marks_per_task, min_marks_by_bytes);
+    }
+
     LOG_TEST(&Poco::Logger::get("MergeTreeReadPoolBase"), "Will use min_marks_per_task={}", min_marks_per_task);
     return {min_marks_per_task, avg_mark_bytes};
 }
@@ -797,13 +807,13 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
         : nullptr; /// make a copy
 
     return std::make_unique<MergeTreeReadTask>(
-        read_info,
+        std::move(read_info),
         std::move(task_readers),
         std::move(ranges),
         std::move(patches_ranges),
         block_size_params,
         std::move(task_size_predictor),
-        updater);
+        std::move(updater));
 }
 
 MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
@@ -836,7 +846,6 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
         return data_part_info->getPartName();
     };
 
-    auto extras = getExtras();
     MergeTreeReadTask::Readers task_readers;
 
     const auto map = getActualReadRequestMap(*read_info, read_request_map);
@@ -844,10 +853,11 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
 
     if (!previous_task)
     {
-        task_readers = MergeTreeReadTask::createReaders(read_info, extras, ranges, patches_ranges, map, patch_maps);
+        task_readers = MergeTreeReadTask::createReaders(read_info, getExtras(), ranges, patches_ranges, map, patch_maps);
     }
     else if (get_part_name(previous_task->getInfo()) != get_part_name(*read_info))
     {
+        auto extras = getExtras();
         extras.value_size_map = previous_task->getMainReader().getAvgValueSizeHints();
         task_readers = MergeTreeReadTask::createReaders(read_info, extras, ranges, patches_ranges, map, patch_maps);
     }
@@ -859,7 +869,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
             task_readers.updateReadRequestMap(map, patch_maps);
     }
 
-    return createTask(read_info, std::move(task_readers), std::move(ranges), std::move(patches_ranges), updater);
+    return createTask(std::move(read_info), std::move(task_readers), std::move(ranges), std::move(patches_ranges), std::move(updater));
 }
 
 MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
@@ -871,7 +881,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
 {
     /// Patches are coordinator-only; the concrete part is present whenever patch_parts is non-empty.
     auto patches_ranges = ranges_in_patch_parts.getRanges(read_info->data_part_info->getDataPart(), read_info->patch_parts, ranges);
-    return createTask(std::move(read_info), std::move(ranges), std::move(patches_ranges), previous_task, updater, read_request_map);
+    return createTask(std::move(read_info), std::move(ranges), std::move(patches_ranges), previous_task, std::move(updater), read_request_map);
 }
 
 MergeTreeReadTask::Extras MergeTreeReadPoolBase::getExtras() const

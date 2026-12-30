@@ -80,13 +80,12 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
-#if USE_SSL
-#    include <Poco/Net/SecureStreamSocket.h>
-#    include <Poco/Net/SecureStreamSocketImpl.h>
-#    include <Common/Crypto/X509Certificate.h>
-#    include <openssl/rand.h>
-#endif
+#include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/SecureStreamSocketImpl.h>
+#include <Common/Crypto/X509Certificate.h>
+#include <openssl/rand.h>
 
 #include <Core/Protocol.h>
 #include <Storages/MergeTree/RequestResponse.h>
@@ -178,6 +177,7 @@ namespace ProfileEvents
     extern const Event MergeTreeReadTaskRequestsSentElapsedMicroseconds;
     extern const Event MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds;
     extern const Event FileProgressCallbackInvocations;
+    extern const Event AutoParallelReplicasStatisticsReceived;
 }
 
 namespace DB::ErrorCodes
@@ -1020,7 +1020,8 @@ void TCPHandler::runImpl()
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
 
-                /// See the comment above.
+                /// Send the remaining counters together with those added by `onFinish`. For short queries
+                /// with no interactive updates this is the only `ProfileEvents` packet.
                 std::lock_guard lock(*callback_mutex);
                 sendSelectProfileEvents(*query_state);
             }
@@ -1396,12 +1397,12 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 }
 
 
-bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state)
+bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor)
 {
     std::lock_guard lock(*callback_mutex);
     try
     {
-        return receivePacketsExpectData(state);
+        return receivePacketsExpectData(state, executor);
     }
     catch (...)
     {
@@ -1410,7 +1411,7 @@ bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & sta
     }
 }
 
-bool TCPHandler::receivePacketsExpectData(QueryState & state)
+bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor)
 {
     /// Poll interval should not be greater than receive_timeout
     constexpr UInt64 min_timeout_us = 5000; // 5 ms
@@ -1424,14 +1425,23 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
     while (tcp_server.isOpen() || !server.isCancelled())
     {
-        while (!in->poll(timeout_us))
         {
-            size_t elapsed = size_t(watch.elapsedSeconds());
-            if (elapsed > size_t(receive_timeout.totalSeconds()))
+            if (executor && !in->poll(0))
+                executor->parkCPUSlot();
+            SCOPE_EXIT({
+                if (executor)
+                    executor->unparkCPUSlot();
+            });
+
+            while (!in->poll(timeout_us))
             {
-                throw NetException(ErrorCodes::SOCKET_TIMEOUT,
-                                "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
-                                elapsed, receive_timeout.totalSeconds());
+                size_t elapsed = size_t(watch.elapsedSeconds());
+                if (elapsed > size_t(receive_timeout.totalSeconds()))
+                {
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT,
+                                    "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
+                                    elapsed, receive_timeout.totalSeconds());
+                }
             }
         }
 
@@ -1465,6 +1475,11 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
             case Protocol::Client::QueryPlan:
                 return receiveQueryPlan(state);
+
+            case Protocol::Client::DataflowStatistics:
+                /// Not data: the caller must not take it for a block.
+                receiveDataflowStatistics(state);
+                continue;
 
             case Protocol::Client::Ping:
                 /// The result is being sent concurrently by another thread, so we cannot write to `out` here.
@@ -1621,6 +1636,10 @@ void TCPHandler::processInsertQuery(QueryState & state)
 
     auto run_executor = [&](auto & executor, Block processed_data)
     {
+        PushingPipelineExecutor * single_thread_executor = nullptr;
+        if constexpr (std::is_same_v<decltype(executor), PushingPipelineExecutor &>)
+            single_thread_executor = &executor;
+
         try
         {
             /// Made above the rest of the lines,
@@ -1633,7 +1652,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
             else
                 startInsertQuery(state);
 
-            while (receivePacketsExpectDataConcurrentWithExecutor(state))
+            while (receivePacketsExpectDataConcurrentWithExecutor(state, single_thread_executor))
             {
                 executor.push(std::move(state.block_for_insert));
 
@@ -1852,7 +1871,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
-        sendSelectProfileEvents(state);
 
         sendData(state, {});
 
@@ -1876,7 +1894,6 @@ void TCPHandler::processTablesStatusRequest()
     ContextPtr context_to_resolve_table_names;
     if (is_interserver_mode)
     {
-#if USE_SSL
         if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_TABLES_STATUS)
         {
             std::string received_hash;
@@ -1931,12 +1948,6 @@ void TCPHandler::processTablesStatusRequest()
             /// no hash to bind the body to, so just read it.
             request.read(*in, client_tcp_protocol_version);
         }
-#else
-        if (!is_interserver_authenticated)
-            throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
-                "TablesStatusRequest requires interserver authentication");
-        request.read(*in, client_tcp_protocol_version);
-#endif
 
         /// In the interserver mode session context does not exist, because authentication is done for each query.
         /// We also cannot create query context earlier, because it cannot be created before authentication,
@@ -2279,14 +2290,12 @@ std::unique_ptr<Session> TCPHandler::makeSession()
     res->setConnectionClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setClientInterface(interface);
 
-#if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
     {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
         res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
     }
-#endif
 
     return res;
 }
@@ -2302,10 +2311,9 @@ static constexpr size_t MAX_HELLO_STRING_SIZE = NativeProtocolHandshake::MAX_STR
   * secret hash of the query is checked, so bound them.
   */
 static constexpr size_t MAX_EXTRA_ROLES_SIZE = 1024 * 1024;
-/// Only read on the interserver path, which is compiled out without SSL.
-[[maybe_unused]] static constexpr size_t MAX_EXTRA_ROLES = 65536;
+static constexpr size_t MAX_EXTRA_ROLES = 65536;
 /// A role name is an identifier, and it is resized to its declared size before its value arrives.
-[[maybe_unused]] static constexpr size_t MAX_EXTRA_ROLE_NAME_SIZE = 64 * 1024;
+static constexpr size_t MAX_EXTRA_ROLE_NAME_SIZE = 64 * 1024;
 
 void TCPHandler::receiveHello()
 {
@@ -2442,7 +2450,6 @@ void TCPHandler::receiveHello()
     session = makeSession();
     const auto & client_info = session->getClientInfo();
 
-#if USE_SSL
     /// Authentication with SSL user certificate
     if (dynamic_cast<Poco::Net::SecureStreamSocketImpl*>(socket().impl()))
     {
@@ -2470,7 +2477,6 @@ void TCPHandler::receiveHello()
             }
         }
     }
-#endif
 
 #if USE_SSH
     /// Perform handshake for SSH authentication
@@ -2870,7 +2876,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     if (is_interserver_mode)
     {
         client_info.interface = ClientInfo::Interface::TCP_INTERSERVER;
-#if USE_SSL
 
         SecretString cluster_secret;
         try
@@ -2941,12 +2946,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         }
 
         is_interserver_authenticated = true;
-#else
-        auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED,
-            "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
-        session->onAuthenticationFailure(/* user_name */ std::nullopt, getClientAddressNoThrow(), exception);
-        throw exception; /// NOLINT
-#endif
     }
     /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
     /// only a connection that uses the cluster secret is interserver.
@@ -3126,6 +3125,21 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
+}
+
+void TCPHandler::receiveDataflowStatistics(QueryState & state)
+{
+    /// Only the initiator of a parallel replicas query sends it, between the query and the end of the external tables.
+    if (state.read_all_data || !state.query_context || !state.query_context->getClientInfo().collaborate_with_initiator
+        || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        throwUnexpectedPacket(Protocol::Client::DataflowStatistics);
+
+    ParallelReplicasDataflowStatistics statistics;
+    statistics.deserialize(*in);
+    state.at_packet_boundary = true;
+
+    if (getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
+        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
 bool TCPHandler::processData(QueryState & state, bool scalar)
@@ -3370,7 +3384,8 @@ void TCPHandler::checkIfQueryCanceled(QueryState & state)
 void TCPHandler::processCancel(QueryState & state)
 {
     /// The context has the `SETTINGS` clause of the query once it is parsed, which is before the planning that can be canceled.
-    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result
+    /// A client that sends data for `input` or `INSERT ... RETURNING` sends only one `Cancel`.
+    if (state.allow_partial_result_on_first_cancel && !state.need_receive_data_for_input && !state.stop_read_return_partial_result
         && state.query_context && state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel])
     {
         state.stop_read_return_partial_result = true;
