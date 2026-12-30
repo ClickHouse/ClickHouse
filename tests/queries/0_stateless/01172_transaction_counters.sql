@@ -19,6 +19,8 @@ system stop merges txn_counters;
 system stop cleanup txn_counters;
 
 set throw_on_unsupported_query_inside_transaction=0;
+-- `COMMIT` waits until a new transaction on this replica can see its changes.
+set wait_changes_become_visible_after_commit_mode = 'wait_visible';
 
 begin transaction;
 insert into txn_counters(n) values (2);

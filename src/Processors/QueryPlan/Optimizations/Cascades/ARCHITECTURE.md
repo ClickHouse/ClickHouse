@@ -365,6 +365,7 @@ Strategies are grouped by operator family — `IJoinStrategy`, `IAggregationStra
 - Joins: `LocalJoinStrategy`, `BroadcastJoinStrategy`, `ShuffleJoinStrategy`
 - Aggregation: `LocalAggregationStrategy`, `ShuffleAggregationStrategy`, `PartialAggregationStrategy`
 - Reads: `ParallelReadStrategy`, `ReplicatedReadStrategy`
+- Common buffer (the result of a common subplan): `TemporaryFilesCommonBufferStrategy`
 
 `estimateOperatorCost` dispatches on the family with `dynamic_cast`; a logical operator
 still without a strategy is priced as its cheapest reasonable default (a non-broadcast
