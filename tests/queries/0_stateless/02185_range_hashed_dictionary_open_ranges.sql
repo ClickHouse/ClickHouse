@@ -28,7 +28,7 @@ RANGE(MIN start MAX end)
 LIFETIME(0);
 
 SELECT 'Dictionary convert_null_range_bound_to_open = 1';
-SELECT * FROM 02185_range_dictionary;
+SELECT * FROM 02185_range_dictionary ORDER BY ALL;
 SELECT dictGet('02185_range_dictionary', 'value', 0, 0);
 SELECT dictGet('02185_range_dictionary', 'value', 0, 5001);
 SELECT dictGet('02185_range_dictionary', 'value', 0, 10001);
@@ -52,7 +52,7 @@ RANGE(MIN start MAX end)
 LIFETIME(0);
 
 SELECT 'Dictionary convert_null_range_bound_to_open = 0';
-SELECT * FROM 02185_range_dictionary;
+SELECT * FROM 02185_range_dictionary ORDER BY ALL;
 SELECT dictGet('02185_range_dictionary', 'value', 0, 0);
 SELECT dictGet('02185_range_dictionary', 'value', 0, 5001);
 SELECT dictGet('02185_range_dictionary', 'value', 0, 10001);
