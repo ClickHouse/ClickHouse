@@ -16,6 +16,7 @@
 #include <IO/copyData.h>
 #include <IO/TimeoutSetter.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Utils.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 #include <Client/ClientApplicationBase.h>
@@ -1410,6 +1411,11 @@ void Connection::sendData(const Block & block, const String & name, bool scalar)
     block_out->write(block);
     if (maybe_compressed_out != out)
         maybe_compressed_out->next();
+    if (!scalar && !name.empty() && server_revision >= DBMS_MIN_REVISION_WITH_EXTERNAL_TABLE_TIME_ZONES)
+    {
+        for (const auto & column : block)
+            writeVectorBinary(getImplicitTimeZonesToSend(*column.type), *out);
+    }
     if (block.empty())
         out->finishChunk();
     out->next();

@@ -25,6 +25,13 @@ public:
     {
     }
 
+    /// Without an explicit time zone, but with this one instead of the current default. The name of the type does not tell it.
+    explicit TimezoneMixin(const DateLUTImpl & implicit_time_zone)
+        : has_explicit_time_zone(false)
+        , time_zone(implicit_time_zone)
+    {
+    }
+
     [[nodiscard]] const DateLUTImpl & getTimeZone() const { return time_zone; }
     [[nodiscard]] bool hasExplicitTimeZone() const { return has_explicit_time_zone; }
 
