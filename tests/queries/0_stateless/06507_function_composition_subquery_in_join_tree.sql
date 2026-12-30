@@ -3,6 +3,9 @@
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM (SELECT 1 AS a) AS t JOIN (SELECT 1 AS b) AS s ON a = b AND a = (SELECT 1 AS y))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM (SELECT 1 AS a) AS t JOIN (SELECT 1 AS b) AS s ON a = b AND a = (SELECT 1 AS z))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM numbers(assumeNotNull((SELECT 1 AS y))))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
+-- `view` in an expression is a scalar function, which can be a user-defined one, and exposes no columns either.
+SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM numbers(assumeNotNull(view(SELECT 1 AS y))))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
+SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM zeros(view(SELECT 1 AS y)))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
 -- The columns of `viewIfPermitted` are those of the function after `ELSE`.
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM viewIfPermitted(SELECT 5 AS y ELSE numbers(1)))), [1]) FROM (SELECT 100 AS y); -- { serverError NOT_IMPLEMENTED }
 -- The same in the condition of an inner JOIN of a chain.
@@ -21,3 +24,4 @@ SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM (SELECT 1 AS a) AS 
 -- `view` takes a query, not an expression, and its columns are local: `(1 + 1) + 5`.
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM view(SELECT 5 AS y))), [1]) FROM (SELECT 100 AS y);
 SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT max(y) FROM remote('127.0.0.1', view(SELECT 5 AS y)))), [1]) FROM (SELECT 100 AS y);
+SELECT arrayMap((x -> x + 1) | (y -> y + (SELECT y FROM loop(view(SELECT 5 AS y)) LIMIT 1)), [1]) FROM (SELECT 100 AS y);

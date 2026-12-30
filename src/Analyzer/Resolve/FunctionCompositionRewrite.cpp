@@ -222,21 +222,36 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
     }
 }
 
-/// The columns of a table function are not known here, as those of a real table. The exceptions are `view` and `obfuscate`:
-/// they take only a query and expose its columns, also as an argument of another table function, e.g. `remote`.
+/// The columns of a table function are not known here, as those of a real table. The exceptions are `view` and `obfuscate`, which
+/// take only a query and expose its columns, and the functions that have the columns of the table function in one argument.
+/// In any other argument `view` can be a scalar function, e.g. a user-defined one.
 void collectNamesExposedByTableFunction(
     const String & function_name, const ListNode & arguments, const String & name, BoundNames & bound_names)
 {
     checkStackSize();
 
-    const bool exposes_query_columns = function_name == "view" || function_name == "obfuscate";
-    for (const auto & argument : arguments.getNodes())
+    const auto & argument_nodes = arguments.getNodes();
+    const FunctionNode * nested_table_function = nullptr;
+    if (function_name == "view" || function_name == "obfuscate")
     {
-        if (exposes_query_columns)
+        for (const auto & argument : argument_nodes)
             collectProjectionNames(argument, name, bound_names);
-        else if (const auto * function_node = argument->as<FunctionNode>())
-            collectNamesExposedByTableFunction(function_node->getFunctionName(), function_node->getArguments(), name, bound_names);
     }
+    else if (function_name == "loop")
+    {
+        if (argument_nodes.size() == 1)
+            nested_table_function = argument_nodes[0]->as<FunctionNode>();
+    }
+    else if (function_name == "remote" || function_name == "remoteSecure" || function_name == "cluster"
+        || function_name == "clusterAllReplicas" || function_name == "viewIfPermitted")
+    {
+        if (argument_nodes.size() > 1)
+            nested_table_function = argument_nodes[1]->as<FunctionNode>();
+    }
+
+    if (nested_table_function)
+        collectNamesExposedByTableFunction(
+            nested_table_function->getFunctionName(), nested_table_function->getArguments(), name, bound_names);
 }
 
 /// The names a join tree binds: the aliases of its table expressions, which are qualifiers only,
