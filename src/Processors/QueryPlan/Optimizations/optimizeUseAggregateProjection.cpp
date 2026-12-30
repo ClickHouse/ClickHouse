@@ -751,7 +751,7 @@ static std::optional<PrimaryKeyCountCandidate> getPrimaryKeyCountCandidate(
 
     /// Counted granules are inside the exact ranges, where the filter is true, so the filter is not matched.
     const auto * filter_node = std::exchange(query.filter_node, nullptr);
-    auto dag = analyzeAggregateProjection(info, query, query_index, keys, aggregates, max_set_size_for_match);
+    auto dag = analyzeAggregateProjection(info, query, query_index, keys, aggregates, max_set_size_for_match, context);
     query.filter_node = filter_node;
     if (!dag)
         return {};
