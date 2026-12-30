@@ -1,0 +1,25 @@
+<test>
+    <!-- A set uses one bit per slot. Shuffling the keys and leaving gaps exercise different probe
+         patterns in the ordinary aggregation table. -->
+    <query>SELECT intHash32(number) % 16777216 AS k FROM numbers_mt(67108864) GROUP BY k FORMAT Null</query>
+    <query>SELECT toUInt32(number % 20000000 * 5) AS k FROM numbers_mt(67108864) GROUP BY k FORMAT Null</query>
+
+    <!-- The map holds the count itself or a pointer to the aggregate states. The second key range
+         starts well above the largest 32-bit integer. -->
+    <query>SELECT toUInt32(number % 20000000 * 5) AS k, count() FROM numbers_mt(67108864) GROUP BY k FORMAT Null</query>
+    <query>SELECT number % 20000000 * 5 + 1000000000000 AS k, sum(number) FROM numbers_mt(67108864) GROUP BY k FORMAT Null</query>
+
+    <!-- With 1,024 partitions the range for a partition exceeds 2 MiB. A worker can switch to it
+         after its first partition shows how many distinct keys the hash table holds. -->
+    <query>SELECT number, count() FROM numbers_mt(300000000) GROUP BY number FORMAT Null</query>
+
+    <!-- A separate NULL and two keys packed into one integer. -->
+    <query>SELECT nullIf(toUInt32(number % 20000000 * 5), 0) AS k, count() FROM numbers_mt(67108864) GROUP BY k FORMAT Null</query>
+    <query>SELECT toUInt16(k) AS a, toUInt16(bitShiftRight(k, 16)) AS b, sum(number) FROM (SELECT number, number % 20000000 * 5 AS k FROM numbers_mt(67108864)) GROUP BY a, b FORMAT Null</query>
+
+    <!-- Select by a maximum with pruning, by the final sum and by a count with a second aggregate.
+         Each order has a unique set of winners. -->
+    <query>SELECT toUInt32(number % 20000000 * 5) AS k, max(number) AS m FROM numbers_mt(67108864) GROUP BY k ORDER BY m DESC LIMIT 100 FORMAT Null</query>
+    <query>SELECT toUInt32(number % 20000000 * 5) AS k, sum(number) AS s FROM numbers_mt(67108864) GROUP BY k ORDER BY s DESC LIMIT 100 FORMAT Null</query>
+    <query>SELECT toUInt32(if(number = 67108864, 0, number % 16777216 * 5)) AS k, count() AS c, sum(number) FROM numbers_mt(67108865) GROUP BY k ORDER BY c DESC LIMIT 1 FORMAT Null</query>
+</test>
