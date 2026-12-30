@@ -921,6 +921,100 @@ static NameSet getMinMaxFilesOfBlockColumns(const IMergeTreeDataPart & part)
     return files;
 }
 
+static void checkNestedArraySizes(const Block & block, const Names & names)
+{
+    if (names.empty())
+        return;
+
+    Block nested_arrays;
+    for (const auto & name : names)
+    {
+        auto column = block.getByName(name);
+        column.column = column.column->convertToFullIfWrapped();
+        nested_arrays.insert(std::move(column));
+    }
+
+    try
+    {
+        Nested::validateArraySizes(nested_arrays);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "while mutating a part. The arrays of a Nested structure share their sizes in a data part, so the part is not written. "
+            "If an array has a DEFAULT of another size, remove it with ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT, "
+            "or use an expression that takes the sizes of another array of the structure. "
+            "The failing mutation can be cancelled with KILL MUTATION");
+        throw;
+    }
+}
+
+/// A `Nested` member that the part does not store reads with the sizes of the stored ones, and as `[]` after the mutation removes the
+/// last of those. Rebuild what is calculated from it in the same way as for its CLEAR.
+static void addClearsOfNestedMembersWithoutSizes(
+    const MergeTreeData::DataPartPtr & part,
+    const StorageMetadataPtr & metadata_snapshot,
+    const AlterConversionsPtr & alter_conversions,
+    const MutationCommands & commands,
+    MutationCommands & for_interpreter,
+    const ContextPtr & context)
+{
+    if (!(*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    const auto & part_columns = part->getColumnsDescription();
+    const auto & table_columns = metadata_snapshot->getColumns();
+
+    NameSet nested_tables;
+    for (const auto & column : part_columns)
+        if (isArray(column.type) && Nested::extractTableName(column.name) != column.name)
+            nested_tables.insert(Nested::extractTableName(column.name));
+
+    if (nested_tables.empty())
+        return;
+
+    NameSet cleared_columns;
+    NameSet assigned_columns = commands.getAllUpdatedColumns();
+    for (const auto & command : commands)
+    {
+        if (command.type == MutationCommand::DROP_COLUMN && command.clear)
+            cleared_columns.insert(command.column_name);
+        else if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch)
+            assigned_columns.insert(command.column_name);
+    }
+
+    for (const auto & sizes_source : getNestedSizesSourcesInPart(
+             nested_tables, table_columns, part_columns, alter_conversions.get(), /*share_nested_offsets=*/ true))
+        if (!cleared_columns.contains(sizes_source.name))
+            nested_tables.erase(Nested::extractTableName(sizes_source.name));
+
+    if (nested_tables.empty())
+        return;
+
+    const auto key_columns = metadata_snapshot->getStorageColumnsRequiredForKeys();
+    MaterializedColumnDependencies dependency_graph(table_columns, context);
+
+    for (const auto & column : table_columns.getAllPhysical())
+    {
+        const auto table = Nested::extractTableName(column.name);
+        if (!isArray(column.type) || table == column.name || !nested_tables.contains(table) || assigned_columns.contains(column.name))
+            continue;
+
+        const auto name_in_part = alter_conversions->isColumnRenamed(column.name) ? alter_conversions->getColumnOldName(column.name) : column.name;
+        const auto column_default = table_columns.getDefault(column.name);
+        if (part_columns.has(name_in_part) || part->getSerializationInfos().isMissingColumn(name_in_part)
+            || (column_default && column_default->expression))
+            continue;
+
+        /// Another value of a key column would break the order of the part.
+        if (std::ranges::any_of(key_columns, [&](const auto & key_column)
+                { return !dependency_graph.findColumnsToRecalculate(key_column, {column.name}).empty(); }))
+            continue;
+
+        for_interpreter.push_back({.type = MutationCommand::DROP_COLUMN, .column_name = column.name, .clear = true});
+    }
+}
+
 /** Split mutation commands into two parts:
 *   First part should be executed by mutations interpreter.
 *   Other is just simple drop/renames, so they can be executed without interpreter.
@@ -961,6 +1055,8 @@ static void splitAndModifyMutationCommands(
     for (const auto & command : commands)
         if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch)
             columns_read_for_patch.insert(command.column_name);
+
+    addClearsOfNestedMembersWithoutSizes(part, metadata_snapshot, alter_conversions, commands, for_interpreter, context);
 
     if (haveMutationsOfDynamicColumns(part, commands, table_columns) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
@@ -3520,6 +3616,7 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
         if (ctx->recalculate_ttl_only)
             continue;
 
+        MutationHelpers::checkNestedArraySizes(cur_block, ctx->interpreter->getNestedArraysToCheck());
         ctx->out->write(cur_block);
 
         if (ctx->minmax_idx)

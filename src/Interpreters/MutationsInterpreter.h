@@ -196,6 +196,9 @@ public:
 
     NameSet grabMaterializedProjections() { return std::move(materialized_projections); }
 
+    /// The arrays of `Nested` tables whose sizes have to be compared before a block of the new part is written.
+    [[nodiscard]] const Names & getNestedArraysToCheck() const { return nested_arrays_to_check; }
+
     struct MutationKind
     {
         enum MutationKindEnum
@@ -421,6 +424,7 @@ private:
     ColumnDependencies dependencies;
 
     NameSet columns_changed_by_commands;
+    Names nested_arrays_to_check;
 };
 
 }
