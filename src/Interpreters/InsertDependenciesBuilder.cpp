@@ -693,6 +693,8 @@ private:
             source_metadata->getColumns(),
             std::move(data_block),
             source_metadata->virtuals));
+        if (view_metadata->sql_security_type != SQLSecurityType::DEFINER && view_metadata->sql_security_type != SQLSecurityType::NONE)
+            local_context->ignoreCallerFiltersForViewSource();
 
         QueryPipelineBuilder pipeline;
 
