@@ -68,7 +68,7 @@ void collectNames(const ASTPtr & ast, NameSet & names, NameSet parameters = {})
 /// the storage columns a name reads: its column, or the arrays `name.<rest>`, which the analyzer reads as one `Nested`
 Names storageColumns(const String & name, const ColumnsDescription & columns)
 {
-    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name))
         return {column->getNameInStorage()};
     if (name.contains('.'))
         return {};
@@ -79,7 +79,7 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
     return arrays;
 }
 
-/// the storage columns a name reads before the alter, if it reads neither them nor a new column after it
+/// the storage columns a name binds or reads before the alter, if it loses them and reads no new column after it
 Names lostColumns(const String & name, const StorageID & table_id, const ColumnsDescription & before, const ColumnsDescription & after)
 {
     for (const auto & qualifier : {String(), table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
@@ -87,6 +87,9 @@ Names lostColumns(const String & name, const StorageID & table_id, const Columns
         if (!name.starts_with(qualifier))
             continue;
         const auto candidate = name.substr(qualifier.size());
+        /// also an EPHEMERAL column, which the policy names but does not read
+        if (before.has(candidate) && !after.has(candidate))
+            return {candidate};
         /// only the first binding counts, a later one would read another column
         if (auto read = storageColumns(candidate, before); !read.empty())
         {

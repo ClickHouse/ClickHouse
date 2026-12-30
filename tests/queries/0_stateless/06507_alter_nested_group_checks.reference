@@ -31,6 +31,7 @@ row policies
 a row policy reads all arrays `n.*` as `n`
 2	[]	3
 2	[]
+2	[]
 no members
 share_nested_offsets = 0
 p	n.a	n.b

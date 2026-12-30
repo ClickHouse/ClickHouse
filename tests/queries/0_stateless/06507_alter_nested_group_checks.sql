@@ -174,6 +174,15 @@ ALTER TABLE t DROP COLUMN n.a.x;
 SELECT * FROM t;
 DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
+CREATE TABLE t (id UInt8, n UInt8 EPHEMERAL, `n.x` Array(UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t (id, `n.x`) VALUES (1, [1]), (2, []);
+CREATE ROW POLICY policy_06507 ON t USING ([] AS n) = n TO ALL;
+ALTER TABLE t DROP COLUMN n.x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t RENAME COLUMN n TO m; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
 SET flatten_nested = 0;
 CREATE TABLE t (id UInt8, `n.x` Nested(y UInt8)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, [(1)]), (2, []);

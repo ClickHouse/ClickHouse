@@ -1526,7 +1526,7 @@ DROP COLUMN [IF EXISTS] name
 
 Deletes the column with the name `name`. If the `IF EXISTS` clause is specified, the query won't return an error if the column does not exist.
 
-If `name` is a [Nested](/reference/data-types/nested-data-structures/index) data structure that is stored as separate columns, the command deletes all its elements. These are the columns `name.*` of an `Array` type, at any position in the table. Since version 27.1, other columns `name.*` are kept.
+If `name` is a [Nested](/reference/data-types/nested-data-structures/index) data structure that is stored as separate columns, the command deletes all its elements. These are the columns `name.*` of an `Array` type, at any position in the table. Since version 27.1, other columns `name.*` are kept. A MergeTree table supports this only if its setting `share_nested_offsets` is enabled, which is the default.
 
 Deletes data from the file system. Since this deletes entire files, the query is completed almost instantly.
 
