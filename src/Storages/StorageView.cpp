@@ -810,7 +810,9 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     {
         auto isolated_context = Context::createCopy(context);
         /// A name that cannot exist: some lookups, like the one of the table function `loop`, do not accept an empty name.
-        isolated_context->setCurrentDatabaseUnchecked("_no_current_database_" + toString(UUIDHelpers::generateV4()));
+        /// It is a part of the key of the cache of access rights, so it has to be the same in every call.
+        static const String no_current_database = "_no_current_database_" + toString(UUIDHelpers::generateV4());
+        isolated_context->setCurrentDatabaseUnchecked(no_current_database);
         /// Temporary tables are also looked up in the query context and in the session context.
         isolated_context->setQueryContext(isolated_context);
         isolated_context->setSessionContext(isolated_context);
