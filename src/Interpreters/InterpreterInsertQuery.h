@@ -90,7 +90,7 @@ public:
     void setSkipTargetInsertAccessCheck(bool skip) { skip_target_insert_access_check = skip; }
 
     /// See `InsertDependenciesBuilder::trySkipVirtualColumn`. For an insert with `no_destination`, after `execute`.
-    bool trySkipVirtualColumn(const String & virtual_column) const;
+    [[nodiscard]] bool trySkipVirtualColumn(const String & virtual_column) const;
 
     /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
     void setExplainOnly(bool value) { explain_only = value; }
