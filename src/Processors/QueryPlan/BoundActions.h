@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/ColumnNumbers.h>
 #include <Interpreters/ActionsDAG.h>
 
 #include <limits>
@@ -98,6 +99,15 @@ struct BoundSplit
 /// Throws unless `actual` has the layout of `expected`: the same number of columns, and at each position the same
 /// name and type. A column can differ in representation, for example a constant in place of a full column.
 void checkHeaderLayout(const Block & actual, const Block & expected, std::string_view description);
+
+/// Finds the columns in `header`. Throws if there is no such column. A name that several columns have is the first of them.
+ColumnNumbers bindColumnNames(const Names & names, const Block & header);
+
+/// The opposite: takes the names from `header`.
+Names getNamesByPositions(const ColumnNumbers & positions, const Block & header);
+
+/// Takes the names from `old_header`, and finds them in `new_header` as `bindColumnNames` does.
+ColumnNumbers rebindColumnPositions(const ColumnNumbers & positions, const Block & old_header, const Block & new_header);
 
 /// Makes the expression read the columns of `input_header` that pass through, returns them in their order after
 /// its outputs, and returns `node` under `name` after them. So the other columns of the output header keep
