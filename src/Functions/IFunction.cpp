@@ -420,8 +420,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
         if (!result_is_nullable && !must_filter_null_rows)
         {
-            /// The result type cannot be Nullable (e.g. `Array`, `Tuple`, `Map`), and the function can be
-            /// executed on default arguments or there are no null rows.
+            /// The result type cannot be Nullable (e.g. `Array`, `Tuple`, `Map`).
             /// The framework convention here is `f(default(input))` for null rows: the function
             /// runs over inputs where null rows have been normalized to the default value of
             /// the (nested) input type. This is necessary because `createBlockWithNestedColumns`
