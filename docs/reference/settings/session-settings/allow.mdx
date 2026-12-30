@@ -147,6 +147,14 @@ Allow database engine `DataLakeCatalog` with `catalog_type = 'unity'`
 
 If it is set to true, then a user is allowed to executed DDL queries.
 
+## allow_default_expressions_that_always_fail {#allow_default_expressions_that_always_fail}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Reject column default expressions that fail every time they are computed"}]}]}/>
+
+Allow a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression of a column that fails every time it is computed, for example an expression of type `Array(Float32)` for a column of type `Float32`, or a lambda function whose body fails for every array element. Otherwise `CREATE TABLE`, `ATTACH TABLE` with a full definition and `ALTER TABLE` reject such an expression, which would fail later at `INSERT` or `SELECT`. An expression that fails only for some values, such as converting a `String` to `UInt32`, is allowed. Tables that already have such an expression are loaded regardless of this setting.
+
 ## allow_delta_lake_create_table {#allow_delta_lake_create_table}
 
 <ExperimentalBadge/>
@@ -281,6 +289,22 @@ Allow functions that use Hyperscan library. Disable to avoid potentially long co
 
 Allow to use 'ALTER TABLE ... EXECUTE remove_orphan_files()' for iceberg tables.
 
+## allow_implicit_string_conversion_in_like {#allow_implicit_string_conversion_in_like}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Auto-cast non-string haystack to String in LIKE\/ILIKE expressions."}]}]}/>
+
+When enabled, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` automatically cast a non-string left operand to `String` before matching.
+The pattern must still be a `String`.
+
+For example, the following query matches numbers whose string representation starts with `4`.
+```sql
+SELECT number FROM system.numbers WHERE number LIKE '4%' LIMIT 5;
+```
+
+When disabled, the left operand must be a `String`, `FixedString`, or `Enum`.
+
 ## allow_insert_into_iceberg {#allow_insert_into_iceberg}
 
 <BetaBadge/>
@@ -386,6 +410,8 @@ Set to false to force the old full-mutation behavior.
 
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
+
+A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
 
 ## allow_non_metadata_alters {#allow_non_metadata_alters}
 
