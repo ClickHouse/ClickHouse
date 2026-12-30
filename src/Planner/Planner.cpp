@@ -1882,8 +1882,7 @@ void Planner::buildPlanForStreamingQueryNode()
     checkStoragesSupportTransactions(planner_context);
     applyAnalysisFilters(planner_context, select_query_options);
 
-    auto top_level_identifiers = collectTopLevelColumnIdentifiers(query_tree, planner_context);
-    auto join_tree_query_plan = buildJoinTreeQueryPlan(query_tree, select_query_info, select_query_options, top_level_identifiers, planner_context);
+    auto join_tree_query_plan = buildStreamingJoinTreePlan(query_tree, select_query_info, select_query_options, planner_context);
     validateStreamingReadStage(join_tree_query_plan.stage);
 
     query_plan = std::move(join_tree_query_plan.query_plan);
