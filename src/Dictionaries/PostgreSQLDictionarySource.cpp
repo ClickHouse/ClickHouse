@@ -293,6 +293,8 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 #if USE_LIBPQXX
         const auto settings_config_prefix = config_prefix + ".postgresql";
         const auto & settings = context->getSettingsRef();
+        const auto dictionary_context = copyContextAndApplySettingsFromDictionaryConfig(context, config, config_prefix);
+        const bool decode_bytea = dictionary_context->getSettingsRef()[Setting::postgresql_decode_bytea];
 
         std::optional<PostgreSQLDictionarySource::Configuration> dictionary_configuration;
         postgres::PoolWithFailover::ReplicasConfigurationByPriority replicas_by_priority;
@@ -329,7 +331,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
-                .decode_bytea = settings[Setting::postgresql_decode_bytea],
+                .decode_bytea = decode_bytea,
             });
 
             bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false);
@@ -367,7 +369,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 .update_field = config.getString(fmt::format("{}.update_field", settings_config_prefix), ""),
                 .update_lag = config.getUInt64(fmt::format("{}.update_lag", settings_config_prefix), 1),
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(context, created_from_ddl),
-                .decode_bytea = settings[Setting::postgresql_decode_bytea],
+                .decode_bytea = decode_bytea,
             });
 
             bg_reconnect = config.getBool(fmt::format("{}.background_reconnect", settings_config_prefix), false);
