@@ -1,0 +1,72 @@
+correctness
+1000
+1000
+1000
+1000
+1000
+1000
+1000
+1000
+1000
+2000
+2000
+2000
+1000
+0
+334
+1000
+1000
+200
+200
+200
+header stability
+vvvvv
+0	143
+1	143
+2	143
+3	143
+4	143
+5	143
+6	142
+0	143
+1	143
+2	143
+3	143
+4	143
+5	143
+6	142
+0	143
+1	143
+2	143
+3	143
+4	143
+5	143
+6	142
+0
+1
+0	286
+1	286
+2	286
+3	286
+4	286
+5	286
+6	284
+shared alias and non-deterministic filter
+1	1000
+3	200
+3	200
+k1	10
+0	1
+1000
+read amplification
+04838_map_dist_local	1	1
+04838_map_dist_nested_plan_remote	0	0
+04838_map_dist_plan	1	1
+04838_map_dist_plan_remote	0	0
+04838_map_dist_remote	1	1
+04838_map_dist_remote_shard_off	0	0
+04838_map_dist_shard_off	0	0
+04838_map_merge	1
+04838_map_merge_shard_off	0
+04838_arr_dist	1
+04838_json_dist	1	1

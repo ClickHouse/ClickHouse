@@ -3,8 +3,10 @@
 #include <cassert>
 
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#include <base/crc32c.h>
 #include <base/defines.h>
 #include <base/simd.h>
 #include <base/types.h>
@@ -19,21 +21,6 @@
 #if defined(__SSE4_2__)
     #include <smmintrin.h>
     #include <nmmintrin.h>
-    #define CRC_INT _mm_crc32_u64
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    #include <arm_acle.h>
-    #define CRC_INT __crc32cd
-#endif
-
-#if defined(__s390x__)
-    #include <base/crc32c_s390x.h>
-    #define CRC_INT s390x_crc32c
-#endif
-
-#if !defined(CRC_INT)
-#include <stdexcept> // for std::logic_error
 #endif
 
 using StringViews = std::vector<std::string_view>;
@@ -73,7 +60,7 @@ inline bool compare64(const char * p1, const char * p2)
                     _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2) + 3)))));
 }
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
 inline bool compare16(const char * p1, const char * p2)
 {
@@ -91,7 +78,7 @@ inline bool compare64(const char * p1, const char * p2)
 
 #endif
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
 
 inline bool memequalWide(const char * p1, const char * p2, size_t size)
 {
@@ -184,7 +171,7 @@ constexpr bool operator== (std::string_view lhs, std::string_view rhs)
     if (lhs.empty())
         return true;
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
     return memequalWide(lhs.data(), rhs.data(), lhs.size()); /// NOLINT(bugprone-suspicious-stringview-data-usage)
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size());
@@ -234,8 +221,6 @@ struct StringViewHash64
         return CityHash_v1_0_2::CityHash64(x.data(), x.size());
     }
 };
-
-#if defined(CRC_INT)
 
 /// Parts are taken from CityHash.
 
@@ -314,13 +299,13 @@ struct CRC32Hash
         do
         {
             UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
-            res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
+            res = crc32cStep(static_cast<UInt32>(res), word);
 
             pos += 8;
-        } while (pos + 8 < end);
+        } while (end - pos > 8);
 
         UInt64 word = unalignedLoadLittleEndian<UInt64>(end - 8);    /// I'm not sure if this is normal.
-        res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
+        res = crc32cStep(static_cast<UInt32>(res), word);
 
         // abseil-cpp and std require hash functions to return 64-bit values,
         // though we intentionally use crc32 for the sake of speed.
@@ -330,21 +315,8 @@ struct CRC32Hash
     }
 };
 
-struct StringViewHash : CRC32Hash {};
-
-#else
-
-struct CRC32Hash
-{
-    unsigned operator() (std::string_view /* x */) const
-    {
-       throw std::logic_error{"Not implemented CRC32Hash without SSE"};
-    }
-};
-
-struct StringViewHash : StringViewHash64 {};
-
-#endif
+/// Where `CRC32C_STRING_HASH` is false, the strings are hashed with CityHash.
+struct StringViewHash : std::conditional_t<CRC32C_STRING_HASH, CRC32Hash, StringViewHash64> {};
 
 namespace ZeroTraits
 {

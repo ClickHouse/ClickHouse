@@ -26,7 +26,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -48,7 +48,7 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 }
 
 /// Auxiliary header at the start of the fuzz input:
-///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, 255)
+///   [0]    max_types_selector: chooses max_dynamic_types (1, 4, 16, ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
 ///   [1]    flags: bit 3 = decode_types_in_binary_format, bit 4 = limit_binary_type_complexity
 ///   [2..9] rows: uint64_t LE, capped at 65536
 ///
@@ -60,12 +60,15 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 ///
 /// The structure_version controls which serialization path is taken
 /// (FLATTENED vs standard), making this fuzzer exercise both branches.
+namespace
+{
 struct AuxiliaryRandomData
 {
     uint8_t max_types_selector;
     uint8_t flags;
     uint64_t rows;
 };
+}
 
 static size_t selectMaxTypes(uint8_t selector)
 {
@@ -75,7 +78,7 @@ static size_t selectMaxTypes(uint8_t selector)
         case 1:  return 4;
         case 2:  return 16;
         case 3:
-        default: return 255;
+        default: return ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT;
     }
 }
 

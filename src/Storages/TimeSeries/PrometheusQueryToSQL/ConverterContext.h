@@ -1,7 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>

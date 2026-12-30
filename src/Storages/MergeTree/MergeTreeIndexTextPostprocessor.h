@@ -2,7 +2,7 @@
 
 #include <optional>
 #include <string_view>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Columns/ColumnArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnString.h>
@@ -24,7 +24,7 @@ struct MergeTreeIndexTextInlineFilter
 {
     struct Hash { using is_transparent = void; size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); } };
     struct Eq   { using is_transparent = void; bool operator()(std::string_view a, std::string_view b) const { return a == b; } };
-    absl::flat_hash_set<std::string, Hash, Eq> tokens;
+    AbslFlatHashSet<std::string, Hash, Eq> tokens;
     bool drop_on_match = true;
 };
 

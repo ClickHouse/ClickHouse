@@ -112,7 +112,12 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
             continue;
         }
 
-        auto replaced = node.step->replaceColumnsWithSubcolumns(frame.needed, frame.replaced_in_children);
+        SharedHeaders child_headers;
+        child_headers.reserve(node.children.size());
+        for (const auto * child_node : node.children)
+            child_headers.push_back(child_node->step->getOutputHeader());
+
+        auto replaced = node.step->replaceColumnsWithSubcolumns(frame.needed, frame.replaced_in_children, child_headers);
         for (size_t i = 0; i < node.children.size(); ++i)
             if (!frame.replaced_in_children[i].empty())
                 node.step->updateInputHeader(node.children[i]->step->getOutputHeader(), i);

@@ -32,7 +32,6 @@ namespace ErrorCodes
     extern const int UNEXPECTED_AST_STRUCTURE;
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
     extern const int BAD_ARGUMENTS;
-    extern const int OPENSSL_ERROR;
 }
 
 std::pair<String, ASTPtr> CompressionCodecFactory::getCodecNameAndArguments(const ASTPtr & element)
@@ -232,20 +231,7 @@ void CompressionCodecFactory::fillCodecDescriptions(MutableColumns & res_columns
         [&](const auto &it)
         {
             const std::string &name = it.first;
-            CompressionCodecPtr tmp;
-            try
-            {
-                tmp = it.second({}, nullptr);
-            }
-            catch (const Exception & e)
-            {
-                /// Ok: the encryption codecs register a creator that throws `OPENSSL_ERROR` when the server is built
-                /// without SSL support. They cannot expose a description, so skip them rather than failing the whole
-                /// `system.codecs` query. Any other failure is unexpected and must propagate.
-                if (e.code() == ErrorCodes::OPENSSL_ERROR)
-                    return;
-                throw;
-            }
+            CompressionCodecPtr tmp = it.second({}, nullptr);
 
             const SettingsTierType tier = getGateTier(getGateSettingName(name)).value_or(SettingsTierType::PRODUCTION);
 
@@ -267,20 +253,7 @@ VectorWithMemoryTracking<std::pair<String, Documentation>> CompressionCodecFacto
     result.reserve(family_name_with_codec.size());
     for (const auto & [name, creator] : family_name_with_codec)
     {
-        CompressionCodecPtr codec;
-        try
-        {
-            codec = creator({}, nullptr);
-        }
-        catch (const Exception & e)
-        {
-            /// Ok: the encryption codecs register a creator that throws `OPENSSL_ERROR` when the server is built
-            /// without SSL support. They have no documentation to expose, so skip them rather than failing the whole
-            /// `system.documentation` query. Any other failure is unexpected and must propagate.
-            if (e.code() == ErrorCodes::OPENSSL_ERROR)
-                continue;
-            throw;
-        }
+        CompressionCodecPtr codec = creator({}, nullptr);
 
         Documentation documentation;
         documentation.description = codec->getDescription();

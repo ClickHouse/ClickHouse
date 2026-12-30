@@ -1,9 +1,9 @@
 #include <IO/Archives/ZipCompression.h>
 
-#include "config.h"
-
 #include <IO/Archives/ZipFormat.h>
 #include <IO/BufferWithOwnMemory.h>
+#include <IO/Bzip2ReadBuffer.h>
+#include <IO/Bzip2WriteBuffer.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/Deflate/Compressor.h>
 #include <IO/Deflate/Decompressor.h>
@@ -18,10 +18,6 @@
 #include <Common/PODArray.h>
 #include <base/unaligned.h>
 
-#if USE_BZIP2
-#    include <IO/Bzip2ReadBuffer.h>
-#    include <IO/Bzip2WriteBuffer.h>
-#endif
 
 #include <zstd.h>
 
@@ -36,7 +32,6 @@ namespace ErrorCodes
     extern const int CANNOT_PACK_ARCHIVE;
     extern const int CANNOT_UNPACK_ARCHIVE;
     extern const int LOGICAL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace ZipCompression
@@ -55,9 +50,7 @@ constexpr size_t DEFLATE_INPUT_CHUNK = 65536;
 constexpr char DEFLATE_FINAL_BLOCK[2] = {0x03, 0x00};
 
 constexpr int DEFLATE_DEFAULT_LEVEL = 6;
-#if USE_BZIP2
 constexpr int BZIP2_DEFAULT_LEVEL = 6;
-#endif
 
 /** The method `lzma` of zip: a header of 4 bytes (the version of LZMA SDK, 2 bytes, and the size of the properties,
   * 2 bytes), the properties of LZMA (5 bytes) and a raw LZMA stream. The size of the data is not there:
@@ -460,9 +453,8 @@ bool isMethodSupported(UInt16 method)
         case ZipFormat::METHOD_ZSTD_DEPRECATED:
         case ZipFormat::METHOD_ZSTD:
         case ZipFormat::METHOD_XZ:
-            return true;
         case ZipFormat::METHOD_BZIP2:
-            return USE_BZIP2;
+            return true;
         default:
             return false;
     }
@@ -487,16 +479,12 @@ std::unique_ptr<ReadBuffer> createDecompressingReadBuffer(std::unique_ptr<ReadBu
                 std::move(in), DBMS_DEFAULT_BUFFER_SIZE, nullptr, 0, 0, /* throw_on_truncated_input_= */ true);
         case ZipFormat::METHOD_XZ:
             return std::make_unique<LZMAInflatingReadBuffer>(std::move(in));
-#if USE_BZIP2
         case ZipFormat::METHOD_BZIP2:
             return std::make_unique<Bzip2ReadBuffer>(std::move(in));
-#endif
         default:
             break;
     }
 
-    if (method == ZipFormat::METHOD_BZIP2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "bzip2 compression method is disabled");
     throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The compression method {} is not supported", method);
 }
 
@@ -532,16 +520,12 @@ std::unique_ptr<WriteBuffer> createCompressingWriteBuffer(std::unique_ptr<WriteB
             return std::make_unique<LZMAWriteBuffer>(std::move(out), method, level == DEFAULT_LEVEL ? LZMA::PRESET_DEFAULT : static_cast<UInt32>(level));
         case ZipFormat::METHOD_ZSTD:
             return std::make_unique<ZstdDeflatingWriteBuffer>(std::move(out), level == DEFAULT_LEVEL ? ZSTD_CLEVEL_DEFAULT : level);
-#if USE_BZIP2
         case ZipFormat::METHOD_BZIP2:
             return std::make_unique<Bzip2WriteBuffer>(std::move(out), level == DEFAULT_LEVEL ? BZIP2_DEFAULT_LEVEL : level);
-#endif
         default:
             break;
     }
 
-    if (method == ZipFormat::METHOD_BZIP2)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "bzip2 compression method is disabled");
     throw Exception(ErrorCodes::CANNOT_PACK_ARCHIVE, "Unknown compression method specified for a zip archive: {}", method);
 }
 

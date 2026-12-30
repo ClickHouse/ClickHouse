@@ -72,7 +72,7 @@ public:
         setPaths({path});
         setPathForRead(path);
     }
-    [[nodiscard]] std::string_view getRawURI() const override { return raw_url; }
+    [[nodiscard]] String getRawURI() const override { return raw_url; }
 
     [[nodiscard]] bool supportsPartialPathPrefix() const override { return false; }
 
@@ -85,6 +85,7 @@ public:
     [[nodiscard]] std::string getPathInArchive() const override;
 
     void check(ContextPtr context) override;
+    void checkHeaders(ContextPtr context, IObjectStorage & object_storage) const override;
 
     ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) override;
 

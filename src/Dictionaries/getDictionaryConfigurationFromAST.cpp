@@ -27,7 +27,7 @@
 #include <Common/isLocalAddress.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Interpreters/Context.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
 
 namespace DB
@@ -423,6 +423,15 @@ void buildSingleAttribute(
     null_value_element->appendChild(null_value);
     attribute_element->appendChild(null_value_element);
 
+    /// The text of `null_value` has no quotes, so it is the same for `DEFAULT NULL` and `DEFAULT 'NULL'`.
+    if (dict_attr->default_value && dict_attr->default_value->as<ASTLiteral>()->value.getType() == Field::Types::String)
+    {
+        AutoPtr<Element> null_value_is_string_element(doc->createElement("null_value_is_string"));
+        AutoPtr<Text> null_value_is_string(doc->createTextNode("true"));
+        null_value_is_string_element->appendChild(null_value_is_string);
+        attribute_element->appendChild(null_value_is_string_element);
+    }
+
     buildAttributeExpressionIfNeeded(doc, attribute_element, dict_attr);
 
     if (dict_attr->hierarchical)
@@ -804,7 +813,7 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
 
     /// If the pk size is 1 and pk's DataType is not number, we should convert to complex.
     /// NOTE: the data type of Numeric key(simple layout) is UInt64, so if the type is not under UInt64, type casting will lead to precision loss.
-    DataTypePtr first_key_type = DataTypeFactory::instance().get(all_attr_names_and_types.find(pk_attrs[0])->second.type);
+    DataTypePtr first_key_type = getStoredDataType(all_attr_names_and_types.find(pk_attrs[0])->second.type);
     if ((pk_attrs.size() > 1 || (pk_attrs.size() == 1 && !isNumber(first_key_type)))
         && !complex
         && DictionaryFactory::instance().convertToComplex(dictionary_layout->layout_type))

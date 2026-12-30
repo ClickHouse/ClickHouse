@@ -383,7 +383,7 @@ void ProjectionPlanner::addSubquerySetsStep(QueryPlan & plan)
         subquery->setQueryPlan(std::make_unique<QueryPlan>(std::move(subquery_planner).extractQueryPlan()));
     }
 
-    addCreatingSetsStep(plan, std::move(subqueries), query_context);
+    addCreatingSetsStep(plan, subqueries, query_context);
 }
 
 }

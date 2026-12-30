@@ -1,0 +1,14 @@
+default	43
+type	Int32	42
+inner	43
+type and direct insert	Int32	42
+type and direct insert	Int32	42
+default after refreshes	8
+default after refreshes	8
+default after refreshes	43
+default after refreshes	43
+type after refreshes	Int32	42
+type after refreshes	Int32	42
+type after refreshes	Int32	7
+inner after refreshes	8
+inner after refreshes	43

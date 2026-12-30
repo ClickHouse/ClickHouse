@@ -35,7 +35,10 @@ auto getDataEnumType(const std::set<std::string> & string_values)
 
     size_t number = 1;
     for (const auto & value : string_values)
-        enum_values.emplace_back(value, number++);
+    {
+        enum_values.emplace_back(value, number);
+        ++number;
+    }
 
     return make_intrusive<EnumType>(std::move(enum_values));
 }

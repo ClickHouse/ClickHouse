@@ -135,7 +135,7 @@ bool ParserCopyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     /// PostgreSQL has no alias in this form, and the alias of a subquery would be dropped below, so
     /// `COPY (SELECT 1) AS junk TO STDOUT` would silently run as `COPY (SELECT 1) TO STDOUT`.
-    if (!name_or_expr->tryGetAlias().empty())
+    if (name_or_expr->hasAlias())
         return false;
 
     /// `COPY (query) TO STDOUT` - remember the inner query so that it can be executed as-is. Unwrap the
