@@ -625,6 +625,25 @@ void removeTrailingSpacesOfValues(ColumnDefinition & column)
             value.pop_back();
 }
 
+/// MySQL converts the values of an `ENUM` and a `SET` from the character set of the statement to the one of the column:
+/// a character which that character set does not have becomes a question mark (`ENUM('é') CHARACTER SET ascii` is
+/// `ENUM('?')`), and the bytes of the values are in the character set of the column. A statement here is in UTF-8.
+/// The values which it has are the ones of the column only if they are ASCII, or if the column is in UTF-8 and has
+/// all their characters. The character set of the column must be known.
+bool valuesOfEnumAreExact(const ColumnDefinition & column)
+{
+    if (column.type.kind != ColumnDataType::Kind::Enum && column.type.kind != ColumnDataType::Kind::Set)
+        return true;
+
+    /// The first byte of a character of four bytes in UTF-8, which `utf8mb3` does not have.
+    const UInt8 min_unsupported_byte = column.charset == "utf8mb4" ? 0xFF : (column.charset == "utf8mb3" ? 0xF0 : 0x80);
+    for (const auto & value : column.type.values)
+        for (const char c : value)
+            if (static_cast<UInt8>(c) >= min_unsupported_byte)
+                return false;
+    return true;
+}
+
 void makeBinaryIfCharsetIsBinary(ColumnDefinition & column)
 {
     if (column.charset != "binary")
@@ -2221,6 +2240,10 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
         if (!definition.type.isCharacter())
             definition.charset.clear();
         removeTrailingSpacesOfValues(definition);
+        if (!valuesOfEnumAreExact(definition))
+            add_resync_reason(fmt::format(
+                "the values of the column {} are converted to the character set {} by MySQL, and the result is not known here",
+                definition.name, definition.charset));
         return definition;
     };
 
@@ -2284,6 +2307,10 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
             definition.charset = convert_charset;
             makeBinaryIfCharsetIsBinary(definition);
             removeTrailingSpacesOfValues(definition);
+            if (!valuesOfEnumAreExact(definition))
+                add_resync_reason(fmt::format(
+                    "the values of the column {} are converted to the character set {} by MySQL, and the result is not known here",
+                    definition.name, definition.charset));
         }
 
         new_columns.push_back(std::move(definition));
@@ -2395,6 +2422,10 @@ TableSchema createTableSchema(const Statement & statement, const String & databa
         if (!definition.type.isCharacter())
             definition.charset.clear();
         removeTrailingSpacesOfValues(definition);
+        if (!valuesOfEnumAreExact(definition))
+            throw Exception(ErrorCodes::MYSQL_SYNTAX_ERROR,
+                "The values of the column {} are converted to the character set {} by MySQL, and the result is not known here",
+                definition.name, definition.charset);
         schema.columns.push_back(std::move(definition));
     }
 

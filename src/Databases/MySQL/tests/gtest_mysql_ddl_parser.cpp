@@ -376,6 +376,32 @@ TEST(MySQLDDLParser, ValuesOfEnumAndSet)
         alter(schema, "ALTER TABLE t ADD f ENUM('y ') CHARACTER SET latin1, MODIFY e ENUM('x ', 'z ') CHARACTER SET utf8mb4");
         EXPECT_EQ(describe(schema), "e enum('x','z') CHARSET utf8mb4, f enum('y') CHARSET latin1");
     }
+
+    /// MySQL converts the values to the character set of the column: `ENUM('é') CHARACTER SET ascii` is `ENUM('?')`.
+    /// The result is not known here, so the table is read from MySQL, which tells the values as they are.
+    EXPECT_EQ(describe(create("CREATE TABLE t (e ENUM('é'), s SET('😀'))")), "e enum('é') CHARSET utf8mb4, s set('😀') CHARSET utf8mb4");
+    EXPECT_EQ(describe(create("CREATE TABLE t (e ENUM('é') CHARACTER SET utf8mb3)")), "e enum('é') CHARSET utf8mb3");
+    EXPECT_EQ(describe(create("CREATE TABLE t (e ENUM('e') CHARACTER SET ascii)")), "e enum('e') CHARSET ascii");
+    for (const char * query : {
+             "CREATE TABLE t (e ENUM('é') CHARACTER SET ascii)",
+             "CREATE TABLE t (e SET('é') CHARACTER SET latin1)",
+             "CREATE TABLE t (e ENUM('😀') CHARACTER SET utf8mb3)",
+             "CREATE TABLE t (e ENUM('é')) DEFAULT CHARSET = latin1"})
+    {
+        EXPECT_THROW(createTableSchema(parseStatement(query), "utf8mb4"), Exception) << query;
+    }
+    for (const char * query : {
+             "ALTER TABLE t ADD f ENUM('é') CHARACTER SET ascii",
+             "ALTER TABLE t MODIFY e ENUM('a', 'é') CHARACTER SET latin1",
+             "ALTER TABLE t CONVERT TO CHARACTER SET latin1"})
+    {
+        auto schema = create("CREATE TABLE t (id INT PRIMARY KEY, e ENUM('a', 'é'))");
+        EXPECT_FALSE(alter(schema, query).resync_reason.empty()) << query;
+    }
+    {
+        auto schema = create("CREATE TABLE t (id INT PRIMARY KEY, e ENUM('a', 'é'))");
+        EXPECT_TRUE(alter(schema, "ALTER TABLE t ADD f ENUM('b', 'ü'), ADD g ENUM('c') CHARACTER SET ascii").resync_reason.empty());
+    }
 }
 
 TEST(MySQLDDLParser, TimestampWithoutAttributes)
