@@ -4,17 +4,24 @@
 
 #if USE_AWS_S3
 
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/BlobStorageLogWriter.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/Throttler.h>
+#include <Common/tests/gtest_global_context.h>
+#include <Core/Block.h>
 #include <Core/ServerSettings.h>
+#include <Interpreters/BlobStorageLog.h>
 #include <IO/HTTPRequestThrottler.h>
 #include <IO/S3Common.h>
 #include <IO/S3RequestSettings.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3/PocoHTTPClient.h>
+#include <IO/S3/Requests.h>
 #include <IO/S3/S3Capabilities.h>
 #include <IO/S3/deleteFileFromS3.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
@@ -943,6 +950,598 @@ TEST(DeleteFilesFromS3, UnmatchedErrorKeyConservativelyRetriesAllPendingKeys)
             S3Exception);
         EXPECT_TRUE(successful_keys.empty());
     }
+}
+
+
+TEST(DeleteFilesFromS3, DeleteObjectThrottlerAppliesOnSdkRetries)
+{
+    /// Subcase A: Batch DeleteObjects with HTTP 503 retries inside AWS SDK.
+    /// 5 keys x 3 HTTP attempts = 15 keys must all be charged to delete_object_throttler
+    /// and S3DeleteObjectsKeysRequested (not just the first attempt's 5 keys).
+    {
+        MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+        {
+            if (call_idx < 2)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE,
+                    .body = makeErrorXml("SlowDown", "Please reduce your request rate"),
+                };
+            }
+            return MockDeleteResponse{};
+        });
+
+        HTTPRequestThrottler req_throttler;
+        req_throttler.delete_object_throttler = std::make_shared<Throttler>(
+            /* max_speed_ = */ 10,
+            /* max_burst_ = */ 10,
+            ProfileEvents::S3DeleteObjectThrottlerCount,
+            ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds);
+        req_throttler.delete_object_blocked = ProfileEvents::S3DeleteObjectThrottlerBlocked;
+
+        auto client = makeTestS3Client(
+            server.getUrl(),
+            req_throttler,
+            HTTPConnectionGroupType::STORAGE,
+            /* max_retries = */ 3,
+            /* retry_initial_delay_ms = */ 1,
+            /* retry_max_delay_ms = */ 2);
+
+        S3Capabilities capabilities;
+        S3::S3RequestSettings req_settings;
+        const auto throttler_count_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount];
+        const auto throttler_blocked_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerBlocked];
+        const auto throttler_sleep_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds];
+        const auto keys_requested_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested];
+
+        Stopwatch watch;
+        ASSERT_NO_THROW(deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2", "k3", "k4", "k5"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100));
+        const auto elapsed_ms = watch.elapsedMilliseconds();
+
+        EXPECT_EQ(server.getReceivedBatches().size(), 3u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount] - throttler_count_before, 15u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested] - keys_requested_before, 15u);
+        EXPECT_GE(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerBlocked] - throttler_blocked_before, 1u);
+        EXPECT_GT(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds] - throttler_sleep_before, 0u);
+        /// Burst=10 at speed=10/s: 15 keys require >=500ms of throttling sleep.
+        EXPECT_GE(elapsed_ms, 350u);
+    }
+
+    /// Subcase B: Single DeleteObject with HTTP 503 retries inside AWS SDK.
+    /// 1 key x 3 HTTP attempts = 3 keys must all be charged to delete_object_throttler
+    /// and S3DeleteObjectsKeysRequested.
+    {
+        MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+        {
+            if (call_idx < 2)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE,
+                    .body = makeErrorXml("SlowDown", "Please reduce your request rate"),
+                };
+            }
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_NO_CONTENT,
+                .body = "",
+            };
+        });
+
+        HTTPRequestThrottler req_throttler;
+        req_throttler.delete_object_throttler = std::make_shared<Throttler>(
+            /* max_speed_ = */ 2,
+            /* max_burst_ = */ 2,
+            ProfileEvents::S3DeleteObjectThrottlerCount,
+            ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds);
+        req_throttler.delete_object_blocked = ProfileEvents::S3DeleteObjectThrottlerBlocked;
+
+        auto client = makeTestS3Client(
+            server.getUrl(),
+            req_throttler,
+            HTTPConnectionGroupType::STORAGE,
+            /* max_retries = */ 3,
+            /* retry_initial_delay_ms = */ 1,
+            /* retry_max_delay_ms = */ 2);
+
+        const auto throttler_count_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount];
+        const auto throttler_blocked_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerBlocked];
+        const auto keys_requested_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested];
+
+        Stopwatch watch;
+        ASSERT_NO_THROW(deleteFileFromS3(client, "test-bucket", "single_key", /* if_exists = */ true));
+        const auto elapsed_ms = watch.elapsedMilliseconds();
+
+        EXPECT_EQ(server.getReceivedRequests().size(), 3u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount] - throttler_count_before, 3u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested] - keys_requested_before, 3u);
+        EXPECT_GE(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerBlocked] - throttler_blocked_before, 1u);
+        /// Burst=2 at speed=2/s: 3 keys require >=500ms of throttling sleep.
+        EXPECT_GE(elapsed_ms, 350u);
+    }
+
+    /// Subcase C: AbortMultipartUpload (HTTP DELETE with `?uploadId=...`) must NOT consume
+    /// delete_object_throttler tokens or increment S3DeleteObjectsKeysRequested.
+    {
+        MockS3DeleteServer server([](size_t, const Strings &) -> MockDeleteResponse
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_NO_CONTENT,
+                .body = "",
+            };
+        });
+
+        HTTPRequestThrottler req_throttler;
+        req_throttler.delete_object_throttler = std::make_shared<Throttler>(
+            /* max_speed_ = */ 1,
+            /* max_burst_ = */ 1,
+            ProfileEvents::S3DeleteObjectThrottlerCount,
+            ProfileEvents::S3DeleteObjectThrottlerSleepMicroseconds);
+        req_throttler.delete_object_blocked = ProfileEvents::S3DeleteObjectThrottlerBlocked;
+
+        auto client = makeTestS3Client(server.getUrl(), req_throttler);
+
+        const auto throttler_count_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount];
+        const auto keys_requested_before = ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested];
+
+        for (int i = 0; i < 3; ++i)
+        {
+            S3::AbortMultipartUploadRequest req;
+            req.SetBucket("test-bucket");
+            req.SetKey("multipart_key");
+            req.SetUploadId("upload-id-123");
+            auto outcome = client->AbortMultipartUpload(req);
+            ASSERT_TRUE(outcome.IsSuccess());
+        }
+
+        EXPECT_EQ(server.getReceivedRequests().size(), 3u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectThrottlerCount] - throttler_count_before, 0u);
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::S3DeleteObjectsKeysRequested] - keys_requested_before, 0u);
+    }
+}
+
+
+TEST(DeleteFilesFromS3, BlobStorageLogRecordsPerKeyPartialErrorsWithoutDuplicates)
+{
+    struct LoggedEvent
+    {
+        String remote_path;
+        Int32 error_code = 0;
+        String error_message;
+    };
+
+    auto make_blob_log = []()
+    {
+        SystemLogSettings settings;
+        settings.queue_settings.database = "system";
+        settings.queue_settings.table = "blob_storage_log";
+        settings.queue_settings.max_size_rows = 1024;
+        settings.queue_settings.reserved_size_rows = 64;
+        settings.queue_settings.flush_interval_milliseconds = 60000;
+        settings.engine = "ENGINE = Memory";
+
+        auto queue = std::make_shared<SystemLogQueue<BlobStorageLogElement>>(settings.queue_settings);
+        auto blob_log = std::make_shared<BlobStorageLog>(getContext().context, settings, queue);
+        auto writer = std::make_shared<BlobStorageLogWriter>(blob_log);
+        return std::pair{writer, queue};
+    };
+
+    auto pop_all_events = [](const std::shared_ptr<SystemLogQueue<BlobStorageLogElement>> & queue)
+    {
+        queue->notifyFlush(queue->getLastLogIndex(), /* should_prepare_tables_anyway = */ false);
+        auto popped = queue->pop();
+        queue->confirm(popped.last_log_index);
+
+        std::vector<LoggedEvent> events;
+        if (!popped.logs || popped.logs->size() == 0)
+            return events;
+
+        const auto columns_desc = BlobStorageLogElement::getColumnsDescription();
+        Block block;
+        for (const auto & col : columns_desc.getOrdinary())
+            block.insert({col.type->createColumn(), col.type, col.name});
+
+        auto mutable_columns = block.mutateColumns();
+        popped.logs->appendToBlock(mutable_columns);
+        block.setColumns(std::move(mutable_columns));
+
+        const auto & remote_path_col = assert_cast<const ColumnString &>(*block.getByName("remote_path").column);
+        const auto & error_code_col = assert_cast<const ColumnInt32 &>(*block.getByName("error_code").column);
+        const auto & error_msg_col = assert_cast<const ColumnString &>(*block.getByName("error").column);
+
+        events.reserve(block.rows());
+        for (size_t row = 0; row < block.rows(); ++row)
+        {
+            events.push_back(LoggedEvent{
+                .remote_path = String(remote_path_col.getDataAt(row)),
+                .error_code = error_code_col.getElement(row),
+                .error_message = String(error_msg_col.getDataAt(row)),
+            });
+        }
+        return events;
+    };
+
+    /// Subcase A: HTTP 200 partial errors + subset retries.
+    /// Attempt 0: k1 ok, k2 SlowDown, k3 ServiceUnavailable, k4 NoSuchKey.
+    /// Attempt 1 (subset [k2, k3]): k2 ok, k3 SlowDown.
+    /// Attempt 2 (subset [k3]): k3 ok.
+    {
+        MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+        {
+            if (call_idx == 0)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_OK,
+                    .body = makePartialErrorXml({
+                        {"k2", "SlowDown", "Throttled k2"},
+                        {"k3", "ServiceUnavailable", "Busy k3"},
+                        {"k4", "NoSuchKey", "Missing k4"},
+                    }),
+                };
+            }
+            if (call_idx == 1)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_OK,
+                    .body = makePartialErrorXml({
+                        {"k3", "SlowDown", "Still throttled k3"},
+                    }),
+                };
+            }
+            return MockDeleteResponse{};
+        });
+
+        auto [writer, queue] = make_blob_log();
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        auto req_settings = makePartialRetrySettings(/* attempts = */ 3);
+
+        ASSERT_NO_THROW(deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2", "k3", "k4"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100, writer));
+
+        auto events = pop_all_events(queue);
+        /// Attempt 0 (4 keys) + Attempt 1 (2 keys) + Attempt 2 (1 key) = 7 events.
+        ASSERT_EQ(events.size(), 7u);
+
+        /// Attempt 0: exact per-key outcomes.
+        EXPECT_EQ(events[0].remote_path, "k1");
+        EXPECT_EQ(events[0].error_code, 0);
+        EXPECT_TRUE(events[0].error_message.empty());
+
+        EXPECT_EQ(events[1].remote_path, "k2");
+        EXPECT_EQ(events[1].error_code, static_cast<Int32>(Aws::S3::S3Errors::SLOW_DOWN));
+        EXPECT_NE(events[1].error_message.find("SlowDown"), String::npos);
+
+        EXPECT_EQ(events[2].remote_path, "k3");
+        EXPECT_EQ(events[2].error_code, static_cast<Int32>(Aws::S3::S3Errors::SERVICE_UNAVAILABLE));
+        EXPECT_NE(events[2].error_message.find("ServiceUnavailable"), String::npos);
+
+        EXPECT_EQ(events[3].remote_path, "k4");
+        EXPECT_EQ(events[3].error_code, static_cast<Int32>(Aws::S3::S3Errors::NO_SUCH_KEY));
+        EXPECT_NE(events[3].error_message.find("NoSuchKey"), String::npos);
+
+        /// Attempt 1: only failed subset [k2, k3]; k1 and k4 are NOT logged again.
+        EXPECT_EQ(events[4].remote_path, "k2");
+        EXPECT_EQ(events[4].error_code, 0);
+        EXPECT_TRUE(events[4].error_message.empty());
+
+        EXPECT_EQ(events[5].remote_path, "k3");
+        EXPECT_EQ(events[5].error_code, static_cast<Int32>(Aws::S3::S3Errors::SLOW_DOWN));
+        EXPECT_NE(events[5].error_message.find("Still throttled k3"), String::npos);
+
+        /// Attempt 2: only remaining failed key [k3] succeeds.
+        EXPECT_EQ(events[6].remote_path, "k3");
+        EXPECT_EQ(events[6].error_code, 0);
+        EXPECT_TRUE(events[6].error_message.empty());
+    }
+
+    /// Subcase B: Unmatched <Key> conservative retry must NOT falsely log success on attempt 0.
+    {
+        MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+        {
+            if (call_idx == 0)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_OK,
+                    .body = makePartialErrorXml({
+                        {"k2%20encoded", "SlowDown", "Throttled encoded"},
+                    }),
+                };
+            }
+            return MockDeleteResponse{};
+        });
+
+        auto [writer, queue] = make_blob_log();
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        auto req_settings = makePartialRetrySettings(/* attempts = */ 2);
+
+        ASSERT_NO_THROW(deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2 encoded"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100, writer));
+
+        auto events = pop_all_events(queue);
+        ASSERT_EQ(events.size(), 4u);
+        /// Attempt 0: both keys recorded with the unmatched SlowDown error, not 0.
+        EXPECT_EQ(events[0].remote_path, "k1");
+        EXPECT_EQ(events[0].error_code, static_cast<Int32>(Aws::S3::S3Errors::SLOW_DOWN));
+        EXPECT_EQ(events[1].remote_path, "k2 encoded");
+        EXPECT_EQ(events[1].error_code, static_cast<Int32>(Aws::S3::S3Errors::SLOW_DOWN));
+        /// Attempt 1: both keys succeed.
+        EXPECT_EQ(events[2].remote_path, "k1");
+        EXPECT_EQ(events[2].error_code, 0);
+        EXPECT_EQ(events[3].remote_path, "k2 encoded");
+        EXPECT_EQ(events[3].error_code, 0);
+    }
+
+    /// Subcase C: Unmatched <Key> with a non-retryable error (AccessDenied) must throw AND
+    /// log the AccessDenied error for all pending keys (never falsely logging 0).
+    {
+        MockS3DeleteServer server([](size_t, const Strings &) -> MockDeleteResponse
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_OK,
+                .body = makePartialErrorXml({
+                    {"k2%20encoded", "AccessDenied", "Access Denied"},
+                }),
+            };
+        });
+
+        auto [writer, queue] = make_blob_log();
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        S3::S3RequestSettings req_settings;
+
+        EXPECT_THROW(
+            deleteFilesFromS3(
+                client, "test-bucket", Strings{"k1", "k2 encoded"}, /* if_exists = */ true, capabilities, req_settings,
+                /* batch_size = */ 100, writer),
+            S3Exception);
+
+        auto events = pop_all_events(queue);
+        ASSERT_EQ(events.size(), 2u);
+        EXPECT_EQ(events[0].remote_path, "k1");
+        EXPECT_EQ(events[0].error_code, static_cast<Int32>(Aws::S3::S3Errors::ACCESS_DENIED));
+        EXPECT_NE(events[0].error_message.find("AccessDenied"), String::npos);
+        EXPECT_EQ(events[1].remote_path, "k2 encoded");
+        EXPECT_EQ(events[1].error_code, static_cast<Int32>(Aws::S3::S3Errors::ACCESS_DENIED));
+        EXPECT_NE(events[1].error_message.find("AccessDenied"), String::npos);
+    }
+
+    /// Subcase D: Unmatched <Key> with ignored NoSuchKey when if_exists=true must NOT pollute
+    /// unmatched_error and mark successfully deleted keys in this batch as failed.
+    {
+        MockS3DeleteServer server([](size_t, const Strings &) -> MockDeleteResponse
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_OK,
+                .body = makePartialErrorXml({
+                    {"k2%20encoded", "NoSuchKey", "The specified key does not exist."},
+                }),
+            };
+        });
+
+        auto [writer, queue] = make_blob_log();
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        S3::S3RequestSettings req_settings;
+
+        ASSERT_NO_THROW(deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2 encoded"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100, writer));
+
+        EXPECT_EQ(server.getReceivedBatches().size(), 1u);
+        auto events = pop_all_events(queue);
+        ASSERT_EQ(events.size(), 2u);
+        EXPECT_EQ(events[0].remote_path, "k1");
+        EXPECT_EQ(events[0].error_code, 0);
+        EXPECT_TRUE(events[0].error_message.empty());
+        EXPECT_EQ(events[1].remote_path, "k2 encoded");
+        EXPECT_EQ(events[1].error_code, 0);
+        EXPECT_TRUE(events[1].error_message.empty());
+    }
+}
+
+
+TEST(DeleteFilesFromS3, LeakProofUnknownOrEmptyErrorCodeNeverIgnored)
+{
+    for (const String & err_code : Strings{"CustomUnexpectedError", ""})
+    {
+        MockS3DeleteServer server([&err_code](size_t, const Strings &) -> MockDeleteResponse
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_OK,
+                .body = makePartialErrorXml({
+                    {"k2", err_code, "Unexpected backend error"},
+                }),
+            };
+        });
+
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        auto req_settings = makePartialRetrySettings(/* attempts = */ 3);
+        Strings successful_keys;
+
+        /// Even with if_exists=true, unknown/empty error codes are non-retryable and must throw
+        /// rather than silently dropping k2.
+        EXPECT_THROW(
+            deleteFilesFromS3(
+                client, "test-bucket", Strings{"k1", "k2"}, /* if_exists = */ true, capabilities, req_settings,
+                /* batch_size = */ 100, nullptr, {}, {}, std::nullopt, &successful_keys),
+            S3Exception);
+        EXPECT_EQ(server.getReceivedBatches().size(), 1u);
+        EXPECT_EQ(successful_keys, (Strings{"k1"}));
+    }
+}
+
+
+TEST(DeleteFilesFromS3, LeakProofMixedNotFoundSlowDownAndNonRetryableThrows)
+{
+    MockS3DeleteServer server([](size_t, const Strings &) -> MockDeleteResponse
+    {
+        return MockDeleteResponse{
+            .status = Poco::Net::HTTPResponse::HTTP_OK,
+            .body = makePartialErrorXml({
+                {"k1", "NoSuchKey", "Missing"},
+                {"k2", "SlowDown", "Throttled"},
+                {"k3", "AccessDenied", "Forbidden"},
+            }),
+        };
+    });
+
+    auto client = makeTestS3Client(server.getUrl());
+    S3Capabilities capabilities;
+    auto req_settings = makePartialRetrySettings(/* attempts = */ 3);
+    Strings successful_keys;
+
+    try
+    {
+        deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2", "k3", "k4"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100, nullptr, {}, {}, std::nullopt, &successful_keys);
+        FAIL() << "Expected S3Exception(ACCESS_DENIED)";
+    }
+    catch (const S3Exception & e)
+    {
+        EXPECT_EQ(e.getS3ErrorCode(), Aws::S3::S3Errors::ACCESS_DENIED);
+    }
+    EXPECT_EQ(server.getReceivedBatches().size(), 1u);
+    /// k1 (NoSuchKey with if_exists=true) and k4 (deleted) are non-existing; k2 and k3 failed.
+    EXPECT_EQ(sortedCopy(successful_keys), (Strings{"k1", "k4"}));
+}
+
+
+TEST(DeleteFilesFromS3, LeakProofDuplicateKeysInBatchAreRetriedAndReported)
+{
+    /// Subcase A: duplicate key fails on attempt 0 and succeeds on attempt 1.
+    {
+        MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+        {
+            if (call_idx == 0)
+            {
+                return MockDeleteResponse{
+                    .status = Poco::Net::HTTPResponse::HTTP_OK,
+                    .body = makePartialErrorXml({
+                        {"dup", "SlowDown", "Throttled"},
+                    }),
+                };
+            }
+            return MockDeleteResponse{};
+        });
+
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        auto req_settings = makePartialRetrySettings(/* attempts = */ 2);
+
+        ASSERT_NO_THROW(deleteFilesFromS3(
+            client, "test-bucket", Strings{"dup", "dup", "ok"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 100));
+
+        auto batches = server.getReceivedBatches();
+        ASSERT_EQ(batches.size(), 2u);
+        EXPECT_EQ(batches[1], (Strings{"dup", "dup"}));
+    }
+
+    /// Subcase B: duplicate key fails persistently -> throws S3Exception and only reports "ok" in successful_keys.
+    {
+        MockS3DeleteServer server([](size_t, const Strings &) -> MockDeleteResponse
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_OK,
+                .body = makePartialErrorXml({
+                    {"dup", "SlowDown", "Throttled"},
+                }),
+            };
+        });
+
+        auto client = makeTestS3Client(server.getUrl());
+        S3Capabilities capabilities;
+        auto req_settings = makePartialRetrySettings(/* attempts = */ 1);
+        Strings successful_keys;
+
+        EXPECT_THROW(
+            deleteFilesFromS3(
+                client, "test-bucket", Strings{"dup", "dup", "ok"}, /* if_exists = */ true, capabilities, req_settings,
+                /* batch_size = */ 100, nullptr, {}, {}, std::nullopt, &successful_keys),
+            S3Exception);
+        EXPECT_EQ(successful_keys, (Strings{"ok"}));
+    }
+}
+
+
+TEST(DeleteFilesFromS3, LeakProofMixedMatchedAndUnmatchedRetryableRetriesWholeBatch)
+{
+    MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+    {
+        if (call_idx == 0)
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_OK,
+                .body = makePartialErrorXml({
+                    {"k1", "SlowDown", "Throttled k1"},
+                    {"k2%20encoded", "SlowDown", "Throttled encoded k2"},
+                }),
+            };
+        }
+        return MockDeleteResponse{};
+    });
+
+    auto client = makeTestS3Client(server.getUrl());
+    S3Capabilities capabilities;
+    auto req_settings = makePartialRetrySettings(/* attempts = */ 2);
+
+    Strings keys = {"k1", "k2 encoded", "k3"};
+    Strings successful_keys;
+    ASSERT_NO_THROW(deleteFilesFromS3(
+        client, "test-bucket", keys, /* if_exists = */ true, capabilities, req_settings,
+        /* batch_size = */ 100, nullptr, {}, {}, std::nullopt, &successful_keys));
+
+    auto batches = server.getReceivedBatches();
+    ASSERT_EQ(batches.size(), 2u);
+    EXPECT_EQ(batches[0], keys);
+    /// Must NOT drop "k2 encoded" just because "k1" matched; all 3 keys must be retried.
+    EXPECT_EQ(batches[1], keys);
+    EXPECT_EQ(sortedCopy(successful_keys), keys);
+}
+
+
+TEST(DeleteFilesFromS3, LeakProofNotImplementedFallbackDeletesAndThrowsOnRemainingFailure)
+{
+    MockS3DeleteServer server([](size_t call_idx, const Strings &) -> MockDeleteResponse
+    {
+        if (call_idx == 0)
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_NOT_IMPLEMENTED,
+                .body = makeErrorXml("NotImplemented", "Batch delete not implemented"),
+            };
+        }
+        if (call_idx == 3)
+        {
+            return MockDeleteResponse{
+                .status = Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE,
+                .body = makeErrorXml("SlowDown", "Throttled k3"),
+            };
+        }
+        return MockDeleteResponse{
+            .status = Poco::Net::HTTPResponse::HTTP_NO_CONTENT,
+            .body = "",
+        };
+    });
+
+    auto client = makeTestS3Client(server.getUrl());
+    S3Capabilities capabilities;
+    S3::S3RequestSettings req_settings;
+    Strings successful_keys;
+
+    EXPECT_THROW(
+        deleteFilesFromS3(
+            client, "test-bucket", Strings{"k1", "k2", "k3", "k4"}, /* if_exists = */ true, capabilities, req_settings,
+            /* batch_size = */ 2, nullptr, {}, {}, std::nullopt, &successful_keys),
+        S3Exception);
+    /// k1 and k2 succeeded sequentially before k3 threw; k3 and k4 were never falsely marked successful.
+    EXPECT_EQ(successful_keys, (Strings{"k1", "k2"}));
 }
 
 #endif

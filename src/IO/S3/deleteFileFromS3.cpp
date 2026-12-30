@@ -6,7 +6,9 @@
 #include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ServerSettings.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
@@ -32,7 +34,6 @@
 namespace ProfileEvents
 {
     extern const Event S3DeleteObjects;
-    extern const Event S3DeleteObjectsKeysRequested;
     extern const Event S3DeleteObjectsPartialErrors;
     extern const Event S3DeleteObjectsPartialRetries;
     extern const Event S3DeleteObjectsKeysFailed;
@@ -143,10 +144,7 @@ void deleteFileFromS3(
     request.SetBucket(bucket);
     request.SetKey(key);
 
-    s3_client->getClientConfiguration().request_throttler.throttleHTTPDeleteObjects(1);
-
     ProfileEvents::increment(ProfileEvents::S3DeleteObjects);
-    ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested);
     if (profile_event && *profile_event != ProfileEvents::S3DeleteObjects)
         ProfileEvents::increment(*profile_event);
 
@@ -225,7 +223,6 @@ void deleteFilesFromS3(
 
     auto log = getLogger("deleteFileFromS3");
     const String empty_string;
-    const auto & request_throttler = s3_client->getClientConfiguration().request_throttler;
     const auto partial_retry = resolvePartialDeleteRetryConfig(request_settings);
 
     if (try_batch_delete)
@@ -266,7 +263,7 @@ void deleteFilesFromS3(
             const size_t chunk_end = std::min(keys.size(), first_position + batch_size);
             current_position = chunk_end;
 
-            std::vector<size_t> pending_indices;
+            VectorWithMemoryTracking<size_t> pending_indices;
             pending_indices.reserve(chunk_end - first_position);
             for (size_t i = first_position; i < chunk_end; ++i)
                 pending_indices.push_back(i);
@@ -275,17 +272,17 @@ void deleteFilesFromS3(
             {
                 Aws::Vector<Aws::S3::Model::ObjectIdentifier> current_chunk;
                 current_chunk.reserve(pending_indices.size());
-                String comma_separated_keys;
                 for (size_t idx : pending_indices)
                 {
                     Aws::S3::Model::ObjectIdentifier obj;
                     obj.SetKey(keys[idx]);
                     current_chunk.push_back(std::move(obj));
-
-                    if (!comma_separated_keys.empty())
-                        comma_separated_keys += ", ";
-                    comma_separated_keys += keys[idx];
                 }
+
+                auto pending_key_views = [&]()
+                {
+                    return pending_indices | std::views::transform([&](size_t idx) -> std::string_view { return keys[idx]; });
+                };
 
                 Aws::S3::Model::Delete delkeys;
                 delkeys.SetObjects(current_chunk);
@@ -299,12 +296,7 @@ void deleteFilesFromS3(
                     if (checksum_algorithm)
                         request.setUploadChecksumAlgorithm(*checksum_algorithm);
 
-                    /// Object-count-weighted throttling happens before every DeleteObjects call,
-                    /// including partial-subset retries (weighted by only the remaining failed keys).
-                    request_throttler.throttleHTTPDeleteObjects(pending_indices.size());
-
                     ProfileEvents::increment(ProfileEvents::S3DeleteObjects);
-                    ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested, pending_indices.size());
                     if (profile_event && *profile_event != ProfileEvents::S3DeleteObjects)
                         ProfileEvents::increment(*profile_event);
 
@@ -348,30 +340,33 @@ void deleteFilesFromS3(
                 }
                 auto elapsed = watch.elapsedMicroseconds();
 
-                if (blob_storage_log)
+                auto log_blob_storage_events = [&](const auto & get_error_for_key)
                 {
+                    if (!blob_storage_log)
+                    {
+                        LOG_TEST(log, "No blob storage log, not writing blobs [{}]", fmt::join(pending_key_views(), ", "));
+                        return;
+                    }
+
                     auto time_now = std::chrono::system_clock::now();
-                    LOG_TRACE(log, "Writing Delete operation for blobs [{}]", comma_separated_keys);
+                    LOG_TRACE(log, "Writing Delete operation for blobs [{}]", fmt::join(pending_key_views(), ", "));
                     const auto avg_elapsed = elapsed / pending_indices.size();
                     for (size_t idx : pending_indices)
                     {
                         const String & local_path_for_blob_storage_log = (idx < local_paths_for_blob_storage_log.size()) ? local_paths_for_blob_storage_log[idx] : empty_string;
                         size_t file_size_for_blob_storage_log = (idx < file_sizes_for_blob_storage_log.size()) ? file_sizes_for_blob_storage_log[idx] : 0;
+                        auto [err_code, err_msg] = get_error_for_key(keys[idx]);
 
                         /// For the elapsed time, record the average per file.
                         blob_storage_log->addEvent(BlobStorageLogElement::EventType::Delete,
                                                    bucket, keys[idx],
                                                    local_path_for_blob_storage_log, file_size_for_blob_storage_log,
                                                    avg_elapsed,
-                                                   outcome.IsSuccess() ? 0 : static_cast<Int32>(outcome.GetError().GetErrorType()),
-                                                   outcome.IsSuccess() ? "" : outcome.GetError().GetMessage(),
+                                                   err_code,
+                                                   err_msg,
                                                    time_now);
                     }
-                }
-                else
-                {
-                    LOG_TEST(log, "No blob storage log, not writing blobs [{}]", comma_separated_keys);
-                }
+                };
 
                 if (outcome.IsSuccess())
                 {
@@ -383,8 +378,9 @@ void deleteFilesFromS3(
                     const auto & errors = outcome.GetResult().GetErrors();
                     if (errors.empty())
                     {
+                        log_blob_storage_events([](const String &) -> std::pair<Int32, String> { return {0, ""}; });
                         /// All the objects in this batch were removed.
-                        LOG_DEBUG(log, "Objects with paths [{}] were removed from S3", comma_separated_keys);
+                        LOG_DEBUG(log, "Objects with paths [{}] were removed from S3", fmt::join(pending_key_views(), ", "));
 
                         if (successful_keys)
                         {
@@ -401,11 +397,16 @@ void deleteFilesFromS3(
                     /// Keys which either were deleted or already did not exist (when `if_exists = true`).
                     UnorderedSetWithMemoryTracking<std::string_view> non_existing_keys;
                     non_existing_keys.reserve(pending_indices.size());
-                    non_existing_keys.insert_range(
-                        pending_indices | std::views::transform([&](size_t idx) -> std::string_view { return keys[idx]; }));
+                    non_existing_keys.insert_range(pending_key_views());
 
                     /// Keys which were successfully removed by the current attempt.
                     UnorderedSetWithMemoryTracking<std::string_view> removed_keys = non_existing_keys;
+
+                    UnorderedMapWithMemoryTracking<String, std::pair<Int32, String>> per_key_errors;
+                    std::optional<std::pair<Int32, String>> unmatched_error;
+                    bool unmatched_error_is_non_retryable = false;
+                    if (blob_storage_log)
+                        per_key_errors.reserve(errors.size());
 
                     UnorderedSetWithMemoryTracking<String> retryable_key_set;
                     bool has_unmatched_retryable_key = false;
@@ -417,25 +418,48 @@ void deleteFilesFromS3(
 
                     for (const auto & err : errors)
                     {
-                        const bool matched_in_chunk = (removed_keys.erase(err.GetKey()) > 0) || retryable_key_set.contains(String(err.GetKey()));
+                        const String err_key(err.GetKey());
+                        const bool matched_in_chunk = (removed_keys.erase(err_key) > 0)
+                            || retryable_key_set.contains(err_key)
+                            || per_key_errors.contains(err_key);
                         auto mapped_error = mapPartialDeleteError(err.GetCode());
                         auto error_type = static_cast<Aws::S3::S3Errors>(mapped_error.GetErrorType());
+                        const bool is_ignored_not_found = if_exists && S3::isNotFoundError(error_type);
+                        const bool is_retryable = !is_ignored_not_found && isRetryablePartialDeleteError(err, mapped_error);
+                        const bool is_non_retryable = !is_ignored_not_found && !is_retryable;
 
-                        if (if_exists && S3::isNotFoundError(error_type))
+                        if (blob_storage_log)
+                        {
+                            const Int32 err_code = static_cast<Int32>(mapped_error.GetErrorType());
+                            String err_msg = err.GetCode().empty()
+                                ? String(err.GetMessage())
+                                : fmt::format("{}: {}", String(err.GetCode()), String(err.GetMessage()));
+                            if (matched_in_chunk)
+                            {
+                                per_key_errors.emplace(err_key, std::pair{err_code, std::move(err_msg)});
+                            }
+                            else if (!is_ignored_not_found && (!unmatched_error || (is_non_retryable && !unmatched_error_is_non_retryable)))
+                            {
+                                unmatched_error.emplace(err_code, std::move(err_msg));
+                                unmatched_error_is_non_retryable = is_non_retryable;
+                            }
+                        }
+
+                        if (is_ignored_not_found)
                         {
                             if (!not_found_keys.empty())
                                 not_found_keys += ", ";
-                            not_found_keys += err.GetKey();
+                            not_found_keys += err_key;
                         }
-                        else if (isRetryablePartialDeleteError(err, mapped_error))
+                        else if (is_retryable)
                         {
-                            non_existing_keys.erase(err.GetKey());
+                            non_existing_keys.erase(err_key);
                             if (!matched_in_chunk)
                             {
                                 has_unmatched_retryable_key = true;
                                 has_unmatched_error_key = true;
                             }
-                            retryable_key_set.insert(String(err.GetKey()));
+                            retryable_key_set.insert(err_key);
                             if (!first_retryable_error)
                             {
                                 first_retryable_error = std::make_exception_ptr(
@@ -445,7 +469,7 @@ void deleteFilesFromS3(
                         }
                         else
                         {
-                            non_existing_keys.erase(err.GetKey());
+                            non_existing_keys.erase(err_key);
                             if (!matched_in_chunk)
                                 has_unmatched_error_key = true;
                             ++non_retryable_count;
@@ -457,6 +481,15 @@ void deleteFilesFromS3(
                             }
                         }
                     }
+
+                    log_blob_storage_events([&](const String & key) -> std::pair<Int32, String>
+                    {
+                        if (auto it = per_key_errors.find(key); it != per_key_errors.end())
+                            return it->second;
+                        if (unmatched_error)
+                            return *unmatched_error;
+                        return {0, ""};
+                    });
 
                     if (!has_unmatched_error_key && !non_existing_keys.empty() && successful_keys)
                     {
@@ -487,7 +520,7 @@ void deleteFilesFromS3(
                     /// If the server returned an error key that doesn't exact-match any pending key (e.g.
                     /// URL-encoded or empty `<Key>`), conservatively retry the whole current batch so no
                     /// failed object can ever be silently dropped.
-                    std::vector<size_t> next_pending_indices;
+                    VectorWithMemoryTracking<size_t> next_pending_indices;
                     if (has_unmatched_retryable_key)
                     {
                         LOG_WARNING(
@@ -536,6 +569,10 @@ void deleteFilesFromS3(
                     /// DeleteObjects didn't succeed, that means either a) this operation isn't supported at all;
                     /// or b) all the objects didn't exist; or c) some failure occurred.
                     const auto & err = outcome.GetError();
+                    log_blob_storage_events([&](const String &) -> std::pair<Int32, String>
+                    {
+                        return {static_cast<Int32>(err.GetErrorType()), String(err.GetMessage())};
+                    });
 
                     /// `MissingContentMD5` and `InvalidDigest` mean the digest header is missing or malformed, which is the same on
                     /// every request, so retrying is pointless. A digest error means `DeleteObjects` is unsupported only if every
@@ -575,13 +612,13 @@ void deleteFilesFromS3(
 
                     if (if_exists && S3::isNotFoundError(err.GetErrorType()))
                     {
-                        LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", comma_separated_keys);
+                        LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", fmt::join(pending_key_views(), ", "));
                         break;
                     }
 
                     ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysFailed, pending_indices.size());
                     throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing objects with paths [{}] from S3",
-                                      err.GetMessage(), static_cast<size_t>(err.GetErrorType()), comma_separated_keys);
+                                      err.GetMessage(), static_cast<size_t>(err.GetErrorType()), fmt::join(pending_key_views(), ", "));
                 }
             }
 

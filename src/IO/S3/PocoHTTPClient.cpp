@@ -62,6 +62,7 @@ namespace ProfileEvents
     extern const Event S3WriteRequestsErrors;
     extern const Event S3WriteRequestsThrottling;
     extern const Event S3WriteRequestsRedirects;
+    extern const Event S3DeleteObjectsKeysRequested;
 
     extern const Event DiskS3ReadMicroseconds;
     extern const Event DiskS3ReadRequestsCount;
@@ -623,17 +624,28 @@ void PocoHTTPClient::makeRequestInternalImpl(
         case Aws::Http::HttpMethod::HTTP_PUT:
         case Aws::Http::HttpMethod::HTTP_POST:
         case Aws::Http::HttpMethod::HTTP_PATCH:
-            /// DeleteObjects is an HTTP POST with `?delete` query parameter. It is throttled by
-            /// `delete_object_throttler` in `deleteFilesFromS3` (object-count weighted) rather than `put_throttler`.
+            /// DeleteObjects is an HTTP POST with `?delete` query parameter. Throttle every HTTP attempt
+            /// (including AWS SDK internal 429/503 retries) weighted by the number of keys in the request,
+            /// isolated from `put_throttler`.
             if (request.GetMethod() == Aws::Http::HttpMethod::HTTP_POST
                 && request.GetQueryStringParameters().contains("delete"))
+            {
+                const size_t key_count = std::max<size_t>(DeleteObjectsCountScope::getCurrentCount(), 1);
+                request_throttler.throttleHTTPDeleteObjects(key_count);
+                ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested, key_count);
                 break;
+            }
             /// Limits put request per second rate for PUT, COPY, POST, LIST requests
             /// (i.e. throttles PutObject, CopyObject, ListObjects, CreateMultipartUpload, UploadPartCopy, UploadPart, CompleteMultipartUpload)
             request_throttler.throttleHTTPPut();
             break;
         case Aws::Http::HttpMethod::HTTP_DELETE:
-            /// DELETE and CANCEL requests are not throttled by either put or get throttler
+            /// Throttle only actual DeleteObject requests (exclude AbortMultipartUpload which carries `uploadId`).
+            if (!request.GetQueryStringParameters().contains("uploadId"))
+            {
+                request_throttler.throttleHTTPDeleteObjects(1);
+                ProfileEvents::increment(ProfileEvents::S3DeleteObjectsKeysRequested);
+            }
             break;
     }
 
