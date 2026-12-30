@@ -18,7 +18,7 @@ SELECT x FROM t ORDER BY x;
 -- Strings and names that look like comments, and comments next to them.
 INSERT INTO s VALUES ('a -- b'), ('/* ('), ('it''s //'), ('it\'s /*'),
     ($$http://a$$), ($t$a /* b$t$), ($t$/* it's */ )'$t$), (‘http://b’),
-    (arrayMap(`a--b` -> `a--b` + 1, [1])::String), ((SELECT 'q1' AS "a//b")), ((SELECT 'q2' AS $alias$name$)), ((SELECT 'q3' AS “c//d”)),
+    (arrayMap(`a--b` -> `a--b` + 1, [1])::String), (('q1' AS "a//b")), (('q2' AS $alias$name$)), (('q3' AS “c//d”)),
     (−1 /* ) */), ($$ it's ) $$ /* it's */), ($t$x$t$ /* it's */), (‘it's’);
 SELECT x FROM s ORDER BY x;
 
@@ -26,7 +26,7 @@ SELECT x FROM s ORDER BY x;
 INSERT INTO FUNCTION file(currentDatabase() || '_values_comments_inside_row.txt', 'RawBLOB')
 SELECT $doc$('1' /* ( */), ('2' /* ) */), ('3' -- it's )
 ), ('4' # it's )
-), ('a -- b'), ($$http://a$$), ($t$a /* b$t$), (‘http://b’), ((SELECT 'q' AS "a//b")), ((SELECT 'q' AS $alias$name$)), ((SELECT 'q' AS a$$b)), ($$ it's ) $$ /* it's */), (‘it's’)$doc$
+), ('a -- b'), ($$http://a$$), ($t$a /* b$t$), (‘http://b’), (('q' AS "a//b")), (('q' AS $alias$name$)), (('q' AS a$$b)), ($$ it's ) $$ /* it's */), (‘it's’)$doc$
 SETTINGS engine_file_truncate_on_insert = 1;
 
 SET storage_file_read_method = 'pread', use_cache_for_count_from_files = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1;
