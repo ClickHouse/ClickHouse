@@ -98,7 +98,8 @@ ASTPtr cloneForQuery(const ASTPtr & ast)
         {
             const IAST * node = pending.back();
             pending.pop_back();
-            if (++copy_budget.copied_elements > copy_budget.max_elements)
+            ++copy_budget.copied_elements;
+            if (copy_budget.copied_elements > copy_budget.max_elements)
                 throwTooBigExpansion(copy_budget.max_elements);
             for (const auto & child : node->children)
                 if (child)
@@ -784,12 +785,14 @@ void QCompiler::checkExpandedSize(const QValue & value)
 
 String QCompiler::newName()
 {
-    return fmt::format("__q{}", ++name_counter);
+    ++name_counter;
+    return fmt::format("__q{}", name_counter);
 }
 
 String QCompiler::newLambdaParameter()
 {
-    return fmt::format("__qx{}", ++name_counter);
+    ++name_counter;
+    return fmt::format("__qx{}", name_counter);
 }
 
 QValue QCompiler::scalar(ASTPtr ast, size_t depth)
@@ -1194,6 +1197,15 @@ QValue QCompiler::compileLiteral(const QNode & node)
         return value;
     }
 
+    /// An empty typed list, like `0#0x` or `\`int$()`, keeps its type: `Array(Nothing)` is not taken by `sum`.
+    if (node.atoms.empty() && node.type != QType::Mixed)
+    {
+        value = scalar(makeASTFunction("CAST", makeASTFunction("array"),
+            makeLiteral(Field(fmt::format("Array({})", qTypeToClickHouseType(node.type))))), 1);
+        value.qtype = node.type;
+        return value;
+    }
+
     ASTs items;
     for (const auto & atom : node.atoms)
         items.push_back(atomToAST(node.type, atom, node.offset));
@@ -1539,7 +1551,10 @@ QValue QCompiler::applyFunction(const QFunctionPtr & function, QValues args, QEn
             if (bound)
                 merged.push_back(*bound);
             else if (next < args.size())
-                merged.push_back(args[next++]);     /// A copy: the arguments are used again below if a slot remains empty.
+            {
+                merged.push_back(args[next]);     /// A copy: the arguments are used again below if a slot remains empty.
+                ++next;
+            }
             else
             {
                 /// Not all the slots are filled, like in `g:f[1]; h:g[2]`: the result is a projection again.
@@ -1548,7 +1563,10 @@ QValue QCompiler::applyFunction(const QFunctionPtr & function, QValues args, QEn
                 for (auto & slot : projection->bound)
                 {
                     if (!slot && bound_index < args.size())
-                        slot = args[bound_index++];
+                    {
+                        slot = args[bound_index];
+                        ++bound_index;
+                    }
                 }
                 QValue value;
                 value.kind = QValueKind::Function;
@@ -2384,6 +2402,20 @@ ASTPtr conjunction(const ASTs & conditions)
 }
 
 /// The layers under the main select of a q-sql template: the numbering of the rows and the columns computed before the aggregation.
+/// Whether an expression refers to one of the given names.
+bool refersToAnyOf(const ASTPtr & ast, const NameSet & names)
+{
+    checkStackSize();
+    if (names.empty() || !ast)
+        return false;
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && names.contains(identifier->name()))
+        return true;
+    for (const auto & child : ast->children)
+        if (refersToAnyOf(child, names))
+            return true;
+    return false;
+}
+
 ASTPtr buildSource(const QTable & source, const QScope & scope, const std::vector<std::pair<ASTPtr, String>> & pre_aggregation)
 {
     ASTPtr table_expression = source.table_expression;
@@ -2395,17 +2427,31 @@ ASTPtr buildSource(const QTable & source, const QScope & scope, const std::vecto
         numbered.select.push_back(withAlias(makeASTFunction("rowNumberInAllBlocks"), "__qrow"));
         table_expression = makeSubqueryTableExpression(numbered.build());
     }
-    if (!pre_aggregation.empty())
+    /// The expressions are computed in layers: one that refers to another one (a uniform function of a uniform function,
+    /// like `sums sums x`) is computed in a layer after it, because a window function cannot be in another one.
+    QSelectBuilder pre;
+    NameSet names_of_layer;
+    auto finish_layer = [&]
     {
-        QSelectBuilder pre;
+        if (names_of_layer.empty())
+            return;
         pre.from = table_expression;
-        pre.select.push_back(make_intrusive<ASTAsterisk>());
-        for (const auto & [expression, name] : pre_aggregation)
-            pre.select.push_back(withAlias(expression, name));
         if (scope.uses_row_number)
             pre.order_by.emplace_back(makeIdentifier("__qrow"), false);
         table_expression = makeSubqueryTableExpression(pre.build());
+        pre = QSelectBuilder{};
+        names_of_layer.clear();
+    };
+    for (const auto & [expression, name] : pre_aggregation)
+    {
+        if (refersToAnyOf(expression, names_of_layer))
+            finish_layer();
+        if (names_of_layer.empty())
+            pre.select.push_back(make_intrusive<ASTAsterisk>());
+        pre.select.push_back(withAlias(expression, name));
+        names_of_layer.insert(name);
     }
+    finish_layer();
     return table_expression;
 }
 

@@ -287,6 +287,30 @@ std::optional<QType> sumType(std::optional<QType> type)
 }
 
 /// Whether the items of a value are integers of q, whose products are exact in `Int64`, while `arrayProduct` gives a float.
+/// The general empty list `()` has no type of items: it is `Array(Nothing)`, which the numeric aggregates do not take.
+bool isUntypedEmptyList(const QValue & value)
+{
+    if (value.kind != QValueKind::Scalar || value.depth != 1 || value.is_string || value.qtype)
+        return false;
+    const auto * function = value.ast->as<ASTFunction>();
+    return function && function->name == "array" && (!function->arguments || function->arguments->children.empty());
+}
+
+/// The reduction of the general empty list is the identity of the reduction: `sum ()` is 0, `prd ()` is 1.
+std::optional<QValue> reduceUntypedEmptyList(Call & call, Field identity, QType qtype)
+{
+    call.expectArgs(1);
+    if (!isUntypedEmptyList(call.arg(0)))
+        return std::nullopt;
+    bool is_null = identity.isNull();
+    QValue result = QCompiler::scalar(is_null
+        ? fn("CAST", lit(Field()), lit(Field(fmt::format("Nullable({})", qTypeToClickHouseType(qtype)))))
+        : lit(std::move(identity)));
+    result.aggregated = call.arg(0).aggregated;
+    result.setDeterminedQType(qtype);
+    return result;
+}
+
 bool hasIntegerItems(const QValue & value)
 {
     return !value.is_string && value.qtype && (isIntegerType(*value.qtype) || value.qtype == QType::Boolean);
@@ -652,6 +676,13 @@ QValue uniform(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column, c
     {
         if (value.depth > 0)
             call.unsupported("A uniform function of a column of lists");
+        /// A window function cannot be in the argument of another one: a uniform function of a uniform function, like
+        /// `sums sums x` or `sums prev x`, takes the inner one computed before (see `columnForAggregation`).
+        if (value.windowed && call.scope && call.scope->pre_aggregation)
+        {
+            value.ast = call.compiler.columnForAggregation(value, call.scope);
+            value.windowed = false;
+        }
         QValue result = value;
         result.ast = over_column(value.ast);
         result.windowed = true;
@@ -667,9 +698,9 @@ QValue uniform(Call & call, const std::function<ASTPtr(ASTPtr)> & over_column, c
 /// The running or moving sums (products, averages) of floats make a NaN where q makes its null, as `sums 0w -0w` is
 /// `0w 0n`: the NaN is made the q null, as in `nanAsNull`, both for a column and for a list (of the result of `uniform`).
 /// The items that are not floats (as far as their q type tells) never make a NaN, and their result stays not nullable.
-void floatNansAsNulls(QCompiler & compiler, QValue & result, const QValue & arg)
+void nansAsNulls(QCompiler & compiler, QValue & result, const QValue & arg)
 {
-    if (result.ast == arg.ast || arg.is_string || (arg.qtype && arg.qtype != QType::Float && arg.qtype != QType::Real))
+    if (result.ast == arg.ast || arg.is_string)
         return;
     if (result.kind == QValueKind::Column)
         result.ast = nanAsNull(result.ast);
@@ -678,6 +709,14 @@ void floatNansAsNulls(QCompiler & compiler, QValue & result, const QValue & arg)
         String item = compiler.newLambdaParameter();
         result.ast = fn("arrayMap", makeLambda({item}, nanAsNull(ident(item))), result.ast);
     }
+}
+
+/// The same for the results that are floats only for the items that are floats, as the sums.
+void floatNansAsNulls(QCompiler & compiler, QValue & result, const QValue & arg)
+{
+    if (arg.qtype && arg.qtype != QType::Float && arg.qtype != QType::Real)
+        return;
+    nansAsNulls(compiler, result, arg);
 }
 
 /// `arrayMap((v, i) -> body, list, arrayEnumerate(list))`: a function of the items and their 1-based indices.
@@ -1242,7 +1281,8 @@ ASTPtr orderedUnion(QSelectBuilder first, QSelectBuilder second, const Names & n
     for (auto * builder : {&first, &second})
     {
         builder->select.push_back(withAlias(fn("rowNumberInAllBlocks", ASTs{}), "__qrow"));
-        builder->select.push_back(withAlias(lit(Field(part++)), "__qpart"));
+        builder->select.push_back(withAlias(lit(Field(part)), "__qpart"));
+        ++part;
         selects.push_back(builder->build());
     }
     QSelectBuilder outer;
@@ -1859,10 +1899,12 @@ QValue bangValue(Call & call)
         if (static_cast<size_t>(*n) > table.columns.size())
             call.fail(ErrorCodes::BAD_ARGUMENTS, "too many key columns");
         Strings keys;
-        size_t i = 0;
         for (const auto & column : table.columns)
-            if (i++ < static_cast<size_t>(*n))
-                keys.push_back(column.name);
+        {
+            if (keys.size() >= static_cast<size_t>(*n))
+                break;
+            keys.push_back(column.name);
+        }
         auto result = std::make_shared<QTable>(table);
         result->keys = Names(keys.begin(), keys.end());
         QValue value = call.arg(1);
@@ -2015,8 +2057,12 @@ QValue movingWindow(Call & call, const String & function)
         });
     /// Only the moving extremes keep the type of the items: the sums of booleans are ints (`2 msum 11b` is `1 2i`),
     /// the averages and the deviations are floats, and the counts are longs.
-    if (function == "sum" || function == "avg")
+    if (function == "sum")
         floatNansAsNulls(call.compiler, moving, call.arg(1));
+    /// The averages and the deviations are NaN for a window of infinities or of nothing but nulls, whatever the type
+    /// of the items: `2 mdev 0w 0w` is `0n 0n`.
+    else if (function == "avg" || function == "stddevPop")
+        nansAsNulls(call.compiler, moving, call.arg(1));
     if (function == "sum")
         moving.qtype = sumType(moving.qtype);
     else if (function == "avg" || function == "stddevPop")
@@ -2411,7 +2457,11 @@ const std::unordered_map<String, Handler> & handlers()
                 return listFunction(c, [](ASTPtr list) { return fn("arrayReverse", list); });
             if (c.arg(0).qtype == QType::Boolean && c.arg(1).qtype == QType::Boolean)
                 return binaryFunction(c, "or", QType::Boolean);
-            return binaryFunction(c, "greatest");
+            /// A null is less than every other value in q, so the greater of a null and a value is the value. `greatest`
+            /// gives a null for it under the setting `least_greatest_legacy_null_behavior`, so the null is replaced.
+            if (c.compiler.isNotNull(c.arg(0).ast) && c.compiler.isNotNull(c.arg(1).ast))
+                return binaryFunction(c, "greatest");
+            return binary(c, [](ASTPtr x, ASTPtr y) { return fn("coalesce", ASTs{fn("greatest", x, y), x->clone(), y->clone()}); });
         };
         h["="] = [](Call & c) { return comparison(c, "equals"); };
         h["<>"] = [](Call & c) { return comparison(c, "notEquals"); };
@@ -2822,6 +2872,8 @@ const std::unordered_map<String, Handler> & handlers()
         h["sum"] = [](Call & c)
         {
             c.expectArgs(1);
+            if (auto empty = reduceUntypedEmptyList(c, Field(static_cast<Int64>(0)), QType::Long))
+                return *empty;
             if (auto itemwise = aggregateItemwise(c, "sum"))
                 return *itemwise;
             const QValue & arg = c.arg(0);
@@ -2842,6 +2894,8 @@ const std::unordered_map<String, Handler> & handlers()
         };
         h["avg"] = [](Call & c)
         {
+            if (auto empty = reduceUntypedEmptyList(c, Field(), QType::Float))
+                return *empty;
             if (auto itemwise = aggregateItemwise(c, "avg"))
                 return *itemwise;
             return aggregate(c,
@@ -2863,20 +2917,32 @@ const std::unordered_map<String, Handler> & handlers()
         };
         h["med"] = [](Call & c)
         {
-            /// The median of q is the mean of the two middle values when the count of the values is even.
-            /// `medianExact` takes one of the two, while `quantileExactInclusive` interpolates between them.
+            /// The median of q is the mean of the two middle values when the count of the values is even. The nulls are
+            /// a part of the population, ordered before the other values: `med 1 2 0N 4` is 1.5, the mean of 1 and 2.
+            /// The quantile functions of ClickHouse skip the nulls, so the values are sorted with the nulls first, and the
+            /// middle ones are averaged, skipping a null among them.
+            auto median_of_sorted = [](ASTPtr sorted)
+            {
+                ASTPtr count = fn("toInt64", fn("length", sorted->clone()));
+                ASTPtr middle = fn("arraySlice", sorted,
+                    fn("intDiv", fn("plus", count, one()), lit(Field(static_cast<Int64>(2)))),
+                    fn("minus", lit(Field(static_cast<Int64>(2))), fn("modulo", count->clone(), lit(Field(static_cast<Int64>(2))))));
+                return nanAsNull(fn("arrayReduce", lit(Field(String("avg"))), std::move(middle)));
+            };
             return aggregate(c,
-                [](ASTPtr column) -> ASTPtr
+                [&](ASTPtr column) -> ASTPtr
                 {
-                    auto median = make_intrusive<ASTFunction>();
-                    median->name = "quantileExactInclusive";
-                    median->arguments = makeExpressionList({std::move(column)});
-                    median->children.push_back(median->arguments);
-                    median->parameters = makeExpressionList({lit(Field(0.5))});
-                    median->children.push_back(median->parameters);
-                    return median;
+                    ASTPtr nulls = fn("arrayWithConstant", fn("countIf", fn("isNull", column->clone())), lit(Field()));
+                    return median_of_sorted(fn("arrayConcat", std::move(nulls), fn("arraySort", fn("groupArray", std::move(column)))));
                 },
-                [](ASTPtr list) { return fn("arrayReduce", lit(Field(String("quantileExactInclusive(0.5)"))), std::move(list)); },
+                [&](ASTPtr list) -> ASTPtr
+                {
+                    String item = c.compiler.newLambdaParameter();
+                    String other = c.compiler.newLambdaParameter();
+                    ASTPtr nulls = fn("arrayFilter", makeLambda({item}, fn("isNull", ident(item))), list->clone());
+                    ASTPtr values = fn("arraySort", fn("arrayFilter", makeLambda({other}, fn("isNotNull", ident(other))), std::move(list)));
+                    return median_of_sorted(fn("arrayConcat", std::move(nulls), std::move(values)));
+                },
                 false, QType::Float);
         };
         h["dev"] = [](Call & c) { return floatAggregate(c, "stddevPop", /* fold_atom = */ true); };
@@ -2886,6 +2952,8 @@ const std::unordered_map<String, Handler> & handlers()
         h["prd"] = [](Call & c)
         {
             c.expectArgs(1);
+            if (auto empty = reduceUntypedEmptyList(c, Field(static_cast<Int64>(1)), QType::Long))
+                return *empty;
             if (auto itemwise = aggregateItemwise(c, "prd"))
                 return *itemwise;
             /// The product of integers is an integer: `arrayProduct` gives a float, which loses the precision above 2^53.
@@ -2954,8 +3022,9 @@ const std::unordered_map<String, Handler> & handlers()
             /// A null in either argument excludes the whole pair. The product of such a pair is a null, and the sum skips it.
             /// The sum of the weights has to skip the same pairs, so a weight is replaced with a null where the value is one.
             /// The result is a float, and so are the products and the sums: the products of integers can overflow.
+            /// A product that is a NaN is the q null, as of `*`, so the sum skips it: `0w 1f wavg 0 2f` is 0.
             QValue product = c.compiler.atomic(c.name, {weights, values},
-                [](const ASTs & asts) { return fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1])); }, c.scope);
+                [](const ASTs & asts) { return nanAsNull(fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1]))); }, c.scope);
             QValue paired_weights = c.compiler.atomic(c.name, {weights, values},
                 [](const ASTs & asts) { return fn("if", fn("isNull", asts[1]), lit(Field()), fn("toFloat64", asts[0])); }, c.scope);
             QValues numerator_args{product};
