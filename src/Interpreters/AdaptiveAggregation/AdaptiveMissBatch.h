@@ -265,7 +265,8 @@ public:
             requires with_multiplicities
         {
             addDescriptor(row, hash, key);
-            *multiplicities_end++ = multiplicity;
+            *multiplicities_end = multiplicity;
+            ++multiplicities_end;
         }
 
         /// The multiplicity of the batch's last record. The caller guarantees that the batch has a record.
@@ -297,8 +298,10 @@ public:
 
         void ALWAYS_INLINE addDescriptor(UInt32 row, UInt64 hash, const RecordKey & key)
         {
-            *rows_end++ = row;
-            *hashes_end++ = hash;
+            *rows_end = row;
+            ++rows_end;
+            *hashes_end = hash;
+            ++hashes_end;
             unalignedStore<RecordKey>(keys_end, key);
             keys_end += sizeof(RecordKey);
         }
@@ -320,7 +323,7 @@ private:
     }
 
     template <typename RecordKey, typename Key>
-    ALWAYS_INLINE void addKey(const Key & key, [[maybe_unused]] bool keep_key_bytes)
+    ALWAYS_INLINE void addKey(const Key & key, bool keep_key_bytes)
     {
         if constexpr (is_keys_and_packed_string<RecordKey>)
         {

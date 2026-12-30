@@ -59,7 +59,7 @@ patch_partition=$($CLICKHOUSE_CLIENT -q "SELECT DISTINCT partition_id FROM syste
 $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t_lwu_commit_lost_lock PARTITION ID '$patch_partition' FINAL"
 
 wait $update_pid
-grep -c 'is not locked anymore.*KEEPER_EXCEPTION' "$update_output"
+grep -c 'is not locked anymore: the Keeper session that held the lock expired.*KEEPER_EXCEPTION' "$update_output"
 
 $CLICKHOUSE_CLIENT -q "SELECT c1 FROM t_lwu_commit_lost_lock WHERE id = 1"
 
