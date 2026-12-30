@@ -140,7 +140,8 @@ ASTPtr TableFunctionURL::getTableEngineDefinition(bool columns_inferred_from_thi
         const auto * function = (*it)->as<ASTFunction>();
         if (function && (function->name == "equals" || function->name == "headers"))
             continue;
-        if (++positional == 3)
+        ++positional;
+        if (positional == 3)
         {
             arguments.erase(it);
             break;
