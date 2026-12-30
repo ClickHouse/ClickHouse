@@ -198,6 +198,71 @@ public:
     [[nodiscard]] const PaddedPODArray<char> & getKeys() const { return keys; }
     [[nodiscard]] const PaddedPODArray<UInt32> & getMultiplicities() const { return multiplicities; }
 
+    /// Relearning, thawing and the shared combiner sample one key in this many by routing hash,
+    /// so every occurrence of a key enters the same sample.
+    static constexpr size_t key_sample_rate = 1 << 8;
+
+    /// Visits the sampled records in staging order. About one hash in 256 qualifies, so test eight
+    /// at a time and pay for the individual checks only in blocks that contain a sampled hash.
+    template <typename F>
+    void forEachSampledRecord(F && visit) const
+    {
+        constexpr UInt64 mask = key_sample_rate - 1;
+        const auto * data = hashes.data();
+        const size_t total = size();
+        const auto sample = [&](size_t i)
+        {
+            if ((data[i] & mask) == 0)
+                visit(i, data[i]);
+        };
+
+        constexpr size_t block_size = 8;
+        size_t i = 0;
+        for (; i + block_size <= total; i += block_size)
+        {
+            bool sampled = false;
+            for (size_t j = i; j < i + block_size; ++j)
+                sampled |= (data[j] & mask) == 0;
+            if (sampled)
+                for (size_t j = i; j < i + block_size; ++j)
+                    sample(j);
+        }
+        for (; i < total; ++i)
+            sample(i);
+    }
+
+    /// Compacts a batch of fixed-width keys in staging order after `fillSlotRows`. A retained record
+    /// keeps the source rows of all its ordering groups, even when they chose different rows.
+    void keepFixed(size_t from, size_t to, size_t width)
+    {
+        if (from == to)
+            return;
+        chassert(to < from);
+        hashes[to] = hashes[from];
+        source_rows[to] = source_rows[from];
+        if (!multiplicities.empty())
+            multiplicities[to] = multiplicities[from];
+        if (records_with_slot_rows)
+            for (auto & rows : slot_rows)
+                rows[to] = rows[from];
+        memcpy(keys.data() + to * width, keys.data() + from * width, width);
+    }
+
+    void truncateFixed(size_t records, size_t width)
+    {
+        hashes.resize_assume_reserved(records);
+        source_rows.resize_assume_reserved(records);
+        keys.resize_assume_reserved(records * width);
+        if (!multiplicities.empty())
+            multiplicities.resize_assume_reserved(records);
+        if (records_with_slot_rows)
+        {
+            for (auto & rows : slot_rows)
+                rows.resize_assume_reserved(records);
+            records_with_slot_rows = records;
+        }
+    }
+
     void clear()
     {
         source_rows.clear();

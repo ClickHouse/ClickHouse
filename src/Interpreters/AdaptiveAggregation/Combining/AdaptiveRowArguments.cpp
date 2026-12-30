@@ -33,10 +33,11 @@ bool AdaptiveRowArguments::comparesType(const IDataType & type)
 
 void AdaptiveRowArguments::addColumn(const IColumn & column)
 {
-    if (std::ranges::find(added_columns, &column) != added_columns.end())
-        return;
+    /// Within a block, aliases need only one comparison. Across blocks the same arguments may or
+    /// may not share a column, so keep every position for the shared combiner.
+    if (std::ranges::find(added_columns, &column) == added_columns.end())
+        addParts(column, /*value_rows=*/nullptr);
     added_columns.push_back(&column);
-    addParts(column, /*value_rows=*/nullptr);
 }
 
 void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value_rows)

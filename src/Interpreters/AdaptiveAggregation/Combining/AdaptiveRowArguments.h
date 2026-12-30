@@ -5,6 +5,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 #include <base/unaligned.h>
+#include <Columns/IColumn_fwd.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -16,7 +17,6 @@ namespace DB
 {
 
 class ColumnSparse;
-class IColumn;
 class IDataType;
 
 /// The compared arguments of a block's rows under a row selection that compares arguments (see
@@ -50,6 +50,9 @@ public:
     /// Adds a compared argument column of the block. The caller guarantees that the column outlives the block
     /// and that its type compares (see `comparesType`).
     void addColumn(const IColumn & column);
+
+    /// All arguments in query order, including aliases, for comparing rows across blocks.
+    [[nodiscard]] const ColumnRawPtrs & columns() const { return added_columns; }
 
     /// Prepares the rows of the block before `end` for `equal`. Only a block with a `Sparse` column has
     /// anything to prepare: the index of each row's value. A kernel prepares the rows chunk by chunk as it
@@ -152,8 +155,9 @@ private:
     /// the next blocks.
     VectorWithMemoryTracking<SparseRows> sparse_rows;
     size_t used_sparse_rows = 0;
-    /// The columns added for this block: two aggregates of one argument column compare it once.
-    VectorWithMemoryTracking<const IColumn *> added_columns;
+
+    /// `serializeKeysToPoolContiguous` takes this list. Local comparisons share the parts of aliases.
+    ColumnRawPtrs added_columns;
     size_t row_begin = 0;
     size_t row_end = 0;
     size_t prepared_end = 0;

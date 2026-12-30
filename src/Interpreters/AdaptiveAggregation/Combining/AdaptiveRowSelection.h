@@ -173,8 +173,18 @@ public:
         }
     }
 
-    /// Ranks all the rows of the block that are not ranked yet.
-    void rankAll() { rankUpTo(row_end); }
+    /// Reads the rank of an isolated row for the sample of the shared combiner.
+    [[nodiscard]] Int64 rankAt(size_t row) const;
+
+    /// Ranks the whole block, including any gaps between chunks ranked by the run combiner.
+    void rankAll()
+    {
+        if (ranked_chunks.empty())
+            rankUpTo(row_end);
+        else
+            for (size_t row = ranked_end; row < row_end; row = (row / chunk_rows + 1) * chunk_rows)
+                rankChunkOf(row);
+    }
 
     /// Ranks the rows of the chunk that holds `row` that are not ranked yet.
     void rankChunkOf(size_t row)
