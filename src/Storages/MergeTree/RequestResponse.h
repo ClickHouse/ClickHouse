@@ -9,6 +9,7 @@
 #include <IO/ReadBuffer.h>
 
 #include <Core/ParallelReplicasProtocolDefines.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatisticsEntry.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 
@@ -88,6 +89,18 @@ struct ParallelReadRequest
     void serialize(WriteBuffer & out, UInt64 initiator_pr_protocol_version, UInt64 initiator_tcp_protocol_version) const;
     [[nodiscard]] String describe() const;
     static ParallelReadRequest deserialize(ReadBuffer & in, UInt64 replica_pr_protocol_version);
+};
+
+/// The statistics automatic parallel replicas priced a query on when they chose to run it with parallel replicas,
+/// under the key the initiator found them by. A replica stores them, so that it makes the same decision when the
+/// query comes to it, instead of running it on its own once first to measure them.
+struct ParallelReplicasDataflowStatistics
+{
+    UInt64 key = 0;
+    RuntimeDataflowStatistics statistics;
+
+    void serialize(WriteBuffer & out) const;
+    void deserialize(ReadBuffer & in);
 };
 
 /// ParallelReadResponse is used by an initiator to tell

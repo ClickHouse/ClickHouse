@@ -127,27 +127,42 @@ void ErrorLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(code);
-    columns[column_idx++]->insert(ErrorCodes::getName(code));
-    columns[column_idx++]->insert(value);
-    columns[column_idx++]->insert(remote);
-    columns[column_idx++]->insert(last_error_time);
-    columns[column_idx++]->insert(last_error_message);
-    columns[column_idx++]->insert(last_error_query_id);
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(code);
+    ++column_idx;
+    columns[column_idx]->insert(ErrorCodes::getName(code));
+    ++column_idx;
+    columns[column_idx]->insert(value);
+    ++column_idx;
+    columns[column_idx]->insert(remote);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_time);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_message);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_query_id);
+    ++column_idx;
 
     Array trace_array;
     trace_array.reserve(last_error_trace.size());
     for (UInt64 addr : last_error_trace)
         trace_array.emplace_back(StackTrace::resolveAddressForStorage(reinterpret_cast<const void *>(addr)));
-    columns[column_idx++]->insert(std::move(trace_array));
+    columns[column_idx]->insert(std::move(trace_array));
+    ++column_idx;
 
-    IColumn & symbols_column = *columns[column_idx++];
-    IColumn & lines_column = *columns[column_idx++];
+    IColumn & symbols_column = *columns[column_idx];
+    ++column_idx;
+    IColumn & lines_column = *columns[column_idx];
+    ++column_idx;
 
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
     if (!last_error_trace.empty())

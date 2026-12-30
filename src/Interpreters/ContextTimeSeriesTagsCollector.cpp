@@ -220,6 +220,18 @@ namespace
             return false;
         }
 
+        if (const auto * second_tuple = typeid_cast<const ColumnTuple *>(&second_column); second_tuple && (second_tuple->tupleSize() == 2))
+        {
+            const auto * nested_uint64 = typeid_cast<const ColumnUInt64 *>(&second_tuple->getColumn(0));
+            const auto * nested_uuid = typeid_cast<const ColumnUUID *>(&second_tuple->getColumn(1));
+            if (!nested_uint64 || !nested_uuid)
+                return false;
+            func(TwoComponentID{
+                first_getter,
+                TwoComponentID{OneComponentID<UInt64>{nested_uint64->getData().data()}, OneComponentID<UUID>{nested_uuid->getData().data()}}});
+            return true;
+        }
+
         /// A dictionary-encoded (LowCardinality) second component is read through its dictionary:
         /// the getter produces the same native representation as a plain column of the dictionary
         /// type, so these identifiers share their typed map with the plain layout (the store side
@@ -414,7 +426,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
             if (res[i] != INVALID_GROUP)
                 continue;
             res[i] = tryAddGroupUnlocked(std::move(keys[i]));
-            if (++num_found == tags_vector.size())
+            ++num_found;
+            if (num_found == tags_vector.size())
                 break;
         }
     }
@@ -572,10 +585,12 @@ ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::
         return id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
         return id_map_pair_uint64_uint64;
+    else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt128>>)
+        return id_map_pair_uint64_uint128;
     else
     {
-        static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        static_assert(std::is_same_v<IDType, std::pair<UInt64, std::pair<UInt64, UInt128>>>);
+        return id_map_pair_uint64_pair_uint64_uint128;
     }
 }
 
@@ -589,10 +604,12 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
         return id_map_uint128;
     else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt64>>)
         return id_map_pair_uint64_uint64;
+    else if constexpr (std::is_same_v<IDType, std::pair<UInt64, UInt128>>)
+        return id_map_pair_uint64_uint128;
     else
     {
-        static_assert(std::is_same_v<IDType, std::pair<UInt64, UInt128>>);
-        return id_map_pair_uint64_uint128;
+        static_assert(std::is_same_v<IDType, std::pair<UInt64, std::pair<UInt64, UInt128>>>);
+        return id_map_pair_uint64_pair_uint64_uint128;
     }
 }
 
@@ -995,7 +1012,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
             if (index == not_found)
             {
                 index = num_new_tags;
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
             }
             res[i] = index;
         }
@@ -1009,7 +1027,10 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
             Group group = groups_[i];
             auto [it, inserted] = indices_by_group.try_emplace(group, num_new_tags);
             if (inserted)
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+            {
+                tags_vector[num_new_tags] = transform_func(tags_vector[i]);
+                ++num_new_tags;
+            }
             res[i] = it->second;
         }
     }
@@ -1125,7 +1146,8 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags2(c
             const auto & tags2 = tags_vector2[i];
             auto new_tags = transform_func(tags1, tags2);
             indices_in_result_vector[std::make_pair(group1, group2)] = num_new_tags;
-            tags_vector1[num_new_tags++] = new_tags;
+            tags_vector1[num_new_tags] = new_tags;
+            ++num_new_tags;
         }
     }
 

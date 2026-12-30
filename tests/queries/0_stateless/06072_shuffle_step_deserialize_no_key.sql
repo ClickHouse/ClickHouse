@@ -8,7 +8,6 @@
 -- below: there each shard returns a partial result and appends the key column, so the decoded step
 -- carries a key. Every result here is order-independent, because the order is random.
 
-SET allow_experimental_shuffle_query = 1;
 SET serialize_query_plan = 1, prefer_localhost_replica = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, make_distributed_plan = 0;
 SET max_threads = 3, max_block_size = 29;
