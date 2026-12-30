@@ -17,7 +17,8 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -238,9 +239,10 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
     if (data.read_in_order_through_join)
     {
         const IJoin * join_ptr = nullptr;
-        if (const auto * join_step = typeid_cast<const JoinStep *>(step))
+        /// A sort column above a join with private labels can have the spelling of a column of the reading step.
+        if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step && !join_step->hasPrivateLabels())
             join_ptr = join_step->getJoin().get();
-        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
+        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step); join_step && !join_step->hasPrivateLabels())
         {
             join_ptr = join_step->getJoin().get();
             /// FilledJoinStep is expected to preserve left block order, thus no need to call
@@ -250,9 +252,9 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
         if (join_ptr)
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
+            const auto & join_spec = join_ptr->getJoinSpec();
+            auto kind = join_spec.kind;
+            auto strictness = join_spec.strictness;
             /// Grace hash join scatters rows into buckets by hash, destroying the input order, so
             /// it never preserves the left stream's order. `MergeJoin` and `SpillingHashJoin`
             /// preserve it only on request: `canPreserveLeftBlockOrder` reports whether the later
@@ -1553,9 +1555,9 @@ InputOrderInfoPtr buildInputOrderInfo(
                 find_reading_ctx.traversed_joins,
                 [](const IJoin * join)
                 {
-                    const auto & table_join = join->getTableJoin();
-                    const auto strictness = table_join.strictness();
-                    return table_join.kind() != JoinKind::Left
+                    const auto & join_spec = join->getJoinSpec();
+                    const auto strictness = join_spec.strictness;
+                    return join_spec.kind != JoinKind::Left
                         || (strictness != JoinStrictness::All && strictness != JoinStrictness::Any);
                 });
             if (join_requires_virtual_rows && optimization_settings.read_in_order_through_join != 2
@@ -1805,7 +1807,7 @@ bool canStopReadingEarly(const Stack & stack)
             return false;
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+            && stack[i + 1].node != node.children[0])
             return false;
     }
     return false;
@@ -1828,7 +1830,7 @@ InputOrder buildInputOrderInfo(
     if (!reading_node)
         return {};
 
-    const auto & keys = distinct.getColumnNames();
+    const auto keys = distinct.getColumnNames();
     const auto & header = *distinct.getInputHeaders().front();
     size_t limit = 0;
 
@@ -1938,7 +1940,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
     if (!reading_node)
         return {};
 
-    const auto & keys = limit_by.getColumns();
+    const auto keys = limit_by.getColumns();
     size_t limit = 0;
 
     std::optional<ActionsDAG> dag;
@@ -2305,7 +2307,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
             /// A parallel join resizes its probe side to `max_streams`.
             const auto & join = join_step->getJoin();
             if (child->children.size() == 2 && join->pipelineType() == JoinPipelineType::FillRightFirst && !join->supportParallelJoin())
-                stack.push_back(child->children[join_step->swap_streams ? 1 : 0]);
+                stack.push_back(child->children[0]);
         }
         else if (!child->children.empty()
                  && (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step)
@@ -2624,7 +2626,7 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
 
     auto order_info = buildInputOrderInfo(*distinct, *node.children.front(), optimization_settings, canStopReadingEarly(stack));
     if (order_info.input_order)
-        distinct->applyOrder(std::move(order_info.sort_description));
+        distinct->applyOrder(order_info.sort_description);
 }
 
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
@@ -2644,7 +2646,7 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     /// key not covered by the prefix would be dropped from grouping.
     auto sort_prefix
         = getCollationAwareSortPrefixInColumns(order_info.sort_description, limit_by->getColumns(), *limit_by->getInputHeaders().front());
-    if (sort_prefix.size() != limit_by->getColumns().size())
+    if (sort_prefix.size() != limit_by->getColumnPositions().size())
         return;
 
     limit_by->applyOrder(sort_prefix);

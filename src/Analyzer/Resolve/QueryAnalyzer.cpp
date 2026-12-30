@@ -56,7 +56,7 @@
 #include <Common/iota.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
@@ -87,6 +87,7 @@
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -1126,40 +1127,43 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-static void validateWatermarkSettings(
-    const WatermarkSettings & watermark,
+static void validateStreamColumnNamesOfTable(const StorageSnapshotPtr & storage_snapshot)
+{
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : storage_snapshot->metadata->getColumns())
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK or PROCTIME",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
+}
+
+static void validateWatermarkClause(
+    const TimeSettings & time_settings,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
 
-    /// Table should not contain stream columns in schema.
-    for (const auto & table_column : columns)
-        if (isStreamColumnName(table_column.name))
-            throw Exception(ErrorCodes::ILLEGAL_STREAM,
-                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
-                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
-                table_column.name);
-
     /// Watermark target column must exist in table.
-    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
+    const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, time_settings.event_time_column);
     if (!column)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", watermark.time_attribute_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' not found in table {}", time_settings.event_time_column, storage_snapshot->storage.getStorageID().getFullNameNotQuoted());
 
     if (!isDateOrDate32OrDateTimeOrDateTime64(column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK column '{}' must be of Date, Date32, DateTime or DateTime64 type, got {}", time_settings.event_time_column, column->type->getName());
 
     /// Watermark expression's result type must match the column type.
     auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, storage_snapshot->metadata->getColumns());
     auto dummy_table_node = std::make_shared<TableNode>(std::move(dummy_storage), scope.context);
-    auto expression_node = buildQueryTree(watermark.expression, scope.context);
+    auto expression_node = buildQueryTree(time_settings.watermark_expression, scope.context);
     if (hasTableExpressionNode(expression_node))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression_node, dummy_table_node, scope.context);
 
     auto expression_type = expression_node->getResultType();
     if (!expression_type->equals(*column->type))
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), watermark.time_attribute_column, column->type->getName());
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression result type {} does not match column '{}' type {}", expression_type->getName(), time_settings.event_time_column, column->type->getName());
 
     /// A SQL UDF is inlined, and a table on the right side of `IN` is resolved, only by the analysis.
     if (hasTableExpressionNode(expression_node))
@@ -1172,18 +1176,24 @@ static void validateWatermarkSettings(
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
+static void validateStreamIsUnboundedAndOrdered(const StreamSettings & stream_settings, std::string_view clauses)
+{
+    if (!stream_settings.subscribe_for_updates)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} are not supported for a BOUNDED stream", clauses);
+
+    if (stream_settings.unordered)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "{} are not supported for an UNORDERED stream", clauses);
+}
+
 static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
-    if (!stream_settings.watermark)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK");
+    const auto time_attribute_type = tryGetTimeAttributeType(stream_settings, storage_snapshot);
+    if (!time_attribute_type)
+        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are supported only for a stream with WATERMARK or PROCTIME");
 
-    if (!stream_settings.subscribe_for_updates)
-        throw Exception(ErrorCodes::ILLEGAL_STREAM, "TUMBLE and HOP are not supported for a BOUNDED stream");
-
-    const auto time_attribute = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, stream_settings.watermark->time_attribute_column);
-    PaneGrid::create(*stream_settings.window, *time_attribute.type);
+    PaneGrid::create(*stream_settings.window, *time_attribute_type);
 }
 
 void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope)
@@ -1230,16 +1240,18 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                 const auto & stream_settings = table_expression_modifiers->getStreamSettings();
                 const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-                if (stream_settings->watermark)
+                if (stream_settings->time)
                 {
-                    if (stream_settings->unordered)
-                        throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
+                    validateStreamIsUnboundedAndOrdered(*stream_settings, "WATERMARK and PROCTIME");
+                    validateStreamColumnNamesOfTable(storage_snapshot);
 
-                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, scope);
+                    if (isEventTimeStream(*stream_settings))
+                        validateWatermarkClause(*stream_settings->time, storage_snapshot, scope);
                 }
 
                 if (stream_settings->window)
                 {
+                    validateStreamIsUnboundedAndOrdered(*stream_settings, "TUMBLE and HOP");
                     validateWindowSettings(*stream_settings, storage_snapshot);
                 }
             }
@@ -1698,9 +1710,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             auto function_resolver = FunctionFactory::instance().tryGet(identifier.getFullName(), scope_to_resolve_alias_expression->context);
             if (function_resolver && function_resolver->allowsOmittingParentheses())
             {
-                auto function_node = std::make_shared<FunctionNode>(identifier.getFullName());
-                function_node->resolveAsFunction(function_resolver->build({}));
-                lookup_result.resolved_identifier = std::move(function_node);
+                lookup_result.resolved_identifier = resolveNiladicFunction(identifier.getFullName(), function_resolver, *scope_to_resolve_alias_expression);
                 lookup_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
             }
         }
@@ -1800,8 +1810,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     /// With `analyzer_compatibility_allow_cte_redefinition` a name can have several definitions; the latest one
     /// not being resolved wins, so a redefinition reads the previous definition and the query body the last one.
     auto & cte_nodes = cte_nodes_it->second;
-    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition keep the
-    /// structural check: the materialized-CTE expression site inserts a clone, which only identity would miss.
+    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition the check is
+    /// structural, so a definition equal to one being resolved in another scope is skipped too.
     const bool several_definitions = cte_nodes.size() > 1;
     auto cte_node_it = std::find_if(cte_nodes.rbegin(), cte_nodes.rend(), [this, several_definitions](const QueryTreeNodePtr & node)
     {
@@ -1952,6 +1962,32 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
     if (column_node.getColumnType()->getName() == column_expression->getResultType()->getName())
         return;
     column_expression = buildCastFunction(column_expression, column_node.getColumnType(), context, true);
+}
+
+QueryTreeNodePtr QueryAnalyzer::resolveNiladicFunction(
+    const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope)
+{
+    FunctionBasePtr function_base;
+    if (!function_resolver->isDeterministic() && !function_resolver->isStateful() && function_resolver->isDeterministicInScopeOfQuery())
+    {
+        /// The key `resolveFunction` uses for the call `<name>()`, so that `NOW`, `CURRENT_TIMESTAMP` and `now()` share one value.
+        auto hash = std::make_shared<FunctionNode>(function_resolver->getName())->getTreeHash({ .compare_aliases = false });
+        bool distributed = function_resolver->isServerConstant() && scope.context->isDistributed();
+        auto & cached_function = functions_cache[{hash, distributed}];
+        if (!cached_function)
+            cached_function = function_resolver->build({});
+        else
+            function_resolver->checkAccessOnBuild();
+        function_base = cached_function;
+    }
+    else
+        function_base = function_resolver->build({});
+
+    auto function_node = std::make_shared<FunctionNode>(function_name);
+    function_node->resolveAsFunction(std::move(function_base));
+    if (scope.isResolvingAsofJoinExpression())
+        return function_node;
+    return foldConstantCast(function_node);
 }
 
 /** Resolve identifier in scope.
@@ -2137,9 +2173,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
         if (function_resolver && function_resolver->allowsOmittingParentheses())
         {
-            auto function_node = std::make_shared<FunctionNode>(identifier_name);
-            function_node->resolveAsFunction(function_resolver->build({}));
-            resolve_result.resolved_identifier = std::move(function_node);
+            resolve_result.resolved_identifier = resolveNiladicFunction(identifier_name, function_resolver, scope);
             resolve_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
         }
     }
@@ -4563,7 +4597,22 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         if (!mat_subquery_is_resolved)
                         {
-                            ctes_in_resolve_process.insert(resolved_identifier_node);
+                            /// Not `resolved_identifier_node`: the guard only sees the map nodes.
+                            auto cte_definition = findCTEDefinitionInScopes(materialized_cte_ptr->cte_name, scope);
+                            if (cte_definition)
+                            {
+                                ctes_in_resolve_process.insert(cte_definition);
+                                cte_definitions_in_resolve_process.insert(cte_definition.get());
+                            }
+
+                            /// Also on exception: `if` and `multiIf` resolve the live branch after the dead one throws.
+                            SCOPE_EXIT({
+                                if (cte_definition)
+                                {
+                                    ctes_in_resolve_process.erase(cte_definition);
+                                    cte_definitions_in_resolve_process.erase(cte_definition.get());
+                                }
+                            });
 
                             IdentifierResolveScope & mat_subquery_scope = createIdentifierResolveScope(mat_subquery, &scope);
                             mat_subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -4572,8 +4621,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                                 resolveQuery(mat_subquery, mat_subquery_scope);
                             else
                                 resolveUnion(mat_subquery, mat_subquery_scope);
-
-                            ctes_in_resolve_process.erase(resolved_identifier_node);
 
                             checkMaterializedCTESubqueryIsNotCorrelated(mat_subquery, materialized_cte_ptr->cte_name, scope.scope_node);
                         }
@@ -7220,6 +7267,22 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
     array_join_nodes = std::move(array_join_column_expressions);
 }
 
+QueryTreeNodePtr QueryAnalyzer::findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const
+{
+    for (auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+    {
+        auto it = current_scope->cte_name_to_query_node.find(cte_name);
+        if (it == current_scope->cte_name_to_query_node.end())
+            continue;
+
+        for (auto node_it = it->second.rbegin(); node_it != it->second.rend(); ++node_it)
+            if (!ctes_in_resolve_process.contains(*node_it))
+                return *node_it;
+    }
+
+    return {};
+}
+
 void QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const
 {
     Names column_names;
@@ -7364,6 +7427,8 @@ static bool getColumnsFromTableExpression(
 
 /// `ColumnsDescription::get` returns `ALIAS` columns after all physical ones, so censusing `kind`
 /// directly is not in schema order. `All` is in schema order: census it and keep what `kind` admits.
+/// The order comes from the metadata, because `StorageSnapshot::getColumns` excludes `EPHEMERAL` columns,
+/// and without them `All` is not in schema order either.
 static void appendColumnNamesInSchemaOrder(
     const StorageSnapshotPtr & storage_snapshot, GetColumnsOptions::Kind kind, Names & result_columns)
 {
@@ -7371,7 +7436,7 @@ static void appendColumnNamesInSchemaOrder(
     for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(kind).withSubcolumns()))
         admitted.insert(column.name);
 
-    for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
+    for (const auto & column : storage_snapshot->metadata->getColumns().get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns()))
         if (admitted.contains(column.name))
             result_columns.push_back(column.name);
 }
@@ -7667,8 +7732,6 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 /// Added column should not conflict with existing column names
                 /// Virtual columns are resolvable names for this source too, so the new name must avoid them as well
                 NameSet existing_columns;
-                /// `initializeTableExpressionData` registers `EPHEMERAL` names as column
-                /// identifiers, so a synthesized name can collide with one.
                 if (!getColumnsFromTableExpression(
                         left_table_expression, existing_columns, GetColumnsOptions::All, VirtualsKind::All))
                     return nullptr;
@@ -8190,28 +8253,26 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                 /// name refers to a table of that name, not to the CTE. The body is resolved at every reference
                 /// site (each clone gets its own copy), so the CTE is hidden at every site.
                 const auto & cte_name = materialized_cte_ptr->cte_name;
-                QueryTreeNodes cte_map_nodes;
-                for (auto * s = &scope; s; s = s->parent_scope)
+                auto cte_definition = findCTEDefinitionInScopes(cte_name, scope);
+                if (cte_definition)
                 {
-                    auto it = s->cte_name_to_query_node.find(cte_name);
-                    if (it != s->cte_name_to_query_node.end())
-                    {
-                        cte_map_nodes = it->second;
-                        break;
-                    }
+                    ctes_in_resolve_process.insert(cte_definition);
+                    cte_definitions_in_resolve_process.insert(cte_definition.get());
                 }
+
+                SCOPE_EXIT({
+                    if (cte_definition)
+                    {
+                        ctes_in_resolve_process.erase(cte_definition);
+                        cte_definitions_in_resolve_process.erase(cte_definition.get());
+                    }
+                });
 
                 /// Each clone gets a deep-cloned subquery (IQueryTreeNode::clone deep-clones children).
                 /// Use materialized_cte->storage (shared across clones) to distinguish first vs subsequent.
                 if (!materialized_cte_ptr->isStorageInitialized())
                 {
                     auto & subquery = table_node->getMaterializedCTESubquery();
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
 
                     IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, &scope);
                     subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -8220,12 +8281,6 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                         resolveQuery(subquery, subquery_scope);
                     else
                         resolveUnion(subquery, subquery_scope);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     checkMaterializedCTESubqueryIsNotCorrelated(subquery, cte_name, scope.scope_node);
 
@@ -8254,19 +8309,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                     /// then reuse the existing storage.
                     auto & subquery = table_node->getMaterializedCTESubquery();
 
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
-
                     resolveExpressionNode(subquery, scope, false /*allow_lambda_expression*/, true /*allow_table_expression*/, true /*ignore_alias=*/);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     /// A clone can resolve correlated even when the storage-initializing clone did not
                     /// (identifiers may bind to outer scope here). The first-reference branch above
