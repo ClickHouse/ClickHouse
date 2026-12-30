@@ -58,17 +58,17 @@ service:
 receivers:
   otlp:
     protocols:
-      grpc:
-      http:
+      grpc: {}
+      http: {}
   jaeger:
     protocols:
-      grpc:
-      thrift_binary:
-      thrift_compact:
-      thrift_http:
+      grpc: {}
+      thrift_binary: {}
+      thrift_compact: {}
+      thrift_http: {}
 
 processors:
-  batch:
+  batch: {}
 
 exporters:
   otlp_http:
@@ -105,7 +105,7 @@ Everything else in the file stays as it is, and Jaeger keeps storing spans, so y
 
 Before Jaeger 2.15, this exporter is called `otlphttp`. Restart Jaeger to apply the change.
 
-### Flags, environment variables, and Helm {#other-ways}
+### Flags and environment variables {#flags}
 
 If you start the all-in-one without a configuration file, add the exporter to its built-in configuration with `--set` flags:
 
@@ -118,7 +118,27 @@ jaeger \
 
 Jaeger v2 doesn't read its settings from environment variables, as v1 did. The configuration file can refer to them, for example `Bearer ${env:OTLP_API_KEY}`, which keeps the key out of the file.
 
-With the Jaeger Helm chart, the configuration goes under `userconfig` in your values.
+### Kubernetes {#kubernetes}
+
+Jaeger v2 runs on Kubernetes [with the OpenTelemetry Operator or with its Helm chart](https://www.jaegertracing.io/docs/latest/deployment/kubernetes/).
+
+With the Operator, the configuration goes under `spec.config` of an `OpenTelemetryCollector` resource that runs the Jaeger image. For agents, set `mode` to `sidecar`, or to `daemonset` for one agent per node:
+
+```yaml
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: jaeger-agent
+spec:
+  mode: sidecar
+  image: jaegertracing/jaeger:2.23.0
+  config:
+    # The configuration for an agent from above goes here.
+```
+
+Keep the `{}` after keys without settings, because Kubernetes drops keys that have no value.
+
+The Helm chart runs the all-in-one. Its `userconfig` value is the whole configuration file, so put the complete file there, not only the lines you add. If you don't set `userconfig`, pass the `--set` flags from above in `jaeger.args`.
 
 ## Verify {#verify}
 
