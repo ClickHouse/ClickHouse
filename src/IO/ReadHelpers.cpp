@@ -2306,48 +2306,56 @@ void skipToNextLineOrEOF(ReadBuffer & buf)
 }
 
 
+/// Not inlined, because `skipWhitespaceAndSQLComments` is called for every row, usually without a comment.
+static NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
+{
+    if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
+    {
+        skipToNextLineOrEOF(buf);
+        return true;
+    }
+
+    if (!skipStringIfExists(buf, "/*"))
+        return false;
+
+    /// Block comments can be nested, the same as in `Lexer`.
+    size_t nesting_level = 1;
+    while (nesting_level && !buf.eof())
+    {
+        buf.position() = find_first_symbols<'*', '/'>(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
+            continue;
+
+        const char first = *buf.position();
+        ++buf.position();
+        if (buf.eof())
+            break;
+
+        if (first == '*' && *buf.position() == '/')
+        {
+            ++buf.position();
+            --nesting_level;
+        }
+        else if (first == '/' && *buf.position() == '*')
+        {
+            ++buf.position();
+            ++nesting_level;
+        }
+    }
+    if (nesting_level)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
+    return true;
+}
+
+
 void skipWhitespaceAndSQLComments(ReadBuffer & buf)
 {
     while (true)
     {
         skipWhitespaceIfAny(buf);
-        /// Fast path: this is called for every row.
         if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/' && *buf.position() != '#'))
             break;
-        if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
-        {
-            skipToNextLineOrEOF(buf);
-        }
-        else if (skipStringIfExists(buf, "/*"))
-        {
-            /// Block comments can be nested, the same as in `Lexer`.
-            size_t nesting_level = 1;
-            while (nesting_level && !buf.eof())
-            {
-                buf.position() = find_first_symbols<'*', '/'>(buf.position(), buf.buffer().end());
-                if (!buf.hasPendingData())
-                    continue;
-
-                const char first = *buf.position();
-                ++buf.position();
-                if (buf.eof())
-                    break;
-
-                if (first == '*' && *buf.position() == '/')
-                {
-                    ++buf.position();
-                    --nesting_level;
-                }
-                else if (first == '/' && *buf.position() == '*')
-                {
-                    ++buf.position();
-                    ++nesting_level;
-                }
-            }
-            if (nesting_level)
-                throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
-        }
-        else
+        if (!skipSQLCommentIfExists(buf))
             break;
     }
 }

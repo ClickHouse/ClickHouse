@@ -53,6 +53,17 @@ namespace ErrorCodes
 }
 
 
+/// Skip the comma after a row, with whitespace and comments before it. The comma usually comes right after the row.
+static void skipCommaAfterRow(ReadBuffer & buf)
+{
+    if (checkChar(',', buf))
+        return;
+
+    skipWhitespaceAndSQLComments(buf);
+    checkChar(',', buf);
+}
+
+
 ValuesBlockInputFormat::ValuesBlockInputFormat(
     ReadBuffer & in_,
     SharedHeader header_,
@@ -119,9 +130,7 @@ bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_by
         }
     }
 
-    skipWhitespaceAndSQLComments(*buf);
-    if (!buf->eof() && *buf->position() == ',')
-        ++buf->position();
+    skipCommaAfterRow(*buf);
     return true;
 }
 
@@ -271,9 +280,7 @@ void ValuesBlockInputFormat::readRow(MutableColumns & columns, size_t row_num)
         /// If read is true, value still may be missing. Bit mask for these values will be copied from ConstantExpressionTemplate later.
     }
 
-    skipWhitespaceAndSQLComments(*buf);
-    if (!buf->eof() && *buf->position() == ',')
-        ++buf->position();
+    skipCommaAfterRow(*buf);
 
     ++total_rows;
 }
@@ -1396,9 +1403,7 @@ std::optional<DataTypes> ValuesSchemaReader::readRowAndGetDataTypes()
 
     assertChar(')', buf);
 
-    skipWhitespaceAndSQLComments(buf);
-    if (!buf.eof() && *buf.position() == ',')
-        ++buf.position();
+    skipCommaAfterRow(buf);
 
     if (!buf.eof() && *buf.position() == ';')
     {
