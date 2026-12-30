@@ -3,6 +3,7 @@
 import json
 import math
 import random
+import struct
 import threading
 import time
 
@@ -1035,3 +1036,120 @@ def test_kafka_flush_by_time(kafka_cluster, create_query_generator):
         """)
 
         assert TSV(result) == TSV("2	1")
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_large_header_of_many_rows(kafka_cluster, create_query_generator):
+    # With a copy for each row, `_headers.name` alone takes 15 GB, and `_headers.value` too. The limit of the container is 12 GB.
+    rows = 150000
+    header_size = 100000
+    kafka_table = f"kafka_{k.random_string(6)}"
+    topic_name = "large_header" + k.get_topic_postfix(create_query_generator)
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        producer = k.get_kafka_producer(kafka_cluster.kafka_port)
+        for _ in range(100):
+            producer.send(topic_name, struct.pack("<I", 0))
+        producer.send(
+            topic_name,
+            struct.pack(f"<{rows}I", *range(rows)),
+            headers=[("n" * header_size, b"1"), ("large", b"x" * header_size)],
+        )
+        producer.flush()
+        producer.close()
+
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt32",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            format="RowBinary",
+            settings={"kafka_max_block_size": 1000000, "kafka_flush_interval_ms": 3000},
+        )
+        instance.query(f"""
+            {create_query};
+            CREATE TABLE test.{kafka_table}_destination (key UInt32, name UInt64, value UInt64, value_from_map UInt64)
+                ENGINE = MergeTree ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_view TO test.{kafka_table}_destination AS
+                SELECT
+                    key,
+                    length(_headers.name[1]) AS name,
+                    length(_headers.value[indexOf(_headers.name, 'large')]) AS value,
+                    length(mapFromArrays(_headers.name, _headers.value)['large']) AS value_from_map
+                FROM test.{kafka_table};
+        """)
+
+        expected = f"0\t0\t0\t100\n{header_size}\t{header_size}\t{header_size}\t{rows}\n"
+        result = instance.query_with_retry(
+            f"SELECT name, value, value_from_map, count() FROM test.{kafka_table}_destination GROUP BY ALL ORDER BY ALL",
+            check_callback=lambda current: current == expected,
+            retry_count=60,
+            sleep_time=1,
+        )
+        assert result == expected
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table}_view;
+            DROP TABLE test.{kafka_table} SYNC;
+            DROP TABLE test.{kafka_table}_destination;
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_headers_of_many_rows_in_union(kafka_cluster, create_query_generator):
+    kafka_table = f"kafka_{k.random_string(6)}"
+    topic_name = "headers_union" + k.get_topic_postfix(create_query_generator)
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            settings={"kafka_flush_interval_ms": 1000},
+        )
+        instance.query(f"""
+            {create_query};
+            CREATE TABLE test.{kafka_table}_destination (key UInt64, names Array(String), values Array(String))
+                ENGINE = MergeTree ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_view TO test.{kafka_table}_destination AS
+                SELECT key, names, values
+                FROM
+                (
+                    SELECT key, _headers.name AS names, _headers.value AS values FROM test.{kafka_table}
+                    UNION ALL
+                    SELECT key, ['no'] AS names, ['no'] AS values FROM test.{kafka_table} WHERE key > 4
+                );
+        """)
+
+        producer = k.get_kafka_producer(kafka_cluster.kafka_port, k.producer_serializer)
+        producer.send(
+            topic_name,
+            "\n".join(json.dumps({"key": key}) for key in (1, 2, 3)),
+            headers=[("a", b"1"), ("b", b"2")],
+        )
+        producer.send(topic_name, json.dumps({"key": 4}))
+        producer.flush()
+        producer.close()
+
+        with_headers = "['a','b']\t['1','2']"
+        expected = f"1\t{with_headers}\n2\t{with_headers}\n3\t{with_headers}\n4\t[]\t[]\n"
+        result = instance.query_with_retry(
+            f"SELECT * FROM test.{kafka_table}_destination ORDER BY key",
+            check_callback=lambda current: current == expected,
+            retry_count=60,
+            sleep_time=0.5,
+        )
+        assert result == expected
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table}_view;
+            DROP TABLE test.{kafka_table} SYNC;
+            DROP TABLE test.{kafka_table}_destination;
+        """)

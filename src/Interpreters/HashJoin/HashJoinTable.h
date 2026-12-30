@@ -195,7 +195,7 @@ ColumnsHashing::RowRange joinKeyRows(
     std::optional<NullMapView> null_map,
     const JoinCommon::JoinMask & join_mask,
     const ScatteredBlock::Selector & selector,
-    [[maybe_unused]] bool prefetches)
+    bool prefetches)
 {
     if constexpr (!detail::PacksKeysIntoBlob<KeyGetter>)
         return {};
@@ -466,7 +466,7 @@ private:
     /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`.
     template <Type TYPE, bool is_asof_join, typename Map>
     std::vector<ScatteredBlock::Selector> scatterBySlot(
-        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys) const
+        const Map & map, const InsertRows & rows, PaddedPODArray<UInt128> & prebuilt_keys) const
     {
         using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
 
