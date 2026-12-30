@@ -439,12 +439,6 @@ std::unique_ptr<rocksdb::Iterator> SSTFileReader::newIterator(const ReadSettings
     return std::make_unique<ScopedReadIterator>(std::unique_ptr<rocksdb::Iterator>(index_reader->NewIterator(options)), read_settings);
 }
 
-rocksdb::Status SSTFileReader::verifyChecksum() const
-{
-    SSTReadScope read_scope;
-    return index_reader->VerifyChecksum();
-}
-
 SSTFileReaderPtr openSSTReaderFromStorage(
     const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache)
 {
@@ -496,7 +490,7 @@ void SSTProbeTargetPart::findRowIndexBatch(
 {
     out.assign(encoded_keys.keys.size(), std::nullopt);
 
-    /// Fail closed: `NOT_FOUND` must mean "no active part holds the key", never
+    /// Fail closed: `NOT_FOUND` must mean "none of the given parts holds the key", never
     /// "could not read this part" - a silent miss could let a duplicate through.
     if (!reader)
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE,

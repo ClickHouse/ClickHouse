@@ -12,6 +12,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/Streaming/Utils.h>
 
 #include <Core/Settings.h>
 #include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
@@ -41,19 +42,9 @@ namespace ErrorCodes
 namespace
 {
 
-bool hasTimeAttribute(const SelectQueryInfo & query_info)
-{
-    return query_info.table_expression_modifiers->getStreamSettings()->watermark != nullptr;
-}
-
 bool isBoundedRead(const SelectQueryInfo & query_info)
 {
     return !query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates;
-}
-
-const String & getTimeAttributeColumn(const SelectQueryInfo & query_info)
-{
-    return query_info.table_expression_modifiers->getStreamSettings()->watermark->time_attribute_column;
 }
 
 Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
@@ -63,11 +54,8 @@ Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names 
         query_info.row_level_filter,
         query_info.prewhere_info);
 
-    if (hasTimeAttribute(query_info))
-    {
-        const auto type = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, getTimeAttributeColumn(query_info)).type;
+    if (const auto type = tryGetTimeAttributeType(*query_info.table_expression_modifiers->getStreamSettings(), storage_snapshot))
         header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
-    }
 
     return header;
 }

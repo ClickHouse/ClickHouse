@@ -188,9 +188,9 @@ namespace QueryPlanFormat
 
         String expression;
         if (!user_parts.empty())
-            expression = fmt::format(" {}", fmt::join(user_parts, " AND "));
+            expression = fmt::format("{}", fmt::join(user_parts, " AND "));
         if (expression.empty() && rf_parts.empty())
-            expression = fmt::format(" {}", trimColumnIdentifier(column_name));
+            expression = trimColumnIdentifier(column_name);
 
         String annotation;
         if (!rf_parts.empty())

@@ -164,7 +164,7 @@ struct RowRefList
     [[nodiscard]] const Batch * asBatch() const
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<const Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<const Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Not const on purpose: a const-qualified version returning a mutable `Batch *` would leak
@@ -173,7 +173,7 @@ struct RowRefList
     Batch * asBatch() /// NOLINT(readability-make-member-function-const)
     {
         chassert(word != 0 && !isInline());
-        return reinterpret_cast<Batch *>(word & PTR_MASK); /// NOLINT(performance-no-int-to-ptr)
+        return reinterpret_cast<Batch *>(unpackBatchPointer(word)); /// NOLINT(performance-no-int-to-ptr)
     }
 
     /// Total rows for this key, load-free unless the count saturated. Wider than the in-word
@@ -352,7 +352,8 @@ struct RowRefList
             }
 
             /// Range mode (inline ref / rerange run): consecutive rows live in one block, only row_no advances.
-            if (--range_remaining)
+            --range_remaining;
+            if (range_remaining)
                 ++range_word;
         }
 
@@ -377,15 +378,25 @@ struct RowRefList
     [[nodiscard]] std::default_sentinel_t end() const { return {}; } /// NOLINT(readability-convert-member-functions-to-static)
 
 private:
+    static UInt64 unpackBatchPointer(UInt64 value)
+    {
+#if defined(OS_SUNOS) && defined(__x86_64__)
+        /// Discard the count and restore the high bits of upper-half mappings on illumos.
+        return static_cast<UInt64>(static_cast<Int64>(value << 16) >> 16);
+#else
+        return value & PTR_MASK;
+#endif
+    }
+
     /// Repoint `word` at `b` with the saturating row count in bits 62..48. The cell-node pointer is
     /// stable across inserts, so this only rewrites the count bits of an already-resident cache line.
     void setListWord(Batch * b, UInt64 total_rows_)
     {
         const UInt64 ptr = reinterpret_cast<UInt64>(b);
-        if (ptr & ~PTR_MASK) [[unlikely]]
+        if (unpackBatchPointer(ptr) != ptr) [[unlikely]]
             throwRowRefPointerTooLarge();
         const UInt64 count = total_rows_ < COUNT_SAT ? total_rows_ : COUNT_SAT;
-        word = ptr | (count << COUNT_SHIFT);
+        word = (ptr & PTR_MASK) | (count << COUNT_SHIFT);
     }
 };
 

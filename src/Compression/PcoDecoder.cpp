@@ -574,7 +574,8 @@ void readBins(BitReader & reader, LatentVar<L> & var, bool centered)
     for (UInt32 state = 0; state < table_size; ++state)
     {
         Bin<L> & bin = bins[nodes[state].word];
-        UInt32 x = bin.next_x++;
+        UInt32 x = bin.next_x;
+        ++bin.next_x;
         UInt32 bits_to_read = std::countl_zero(x) - std::countl_zero(table_size);
         UInt32 next_state = (x << bits_to_read) - table_size;
         nodes[state] = Node<L>(packNode(bits_to_read, next_state * sizeof(Node<L>), bin.offset_bits), bin.lower);
@@ -934,8 +935,9 @@ template <typename L>
 void decodeConsecutive(LatentVar<L> & var, size_t count)
 {
     L * __restrict latents = var.latents;
-    for (size_t order = var.state_size; order-- > 0;)
+    for (size_t order = var.state_size; order > 0;)
     {
+        --order;
         L moment = var.delta_state[order];
         for (size_t i = 0; i < count; ++i)
         {

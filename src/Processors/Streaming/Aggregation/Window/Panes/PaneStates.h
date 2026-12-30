@@ -4,7 +4,7 @@
 #include <Processors/Streaming/Aggregation/States/StatesTable.h>
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -26,11 +26,10 @@ class PaneStates
 public:
     PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_);
 
-    StatesTable & getOrCreatePane(Int64 pane);
+    StatesTable & getOrOpenPane(Int64 pane);
     std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark);
     VectorWithMemoryTracking<ClosedPane> closeAllPanes();
 
-    [[nodiscard]] bool isPaneClosed(Int64 pane, Int64 watermark) const;
     [[nodiscard]] bool empty() const;
 
 private:
