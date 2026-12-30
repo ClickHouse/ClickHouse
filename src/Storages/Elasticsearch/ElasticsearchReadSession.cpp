@@ -10,6 +10,7 @@
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
@@ -29,6 +30,9 @@
 namespace ProfileEvents
 {
     extern const Event ElasticsearchPointInTimeCloseFailures;
+    extern const Event ElasticsearchPointInTimeOpened;
+    extern const Event ElasticsearchRequestMicroseconds;
+    extern const Event ElasticsearchSlices;
 }
 
 namespace DB
@@ -238,10 +242,12 @@ std::optional<size_t> ElasticsearchReadSession::open()
         pit_id = new_pit_id;
 
         slices = countNumberOfSlices(*total_rows, num_of_shards, num_sources, page_size);
-        LOG_DEBUG(log, "Elasticsearch query matches {} documents in {} shards", *total_rows, num_of_shards);
 
         if (slices > 1 && !version.isKnown() && !probeSlices())
             slices = 1;
+
+        LOG_DEBUG(log, "Elasticsearch query matches {} documents in {} shards, reading {} slices in up to {} streams",
+            *total_rows, num_of_shards, slices, num_sources);
     }
     max_num_of_slices = slices;
     return total_rows;
@@ -257,6 +263,7 @@ std::optional<ElasticsearchSlice> ElasticsearchReadSession::nextSlice()
     if (next_slice >= max_num_of_slices)
         return {};
 
+    ProfileEvents::increment(ProfileEvents::ElasticsearchSlices);
     return ElasticsearchSlice{next_slice++, max_num_of_slices};
 }
 
@@ -300,6 +307,8 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchReadSession::searchInd
     }
 
     String body_str = buildSearchBody(std::move(request_body), current_pit_id);
+
+    ProfileEventTimeIncrement<Microseconds> request_time(ProfileEvents::ElasticsearchRequestMicroseconds);
     auto buf = transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str));
     return std::make_unique<ElasticsearchSearchResponse>(std::move(buf), hit_columns, format_settings);
 }
@@ -346,6 +355,8 @@ void ElasticsearchReadSession::setPointInTime()
 
     if (pit_id.empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no PIT ID: {}", responseExcerpt(response_json));
+
+    ProfileEvents::increment(ProfileEvents::ElasticsearchPointInTimeOpened);
 }
 
 void ElasticsearchReadSession::deletePointInTime()

@@ -32,6 +32,7 @@ public:
     [[nodiscard]] size_t hitsRead() const { return hits_read; }
     [[nodiscard]] const String & pitId() const { return pit_id; }
     [[nodiscard]] const String & lastSort() const { return last_sort; }
+    [[nodiscard]] UInt64 serverTookMilliseconds() const { return server_took_ms; }
 
 private:
     void readHeader();
@@ -43,6 +44,7 @@ private:
     const FormatSettings & format_settings;
 
     size_t hits_read = 0;
+    UInt64 server_took_ms = 0;
     bool finished = false;
     String pit_id;
     String last_sort;

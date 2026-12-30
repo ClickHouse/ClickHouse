@@ -13,6 +13,7 @@
 #include <Poco/JSON/Array.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/logger_useful.h>
+#include <base/defines.h>
 
 #include <mutex>
 #include <optional>
@@ -112,15 +113,15 @@ public:
     std::span<const std::string_view> getSortKeys() const { return sort_keys; }
 
 private:
-    void setPointInTime();
+    void setPointInTime() TSA_REQUIRES(mutex);
 
-    void deletePointInTime();
+    void deletePointInTime() TSA_REQUIRES(mutex);
 
-    std::span<const std::string_view> chooseSortKeys();
+    std::span<const std::string_view> chooseSortKeys() TSA_REQUIRES(mutex);
 
-    const ElasticsearchVersion & getElasticsearchVersion();
+    const ElasticsearchVersion & getElasticsearchVersion() TSA_REQUIRES(mutex);
 
-    bool probeSlices();
+    bool probeSlices() TSA_REQUIRES(mutex);
 
     String buildSearchBody(Poco::JSON::Object request_body, const String & current_pit_id) const;
 
@@ -131,15 +132,15 @@ private:
     ElasticsearchSourceFilter source_filter;
     Poco::JSON::Object prepared_source;
     size_t page_size;
-    String pit_id;
+    String pit_id TSA_GUARDED_BY(mutex);
     String pit_keep_alive;
     std::span<const std::string_view> sort_keys;
     FormatSettings format_settings;
-    std::optional<ElasticsearchVersion> elasticsearch_version;
+    std::optional<ElasticsearchVersion> elasticsearch_version TSA_GUARDED_BY(mutex);
     size_t num_sources = 0;
-    size_t max_num_of_slices = 0;
-    size_t next_slice = 0;
-    bool opened_session = false;
+    size_t max_num_of_slices TSA_GUARDED_BY(mutex) = 0;
+    size_t next_slice TSA_GUARDED_BY(mutex) = 0;
+    bool opened_session TSA_GUARDED_BY(mutex) = false;
     LoggerPtr log;
 };
 }

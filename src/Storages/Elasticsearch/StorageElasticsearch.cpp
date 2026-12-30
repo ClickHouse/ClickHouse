@@ -50,16 +50,26 @@
 #include <IO/ReadHelpers.h>
 #include <IO/Operators.h>
 
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
+#include <Common/ProfileEvents.h>
 
 #include <Storages/StorageFactory.h>
 
 #include <fmt/ranges.h>
+#include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
+
+namespace ProfileEvents
+{
+    extern const Event ElasticsearchPages;
+    extern const Event ElasticsearchReadPageMicroseconds;
+    extern const Event ElasticsearchServerTookMilliseconds;
+}
 
 namespace DB
 {
@@ -183,11 +193,16 @@ private:
 
 size_t ElasticsearchSource::readPage(MutableColumns & columns)
 {
+    ProfileEventTimeIncrement<Microseconds> read_page_time(ProfileEvents::ElasticsearchReadPageMicroseconds);
+
     auto response = es_session->searchIndex(hit_columns, last_sort_values, *slice);
     while (response->readHit(columns))
     {
     }
     es_session->updatePointInTime(response->pitId());
+
+    ProfileEvents::increment(ProfileEvents::ElasticsearchPages);
+    ProfileEvents::increment(ProfileEvents::ElasticsearchServerTookMilliseconds, response->serverTookMilliseconds());
 
     size_t num_rows = response->hitsRead();
 
@@ -563,7 +578,7 @@ The parameters can also be passed as a [named collection](/concepts/features/con
 | Setting      | Default | Description |
 |--------------|---------|-------------|
 | `keep_alive` | `60`    | How long, in seconds, Elasticsearch keeps the point in time open between two consecutive page requests. |
-| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size` and the document size. |
+| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size`, the document size and the number of [parallel streams](#parallel-reading). |
 
 The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change them, recreate the table.
 
@@ -605,6 +620,25 @@ For example, this table specifies the types of two fields:
 CREATE TABLE logs (document JSON(level Nullable(String), created_at Nullable(DateTime64(3, 'UTC'))))
 ENGINE = Elasticsearch('https://localhost:9200', 'logs-*');
 ```
+
+## Parallel reading {#parallel-reading}
+
+ClickHouse divides the documents that match the query into [slices](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#slice-scroll) and reads the slices in parallel. All slices use the same point in time, so the query still sees one consistent snapshot.
+
+The query setting `elasticsearch_max_streams` limits the number of streams. The default is `4`, `1` turns parallel reading off, and `0` sets no separate limit. The number of streams is never larger than [`max_threads`](/reference/settings/session-settings/max#max_threads).
+
+```sql
+SELECT count(_id)
+FROM logs
+SETTINGS elasticsearch_max_streams = 8;
+```
+
+Recommendations:
+
+- We recommend that you grant the cluster privilege for the `GET /` request to the user or to the API key. ClickHouse uses this request to find out if the server supports slices. Without the privilege, ClickHouse sends one more search request to find it out, and reading a large index can be very slow. See [Limitations](#limitations).
+- Each stream keeps its own page in memory, so memory use grows with the number of streams. More streams also put more load on Elasticsearch.
+
+Parallel reading requires Elasticsearch 7.15 or later. ClickHouse reads in one stream if the server is older.
 
 ## Usage example {#usage-example}
 
@@ -650,7 +684,7 @@ CREATE TABLE logs ENGINE = Elasticsearch(my_elasticsearch, index = 'logs');
 
 - The engine is read-only; `INSERT` is not supported.
 - Only filters are sent to Elasticsearch: the `query` parameter and, with [filter pushdown](#filter-pushdown), some of the `WHERE` conditions. For full-text search, use `query`. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
-- Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- Documents are not returned by relevance, and there is no `_score`. With [parallel reading](#parallel-reading), their order is not defined. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
 - The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
 - Elasticsearch reads a number in a `date` field as milliseconds by default, but ClickHouse reads it as seconds, so the date and the filters on it are wrong. If your documents store dates as integer milliseconds, specify the type `Nullable(DateTime64(3, 'UTC'))` in the `JSON` column and set `input_format_read_datetime_number_as_raw_value = 1`.
 - `count()` reads every document; `count(_id)` reads only the document ids.

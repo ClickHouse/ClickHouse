@@ -58,6 +58,10 @@ void ElasticsearchSearchResponse::readRootField(const String & name)
     {
         readJSONString(pit_id, *in, format_settings.json);
     }
+    else if (name == "took")
+    {
+        readIntText(server_took_ms, *in);
+    }
     else if (name == "timed_out")
     {
         bool timed_out = false;

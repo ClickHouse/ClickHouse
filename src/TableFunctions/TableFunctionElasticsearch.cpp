@@ -186,7 +186,7 @@ The function has the same arguments as the [`Elasticsearch` table engine](/refer
 
 The read settings `keep_alive` and `page_size` can be passed in a trailing `SETTINGS` clause.
 
-See the page of the table engine also for the authentication methods, virtual columns, filter pushdown and limitations.
+See the page of the table engine also for the authentication methods, virtual columns, filter pushdown, parallel reading and limitations.
 
 ## Examples {#examples}
 
