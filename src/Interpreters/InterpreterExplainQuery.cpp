@@ -185,7 +185,7 @@ namespace
             /// rewriting the view call into a subquery here would attach them to the
             /// subquery, where they are rejected with `UNSUPPORTED_METHOD`. Leave the
             /// original call intact so `EXPLAIN SYNTAX` matches what execution accepts.
-            if (table_expr.final || table_expr.sample_size || table_expr.sample_offset)
+            if (table_expr.final || table_expr.sample_size || table_expr.sample_offset || table_expr.stream_settings)
                 return;
 
             auto query_context = data.getContext()->getQueryContext();
