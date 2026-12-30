@@ -123,23 +123,6 @@ void backgroundThreadInfoInit(ThreadState * thread_state, BackgroundThreadInfo *
     }
 }
 
-/// Returns true on error (the result is ignored by the caller).
-/// jemalloc: set_current_thread_affinity
-bool setCurrentThreadAffinity(int cpu)
-{
-#if defined(__linux__) || (defined(__FreeBSD__) && defined(__powerpc64__))
-    static_assert(config::have_sched_setaffinity);
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(cpu, &cpuset);
-    return sched_setaffinity(0, sizeof(cpu_set_t), &cpuset) != 0;
-#else
-    static_assert(!config::have_sched_setaffinity);
-    (void)cpu;
-    return false;
-#endif
-}
-
 /// jemalloc: the `pthread_setname_np` call in background_thread_entry (JEMALLOC_HAVE_PTHREAD_SETNAME_NP)
 void setCurrentThreadName()
 {
@@ -460,8 +443,8 @@ void * backgroundThreadEntry(void * idx_arg)
     unsigned thread_idx = static_cast<unsigned>(reinterpret_cast<uintptr_t>(idx_arg));
     ALLOCATOR_ASSERT(thread_idx < max_background_threads);
     setCurrentThreadName();
-    if (options.per_cpu_arena != PerCPUArenaMode::Disabled)
-        setCurrentThreadAffinity(static_cast<int>(thread_idx));
+    /// The thread keeps the CPU affinity inherited from its creator: a thread index is not a CPU id, and pinning to it
+    /// could move the thread outside of the affinity mask chosen by the application.
     /// Start periodic background work. We use internal tsd which avoids side effects, for example triggering new
     /// arena creation (which in turn triggers another background thread creation).
     backgroundWork(ThreadState::internalFetch(), thread_idx);

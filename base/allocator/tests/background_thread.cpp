@@ -269,9 +269,8 @@ TEST(BackgroundThread, ThreadProperties)
     uint64_t blocked = std::stoull(statusField(tasks[0], "SigBlk"), nullptr, 16);
     for (int signal_number : {SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2, SIGPIPE, SIGALRM, SIGCHLD, SIGPROF})
         CHECK((blocked >> (signal_number - 1)) & 1);
-    /// With per-CPU arenas thread `i` is pinned to CPU `i` (if it exists).
-    if (std::thread::hardware_concurrency() > 0)
-        CHECK_EQ(statusField(tasks[0], "Cpus_allowed_list"), std::string("0"));
+    /// The thread keeps the CPU affinity of its creator, also with per-CPU arenas.
+    CHECK_EQ(statusField(tasks[0], "Cpus_allowed_list"), statusField("/proc/thread-self", "Cpus_allowed_list"));
 }
 
 TEST(BackgroundThread, AsynchronousCreation)
@@ -292,19 +291,16 @@ TEST(BackgroundThread, AsynchronousCreation)
     for (unsigned i = 0; i < 4; ++i)
         REQUIRE(waitFor([i] { return sleepsIndefinitely(i); }));
 
-    unsigned num_cpus_online = std::thread::hardware_concurrency();
     for (unsigned i = 1; i < 4; ++i)
     {
         char name[32] = {};
         CHECK_EQ(pthread_getname_np(background_thread_info[i].thread, name, sizeof(name)), 0);
         CHECK_STREQ(name, "jemalloc_bg_thd");
     }
+    /// Thread 0 creates the others; all of them keep the CPU affinity inherited from the creator of thread 0.
+    std::string inherited_cpus = statusField("/proc/thread-self", "Cpus_allowed_list");
     for (const auto & task : backgroundThreadTasks())
-    {
-        std::string cpus = statusField(task, "Cpus_allowed_list");
-        if (num_cpus_online >= 4)
-            CHECK(cpus == "0" || cpus == "1" || cpus == "2" || cpus == "3");
-    }
+        CHECK_EQ(statusField(task, "Cpus_allowed_list"), inherited_cpus);
 
     BackgroundThreadStats stats;
     REQUIRE(!backgroundThreadStatsRead(&thread_state, &stats));
