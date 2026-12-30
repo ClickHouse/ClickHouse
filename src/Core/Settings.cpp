@@ -2626,7 +2626,7 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 )", 0, \
-        {"26.12", false, true, "New setting to read the parts with the best bounds of the `ORDER BY` column first in `ORDER BY ... LIMIT` queries, and to skip the parts whose bounds lie beyond the top-K threshold. previous_value=false so `compatibility` with versions before 26.12 restores the pre-existing reading order."}) \
+        {"27.1", false, true, "New setting to read the parts with the best bounds of the `ORDER BY` column first in `ORDER BY ... LIMIT` queries, and to skip the parts whose bounds lie beyond the top-K threshold. previous_value=false so `compatibility` with versions before 27.1 restores the pre-existing reading order."}) \
     DECLARE(Bool, enable_group_by_top_k_optimization, true, R"(
 Enable TopK filtering optimization during aggregation in `GROUP BY keys ORDER BY <prefix of keys> LIMIT K` queries, and in `GROUP BY keys LIMIT K` queries without `ORDER BY` (any `K` groups are a valid result there, so a sort over all keys is synthesized).
 
