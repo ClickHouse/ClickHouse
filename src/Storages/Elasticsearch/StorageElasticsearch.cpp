@@ -24,7 +24,6 @@
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
-#include <Storages/Elasticsearch/ElasticsearchSliceReader.h>
 #include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
 #include <Storages/Elasticsearch/ElasticsearchReadSession.h>
@@ -60,6 +59,7 @@
 
 #include <fmt/ranges.h>
 #include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 
 namespace DB
 {
@@ -68,7 +68,7 @@ namespace Setting
 {
     extern const SettingsBool elasticsearch_filter_pushdown;
     extern const SettingsBool enable_elasticsearch;
-    extern const SettingsInt64 elasticsearch_max_streams;
+    extern const SettingsUInt64 elasticsearch_max_streams;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool parallelize_output_from_storages;
 }
@@ -76,6 +76,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -126,36 +127,99 @@ public:
         SharedHeader sample_block,
         const String & json_column_name)
         : ISource(sample_block)
+        , es_session(std::move(session_))
     {
         hit_columns.index_pos = sample_block->findPositionByName("_index");
         hit_columns.id_pos = sample_block->findPositionByName("_id");
         hit_columns.source_pos = sample_block->findPositionByName(json_column_name);
         if (hit_columns.source_pos)
             hit_columns.source_serialization = sample_block->getByPosition(*hit_columns.source_pos).type->getDefaultSerialization();
-        reader.emplace(std::move(session_));
     }
 
     String getName() const override { return "ElasticsearchSource"; }
 
 private:
+
     Chunk generate() override
     {
-        if (reader->isFinished())
-            return {};
+        while (!isCancelled())
+        {
+            if (!slice)
+            {
+                if (auto total_rows = es_session->open())
+                    addTotalRowsApprox(*total_rows);
 
-        MutableColumns columns = getPort().getHeader().cloneEmptyColumns();
+                slice = es_session->nextSlice();
 
-        size_t read_rows = reader->readPage(columns, hit_columns);
+                if (!slice)
+                    return {};
+            }
 
-        if (read_rows == 0)
-            return {};
+            MutableColumns columns = getPort().getHeader().cloneEmptyColumns();
 
-        return Chunk(std::move(columns), read_rows);
+            const size_t read_rows = readPage(columns);
+
+            if (read_rows < es_session->pageSize())
+            {
+                slice.reset();
+                last_sort_values.reset();
+            }
+
+            if (read_rows > 0)
+                return Chunk(std::move(columns), read_rows);
+
+        }
+        return {};
     }
 
+    size_t readPage(MutableColumns & columns);
+    [[nodiscard]] Poco::JSON::Array::Ptr parseSort(const String & last_sort) const;
+
     ElasticsearchHitColumns hit_columns;
-    std::optional<ElasticsearchSliceReader> reader;
+    std::shared_ptr<ElasticsearchReadSession> es_session;
+    std::optional<ElasticsearchSlice> slice;
+    Poco::JSON::Array::Ptr last_sort_values;
 };
+
+size_t ElasticsearchSource::readPage(MutableColumns & columns)
+{
+    auto response = es_session->searchIndex(hit_columns, last_sort_values, *slice);
+    while (response->readHit(columns))
+    {
+    }
+    es_session->updatePointInTime(response->pitId());
+
+    size_t num_rows = response->hitsRead();
+
+    if (num_rows > 0)
+        last_sort_values = parseSort(response->lastSort());
+
+    return num_rows;
+}
+
+Poco::JSON::Array::Ptr ElasticsearchSource::parseSort(const String & last_sort) const
+{
+    Poco::JSON::Array::Ptr sort_values;
+    try
+    {
+        Poco::JSON::Parser parser;
+        sort_values = parser.parse(last_sort).extract<Poco::JSON::Array::Ptr>();
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse 'sort' of the last Elasticsearch hit: {}", e.displayText());
+    }
+
+    const auto sort_keys = es_session->getSortKeys();
+    bool valid_sort = sort_values && sort_values->size() == sort_keys.size();
+    for (unsigned i = 0; valid_sort && i < sort_keys.size(); ++i)
+        valid_sort = !sort_values->isNull(i) && sort_values->get(i).isInteger();
+
+    if (!valid_sort)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no valid 'sort' in the last hit: {}", last_sort);
+
+    return sort_values;
+}
 
 class ReadFromElasticsearch : public SourceStepWithFilter
 {
@@ -211,7 +275,7 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
     const size_t resize_to = std::min<size_t>(max_num_streams, build_settings.max_threads);
     size_t num_streams = std::max<size_t>(1, resize_to);
     if (auto setting_number_of_streams = settings[Setting::elasticsearch_max_streams])
-        num_streams = std::min<size_t>(resize_to, setting_number_of_streams);
+        num_streams = std::min<size_t>(num_streams, setting_number_of_streams);
 
     auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
     auto session = std::make_shared<ElasticsearchReadSession>(
@@ -226,6 +290,9 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
         pipes.emplace_back(std::move(source));
     }
     auto pipe = Pipe::unitePipes(std::move(pipes));
+
+    if (context->getSettingsRef()[Setting::parallelize_output_from_storages] && pipe.numOutputPorts() <= resize_to)
+        pipe.resize(resize_to);
 
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {

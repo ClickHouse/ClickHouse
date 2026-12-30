@@ -9,12 +9,12 @@
 #include <IO/ReadBuffer.h>
 #include <IO/ReadSettings.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
-#include <Storages/Elasticsearch/ElasticsearchSliceReader.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/logger_useful.h>
 
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -54,7 +54,8 @@ public:
         std::string_view path,
         String request_body,
         const ReadSettings & request_read_settings,
-        const ConnectionTimeouts & request_timeouts) const;
+        const ConnectionTimeouts & request_timeouts,
+        bool check_query_cancellation = true) const;
 
     [[nodiscard]] std::unique_ptr<ReadBuffer> sendRequest(
         const String & method,
@@ -76,8 +77,8 @@ private:
 
 struct ElasticsearchSlice
 {
-    size_t slice_number;
-    size_t max_num_of_slices;
+    size_t slice_number = 0;
+    size_t max_num_of_slices = 0;
 };
 
 class ElasticsearchReadSession
@@ -97,9 +98,12 @@ public:
 
     ~ElasticsearchReadSession();
 
+    /// Returns the total number of rows, if it is known, only to the caller that opened the session.
+    std::optional<size_t> open();
+
     std::optional<ElasticsearchSlice> nextSlice();
 
-    std::unique_ptr<ElasticsearchSearchResponse> searchIndex(const ElasticsearchHitColumns & hit_columns, const Poco::JSON::Array::Ptr & last_sort_values);
+    std::unique_ptr<ElasticsearchSearchResponse> searchIndex(const ElasticsearchHitColumns & hit_columns, const Poco::JSON::Array::Ptr & last_sort_values, const ElasticsearchSlice & slice);
 
     [[nodiscard]] size_t pageSize() const { return page_size; }
 
@@ -116,6 +120,10 @@ private:
 
     const ElasticsearchVersion & getElasticsearchVersion();
 
+    bool probeSlices();
+
+    String buildSearchBody(Poco::JSON::Object request_body, const String & current_pit_id) const;
+
     std::mutex mutex;
     std::shared_ptr<const ElasticsearchTransport> transport;
     String index;
@@ -131,6 +139,7 @@ private:
     size_t num_sources = 0;
     size_t max_num_of_slices = 0;
     size_t next_slice = 0;
+    bool opened_session = false;
     LoggerPtr log;
 };
 }

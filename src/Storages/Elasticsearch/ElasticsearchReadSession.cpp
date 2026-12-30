@@ -21,6 +21,7 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <mutex>
@@ -42,6 +43,7 @@ namespace ElasticsearchSetting
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
@@ -66,18 +68,26 @@ String responseExcerpt(const Poco::JSON::Object::Ptr & response)
 
 size_t countNumberOfSlices(size_t total_num_of_docs, size_t num_of_shards, size_t num_sources, size_t page_size)
 {
-    constexpr size_t pages_per_slice = 4ul;
+    constexpr size_t pages_per_slice = 4;
+    constexpr size_t max_slices_per_source = 32;
 
-    if (num_sources == 1)
+    if (num_sources <= 1 || total_num_of_docs <= page_size)
         return 1;
 
-    size_t documents_if_we_counted_them_by_number = std::ceil(total_num_of_docs / (pages_per_slice * page_size));
-    size_t the_number_of_pages = std::ceil(total_num_of_docs / page_size);
-    size_t max_num_of_slices = std::max(std::max(documents_if_we_counted_them_by_number, the_number_of_pages), 32 * num_sources);
+    auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
-    if (max_num_of_slices > num_of_shards)
-        max_num_of_slices = divideRoundUp(max_num_of_slices, num_of_shards) * num_of_shards;
-    return max_num_of_slices;
+    const size_t slices_by_size = divide_round_up(total_num_of_docs, pages_per_slice * page_size);
+    const size_t min_slices = std::min(num_sources, divide_round_up(total_num_of_docs, page_size));
+    const size_t slices = std::min(std::max(slices_by_size, min_slices), max_slices_per_source * num_sources);
+
+    /// With more slices than shards, Elasticsearch splits the shards. A multiple gives each shard the same number of slices.
+    return slices > num_of_shards ? divide_round_up(slices, num_of_shards) * num_of_shards : slices;
+}
+
+/// Elasticsearch accepts `slice` with a point in time since 7.15.
+bool supportsSlices(const ElasticsearchVersion & version)
+{
+    return version.major > 7 || (version.major == 7 && version.minor >= 15);
 }
 
 }
@@ -102,7 +112,8 @@ std::unique_ptr<ReadBuffer> ElasticsearchTransport::sendRequest(
     std::string_view path,
     String request_body,
     const ReadSettings & request_read_settings,
-    const ConnectionTimeouts & request_timeouts) const
+    const ConnectionTimeouts & request_timeouts,
+    bool check_query_cancellation) const
 {
     const auto uri = Poco::URI(fmt::format("{}{}", url, path), /*enable_url_encoding=*/ false);
     HTTPHeaderEntries headers = auth_headers;
@@ -112,15 +123,19 @@ std::unique_ptr<ReadBuffer> ElasticsearchTransport::sendRequest(
         headers.emplace_back("Content-Type", "application/json");
         out_stream_callback = [body = std::move(request_body)](WriteBuffer & os) { writeString(body, os); };
     }
-    return BuilderRWBufferFromHTTP(uri)
-        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+    BuilderRWBufferFromHTTP builder(uri);
+    builder.withConnectionGroup(HTTPConnectionGroupType::HTTP)
         .withMethod(method)
         .withSettings(request_read_settings)
         .withTimeouts(request_timeouts)
         .withHostFilter(&context->getRemoteHostFilter())
         .withHeaders(headers)
-        .withOutCallback(std::move(out_stream_callback))
-        .create(credentials);
+        .withOutCallback(std::move(out_stream_callback));
+
+    if (!check_query_cancellation)
+        builder.withoutQueryCancellationCheck();
+
+    return builder.create(credentials);
 }
 
 std::unique_ptr<ReadBuffer> ElasticsearchTransport::sendRequest(
@@ -176,55 +191,32 @@ ElasticsearchReadSession::~ElasticsearchReadSession()
 
 }
 
-std::optional<ElasticsearchSlice> ElasticsearchReadSession::nextSlice()
+std::optional<size_t> ElasticsearchReadSession::open()
 {
     std::lock_guard lock(mutex);
-    if (pit_id.empty())
-        setPointInTime();
 
-    if (!elasticsearch_version)
-    {
-        getElasticsearchVersion();
+    if (opened_session)
+        return {};
 
-        if (!elasticsearch_version->isKnown())
-            /// Do probe
-        else
-            /// find if we can do slices
-    }
+    opened_session = true;
+    setPointInTime();
 
-    if (!max_num_of_slices)
+    sort_keys = chooseSortKeys();
+
+    const auto & version = getElasticsearchVersion();
+
+    std::optional<size_t> total_rows;
+    size_t slices = 1;
+    if (num_sources > 1 && (!version.isKnown() || supportsSlices(version)))
     {
         static constexpr std::string_view search_path = "/_search?allow_partial_search_results=false";
 
-        if (sort_keys.empty())
-            sort_keys = chooseSortKeys();
-
         Poco::JSON::Object request_body;
-
         request_body.set("size", 1);
-
-        Poco::JSON::Object point_in_time;
-        point_in_time.set("id", pit_id);
-        point_in_time.set("keep_alive", pit_keep_alive);
-
-        request_body.set("pit", point_in_time);
-
-        Poco::JSON::Array sort;
-        for (const auto key : sort_keys)
-        {
-            Poco::JSON::Object sort_key;
-            sort_key.set(std::string(key), "asc");
-            sort.add(sort_key);
-        }
-        request_body.set("sort", sort);
-
         request_body.set("track_total_hits", true);
         request_body.set("_source", false);
 
-        String body_str = request_body.stringify();
-        body_str.pop_back();
-        body_str += fmt::format(R"(,"query":{}}})", query);
-
+        String body_str = buildSearchBody(std::move(request_body), pit_id);
         auto response = readElasticsearchJSONObject(*transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str)));
 
         if (response->optValue<bool>("timed_out", false))
@@ -242,12 +234,25 @@ std::optional<ElasticsearchSlice> ElasticsearchReadSession::nextSlice()
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Elasticsearch response has no total number of hits, PIT ID or number of shards: {}", responseExcerpt(response));
 
-        const UInt64 total_num_of_docs = total->getValue<UInt64>("value");
+        total_rows = total->getValue<UInt64>("value");
         pit_id = new_pit_id;
 
-        max_num_of_slices = countNumberOfSlices(total_num_of_docs, num_of_shards, num_sources, page_size);
-        LOG_DEBUG(log, "Elasticsearch query matches {} documents in {} shards", total_num_of_docs, num_of_shards);
+        slices = countNumberOfSlices(*total_rows, num_of_shards, num_sources, page_size);
+        LOG_DEBUG(log, "Elasticsearch query matches {} documents in {} shards", *total_rows, num_of_shards);
+
+        if (slices > 1 && !version.isKnown() && !probeSlices())
+            slices = 1;
     }
+    max_num_of_slices = slices;
+    return total_rows;
+}
+
+std::optional<ElasticsearchSlice> ElasticsearchReadSession::nextSlice()
+{
+    std::lock_guard lock(mutex);
+
+    if (!opened_session)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Elasticsearch read session is not opened");
 
     if (next_slice >= max_num_of_slices)
         return {};
@@ -255,34 +260,21 @@ std::optional<ElasticsearchSlice> ElasticsearchReadSession::nextSlice()
     return ElasticsearchSlice{next_slice++, max_num_of_slices};
 }
 
-std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchReadSession::searchIndex(const ElasticsearchHitColumns & hit_columns, const Poco::JSON::Array::Ptr & last_sort_values)
+std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchReadSession::searchIndex(const ElasticsearchHitColumns & hit_columns, const Poco::JSON::Array::Ptr & last_sort_values, const ElasticsearchSlice & slice)
 {
     static constexpr std::string_view search_path = "/_search?allow_partial_search_results=false";
-
-    if (sort_keys.empty())
-        sort_keys = chooseSortKeys();
-
-    if (pit_id.empty())
-        setPointInTime();
 
     Poco::JSON::Object request_body;
 
     request_body.set("size", page_size);
 
-    Poco::JSON::Object point_in_time;
-    point_in_time.set("id", pit_id);
-    point_in_time.set("keep_alive", pit_keep_alive);
-
-    request_body.set("pit", point_in_time);
-
-    Poco::JSON::Array sort;
-    for (const auto key : sort_keys)
+    if (slice.max_num_of_slices > 1)
     {
-        Poco::JSON::Object sort_key;
-        sort_key.set(std::string(key), "asc");
-        sort.add(sort_key);
+        Poco::JSON::Object slice_obj;
+        slice_obj.set("id", slice.slice_number);
+        slice_obj.set("max", slice.max_num_of_slices);
+        request_body.set("slice", slice_obj);
     }
-    request_body.set("sort", sort);
 
     if (last_sort_values)
         request_body.set("search_after", last_sort_values);
@@ -301,15 +293,42 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchReadSession::searchInd
             break;
     }
 
-    String body_str = request_body.stringify();
-    body_str.pop_back();
-    body_str += fmt::format(R"(,"query":{}}})", query);
+    String current_pit_id;
+    {
+        std::lock_guard lock(mutex);
+        current_pit_id = pit_id;
+    }
+
+    String body_str = buildSearchBody(std::move(request_body), current_pit_id);
     auto buf = transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str));
     return std::make_unique<ElasticsearchSearchResponse>(std::move(buf), hit_columns, format_settings);
 }
 
+String ElasticsearchReadSession::buildSearchBody(Poco::JSON::Object request_body, const String & current_pit_id) const
+{
+    Poco::JSON::Object point_in_time;
+    point_in_time.set("id", current_pit_id);
+    point_in_time.set("keep_alive", pit_keep_alive);
+    request_body.set("pit", point_in_time);
+
+    Poco::JSON::Array sort;
+    for (const auto key : sort_keys)
+    {
+        Poco::JSON::Object sort_key;
+        sort_key.set(std::string(key), "asc");
+        sort.add(sort_key);
+    }
+    request_body.set("sort", sort);
+
+    String body_str = request_body.stringify();
+    body_str.pop_back();
+    body_str += fmt::format(R"(,"query":{}}})", query);
+    return body_str;
+}
+
 void ElasticsearchReadSession::updatePointInTime(const String & pit_id_)
 {
+    std::lock_guard lock(mutex);
     pit_id = pit_id_;
 }
 
@@ -342,8 +361,9 @@ void ElasticsearchReadSession::deletePointInTime()
     auto close_timeouts = transport->getConnectionTimeouts();
     close_timeouts.withConnectionTimeout(close_timeout_sec).withSendTimeout(close_timeout_sec).withReceiveTimeout(close_timeout_sec);
 
+    /// A cancelled query must close its point in time too.
     auto response = readElasticsearchJSONObject(*transport->sendRequest(
-        Poco::Net::HTTPRequest::HTTP_DELETE, "/_pit", std::move(body), close_read_settings, close_timeouts));
+        Poco::Net::HTTPRequest::HTTP_DELETE, "/_pit", std::move(body), close_read_settings, close_timeouts, /*check_query_cancellation=*/ false));
 
     if (!response->optValue<bool>("succeeded", false))
         throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
@@ -383,6 +403,50 @@ const ElasticsearchVersion & ElasticsearchReadSession::getElasticsearchVersion()
 
     LOG_DEBUG(log, "Elasticsearch version {}", number);
     return elasticsearch_version.emplace(parsed);
+}
+
+bool ElasticsearchReadSession::probeSlices()
+{
+    static constexpr std::string_view search_path = "/_search?allow_partial_search_results=false";
+    static constexpr std::string_view slices_not_supported = "cannot be used outside of a scroll context";
+
+    Poco::JSON::Object request_body;
+    request_body.set("size", 1);
+
+    Poco::JSON::Object slice;
+    slice.set("id", 0);
+    slice.set("max", 2);
+    request_body.set("slice", slice);
+
+    request_body.set("track_total_hits", false);
+    request_body.set("_source", false);
+
+    String body_str = buildSearchBody(std::move(request_body), pit_id);
+
+    auto probe_read_settings = transport->getReadSettings();
+    probe_read_settings.http_settings.max_tries = 1;
+
+    Poco::JSON::Object::Ptr response;
+    try
+    {
+        response = readElasticsearchJSONObject(*transport->sendRequest(
+            Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str), probe_read_settings, transport->getConnectionTimeouts()));
+    }
+    catch (const HTTPException & e)
+    {
+        if (!e.getResponseBody().contains(slices_not_supported))
+            throw;
+
+        LOG_INFO(log, "Elasticsearch does not support slices with a point in time, reading in one stream");
+        return false;
+    }
+
+    const String new_pit_id = response->optValue<String>("pit_id", "");
+    if (new_pit_id.empty())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no PIT ID: {}", responseExcerpt(response));
+
+    pit_id = new_pit_id;
+    return true;
 }
 
 std::span<const std::string_view> ElasticsearchReadSession::chooseSortKeys()
