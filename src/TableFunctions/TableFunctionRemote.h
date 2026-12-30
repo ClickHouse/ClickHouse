@@ -29,6 +29,10 @@ public:
 
     void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
 
+    /// Like `evaluateArgumentsOfTableDefinition`, for the definition of a table with the `Remote` (or, if `secure`,
+    /// `RemoteSecure`) table engine, which takes the same arguments: `engine` is the engine of the definition.
+    static void evaluateArgumentsOfRemoteEngine(ASTFunction & engine, bool secure, const ContextPtr & context);
+
     void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
     ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
@@ -50,12 +54,20 @@ private:
     /// Throws if the target is a table on a local shard and a row policy of the user of `context` filters it.
     void throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const;
 
-    /// Calls `throwIfRowPolicyFiltersLocalTarget` for each function of the `remote` family in `ast`.
-    static void throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
+    /// Throws if a row policy of the user of `context` filters the table `database_name`.`table_name` (in the current
+    /// database if `database_name` is empty), which a table defined with `function_name` reads.
+    static void throwIfRowPolicyFiltersTable(
+        const String & database_name, const String & table_name, const String & function_name, const ContextPtr & context);
+
+    /// Calls `throwIfRowPolicyFiltersTable` for each table that `ast` (the part of a target of `function_name` on a local
+    /// shard) reads on this server: in a `FROM` clause, named by an argument of a table function, or read by a nested
+    /// function of the `remote` family with a local shard.
+    static void throwIfRowPolicyFiltersLocalTablesOf(
+        const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position);
 
     /// Calls `evaluateArgumentsOfTableDefinition` for each table function in `ast` that is not nested in a function of
-    /// the `remote` family, which does it for its own target.
-    static void evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
+    /// the `remote` family, which does it for its own target. Only a function at a position of a table function is one.
+    static void evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context, bool is_table_function_position);
 
     std::string name;
     bool is_cluster_function;

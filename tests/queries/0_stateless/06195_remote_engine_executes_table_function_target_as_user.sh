@@ -27,6 +27,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE ${secret_database};
     CREATE TABLE ${secret_database}.t (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO ${secret_database}.t VALUES ('canary');
+    CREATE TABLE ${secret_database}.own (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO ${secret_database}.own VALUES ('canary');
     CREATE TABLE own (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO own VALUES ('mine');
 
@@ -64,3 +66,14 @@ echo "--- a table function that reads a table that the user may read"
 as_user "CREATE TABLE nested (s String) ENGINE = Remote('127.0.0.1', remote('127.0.0.1', ${CLICKHOUSE_DATABASE}.own))"
 as_user "SELECT * FROM nested"
 as_user "SELECT * FROM nested SETTINGS prefer_localhost_replica = 0"
+
+echo "--- the definition keeps the target that was checked: an expression in a nested \`remote\` is not evaluated again"
+# The nested \`remote\` is analyzed again when a query comes back to this server with the credentials of the table,
+# and by whoever loads the table. It is the target itself or inside another function (\`loop\`).
+own_for_user="if(currentUser() = '${user}', '${CLICKHOUSE_DATABASE}', '${secret_database}')"
+as_user "CREATE TABLE nested_expression_loop (s String) ENGINE = Remote('127.0.0.1', loop(remote('127.0.0.1', ${own_for_user}, 'own')))"
+as_user "CREATE TABLE nested_expression_remote (s String) ENGINE = Remote('127.0.0.1', remote('127.0.0.1', ${own_for_user}, 'own'))"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'nested_expression_%' AND create_table_query LIKE '%currentUser%'"
+$CLICKHOUSE_CLIENT -q "DETACH TABLE nested_expression_remote; ATTACH TABLE nested_expression_remote"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM nested_expression_remote SETTINGS prefer_localhost_replica = 0"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM nested_expression_loop LIMIT 1 SETTINGS prefer_localhost_replica = 0"
