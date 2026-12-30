@@ -1,0 +1,41 @@
+pts: 1 ST_PointFromWKB(
+v: 2 ST_PointFromWKB(
+mv: 2 ST_PointFromWKB(
+mv_nested: 2 ST_PointFromWKB(
+mv_apply: 2 ST_PointFromWKB(
+mv_lambda: 1 ST_PointFromWKB(
+mv_lambda_arg: 1 ST_PointFromWKB(
+pts_proj: 2 ST_PointFromWKB(
+pts_proj_key: 1 ST_PointFromWKB(
+pts_proj_alias: 1 ST_AsMVT(
+pts_proj_with: 1 ST_AsMVT(
+pts	1	(1,2)
+pts	2	(3,4)
+pts	3	(5,6)
+v	1	(1,2)
+v	2	(3,4)
+v	3	(5,6)
+mv	1	(1,2)
+mv	2	(3,4)
+mv	3	(5,6)
+mv_nested	1	(1,2)
+mv_nested	2	(3,4)
+mv_nested	3	(5,6)
+mv_apply	1	(1,2)
+mv_apply	2	(3,4)
+mv_apply	3	(5,6)
+mv_lambda	1	(1,2)
+mv_lambda	2	(3,4)
+mv_lambda	3	(5,6)
+mv_lambda_arg	1	(1,2)
+mv_lambda_arg	2	(3,4)
+mv_lambda_arg	3	(5,6)
+pts_proj	(1,2)	1
+pts_proj	(3,4)	1
+pts_proj	(5,6)	1
+pts_proj_key	1
+pts_proj_key	1
+pts_proj_key	1
+pts_proj_alias	1
+pts_proj_with	1	1
+pts_proj_with	2	1
