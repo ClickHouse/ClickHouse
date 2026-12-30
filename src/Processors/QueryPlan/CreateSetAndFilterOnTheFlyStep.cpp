@@ -205,9 +205,4 @@ void CreateSetAndFilterOnTheFlyStep::updateOutputHeader()
     output_header = input_headers.front();
 }
 
-bool CreateSetAndFilterOnTheFlyStep::isColumnPartOfSetKey(const String & column_name) const
-{
-    return std::find(column_names.begin(), column_names.end(), column_name) != column_names.end();
-}
-
 }

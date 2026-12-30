@@ -4,6 +4,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -27,13 +28,17 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
+#include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKAvg.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKNullKey.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKThreshold.h>
+#include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB
 {
+
+struct AggregatedDataVariants;
 
 /// Tuning of the adaptive aggregation.
 /// A learning table slices its blocks so that it freezes exactly at the key-count threshold (see
@@ -50,6 +55,10 @@ constexpr size_t adaptive_learning_slicing_row_multiple = 16;
 constexpr size_t adaptive_bypass_sample_rows = 65'536;
 /// Probing the frozen table pays off only while at least one row in this many hits it.
 constexpr size_t adaptive_bypass_hit_rate_inverse = 4;
+
+/// Relearning and thawing sample the same keys so that one pass over the hashes feeds both estimates.
+constexpr UInt64 adaptive_key_sample_mask = 0xFF;
+
 /// Lookahead of the append-position prefetch into the producer's partitions (see `appendDelayedRecords`).
 constexpr size_t adaptive_append_prefetch_distance = 8;
 /// The staged records of this many consecutive buckets share allocation blocks, so their memory is released as the
@@ -85,13 +94,15 @@ constexpr size_t adaptive_group_buffer_bytes = 1 << 20;
 /// The pool takes one job per this many serialized bytes, up to one per group.
 constexpr size_t adaptive_large_states_job_bytes = 256 << 10;
 
-/// A producer over the external-aggregation threshold writes its staged records to disk only once they take this much
-/// memory, its learning or thawed table only once the table grew by this much since the last write emptied it, and its
-/// frozen table only once the table's states grew by this much since its freeze (see
-/// `Aggregator::adaptiveTableWorthSpilling`). A smaller threshold lowers the floor to half of the threshold split among
-/// the threads. Every write takes a block and a lock per partition, and a written table fills again from empty, so a
-/// producer that just wrote must not write a trickle of new bytes on every block that follows.
+/// Over the external-aggregation threshold a producer applies this minimum separately to its staged
+/// records, its completed tables together and its active table (see `Aggregator::adaptiveTableWorthSpilling`).
+/// For a learning or thawed table only growth since the last spill counts. For a frozen table only
+/// state growth since the freeze counts. A smaller threshold lowers the floor to half of the threshold
+/// split among the threads. Every write takes a block and a lock per partition, and a spilled active
+/// table fills again from empty, so a producer that just wrote must not write a trickle of new bytes
+/// on every block that follows.
 constexpr size_t adaptive_spill_min_bytes = 16 << 20;
+
 /// The merge takes a bucket's partitions in units of about this many records and source cells each, so a unit's
 /// table, grown to hold them, stays in the cache while the unit is drained and converted; a bucket smaller than a
 /// unit is merged as one, which spares a small bucket the fixed cost of every further unit.
@@ -165,7 +176,6 @@ constexpr size_t adaptive_parallel_merge_max_work = 1'000'000;
 /// thousand to 10 million keys. The streams that are faster frozen stay below it although they repeat: `hits`
 /// grouped by the minute and `UserID` opens with 3.1 records of 22 bytes per key (47 bytes) and settles at
 /// 1.75 over 52 million keys, where staging is 1.2 times faster.
-constexpr UInt64 adaptive_thaw_sample_mask = 0xFF;
 constexpr size_t adaptive_thaw_min_staged_records = 65'536;
 constexpr size_t adaptive_thaw_state_cost_multiplier = 4;
 constexpr size_t adaptive_thaw_lone_producer_state_cost_multiplier = 1;
@@ -202,12 +212,12 @@ struct AdaptiveAggregationSession
         AdaptivePartitionLayout layout_,
         const TemporaryDataOnDiskScopePtr & tmp_data,
         size_t max_bytes_before_external_group_by,
-        std::unique_ptr<AdaptiveTopKPruning> top_k_pruning_,
+        const BucketTopK & top_k,
         bool starts_thawed_)
         : producers(producers_)
         , layout(layout_)
         , starts_thawed(starts_thawed_)
-        , top_k_pruning(std::move(top_k_pruning_))
+        , top_k_pruning(top_k.prunes() ? std::make_unique<AdaptiveTopKPruning>(top_k.bound()) : nullptr)
         , spill_streams(layout_.numPartitions(), tmp_data, max_bytes_before_external_group_by)
     {
     }
@@ -240,14 +250,14 @@ struct AdaptiveAggregationSession
     /// prunes by the top-K (see `merge_by_buckets`).
     const bool starts_thawed;
 
-    /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf` or `max`, or an ascending one by
-    /// `min`. Producers hand over their bins or, if they have none, their tables. After all producers finish,
+    /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf`, `max`, `sum`, `countIf` or `sumIf`, or an
+    /// ascending one by `min`, or either order by `avg`. Producers hand over their bins or their tables.
     /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveMerge` creates it after the finish barrier for
-    /// every bucket merge of a top-K (see `merge_by_buckets`).
+    /// every bucket merge of a top-K except a positive sum or an `avg` without pruning.
     std::unique_ptr<AdaptiveTopKThreshold> top_k_threshold;
 
     /// Finished producers hand over their staged records under this mutex. The memory scheduler can
@@ -255,6 +265,10 @@ struct AdaptiveAggregationSession
     /// the finish barrier. The merge tasks then read the buffers without locking.
     std::mutex producer_buffers_mutex;
     std::vector<std::unique_ptr<PartitionedRecordBuffer>> producer_buffers;
+
+    /// Completed, indexed tables join the other merge sources after the last producer finishes.
+    VectorWithMemoryTracking<std::shared_ptr<AggregatedDataVariants>> completed_tables;
+
     /// The memory of the records in `producer_buffers` that a spill can still free, changed under the mutex. Read
     /// without it: the scheduler reads it around every job of a producer, which must not wait for a spill.
     std::atomic<size_t> spillable_handed_over_bytes = 0;
@@ -283,11 +297,14 @@ struct AdaptiveAggregationSession
     size_t records = 0;
     size_t record_bytes = 0;
 
-    /// A rank that `bucket_top_k` groups of a descending top-K are known to reach, the floor that the merge's
+    /// A rank that K groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the floors of the producers' tables, those
     /// that went to disk included, each the threshold of the ranks of one table (see
     /// `Aggregator::accountAdaptiveTable`). Published under the same mutex.
     UInt64 top_k_floor = 0;
+
+    /// Bounds the numerator and rounding error of `avg` across all producers.
+    AdaptiveTopKAvg top_k_avg;
 
     /// The NULL key of a top-K over a method that keeps it in a slot of its own (see `AdaptiveTopKNullKey`).
     /// The producers that hold the NULL key add their ranks under the same mutex (see
@@ -393,18 +410,27 @@ struct AdaptiveAggregationProducer
     /// it holds the key yet or not. A staged record keeps the nested value as its key, so such a row has no
     /// record, and the slot never grows the table. The row takes no lookup, so it is neither a hit nor a miss.
     ///
-    /// Carries the post-freeze hit-rate sampling: when the frozen table turns out to hold almost none of the
-    /// stream's keys (a uniform high-cardinality distribution), probing it is pure overhead on every row;
-    /// after the sample window the kernel switches to staging ordinary blocks without the lookup.
+    /// A low hit rate ends probing. A table that reduced the input well can give way to a new one
+    /// immediately. Otherwise the producer stages misses directly and watches for new frequent keys.
     /// Constant-key blocks still look up their one key, so they can keep growing the retained states even
     /// after per-row probes are bypassed.
     struct FrozenState
     {
-        FrozenState(size_t used_arena_bytes_at_freeze_, size_t memory_usage_at_freeze_)
-            : used_arena_bytes_at_freeze(used_arena_bytes_at_freeze_)
+        enum class Action : UInt8
+        {
+            Probe,
+            Bypass,
+            Relearn
+        };
+
+        FrozenState(size_t learning_rows_, size_t used_arena_bytes_at_freeze_, size_t memory_usage_at_freeze_)
+            : learning_rows(learning_rows_)
+            , used_arena_bytes_at_freeze(used_arena_bytes_at_freeze_)
             , memory_usage_at_freeze(memory_usage_at_freeze_)
         {
         }
+
+        size_t learning_rows;
 
         /// Bytes that the table's keys and states took in its arenas at the freeze (see
         /// `AggregatedDataVariants::usedArenaBytes`), and the table's tracked memory then, which also counts the heap
@@ -412,67 +438,126 @@ struct AdaptiveAggregationProducer
         /// measures the growth of the states against both.
         size_t used_arena_bytes_at_freeze;
         size_t memory_usage_at_freeze;
-        size_t sampled_hits = 0;
-        size_t sampled_rows = 0;
-        bool bypass_local_probe = false;
 
-        /// Records the rows represented by local lookups and the hits among them, and returns whether per-row probing
-        /// was just bypassed. Nothing is recorded once it is.
-        bool recordLocalProbeResults(size_t hits, size_t probe_rows)
+        Action action = Action::Probe;
+        [[nodiscard]] bool bypassLocalProbe() const { return action == Action::Bypass; }
+
+        /// A kernel can report probes before staging its last batch. Decide once the whole block
+        /// has been staged, so the decision includes the effect of combining misses.
+        void recordLocalProbeResults(size_t hits, size_t probe_rows)
         {
-            if (bypass_local_probe)
-                return false;
-            sampled_hits += hits;
-            sampled_rows += probe_rows;
-            if (sampled_rows >= adaptive_bypass_sample_rows
-                && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_rows)
+            if (action == Action::Probe)
             {
-                bypass_local_probe = true;
-                return true;
+                sampled_hits += hits;
+                sampled_rows += probe_rows;
             }
-            return false;
         }
 
-        /// The thaw evidence of this thread (see `Aggregator::adaptiveStagingRepeats`): the rows the frozen table saw,
-        /// the records it staged and their cost (see `Aggregator::accountStagedBatch`), and a sparse sample of distinct
-        /// staged hashes. Scaling the sample estimates the number of keys, which the known record count turns into a
-        /// repetition estimate.
+        [[nodiscard]] Action finishProbeWindow(const AggregatedDataVariants & table, bool can_relearn);
+        [[nodiscard]] size_t windowRecords() const { return staged_records - records_before_window; }
+        [[nodiscard]] bool stagingIsExpensive() const;
+        void startWindow()
+        {
+            sampled_hits = 0;
+            sampled_rows = 0;
+            rows_before_window = rows;
+            records_before_window = staged_records;
+        }
+
+        using KeySample = HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>;
+
+        /// After bypass, only new records can tell us whether a fresh table would find frequent keys.
+        /// Keep their sample separate from the whole frozen phase's estimate for thawing.
+        struct BypassWindow
+        {
+            BypassWindow(const PartitionedRecordBuffer & buffer, size_t num_partitions);
+            void accountSpill(const PartitionedRecordBuffer & buffer);
+
+            /// A window counts net records after combining. A hot partition can confirm quickly.
+            /// Repeats spread over many keys need another full window so each key has time to recur.
+            static constexpr size_t full_window_records = 65'536;
+            static constexpr size_t hot_partition_confirmation_records = 16'384;
+
+            [[nodiscard]] size_t minRecords() const
+            {
+                return previous_hot_partition ? hot_partition_confirmation_records : full_window_records;
+            }
+
+            /// Returns whether to start a new table. Otherwise starts the next sample.
+            bool finish(
+                const PartitionedRecordBuffer & buffer,
+                size_t window_records,
+                bool staging_is_expensive,
+                IAdaptivePartitionTails * partition_tails);
+
+            KeySample sampled_hashes;
+
+        private:
+            /// Counts at the start of the window relative to the current buffer. A negative count
+            /// represents records already written to disk in this window.
+            VectorWithMemoryTracking<Int64> partition_baseline;
+            std::optional<size_t> previous_hot_partition;
+            std::optional<KeySample> previous_sample;
+        };
+
+        std::unique_ptr<BypassWindow> bypass_window;
+
+        /// Rows and net records since the freeze measure how much the table reduced the input.
+        /// Thawing also weighs the cost of these records and estimates how often their keys repeat
+        /// from a sparse sample of distinct hashes (see `Aggregator::adaptiveStagingRepeats`).
         size_t rows = 0;
         size_t staged_records = 0;
         size_t staged_bytes = 0;
+
         /// The staged records at which a lone `count()` under the top-K pruning weighs the pruning again (see
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
         size_t next_pruning_check = 0;
-        HyperLogLogCounter<12, UInt64, TrivialHash, UInt64> distinct_sampled_hashes;
+
+        [[nodiscard]] size_t getEstimatedStagedKeyCount() const { return estimatedKeys(distinct_sampled_hashes); }
 
         /// Sampled hashes share their low bits (the sample mask) and may be 32-bit, so they are mixed before
         /// the sketch.
-        void addSampledHash(UInt64 hash) { distinct_sampled_hashes.insert(intHash64(hash)); }
-
-        [[nodiscard]] size_t getEstimatedStagedKeyCount() const
+        void addSampledHash(UInt64 hash, bool may_thaw)
         {
-            /// Staged keys that all fall outside the sample number fewer than about one sample's worth, so an empty
-            /// sample counts as one sampled key.
-            return std::max<size_t>(distinct_sampled_hashes.size(), 1) * (adaptive_thaw_sample_mask + 1);
+            const auto mixed = intHash64(hash);
+            if (may_thaw)
+                distinct_sampled_hashes.insert(mixed);
+            if (bypass_window)
+                bypass_window->sampled_hashes.insert(mixed);
         }
 
-        [[nodiscard]] size_t getEstimatedDistinctInputCount() const
+        [[nodiscard]] UInt128 estimatedStateGrowth(size_t bytes_per_distinct_input) const
         {
-            return distinct_sampled_inputs ? distinct_sampled_inputs->size() * (adaptive_thaw_sample_mask + 1) : 0;
+            if (!distinct_sampled_inputs)
+                return 0;
+            return static_cast<UInt128>(bytes_per_distinct_input) * distinct_sampled_inputs->size() * (adaptive_key_sample_mask + 1);
         }
 
         /// Adds the hash of a sampled group key together with its aggregate argument tuple.
         void addSampledInputHash(UInt64 hash)
         {
             if (!distinct_sampled_inputs)
-                distinct_sampled_inputs = std::make_unique<HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>>();
+                distinct_sampled_inputs = std::make_unique<KeySample>();
             distinct_sampled_inputs->insert(hash);
         }
 
     private:
+        size_t sampled_hits = 0;
+        size_t sampled_rows = 0;
+        size_t rows_before_window = 0;
+        size_t records_before_window = 0;
+
+        [[nodiscard]] static size_t estimatedKeys(const KeySample & sample)
+        {
+            /// A small set of keys can miss the sample entirely. Count an empty sample as one key.
+            return std::max<size_t>(sample.size(), 1) * (adaptive_key_sample_mask + 1);
+        }
+
+        KeySample distinct_sampled_hashes;
+
         /// Distinct argument tuples of the sampled keys estimate the payload a growing set state would retain.
         /// The sketch stays bounded even when a sampled key has arbitrarily many distinct arguments.
-        std::unique_ptr<HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>> distinct_sampled_inputs;
+        std::unique_ptr<KeySample> distinct_sampled_inputs;
     };
 
     /// Terminal: the thread aggregates exactly as with the feature off, except that its table goes to disk
@@ -490,13 +575,24 @@ struct AdaptiveAggregationProducer
     [[nodiscard]] bool isFrozen() const { return std::holds_alternative<FrozenState>(phase); }
     [[nodiscard]] bool isBaseline() const { return std::holds_alternative<BaselineState>(phase); }
 
+    [[nodiscard]] bool relearningPending() const
+    {
+        const auto * frozen = std::get_if<FrozenState>(&phase);
+        return frozen && frozen->action == FrozenState::Action::Relearn;
+    }
+
     /// Starts a frozen phase. The tails of an earlier phase go, so a record of this phase replaces only
     /// records whose bytes this phase's thaw evidence counted.
     void freeze(size_t used_arena_bytes_at_freeze, size_t memory_usage_at_freeze)
     {
-        phase.emplace<FrozenState>(used_arena_bytes_at_freeze, memory_usage_at_freeze);
+        const size_t learning_rows = std::get<LearningState>(phase).rows;
+        phase.emplace<FrozenState>(learning_rows, used_arena_bytes_at_freeze, memory_usage_at_freeze);
         tails.reset();
     }
+
+    /// Decides what to do on the next block after all misses of this frozen block have been staged.
+    void finishFrozenBlock(const AggregatedDataVariants & table, bool can_relearn);
+
     void learnAgain() { phase = LearningState{}; }
     void standDown() { phase = BaselineState{}; }
 
@@ -509,6 +605,15 @@ struct AdaptiveAggregationProducer
     /// tables insert and those that it stages (see `Aggregator::checkEstimatedGroupLimit`). A thawed producer
     /// drops the counter once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
     std::unique_ptr<AdaptiveDistinctKeyCounter> distinct_key_counter;
+
+    /// Keep the keys and states in their original arenas until a spill or the bucket merge.
+    VectorWithMemoryTracking<std::shared_ptr<AggregatedDataVariants>> completed_tables;
+    size_t completed_table_bytes = 0;
+
+    [[nodiscard]] bool completedTablesWorthSpilling(size_t min_bytes) const
+    {
+        return !completed_tables.empty() && completed_table_bytes >= min_bytes;
+    }
 
     /// The records this producer staged, created by its freeze; a producer that stands down keeps them for the
     /// merge. Handed over to the session when the producer finishes.
@@ -525,12 +630,12 @@ struct AdaptiveAggregationProducer
     size_t spilled_groups = 0;
     size_t spilled_group_bytes = 0;
 
-    /// What `Aggregator::accountAdaptiveTable` found in the tables of the producer: in each that it wrote to
-    /// disk, and in the one that it hands over. These are the work of merging their states and, for a top-K, the
-    /// best of their floors (see `AdaptiveAggregationSession::top_k_floor`) and the ranks of the NULL key (see
-    /// `AdaptiveTopKNullKey`).
+    /// `Aggregator::accountAdaptiveTable` estimates the work of merging the states of every table, including
+    /// those written to disk. For a top-K it also takes the best floor (see
+    /// `AdaptiveAggregationSession::top_k_floor`) and ranks the NULL key (see `AdaptiveTopKNullKey`).
     size_t estimated_merge_work = 0;
     UInt64 top_k_floor = 0;
+    AdaptiveTopKAvg top_k_avg;
     AdaptiveTopKNullKey::TableRanks null_key_ranks;
 
     /// The tracked memory of the producer's table just after a write to disk emptied it. The buffers of an
@@ -546,10 +651,11 @@ struct AdaptiveAggregationProducer
     /// The compared arguments of the current block's rows under the aggregation's row selection (see
     /// `AdaptiveRowArguments`). The tails keep a pointer to them, so they come first.
     AdaptiveRowArguments row_arguments;
+
     /// The tails of the producer's partitions, into which the misses of a key-only, count or row-selection
     /// aggregation combine (see `AdaptivePartitionTails`). The first frozen block of a phase creates them
-    /// (see `getOrCreateTails`). They go at the next freeze, and with the records they point into when the
-    /// producer spills or hands over `partitions`.
+    /// (see `getOrCreateTails`). They are reset when the producer retains a completed table, freezes a table,
+    /// spills the staged records or hands over `partitions`.
     std::unique_ptr<IAdaptivePartitionTails> tails;
 
     /// The tails, typed by `RecordKey`, the record key of the aggregation, which the first call of a frozen
@@ -576,12 +682,13 @@ struct AdaptiveAggregationProducer
     /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
     void ensureTopKBins()
     {
-        if (session->top_k_pruning && !count_bins.isAllocated())
-            count_bins.allocate(session->top_k_pruning->isExtremum());
+        if (!session->top_k_pruning || top_k_bins.isAllocated())
+            return;
+        top_k_bins.allocate(session->top_k_pruning->bound());
     }
 
-    AdaptiveTopKCountBins count_bins;
-    PaddedPODArray<UInt64> extremum_keys;
+    AdaptiveTopKBins top_k_bins;
+    BucketTopK::Scratch top_k_scratch;
 };
 
 }

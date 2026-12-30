@@ -138,6 +138,9 @@ static size_t getMaxBytesInQueryBeforeExternalSort(double max_bytes_ratio_before
     return getMaxBytesBeforeExternalProcessing(0, max_bytes_ratio_before_external_sort, "max_bytes_ratio_before_external_sort");
 }
 
+/// A stream spills only after holding at least the smaller of this and the threshold.
+static constexpr size_t MIN_BYTES_IN_SPILLED_RUN = DEFAULT_BLOCK_SIZE * 256;
+
 SortingStep::Settings::Settings(const DB::Settings & settings)
 {
     max_block_size = settings[Setting::max_block_size];
@@ -480,7 +483,8 @@ void SortingStep::finishSorting(
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
 
-            return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+            return std::make_shared<PartialSortingTransform>(
+                header, result_sort_desc, limit_, threshold_tracker, threshold_collector, /*with_ties=*/ false, input_sort_desc.size());
         });
 
     bool increase_sort_description_compile_attempts = true;
@@ -608,7 +612,11 @@ void SortingStep::mergeSorting(
         && tmp_data_on_disk == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external sorting is not provided");
 
-    const size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort / num_streams;
+    size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort;
+    if (max_bytes_in_block_before_external_sort)
+        max_bytes_in_block_before_external_sort = std::max(
+            max_bytes_in_block_before_external_sort / num_streams,
+            std::min(max_bytes_in_block_before_external_sort, MIN_BYTES_IN_SPILLED_RUN));
     const size_t max_bytes_in_query_before_external_sort_per_stream = sort_settings.max_bytes_in_query_before_external_sort / num_streams;
     size_t min_bytes_in_block_before_external_sort = sort_settings.min_bytes_in_block_before_external_sort;
     if (max_bytes_in_block_before_external_sort)

@@ -508,6 +508,8 @@ void FinalizeAggregatedTransform::transform(Chunk & chunk)
     if (params->final)
     {
         finalizeChunk(chunk, aggregates_mask, getOutputPort().getHeader());
+        if (!params->resultNeedsAggregatedChunkInfo())
+            chunk.getChunkInfos().extract<AggregatedChunkInfo>();
     }
     else if (!chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {

@@ -63,11 +63,11 @@ How many threads stopped probing their frozen local table in the adaptive aggreg
 
 ### AdaptiveAggregationPrunedRecords {#adaptiveaggregationprunedrecords}
 
-How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.
+How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min`, or a descending `sum`, `countIf` or `sumIf` needed none of their groups. This counts both staged records and groups from spilled local tables.
 
 ### AdaptiveAggregationPrunedUnits {#adaptiveaggregationprunedunits}
 
-How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
+How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min`, or a descending `sum`, `countIf` or `sumIf` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.
 
 ### AdaptiveAggregationSpilledBytes {#adaptiveaggregationspilledbytes}
 
@@ -532,6 +532,10 @@ Number of times automatic parallel replicas did not even build the plan with par
 ### AutoParallelReplicasStatisticsDrifted {#autoparallelreplicasstatisticsdrifted}
 
 Number of times the rows read from storage differed from the cached statistics by more than `automatic_parallel_replicas_statistics_drift_ratio`, so automatic parallel replicas recollected them instead of deciding
+
+### AutoParallelReplicasStatisticsReceived {#autoparallelreplicasstatisticsreceived}
+
+Number of times this server stored automatic parallel replicas statistics sent by the initiator of a parallel replicas query. Not counted when the server already had statistics for that query
 
 ### AzureClients {#azureclients}
 
@@ -3183,6 +3187,10 @@ Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggr
 
 Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
 
+### GPUQueryMemoryPeakBytes {#gpuquerymemorypeakbytes}
+
+The most device memory that a query of the experimental GPU aggregation held at once. Of the server, the sum of those of its queries.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.
@@ -3442,6 +3450,14 @@ Number of times index analysis was performed within the query.
 ### IndexBinarySearchAlgorithm {#indexbinarysearchalgorithm}
 
 Number of times the binary search algorithm is used over the index marks
+
+### IndexBulkFilteringBatches {#indexbulkfilteringbatches}
+
+Number of batches of skip-index granules evaluated by bulk filtering. The condition of the index is calculated once per batch, and a batch can hold the granules of many mark ranges.
+
+### IndexBulkFilteringEvaluatedGranules {#indexbulkfilteringevaluatedgranules}
+
+Number of skip-index granules evaluated by bulk filtering (in batches instead of one at a time). It counts the granules of every index that takes this path, such as `set` and, with `use_minmax_index_bulk_filtering`, `minmax`.
 
 ### IndexGenericExclusionSearchAlgorithm {#indexgenericexclusionsearchalgorithm}
 
@@ -5505,7 +5521,7 @@ The total number of row groups pruned from parquet data before reading them (by 
 
 ### ParquetReadMinMaxFromStatistics {#parquetreadminmaxfromstatistics}
 
-The number of parquet files whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)
+The number of parquet files (or row group buckets, if a file is read in several parts) whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)
 
 ### ParquetReadPages {#parquetreadpages}
 
@@ -6294,6 +6310,10 @@ Total size of files skipped while restoring parts
 ### RestorePartsSkippedFiles {#restorepartsskippedfiles}
 
 Number of files skipped while restoring parts
+
+### RobinHoodHashTableFallbacks {#robinhoodhashtablefallbacks}
+
+Number of times a large hash table of `GROUP BY`, `uniqExact` or `JOIN` in the Robin Hood mode went back to growing when it is half full, because the inserts were moving too many cells. This happens when the keys come in the order of their places in the hash table, for example from an inner `GROUP BY` by the same keys, or when the hash function spreads them unevenly. Each bucket of a two-level hash table counts separately.
 
 ### RoleCacheRecalculationMicroseconds {#rolecacherecalculationmicroseconds}
 

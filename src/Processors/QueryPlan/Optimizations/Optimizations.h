@@ -19,6 +19,10 @@ class AggregatingStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+struct MergeTreeSettings;
+
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -73,7 +77,7 @@ struct Optimization
         bool read_in_order_through_join{};
 
         /// Mirrors `QueryPlanOptimizationSettings::join_swap_table`. `std::nullopt` means
-        /// "auto" (swap decided by `optimizeJoinLegacy` from per-side row estimations);
+        /// "auto" (swap decided by `optimizeJoinLogical` from per-side row estimations);
         /// `true`/`false` are explicit. `topKThroughJoin` consults it because deferring to
         /// the second-pass read-in-order would silently disable both optimizations if the
         /// join is swapped from `LEFT` to `RIGHT` after we returned.
@@ -392,6 +396,9 @@ void processAndOptimizeTextIndexFunctions(
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings,
     bool stream_reads);
+/// Applies the text index tokenizers, preprocessors and postprocessors to the text-search functions of `dag`. Outputs keep their names.
+void applyTextIndexTransforms(
+    ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
@@ -423,8 +430,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 /// `query_plan_lazy_materialization_for_join`. Runs while the joins are still `JoinStepLogical`, after
 /// PREWHERE optimization. Returns false for a plan it does not handle.
 bool optimizeLazyMaterialization3(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings);
-void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
-bool optimizeJoinLegacy(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
+void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryPlanOptimizationSettings & optimization_settings);
 /// Replace a subtree of `full_sorting_merge` inner joins on one key by one merge join of all its inputs.
 void optimizeMultiwayMergeJoin(QueryPlan::Node & root);
 void optimizeJoinByShards(QueryPlan::Node & root);

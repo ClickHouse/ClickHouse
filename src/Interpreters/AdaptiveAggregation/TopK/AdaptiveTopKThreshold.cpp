@@ -10,10 +10,11 @@ namespace DB
 {
 
 AdaptiveTopKThreshold::AdaptiveTopKThreshold(
-    size_t limit_, bool ascending_, std::optional<UInt64> best_possible_rank_, UInt64 known_floor_)
+    size_t limit_, bool ascending_, std::optional<UInt64> best_possible_rank_, UInt64 known_floor_, UInt64 rounding_allowance_)
     : limit(limit_)
     , ascending(ascending_)
     , best_possible_rank(best_possible_rank_)
+    , rounding_allowance(rounding_allowance_)
     , selection_slack(std::max<size_t>(limit_ / 8, 1))
     , threshold(ascending_ ? std::numeric_limits<UInt64>::max() : known_floor_)
     , select_at(limit_)

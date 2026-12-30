@@ -25,7 +25,6 @@
 #include <Interpreters/RewriteSumFunctionWithSumAndCountVisitor.h>
 #include <Interpreters/OptimizeDateOrDateTimeConverterWithPreimageVisitor.h>
 
-#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -35,10 +34,8 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 
-#include <Functions/FunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/IFunction.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Storages/IStorage.h>
 
 
@@ -103,8 +100,6 @@ void appendUnusedGroupByColumn(ASTSelectQuery * select_query)
 /// Eliminates injective function calls and constant expressions from group by statement.
 void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & source_columns, ContextPtr context)
 {
-    const FunctionFactory & function_factory = FunctionFactory::instance();
-
     if (!select_query->groupBy())
         return;
 
@@ -186,20 +181,7 @@ void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & so
             }
             else
             {
-                FunctionOverloadResolverPtr function_builder = UserDefinedExecutableFunctionFactory::instance().tryGet(function->name, context); /// NOLINT(readability-static-accessed-through-instance)
-
-                if (!function_builder)
-                {
-                    auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
-                    if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
-                    {
-                        UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(context);
-                        function_builder = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function->name, context);
-                    }
-                }
-
-                if (!function_builder)
-                    function_builder = function_factory.get(function->name, context);
+                auto function_builder = getOrdinaryFunction(function->name, context);
 
                 /// The claim can depend on the arguments, so resolve as many of them as the AST
                 /// allows. An argument that stays unresolved leaves the function unclaimed.

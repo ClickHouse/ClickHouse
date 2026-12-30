@@ -1,0 +1,16 @@
+typed, the output is stuck: OK
+typed: exit code 0
+typed, the query is gone: OK
+signal, the output is stuck: OK
+signal: exit code 0
+signal, the query is gone: OK
+interactive, prompt: OK
+interactive, signal, the output is stuck: OK
+interactive, signal, the query is gone: OK
+interactive, signal, next prompt: OK
+interactive, signal, the message is dropped: OK
+interactive, typed, the output is stuck: OK
+interactive, typed, the query is gone: OK
+interactive, typed, next prompt: OK
+interactive, typed, message: OK
+interactive, next query: OK

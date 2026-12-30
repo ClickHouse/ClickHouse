@@ -231,8 +231,10 @@ Tools:
   phrase and misses names written with punctuation. The search API allows 30 requests per minute.
 - Create an issue with:
   `{GH_PREFIX} python3 -m ci.praktika.gh create-issue --title-file <title.txt> --body-file <body.md> --related {pr_url} --repo {repo_name}`,
-  adding `--label <label>` for each label. It prints the URL of the new issue. Do NOT call `gh issue create`
-  directly: a title passed on the command line has lost its backticks to the shell before.
+  adding `--label <label>` for each label, and `--assignee groeneai` in `ClickHouse/ClickHouse`: that agent decides
+  whether the issue needs a fix, and sends it. Leave `--assignee` out for a security or access control defect.
+  It prints the URL of the new issue. Do NOT call `gh issue create` directly: a title passed on the command line
+  has lost its backticks to the shell before.
 - To reproduce a finding, download a CI binary as described in
   `.claude/skills/review/references/binaries.md` into `./ci/tmp`, and run it there.
 - Do NOT run `python3 -m ci.praktika run ...` (for example to run tests): you are inside a CI job, and

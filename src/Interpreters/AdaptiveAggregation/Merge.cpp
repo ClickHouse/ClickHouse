@@ -78,7 +78,7 @@ namespace
     /// block read back from a spill, which the next block overwrites, so the holder copies the key into
     /// `arena` when a table keeps it.
     template <bool copy_keys, typename Key>
-    auto ALWAYS_INLINE stagedKeyHolder(const Key & key, [[maybe_unused]] DB::Arena * arena)
+    auto ALWAYS_INLINE stagedKeyHolder(const Key & key, DB::Arena * arena)
     {
         if constexpr (copy_keys && std::is_same_v<Key, std::string_view>)
             return DB::ArenaKeyHolder{key, *arena};
@@ -388,7 +388,7 @@ template <typename Method>
 class Aggregator::AdaptiveMergeUnit
 {
     using Table = AdaptiveBucketTable<Method>;
-    using TopK = GrowingCountTopK<typename Table::key_type, Params::max_bucket_top_k>;
+    using TopK = GrowingCountTopK<typename Table::key_type, BucketTopK::max_limit>;
 
 public:
     /// Splits the claimed buckets into equal runs of partitions, aiming for
@@ -497,14 +497,14 @@ public:
             return Selection{nullptr, owns_null_key};
 
         const auto & threshold = *session.top_k_threshold;
-        const bool pruning = session.top_k_pruning != nullptr;
+        const auto * pruning = session.top_k_pruning.get();
         const bool skip = skips_bucket || threshold.settled();
         const bool keep_null = owns_null_key && session.top_k_null_key.canReachTop(threshold, pruning);
 
         using Bins = AdaptiveTopKPruning::BinSelection;
         Bins bins = skip ? Bins::Skip : Bins::KeepAll;
         if (pruning && !skip)
-            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold.current(), alive);
+            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold.forPruning(), alive);
 
         if (bins == Bins::Skip)
         {
@@ -521,8 +521,8 @@ public:
     {
         explicit CountFirst(const Params & params_)
         {
-            if (!params_.bucket_top_k_ascending)
-                top_k.emplace(params_.bucket_top_k);
+            if (!params_.bucket_top_k.rankAscending())
+                top_k.emplace(params_.bucket_top_k.getLimit());
         }
 
         Table table;
@@ -1064,7 +1064,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     using Key = AdaptiveRecordKey<Method>;
     auto & counting_table = counts.table;
     auto * top_k = counts.top_k ? &*counts.top_k : nullptr;
-    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index];
+    const size_t rank_offset = aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()];
     size_t pruned_records = 0;
 
     /// Each mapped value holds the count, as for a lone `count`. A source cell adds its count
@@ -1137,8 +1137,8 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
         return countGroups(counts, arena, filter, selection.keeps_null_key);
     });
     auto & [counting_table, top_k] = counts;
-    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound()} : std::nullopt;
-    const size_t limit = aggregator.params.bucket_top_k;
+    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound(BucketTopK::Bound::Count)} : std::nullopt;
+    const size_t limit = aggregator.params.bucket_top_k.getLimit();
     const auto & threshold = *session.top_k_threshold;
     bool keeps_null_key = false;
 
@@ -1392,7 +1392,7 @@ void Aggregator::executeStagedSlotArguments(
 
 size_t Aggregator::collectAdaptiveTableStatistics(
     AggregatedDataVariants & variants,
-    AdaptiveTopKCountBins * bins,
+    AdaptiveTopKBins * bins,
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
@@ -1416,13 +1416,15 @@ template <typename Method>
 size_t Aggregator::collectAdaptiveTableStatistics(
     Method & method,
     Arena * arena,
-    AdaptiveTopKCountBins * bins,
+    AdaptiveTopKBins * bins,
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
     size_t work = 0;
     if constexpr (MapAggregationMethod<Method>)
     {
+        if (bins && bins->positiveSumsGivenUp())
+            bins = nullptr;
         const bool ranks_groups = bins || max_rank_per_bucket || table_threshold;
 
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
@@ -1431,7 +1433,6 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         MutableColumnPtr scratch;
         if (ranks_groups && bucketTopKRankNeedsFinalization())
             scratch = createBucketTopKRankScratch();
-        const bool extremum_bins = bins && bins->isExtremum();
 
         /// The states lie in the arenas in the order in which the groups were created, which is unrelated to
         /// the order of the cells, so reading them misses the cache for almost every group of a large table.
@@ -1445,8 +1446,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
             for (size_t line = 0; line < aggregate_functions[aggregate]->sizeOfData(); line += CH_CACHE_LINE_SIZE)
                 read_offsets.push_back(offsets_of_aggregate_states[aggregate] + line);
         };
-        if (ranks_groups && bucket_top_k_rank != BucketTopKRank::InlineCount)
-            add_read_offsets(params.bucket_top_k_rank_index);
+        if (ranks_groups && !is_simple_count)
+            add_read_offsets(params.bucket_top_k.getAggregateIndex());
         for (size_t aggregate : adaptive_parallel_merge_indices)
             add_read_offsets(aggregate);
 
@@ -1482,14 +1483,13 @@ size_t Aggregator::collectAdaptiveTableStatistics(
 
                 for (size_t i = 0; i < batch_size; ++i)
                 {
-                    if (extremum_bins)
-                        bins->addExtreme(batch[i].hash, batch_ranks[i]);
-                    else if (bins)
-                        bins->add(batch[i].hash, batch_ranks[i]);
+                    const UInt64 bound = params.bucket_top_k.contribution(batch_ranks[i], scratch.get(), i);
+                    if (bins)
+                        bins->addGroup(batch[i].hash, bound);
                     if (max_rank_per_bucket)
                     {
                         UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
-                        maximum = std::max(maximum, batch_ranks[i]);
+                        maximum = std::max(maximum, bound);
                     }
                 }
 
@@ -1553,7 +1553,6 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
     if constexpr (MapAggregationMethod<Method>)
     {
         MutableColumnPtr scratch;
-        const bool extremum = pruning.isExtremum();
         for (const auto & source : sources)
         {
             if (!pruning.isMergeCounted(*source))
@@ -1564,10 +1563,7 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
             const auto add_to_bounds = [&](const auto &, AggregateDataPtr & mapped, size_t hash)
             {
                 const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
-                if (extremum)
-                    AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
-                else
-                    AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
+                pruning.addToBounds(bounds, hash, params.bucket_top_k.contribution(rank, scratch.get()));
             };
             if (source->isTwoLevel())
                 forEachBucketCell(getDataVariant<Method>(*source).data.impls[bucket], add_to_bounds);
@@ -1644,7 +1640,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
 
     /// A top-K or a `HAVING` filter can remove keys from the output. The statistics need the bytes of
     /// all keys and a sample for a chunk that kept none. Both statistics and top-K use one chunk per unit.
-    /// A group ranked worse than the threshold already has `bucket_top_k` groups ahead of it.
+    /// A group ranked worse than the threshold already has K groups ahead of it.
     /// Without a known floor the threshold admits every rank until the first selection.
     UntruncatedAggregationKeys untruncated_keys;
     auto * threshold = session.top_k_threshold.get();
@@ -1674,7 +1670,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
     {
         const auto & chunk = chunks.front().chunk;
         PaddedPODArray<UInt64> rank_keys;
-        auto ranks = bucketTopKRanks(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index], rank_keys);
+        auto ranks = params.bucket_top_k.ranks(*chunk.getColumns()[params.keys_size + params.bucket_top_k.getAggregateIndex()], rank_keys);
         if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
             && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
             ranks = ranks.subspan(1);
@@ -1713,16 +1709,17 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     auto & arena_slot = dest.adaptive_merge_bucket_arenas[bucket];
     const size_t rows_per_chunk = adaptiveMergeRowsPerChunk(session);
 
+    /// Without pruning, `avg` and positive sums use the selection by result (see `prepareAdaptiveMerge`).
     const auto * threshold = session.top_k_threshold.get();
     const auto * pruning = session.top_k_pruning.get();
-    chassert(threshold || !params.bucket_top_k);
+    chassert(threshold || !params.bucket_top_k.hasRank() || params.bucket_top_k.usesResult());
     chassert(!pruning || threshold);
     chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);
     chassert(buckets == 1 || (final && !threshold && !updater));
 
     /// Buckets with the largest bounds merge first. Once the threshold exceeds a bucket's bound,
     /// no group there can reach the top, so skip summing the 1,024 bins of every producer.
-    const bool skips_bucket = pruning && pruning->bucketBound(bucket) < threshold->current();
+    const bool skips_bucket = pruning && pruning->bucketBound(bucket) < threshold->forPruning();
     const auto units = Unit::split(*this, sources, session, task, is_cancelled, bucket, buckets, skips_bucket);
     AdaptiveTopKPruning::BucketBounds bin_bounds{};
     AdaptiveTopKPruning::AliveBins alive{};
@@ -1730,12 +1727,13 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     {
         bin_bounds = pruning->boundsForBucket(bucket);
         addMergeCountedTablesToBounds<Method>(sources, session.layout, bucket, *pruning, bin_bounds, arena_slot.get());
+        pruning->boundsToKeys(bin_bounds);
     }
 
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
     /// A merge collecting statistics needs every group.
     std::optional<typename Unit::CountFirst> count_first;
-    if (MapAggregationMethod<Method> && final && ranksByCountState() && !updater)
+    if (MapAggregationMethod<Method> && final && ranks_by_count_state && !updater)
     {
         /// The counting table takes the retained buffer because it holds all groups. Integer counts
         /// stay outside `AggregatedDataVariants`, whose destructor treats mapped values as state pointers.
@@ -1834,7 +1832,7 @@ void Aggregator::releaseAdaptiveMergeSources(ManyAggregatedDataVariants & data, 
         buffers = std::exchange(session.producer_buffers, {});
     }
 
-    std::vector<AdaptiveTopKCountBins> bins;
+    std::vector<AdaptiveTopKBins> bins;
     if (session.top_k_pruning)
         bins = session.top_k_pruning->takeProducerBins();
 

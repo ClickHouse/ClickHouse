@@ -40,7 +40,6 @@
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/ParserLogsQLQuery.h>
 #include <Parsers/LogsQL/parseLogsQLQuery.h>
@@ -515,9 +514,7 @@ void LocalConnection::sendQuery(
         else
         {
             std::unique_ptr<IParserBase> parser;
-            if (dialect == Dialect::prql)
-                parser = std::make_unique<ParserPRQLQuery>(state->max_query_size, state->max_parser_depth, state->max_parser_backtracks);
-            else if (dialect == Dialect::promql)
+            if (dialect == Dialect::promql)
                 parser = std::make_unique<ParserPrometheusQuery>(state->promql_database, state->promql_table, state->promql_evaluation_time);
             else if (dialect == Dialect::logsql)
                 parser = std::make_unique<ParserLogsQLQuery>(

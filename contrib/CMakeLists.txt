@@ -172,11 +172,8 @@ if (ENABLE_RUST AND OS_FREEBSD)
     # You can take a look at the details in the following issue [1].
     #
     #   [1]: https://github.com/rust-lang/cargo/issues/5640
-    #
-    # Update 2024-04: Now prql also requires getrandom() via std::sys::pal::unix::rand::imp::getrandom_fill_bytes
     message(STATUS "Rust build is disabled for FreeBSD because we use old sysroot files")
 elseif (ENABLE_RUST)
-    add_contrib (prql-cmake)
     add_contrib (polyglot-cmake)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)

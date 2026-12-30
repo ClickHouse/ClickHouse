@@ -1055,7 +1055,14 @@ public:
 
     virtual void removeTemporaryPart(const MutableDataPartPtr & part) const;
 
-    MutableDataPartsVector tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts);
+    /// `pending_metadata_mutations_apply`: the pending `RENAME COLUMN` and `DROP COLUMN` of the table apply to the attached parts,
+    /// so they decide which column of a part a table column reads.
+    MutableDataPartsVector tryLoadPartsToAttach(
+        const PartitionCommand & command,
+        ContextPtr context,
+        PartsTemporaryRename & renamed_parts,
+        bool check_simple_aggregate_functions,
+        bool pending_metadata_mutations_apply);
 
     /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
     /// have unapplied patch parts.
@@ -1356,6 +1363,12 @@ public:
 
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);
+
+    /// Throws if a `Nested` structure has arrays that merges of this mode can give different sizes, because a `SimpleAggregateFunction`
+    /// array is aggregated on its own. The arrays share one stream of sizes (setting `share_nested_offsets`).
+    /// With `old_columns`, a structure is allowed if each of its arrays was already in such a structure with the same type.
+    static void checkSimpleAggregateFunctionArraysInNested(
+        MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns);
 
     /// Throws if an element of the sorting, primary or sampling key, of a skip index or of the sorting key of a projection that
     /// stores the column is not the column itself but has the name of a stored column: writes and key analysis address columns
@@ -1714,6 +1727,9 @@ public:
     };
 
     static PartsSnapshotInfo getPartsSnapshotInfo(const DataPartsVector & parts);
+
+    /// The metadata mutations that a reader applies on the fly to `parts`, up to the metadata version of `metadata_snapshot`.
+    MutationsSnapshotPtr getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const;
 
     /** For every command that names partitions (`... IN PARTITION p`), resolves the partition ids into
       * `MutationCommand::partition_ids`, so that the per-part command selection of a mutations snapshot

@@ -424,10 +424,12 @@ void GroupingAggregatedTransform::work()
 
 MergingAggregatedBucketTransform::MergingAggregatedBucketTransform(
     AggregatingTransformParamsPtr params_,
+    bool output_is_sorted_by_bucket,
     const SortDescription & required_sort_description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
     : ISimpleTransform({}, params_->getHeader(), false)
     , params(std::move(params_))
+    , set_aggregated_chunk_info(output_is_sorted_by_bucket || params->resultNeedsAggregatedChunkInfo())
     , required_sort_description(required_sort_description_)
     , dataflow_cache_updater(std::move(dataflow_cache_updater_))
 {
@@ -466,12 +468,15 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
         }
     }
 
-    auto res_info = std::make_shared<AggregatedChunkInfo>();
-    res_info->is_overflows = chunks_to_merge->is_overflows;
-    res_info->bucket_num = chunks_to_merge->bucket_num;
-    res_info->chunk_num = chunks_to_merge->chunk_num;
-    res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
-    chunk.getChunkInfos().add(std::move(res_info));
+    if (set_aggregated_chunk_info)
+    {
+        auto res_info = std::make_shared<AggregatedChunkInfo>();
+        res_info->is_overflows = chunks_to_merge->is_overflows;
+        res_info->bucket_num = chunks_to_merge->bucket_num;
+        res_info->chunk_num = chunks_to_merge->chunk_num;
+        res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
+        chunk.getChunkInfos().add(std::move(res_info));
+    }
 
     auto agg_chunk = params->aggregator.mergeBlocks(chunks_list, params->final, is_cancelled, dataflow_cache_updater);
 
@@ -670,7 +675,7 @@ void addMergingAggregatedMemoryEfficientTransform(
     if (num_merging_processors <= 1)
     {
         /// --> GroupingAggregated --> MergingAggregatedBucket -->
-        pipe.addTransform(std::make_shared<MergingAggregatedBucketTransform>(params));
+        pipe.addTransform(std::make_shared<MergingAggregatedBucketTransform>(params, /*output_is_sorted_by_bucket=*/ false));
         return;
     }
 
@@ -680,9 +685,9 @@ void addMergingAggregatedMemoryEfficientTransform(
 
     pipe.resize(num_merging_processors);
 
-    pipe.addSimpleTransform([params](const SharedHeader &)
+    pipe.addSimpleTransform([&](const SharedHeader &)
     {
-        return std::make_shared<MergingAggregatedBucketTransform>(params);
+        return std::make_shared<MergingAggregatedBucketTransform>(params, should_produce_results_in_order_of_bucket_number);
     });
 
     if (should_produce_results_in_order_of_bucket_number)

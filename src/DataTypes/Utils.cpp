@@ -511,6 +511,11 @@ bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs)
     return getImplicitTimeZones(lhs) == getImplicitTimeZones(rhs);
 }
 
+bool hasImplicitTimeZoneOtherThan(const IDataType & type, std::string_view time_zone)
+{
+    return std::ranges::any_of(getImplicitTimeZones(type), [&](std::string_view implicit_time_zone) { return implicit_time_zone != time_zone; });
+}
+
 bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
 {
     return isSameType(lhs, rhs) && haveSameImplicitTimeZones(lhs, rhs);

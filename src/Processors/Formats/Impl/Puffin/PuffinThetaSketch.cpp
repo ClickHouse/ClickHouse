@@ -186,8 +186,7 @@ struct PuffinColumnThetaSketch::Impl
             if (null_map && (*null_map)[i])
                 continue;
             const auto value = encoded->getDataAt(i);
-            if (!value.empty())
-                updateValue(value.data(), value.size());
+            updateValue(value.data(), value.size());
         }
     }
 

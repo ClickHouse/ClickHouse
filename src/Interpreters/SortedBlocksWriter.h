@@ -13,7 +13,6 @@
 namespace DB
 {
 
-class TableJoin;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
 
@@ -88,28 +87,6 @@ struct SortedBlocksWriter
     void insert(Block && block);
     [[nodiscard]] TemporaryBlockStreamHolder flush(const BlocksList & blocks) const;
     SortedFiles finishMerge(std::function<void(const Block &)> callback);
-};
-
-
-class SortedBlocksBuffer
-{
-public:
-    SortedBlocksBuffer(const SortDescription & sort_description_, size_t max_bytes_)
-        : max_bytes(max_bytes_)
-        , current_bytes(0)
-        , sort_description(sort_description_)
-    {}
-
-    Block exchange(Block && block);
-
-private:
-    std::mutex mutex;
-    size_t max_bytes;
-    size_t current_bytes;
-    Blocks buffer;
-    const SortDescription & sort_description;
-
-    Block mergeBlocks(Blocks &&) const;
 };
 
 }

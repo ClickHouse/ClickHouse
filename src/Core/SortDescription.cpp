@@ -550,9 +550,10 @@ void deserializeSortDescription(
 {
     size_t size = 0;
     readVarUInt(size, in);
-    sort_description.resize(size);
-    for (auto & desc : sort_description)
+    sort_description.clear();
+    for (size_t i = 0; i < size; ++i)
     {
+        auto & desc = sort_description.emplace_back();
         readStringBinary(desc.column_name, in);
         UInt8 flags = 0;
         readIntBinary(flags, in);

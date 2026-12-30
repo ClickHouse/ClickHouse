@@ -208,7 +208,7 @@ public:
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionsStringSearch>(context); }
 
-    explicit FunctionsStringSearch([[maybe_unused]] ContextPtr context)
+    explicit FunctionsStringSearch(ContextPtr context)
     {
         if constexpr (haystack_needle_order_is_configurable == HaystackNeedleOrderIsConfigurable::Yes)
         {

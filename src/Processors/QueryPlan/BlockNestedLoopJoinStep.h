@@ -21,7 +21,7 @@ public:
     BlockNestedLoopJoinStep(
         const SharedHeader & left_header_,
         const SharedHeader & right_header_,
-        ExpressionActionsPtr predicate_,
+        BoundJoinPredicate predicate_,
         JoinKind kind_,
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
@@ -72,8 +72,8 @@ private:
     void addUnmatchedBuildRowsStage(
         QueryPipelineBuilder & pipeline, const BlockNestedLoopJoinDataPtr & data, size_t max_streams) const;
 
-    /// The whole ON condition, with its inputs resolved against the input headers.
-    BlockNestedLoopPredicate predicate;
+    /// The whole ON condition. Its inputs read the columns of the input headers.
+    BoundJoinPredicate predicate;
 
     JoinKind kind;
     JoinStrictness strictness;

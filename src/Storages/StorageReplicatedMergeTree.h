@@ -210,6 +210,8 @@ public:
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
 
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
+
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
@@ -936,7 +938,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         ContextPtr query_context,
         bool allow_attach_while_readonly,
-        bool deduplicate_part);
+        bool deduplicate_part,
+        bool check_simple_aggregate_functions);
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr query_context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context) override;
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;

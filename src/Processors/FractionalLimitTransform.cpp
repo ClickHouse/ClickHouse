@@ -45,7 +45,6 @@ FractionalLimitTransform::FractionalLimitTransform(
     , offset_fraction(offset_fraction_)
     , offset_rows(offset_)
     , with_ties(with_ties_)
-    , limit_with_ties_sort_description(std::move(limit_with_ties_sort_description_))
 {
     if (limit_fraction <= 0.0 || limit_fraction >= 1.0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Fractional LIMIT values must be in the range (0, 1)");
@@ -72,8 +71,16 @@ FractionalLimitTransform::FractionalLimitTransform(
         ++stream_idx;
     }
 
-    for (const auto & desc : limit_with_ties_sort_description)
-        sort_key_positions.push_back(header_->getPositionByName(desc.column_name));
+    for (auto & desc : limit_with_ties_sort_description_)
+    {
+        size_t position = header_->getPositionByName(desc.column_name);
+        /// A constant column has the same value in every row, so it never ends a run of ties.
+        const auto & column = header_->getByPosition(position).column;
+        if (column && isColumnConst(*column))
+            continue;
+        sort_key_positions.push_back(position);
+        limit_with_ties_sort_description.push_back(std::move(desc));
+    }
 }
 
 Chunk FractionalLimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const

@@ -507,7 +507,7 @@ std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) con
     const Poco::URI regional_endpoint(regional_uri->endpoint);
     if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
     {
-        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
+        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by overrideURI
         resolved_request.overrideURI(*regional_uri);
         auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
         auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
@@ -905,15 +905,6 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
 
     bool found_new_endpoint = false;
-    // if we found correct endpoint after 301 responses, update the cache for future requests
-    SCOPE_EXIT(
-        if (found_new_endpoint)
-        {
-            auto uri_override = request.getURIOverride();
-            chassert(uri_override.has_value());
-            updateURIForBucket(bucket, std::move(*uri_override));
-        }
-    );
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
@@ -926,7 +917,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
         auto result = request_fn(request);
         if (result.IsSuccess())
+        {
+            if (found_new_endpoint)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         CurrentThread::checkIfNotCancelled();
 
@@ -983,7 +982,17 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         /// In that case, we need to update the region and try again
         bool is_illegal_constraint_exception = error.GetExceptionName() == "IllegalLocationConstraintException";
         if (error.GetResponseCode() != Aws::Http::HttpResponseCode::MOVED_PERMANENTLY && !is_illegal_constraint_exception)
+        {
+            if (found_new_endpoint
+                && error.GetResponseCode() != Aws::Http::HttpResponseCode::REQUEST_NOT_MADE
+                && error.GetResponseCode() != Aws::Http::HttpResponseCode::NO_RESPONSE)
+            {
+                auto uri_override = request.getURIOverride();
+                chassert(uri_override.has_value());
+                updateURIForBucket(bucket, std::move(*uri_override));
+            }
             return result;
+        }
 
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
@@ -1005,8 +1014,18 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (!new_uri)
             return result;
 
-        if (initial_endpoint.size() > 11 && initial_endpoint.substr(11) == "amazonaws.com") // Check if user didn't mention any region
+        if (Poco::URI(initial_endpoint.c_str()).getHost() == "s3.amazonaws.com") // Check if user didn't mention any region
             new_uri->addRegionToURI(request.getRegionOverride());
+
+        if (!is_illegal_constraint_exception)
+        {
+            /// The SDK picks the addressing style of the retry itself (e.g. path-style for a bucket name
+            /// that is not a valid host label, or a dotted one over HTTPS), so resolve the endpoint of
+            /// the actual retry and validate that.
+            auto redirected_request = request;
+            redirected_request.overrideURI(*new_uri);
+            checkURIForBucket(bucket, *new_uri, redirected_request.GetEndpointContextParams());
+        }
 
         const auto & current_uri_override = request.getURIOverride();
         /// we already tried with this URI
@@ -1232,6 +1251,8 @@ void Client::BuildHttpRequest(const Aws::AmazonWebServiceRequest& request,
 {
     Aws::S3::S3Client::BuildHttpRequest(request, httpRequest);
 
+    checkHttpRequestDestination(request, *httpRequest);
+
     if (api_mode == ApiMode::GCS)
         translateHeadersToGCS(*httpRequest);
 }
@@ -1313,15 +1334,7 @@ std::optional<S3::URI> Client::getURIFromError(const Aws::S3::S3Error & error) c
     auto uri = resolved_endpoint.GetResult().GetURI();
     uri.SetAuthority(endpoint);
 
-    S3::URI result(uri.GetURIString());
-
-    /// The endpoint is taken from an attacker-controllable 301 response (Location header or
-    /// <Endpoint> XML), so validate it against RemoteHostFilter before following the redirect,
-    /// otherwise a malicious S3 server can redirect us to internal hosts (SSRF). Unlike the Poco 307
-    /// path in PocoHTTPClient, this also accepts `<s3_bucket>` entries. Throws UNACCEPTABLE_URL.
-    result.checkRemoteHostFilter(client_configuration.remote_host_filter);
-
-    return result;
+    return S3::URI(uri.GetURIString());
 }
 
 // Do a list request because head requests don't have body in response
@@ -1333,6 +1346,7 @@ std::optional<Aws::S3::S3Error> Client::updateURIForBucketForHead(std::string_vi
     auto result = ListObjectsV2(req);
     if (result.IsSuccess())
         return std::nullopt;
+
     return result.GetError();
 }
 
@@ -1343,6 +1357,83 @@ std::optional<S3::URI> Client::getURIForBucket(std::string_view bucket) const
         return it->second;
 
     return std::nullopt;
+}
+
+void Client::checkURIForBucket(
+    std::string_view bucket, const S3::URI & uri, const Aws::Endpoint::EndpointParameters & endpoint_params) const
+{
+    Poco::URI endpoint_uri(uri.endpoint);
+    if (client_configuration.remote_host_filter.isBucketAllowed(endpoint_uri.getHost(), endpoint_uri.getPort(), String(bucket)))
+        return;
+
+    auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+    auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
+    /// The retry fails the same endpoint resolution before sending anything.
+    if (!resolved_endpoint.IsSuccess())
+        return;
+
+    client_configuration.remote_host_filter.checkURL(Poco::URI(resolved_endpoint.GetResult().GetURL().c_str()));
+}
+
+void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const
+{
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    /// Parse the destination exactly as `PocoHTTPClient::makeRequestInternalImpl` does, rather than
+    /// copying the SDK's authority: the SDK does not stop the authority at characters such as `#`,
+    /// so e.g. `127.0.0.2#s3.amazonaws.com` is a single SDK authority, but the transport connects to `127.0.0.2`.
+    const Poco::URI destination(String(http_request.GetUri().GetURIString()));
+    const String & host = destination.getHost();
+    const UInt16 port = destination.getPort();
+
+    if (remote_host_filter.checkURL(destination, /*throw_on_error*/ false))
+        return;
+
+    const auto endpoint_params = request.GetEndpointContextParams();
+
+    String bucket;
+    for (const auto & param : endpoint_params)
+    {
+        if (param.GetName() == "Bucket")
+        {
+            Aws::String value;
+            param.GetString(value);
+            bucket = value;
+            break;
+        }
+    }
+
+    if (!bucket.empty())
+    {
+        /// A path-style request goes to `<endpoint host>/<bucket>/<key>`. Accept it only when the bucket
+        /// on the wire is the bucket of the request: an SDK authority rewrite keeps the original path, so a
+        /// virtual-hosted request for `root` with key `secret/key` becomes a request for bucket `secret`.
+        const String & path = destination.getPath();
+        const String path_bucket_prefix = "/" + bucket;
+        const bool path_addresses_bucket = path.starts_with(path_bucket_prefix)
+            && (path.size() == path_bucket_prefix.size() || path[path_bucket_prefix.size()] == '/');
+        if (path_addresses_bucket && remote_host_filter.isBucketAllowed(host, port, bucket))
+            return;
+
+        /// A virtual-hosted style request goes to `<bucket>.<endpoint host>`.
+        if (host.starts_with(bucket + ".") && remote_host_filter.isBucketAllowed(host.substr(bucket.size() + 1), port, bucket))
+            return;
+    }
+
+    /// The endpoint resolved for the request is either the configured one or a redirect target
+    /// that `doRequest` has already validated. The SDK rewrites the authority of a retry itself
+    /// when it follows a 301 response with a region hint (`AWSClient::AttemptExhaustively`),
+    /// taking the new authority from an attacker-controllable `Location` header or `<Endpoint>`,
+    /// so any other destination must pass `RemoteHostFilter` before the request is sent.
+    auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+    auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
+    if (resolved_endpoint.IsSuccess())
+    {
+        const Poco::URI resolved_uri(String(resolved_endpoint.GetResult().GetURL()));
+        if (resolved_uri.getHost() == host && resolved_uri.getPort() == port)
+            return;
+    }
+
+    remote_host_filter.checkURL(destination);
 }
 
 void Client::updateURIForBucket(std::string_view bucket, S3::URI new_uri) const
