@@ -1364,7 +1364,8 @@ void Planner::buildPlanForQueryNode()
         query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
         planner_context,
         query_processing_info,
-        join_tree_query_plan.source_constants);
+        join_tree_query_plan.source_constants,
+        select_query_options.only_analyze);
 
     if (hasUnboundedStream(query_plan))
     {
