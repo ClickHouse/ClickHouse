@@ -1642,22 +1642,47 @@ WriterStreamCounts countOutputStreams(
     /// per-variant capacity (STREAMS_PER_DYNAMIC_VARIANT) can exceed. Taking the max of the two footprints
     /// never prices such a column below either bound and stays proportional to real data, so it cannot
     /// re-introduce the saturating over-reservation.
+    ///
+    /// Both arms keep the union by name across columns, like the ordinary columns above: a static stream that an
+    /// earlier column already put in the union (the shared offsets `n.size0` of `Nested` siblings with
+    /// share_nested_offsets, all of them widened by one `ALTER`) is opened once by the writer, so it is not
+    /// charged to this column again.
     for (const auto & column : output_columns)
     {
         if (!capacity_priced_columns.contains(column.name))
             continue;
+        const auto static_names = collectStaticStreamFileNames({column}, stream_file_name_settings);
+        size_t shared_static_streams = 0;
+        for (const auto & name : static_names)
+            if (output_stream_names.contains(name))
+                ++shared_static_streams;
+        const size_t own_static_streams = countColumnStreams({column}) - std::min(shared_static_streams, countColumnStreams({column}));
+
         std::unordered_set<std::string_view> recorded_substreams;
-        size_t visible_streams = tryCollectColumnSubstreamsFromParts(column.name, source_parts, recorded_substreams, parts_index)
-            ? recorded_substreams.size()
-            : countColumnStreams({column});
+        size_t visible_streams = 0;
+        if (tryCollectColumnSubstreamsFromParts(column.name, source_parts, recorded_substreams, parts_index))
+        {
+            for (const auto & substream : recorded_substreams)
+                if (!output_stream_names.contains(std::string(substream)))
+                    ++visible_streams;
+        }
+        else
+        {
+            visible_streams = own_static_streams;
+        }
         /// Union the recovered legacy files with the recorded substreams by name: a stream both kinds of
         /// parts store is written once.
         if (const auto it = capacity_priced_dynamic_files.find(column.name); it != capacity_priced_dynamic_files.end())
             for (const auto & file_name : it->second)
-                if (!recorded_substreams.contains(file_name))
+                if (!recorded_substreams.contains(file_name) && !output_stream_names.contains(file_name))
                     ++visible_streams;
         const size_t column_streams
-            = std::max(countColumnStreams({column}) + countDynamicCapacityStreams(*column.type, settings), visible_streams);
+            = std::max(own_static_streams + countDynamicCapacityStreams(*column.type, settings), visible_streams);
+
+        for (const auto & name : static_names)
+            output_stream_names.insert(name);
+        for (const auto & substream : recorded_substreams)
+            output_stream_names.emplace(substream);
         streams += column_streams;
         non_adaptive_streams += nonAdaptiveStreamsShare(column, column_streams);
     }
