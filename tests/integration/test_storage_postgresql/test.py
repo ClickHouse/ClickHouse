@@ -2761,6 +2761,26 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
     cursor.execute("SELECT count(*) FROM test_delete_cluster")
     assert cursor.fetchall() == [(5,)]
 
+    # And through an Alias, or a chain of them: each forwards the delete,
+    # so each must also report the target as an external database.
+    node1.query(
+        "CREATE TABLE test.pg_delete_cluster_alias "
+        "ENGINE = Alias('test', 'pg_delete_cluster')"
+    )
+    node1.query(
+        "CREATE TABLE test.pg_delete_cluster_alias2 "
+        "ENGINE = Alias('test', 'pg_delete_cluster_alias')"
+    )
+    for alias in ("pg_delete_cluster_alias", "pg_delete_cluster_alias2"):
+        error_alias = node1.query_and_get_error(
+            f"DELETE FROM test.{alias} ON CLUSTER test_shard_localhost WHERE id = 1"
+        )
+        assert "ON CLUSTER is not supported" in error_alias, alias
+    cursor.execute("SELECT count(*) FROM test_delete_cluster")
+    assert cursor.fetchall() == [(5,)]
+
+    node1.query("DROP TABLE test.pg_delete_cluster_alias2")
+    node1.query("DROP TABLE test.pg_delete_cluster_alias")
     node1.query("DROP TABLE test.pg_delete_cluster_tf")
     node1.query("DROP TABLE test.pg_delete_cluster")
     cursor.execute("DROP TABLE test_delete_cluster")
@@ -2828,20 +2848,30 @@ def test_postgres_delete_replicated_database_runs_once(started_cluster):
     node2.query("SYSTEM SYNC DATABASE REPLICA pg_repl")
     assert "pg" in node2.query("SHOW TABLES FROM pg_repl")
 
-    # Lightweight DELETE and the ALTER mutation form, both issued on node1.
+    # An Alias of the table forwards the delete, so it must run once too.
+    node1.query("CREATE TABLE pg_repl.pg_alias ENGINE = Alias('pg_repl', 'pg')")
+    node2.query("SYSTEM SYNC DATABASE REPLICA pg_repl")
+    assert "pg_alias" in node2.query("SHOW TABLES FROM pg_repl")
+
+    # Lightweight DELETE and the ALTER mutation form, both issued on node1,
+    # on the table and through the alias.
     node1.query("DELETE FROM pg_repl.pg WHERE id = 1")
     node1.query("ALTER TABLE pg_repl.pg DELETE WHERE id = 2")
+    node1.query("DELETE FROM pg_repl.pg_alias WHERE id = 3")
+    node1.query("ALTER TABLE pg_repl.pg_alias DELETE WHERE id = 4")
 
     # Drain node2's DDL log: had either mutation been replicated it would be executed by now (FIFO log).
     node2.query("SYSTEM SYNC DATABASE REPLICA pg_repl")
 
     # Each row was deleted exactly once on the shared remote.
     cursor.execute("SELECT id FROM test_delete_repl ORDER BY id")
-    assert cursor.fetchall() == [(0,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)]
+    assert cursor.fetchall() == [(0,), (5,), (6,), (7,), (8,), (9,)]
 
-    # node1 executed both remote statements; node2 executed neither (mutation ran once, not replicated).
-    assert node1.contains_in_log('Query: DELETE FROM \\"test_delete_repl\\" WHERE \\"id\\" = 1')
-    assert node1.contains_in_log('Query: DELETE FROM \\"test_delete_repl\\" WHERE \\"id\\" = 2')
+    # node1 ran every remote statement and node2 none: not replicated.
+    for row_id in range(1, 5):
+        assert node1.contains_in_log(
+            f'Query: DELETE FROM \\"test_delete_repl\\" WHERE \\"id\\" = {row_id}'
+        )
     assert not node2.contains_in_log('Query: DELETE FROM \\"test_delete_repl\\"')
 
     node1.query("DROP DATABASE pg_repl SYNC")

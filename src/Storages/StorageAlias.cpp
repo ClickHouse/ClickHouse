@@ -85,6 +85,12 @@ bool StorageAlias::isMergeTree() const
     return target && resolveLazyStandIn(target)->isMergeTree();
 }
 
+bool StorageAlias::isExternalDatabase() const
+{
+    auto target = tryGetTargetTable();
+    return target && resolveLazyStandIn(target)->isExternalDatabase();
+}
+
 bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
 {
     auto target = tryGetTargetTable();
