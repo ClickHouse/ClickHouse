@@ -1,0 +1,16 @@
+Dynamic, same type	1
+Dynamic, other type	1
+Dynamic, other type, no projection
+Float, same value	1
+Float, other sign of zero	1
+Float, other sign of zero, no projection
+JSON, same value	1000
+JSON, other value, no projection
+shared Dynamic, same value	1000
+shared Dynamic, other sign of zero, no projection
+QBit, same value	1000
+QBit, other sign of zero, no projection
+nested JSON, other order	1000
+nested JSON, other value, no projection
+JSON in shared Dynamic, other order	1000
+DateTime in shared Dynamic, other session_timezone	1
