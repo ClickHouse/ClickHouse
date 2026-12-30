@@ -252,7 +252,7 @@ public:
             }
             failed_deferred.reserve(num_deferred);
             failed_deferred_enforced_later.reserve(num_deferred_enforced_later);
-            decided_isolated.reserve(num_isolated);
+            decided_isolated.reserve(decided_isolated.size() + num_isolated);
 
             try
             {
@@ -384,13 +384,39 @@ private:
         if (observer.outcome->exception)
             return;
 
-        for (const auto & decided : decided_isolated)
+        for (const auto * list : {&decided_isolated, &borrowed_isolated_failures})
         {
-            if (decided.outcome->exception && decided.limits == observer.limits && sameOwner(decided.view, observer.view))
+            for (const auto & decided : *list)
             {
-                observer.outcome->exception = decided.outcome->exception;
-                return;
+                if (decided.outcome->exception && decided.limits == observer.limits && sameOwner(decided.view, observer.view))
+                {
+                    observer.outcome->exception = decided.outcome->exception;
+                    return;
+                }
             }
+        }
+    }
+
+    /// Appends to `failures` the failed isolated checks of `source` whose view and limits are not there yet.
+    /// One failure per view and limits is enough to reject an observer, and it keeps `borrowed_isolated_failures`
+    /// bounded by the number of distinct views and limits however many group writes borrow from each other.
+    static void addIsolatedFailures(std::vector<DecidedIsolatedCheck> & failures, const std::vector<DecidedIsolatedCheck> & source)
+    {
+        for (const auto & decided : source)
+        {
+            if (!decided.outcome->exception || decided.view.expired())
+                continue;
+            bool known = false;
+            for (const auto & failure : failures)
+            {
+                if (failure.limits == decided.limits && sameOwner(failure.view, decided.view))
+                {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known)
+                failures.push_back(decided);
         }
     }
 
@@ -438,6 +464,14 @@ private:
     /// while the decision of this gate is pending. When it is made, each of them is additionally rejected by
     /// the failure of a merged isolated check of the same view with the same limits, see `addCheck`.
     std::vector<DecidedIsolatedCheck> isolated_observers;
+
+    /// For a gate with `lent_from`: the failed isolated checks of the other participants whose decisions were
+    /// already made when the group write borrowed one of them. A participant that has completed its write
+    /// is not merged, so its decision does not run again, but its rows are among the rows the group write writes
+    /// out: a view branch whose check rejected them must not write them because another participant accepted the
+    /// same view. An isolated check of a sink of the group write is rejected by such a failure of the same
+    /// view with the same limits, see `rejectIsolatedObserver`. Set before the gate is published and never changed.
+    std::vector<DecidedIsolatedCheck> borrowed_isolated_failures;
 
     /// Set only while the gate is not `done`: from then on every sink holding this gate observes the
     /// decision of `forward_to` instead. Never changes once set.
@@ -682,11 +716,32 @@ public:
                 if (candidate != chosen && !candidate->done)
                     to_merge.push_back(candidate.get());
 
+            /// The failed isolated checks of the participants whose decisions have been made, other than the one borrowed,
+            /// see `InsertStartGate::borrowed_isolated_failures`. The decision that is borrowed is that of the root of the
+            /// chain of `chosen` (see below), whose own failures are observed through `lent_from` already. The root of a
+            /// lent gate has made its decision before the lent gate was published, so its outcomes are no longer changed.
+            std::vector<InsertStartGate::DecidedIsolatedCheck> borrowed_isolated_failures;
+            if (chosen && chosen->done)
+            {
+                const InsertStartGate * borrowed_root = chosen->lent_from ? chosen->lent_from.get() : chosen.get();
+                std::unordered_set<const InsertStartGate *> collected{borrowed_root};
+                for (const auto & candidate : candidates)
+                {
+                    if (!candidate->done)
+                        continue;
+                    InsertStartGate::addIsolatedFailures(borrowed_isolated_failures, candidate->borrowed_isolated_failures);
+                    if (collected.insert(candidate.get()).second)
+                        InsertStartGate::addIsolatedFailures(borrowed_isolated_failures, candidate->decided_isolated);
+                    if (candidate->lent_from && collected.insert(candidate->lent_from.get()).second)
+                        InsertStartGate::addIsolatedFailures(borrowed_isolated_failures, candidate->lent_from->decided_isolated);
+                }
+            }
+
             if (!chosen)
             {
                 gate = std::make_shared<InsertStartGate>();
             }
-            else if (chosen->done && (!to_merge.empty() || chosen->lent_flush_exception))
+            else if (chosen->done && (!to_merge.empty() || chosen->lent_flush_exception || !borrowed_isolated_failures.empty()))
             {
                 /// The decision of `chosen` is borrowed, but the decision of some participants is still
                 /// pending: their checks run in a new gate before the group write writes anything.
@@ -704,8 +759,13 @@ public:
                 /// the chain, which repeated flushes alternating between two buffers would otherwise grow without
                 /// bound. So `lent_from` never points to a lent gate.
                 gate = std::make_shared<InsertStartGate>();
+                ///
+                /// A participant that has completed its write with a failed isolated check makes the group write borrow
+                /// through a new gate as well: the sinks of the group write must observe that failure, see
+                /// `InsertStartGate::borrowed_isolated_failures`.
                 gate->lent_from = chosen->lent_from ? chosen->lent_from : chosen;
                 gate->lent_to_flush_of = flushed_by;
+                gate->borrowed_isolated_failures = std::move(borrowed_isolated_failures);
             }
             else
             {
