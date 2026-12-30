@@ -256,6 +256,8 @@ protected:
 
         /// After the copy: this may free the borrowed memory.
         releaseBorrowedMemory();
+        /// Now the storage is the array's own: annotate it as `alloc` does.
+        poisonStorage();
     }
 
     /// For `makeOwned`: only the test is inlined into its callers.
@@ -321,6 +323,13 @@ protected:
         const char * new_end [[maybe_unused]]) const
     {
 #if defined(ADDRESS_SANITIZER)
+        /// Borrowed memory belongs to another array, which annotates it. The array that refers to it
+        /// has no storage of its own (`c_end_of_storage` is `c_start`) and does not write to it.
+        if constexpr (can_borrow)
+        {
+            if (borrowed_memory_holder)
+                return;
+        }
         __sanitizer_annotate_double_ended_contiguous_container(
             c_start - pad_left, c_end_of_storage + pad_right, old_begin, old_end, new_begin, new_end);
 #endif
@@ -742,7 +751,8 @@ public:
     template <typename U, typename ... TAllocatorParams>
     void push_back(U && x, TAllocatorParams &&... allocator_params) /// NOLINT
     {
-        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
+        /// Signed: an array that refers to borrowed memory has no capacity, so its free space is negative.
+        if (unlikely(this->c_end_of_storage - this->c_end < static_cast<ptrdiff_t>(sizeof(T))))
             this->reserveForNextSize(std::forward<TAllocatorParams>(allocator_params)...);
         T * old_end = t_end();
         this->setEnd(this->c_end + sizeof(T));
@@ -755,7 +765,8 @@ public:
     template <typename... Args>
     void emplace_back(Args &&... args) /// NOLINT
     {
-        if (unlikely(static_cast<size_t>(this->c_end_of_storage - this->c_end) < sizeof(T)))
+        /// Signed: an array that refers to borrowed memory has no capacity, so its free space is negative.
+        if (unlikely(this->c_end_of_storage - this->c_end < static_cast<ptrdiff_t>(sizeof(T))))
             this->reserveForNextSize();
 
         T * old_end = t_end();

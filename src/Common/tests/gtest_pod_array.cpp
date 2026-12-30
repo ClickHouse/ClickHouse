@@ -835,6 +835,17 @@ TEST(Common, PODArrayBorrow)
     }
 
     {
+        /// So does `emplace_back`.
+        auto arr = borrow();
+        arr.emplace_back(7);
+        EXPECT_FALSE(arr.isBorrowed());
+        EXPECT_NE(arr.data(), source_data + start);
+        EXPECT_EQ(arr.size(), length + 1);
+        EXPECT_EQ(arr[length], 7);
+        check(arr, length);
+    }
+
+    {
         /// An array that has shrunk still refers to the memory, and has no capacity for what it has lost.
         auto arr = borrow();
         arr.pop_back();
