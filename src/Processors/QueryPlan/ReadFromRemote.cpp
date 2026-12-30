@@ -1217,7 +1217,12 @@ static void formatExplain(IQueryPlanStep::FormatSettings & settings, Pipes pipes
             size_t num_rows = col->size();
 
             for (size_t row = 0; row < num_rows; ++row)
-                settings.out << prefix << col->getDataAt(row) << '\n';
+            {
+                const auto line = col->getDataAt(row);
+                if (!line.empty())
+                    settings.out << prefix;
+                settings.out << line << '\n';
+            }
         }
     }
 }
