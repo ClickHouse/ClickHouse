@@ -58,14 +58,6 @@ void IJoin::setTotals(Chunk chunk)
         totals = std::move(chunk);
 }
 
-Block IJoin::getTotalsBlock() const
-{
-    const auto & chunk = getTotals();
-    if (!chunk)
-        return {};
-    return getJoinSpec().right_header->cloneWithColumns(chunk->getColumns());
-}
-
 static Block makeBlock(const Block & header, Chunk chunk)
 {
     const size_t num_rows = chunk.getNumRows();
