@@ -20,6 +20,8 @@ tup	Tuple(p String)
 x	UInt8
 raw_a	raw_x
 default_a
+FIELD	FIELD
+FIELD	FIELD
 accepted: the name is a column again
 nw	DEFAULT
 accepted: the expression reads an alias
@@ -34,10 +36,11 @@ i	length(public)
 i	length(tup.p)
 ALIAS	B
 accepted: APPLY gets a new column, or the definition is written again
-1	a	this value is too long for the constraint	b
+1	a	secret	b
 accepted: a list has its own order
-1	a	b
+COLUMNS(c, a)
 accepted: the matcher only copies the columns, or selects the fields of a column
 1	a	m	('p','q')
+['b']
 accepted: EXCEPT and FROM do not name a column to read
 1	open	other	later

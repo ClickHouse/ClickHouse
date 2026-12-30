@@ -32,6 +32,9 @@ ALTER TABLE t_matcher_kind DROP COLUMN m;
 
 CREATE TABLE t_matcher_projection_index (id UInt64, open UInt64, secret UInt64, PROJECTION p INDEX COLUMNS('^open') TYPE basic) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_matcher_projection_index RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_matcher_commit_order (id UInt64, open UInt64, secret UInt64, PROJECTION p INDEX COLUMNS('^open') APPLY (negate) TYPE commit_order)
+ENGINE = MergeTree ORDER BY id SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, allow_commit_order_projection = 1;
+ALTER TABLE t_matcher_commit_order RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 CREATE TABLE t_matcher_check (id UInt64, open String, secret String, open_alias String ALIAS open, CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 100) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_matcher_check RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -241,5 +244,5 @@ DROP TABLE t_type_from_matcher_apply, t_type_from_matcher_lambda, t_type_from_ma
     t_alias_in_expression, t_alias_in_lambda, t_alias_around, t_dotted_alias, t_alias_column, t_alias_default, t_hidden_new_ttl,
     t_hidden_new_check, t_hidden_new_default, t_hidden_new_field, t_hidden_new_projection, t_hidden_new_index, t_lost_check, t_lost_assume,
     t_lost_ttl, t_lost_projection, t_lost_index, t_lost_not_alias, t_lost_field, t_lost_default, t_position_projection, t_position_default,
-    t_position_index, t_position_matcher_check, t_position_matcher, t_matcher_check, t_matcher_projection_index, t_matcher_kind,
+    t_position_index, t_position_matcher_check, t_position_matcher, t_matcher_check, t_matcher_commit_order, t_matcher_projection_index, t_matcher_kind,
     t_matcher_in_matcher, t_matcher_apply, t_matcher_replace, t_matcher_except, t_matcher_rename;

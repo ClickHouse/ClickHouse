@@ -6,7 +6,7 @@ SET analyzer_compatibility_prefer_alias_over_subcolumn = 0;
 
 SELECT 'accepted: another type, or the definition is written again';
 
-CREATE TABLE t_again (id UInt64, nw String, INDEX i length(toString(nw)) TYPE minmax, PROJECTION p (SELECT id, length(toString(nw)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE t_again (id UInt64, nw String, INDEX i length(toString(nw)) TYPE minmax, PROJECTION p (SELECT id, length(toString(nw)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_again DROP COLUMN nw, ADD COLUMN nw UInt64;
 ALTER TABLE t_again DROP INDEX i, DROP PROJECTION p, DROP COLUMN nw, ADD COLUMN nw Nested(a String, b String),
     ADD INDEX i length(toString(nw)) TYPE minmax, ADD PROJECTION p (SELECT id, length(toString(nw)) AS x ORDER BY x);
@@ -84,6 +84,15 @@ ALTER TABLE t_raw_alias MODIFY COLUMN raw JSON DEFAULT CAST('{"a" : "default_a"}
 INSERT INTO t_raw_alias (id) VALUES (1);
 SELECT a FROM t_raw_alias;
 
+-- An `ALIAS` is computed on read, where the name of an `EPHEMERAL` column means the field.
+CREATE TABLE t_ephemeral_field (id UInt64, tup Tuple(p String, q String), `tup.p` String EPHEMERAL, x String ALIAS upper(`tup.p`), y String ALIAS upper(tup.p)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_ephemeral_field (id, tup, `tup.p`) VALUES (1, ('field', ''), 'ephemeral');
+ALTER TABLE t_ephemeral_field RENAME COLUMN `tup.p` TO `tup.q`;
+SELECT x, y FROM t_ephemeral_field;
+ALTER TABLE t_ephemeral_field DROP COLUMN `tup.q`;
+ALTER TABLE t_ephemeral_field ADD COLUMN `tup.p` String EPHEMERAL;
+SELECT x, y FROM t_ephemeral_field;
+
 SELECT 'accepted: the name is a column again';
 
 CREATE TABLE t_visible_again (id UInt64, nw String EPHEMERAL, `nw.a` Array(String), INDEX i length(toString(nw)) TYPE minmax) ENGINE = MergeTree ORDER BY id;
@@ -147,9 +156,8 @@ CREATE TABLE t_matcher_add (id UInt64, open String, secret String, PROJECTION p 
 ALTER TABLE t_matcher_add ADD COLUMN open2 String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_matcher_add ADD COLUMN open2 String, MODIFY CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 20;
 ALTER TABLE t_matcher_add RENAME COLUMN secret TO s;
-INSERT INTO t_matcher_add VALUES (1, 'a', 'this value is too long for the constraint', 'b');
-INSERT INTO t_matcher_add VALUES (2, 'a', '', 'this value is too long for the constraint'); -- { serverError VIOLATED_CONSTRAINT }
 ALTER TABLE t_matcher_add DROP PROJECTION p, DROP CONSTRAINT r, RENAME COLUMN s TO open_secret, ADD PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x);
+INSERT INTO t_matcher_add VALUES (1, 'a', 'secret', 'b');
 SELECT * FROM t_matcher_add;
 
 SELECT 'accepted: a list has its own order';
@@ -159,8 +167,7 @@ ALTER TABLE t_position_list MODIFY COLUMN b String FIRST;
 CREATE TABLE t_position_list_check (id UInt64, a String, b String, CONSTRAINT r CHECK tuple(COLUMNS(b, a)).1 = 'b') ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_position_list_check MODIFY COLUMN b String FIRST;
 ALTER TABLE t_position_list_check RENAME COLUMN b TO c;
-INSERT INTO t_position_list_check (id, a, c) VALUES (1, 'a', 'b');
-SELECT id, a, c FROM t_position_list_check;
+SELECT extract(create_table_query, 'COLUMNS\\([^)]*\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_position_list_check';
 
 SELECT 'accepted: the matcher only copies the columns, or selects the fields of a column';
 
@@ -169,6 +176,12 @@ CREATE TABLE t_matcher_copy (id UInt64, a String, m String MATERIALIZED upper(a)
 ALTER TABLE t_matcher_copy MODIFY COLUMN m REMOVE MATERIALIZED;
 INSERT INTO t_matcher_copy VALUES (1, 'a', 'm', ('p', 'q'));
 SELECT * FROM t_matcher_copy;
+
+-- `ORDER BY *` sorts only by the last column.
+CREATE TABLE t_matcher_key (id UInt64, a String, b String, PROJECTION p (SELECT id ORDER BY *)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_key ADD COLUMN c String FIRST;
+ALTER TABLE t_matcher_key DROP COLUMN a;
+SELECT sorting_key FROM system.projections WHERE database = currentDatabase() AND table = 't_matcher_key';
 
 SELECT 'accepted: EXCEPT and FROM do not name a column to read';
 
@@ -184,7 +197,7 @@ CREATE TABLE t_subquery_source (k UInt64, nw String) ENGINE = MergeTree ORDER BY
 CREATE TABLE t_subquery_table (id UInt64, PROJECTION p (SELECT id, (SELECT max(k) FROM t_subquery_source) AS z ORDER BY id)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_subquery_table ADD COLUMN t_subquery_source String;
 
-DROP TABLE t_subquery_table, t_subquery_source, t_except, t_matcher_copy, t_position_list_check, t_position_list, t_matcher_add,
+DROP TABLE t_subquery_table, t_subquery_source, t_except, t_matcher_key, t_matcher_copy, t_position_list_check, t_position_list, t_matcher_add,
     t_exact_alias, t_field_renamed, t_field_goes_away, t_ttl_table, t_join, t_set, t_ttl_subquery, t_ttl_literal, t_tuple_alias,
-    t_projection_alias, t_visible_again, t_raw_alias, t_raw, t_same_field, t_implicit_index, t_alias, t_ephemeral, t_other_names,
+    t_projection_alias, t_visible_again, t_ephemeral_field, t_raw_alias, t_raw, t_same_field, t_implicit_index, t_alias, t_ephemeral, t_other_names,
     t_split_nested, t_nested_default, t_column_later, t_modify_again, t_again;

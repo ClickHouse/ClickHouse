@@ -223,6 +223,18 @@ ALTER TABLE t_field_to_alias_json ADD COLUMN `j.a` String ALIAS public; -- { ser
 CREATE TABLE t_field_to_stored (id UInt64, arr Array(String), c UInt64 DEFAULT arr.size0 + 1) ENGINE = Memory;
 ALTER TABLE t_field_to_stored ADD COLUMN `arr.size0` UInt64; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- An index and an `ALIAS` do not find an `EPHEMERAL` column, so they read the field or the `Nested`.
+CREATE TABLE t_ephemeral_index (id UInt64, public String, tup Tuple(p String), `tup.p` String EPHEMERAL, INDEX i length(`tup.p`) TYPE minmax) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_ephemeral_index MODIFY COLUMN `tup.p` String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_ephemeral_alias (id UInt64, public String, tup Tuple(p String), `tup.p` String EPHEMERAL, z String ALIAS upper(`tup.p`),
+    `nw.a` Array(String), nw String EPHEMERAL, k String ALIAS toString(nw)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_ephemeral_alias MODIFY COLUMN `tup.p` String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_ephemeral_alias RENAME COLUMN nw TO other; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- An `INSERT` computes `z` too, and there the name means the new column.
+CREATE TABLE t_alias_in_default (id UInt64, tup Tuple(p String), z String ALIAS upper(`tup.p`), c String DEFAULT z) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_alias_in_default ADD COLUMN `tup.p` String EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 SELECT 'a name in a subquery';
 
 CREATE TABLE t_subquery_source (k UInt64, nw String) ENGINE = MergeTree ORDER BY k;
@@ -238,7 +250,7 @@ ALTER TABLE t_ttl DROP COLUMN nw; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE TABLE t_check (id UInt64, nw String, `nw.a` Array(String), CONSTRAINT c CHECK toString(nw) != 'x') ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_check DROP COLUMN nw; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
-DROP TABLE t_check, t_ttl, t_correlated, t_subquery, t_subquery_source, t_field_to_stored, t_field_to_alias_json,
+DROP TABLE t_check, t_ttl, t_correlated, t_subquery, t_subquery_source, t_alias_in_default, t_ephemeral_alias, t_ephemeral_index, t_field_to_stored, t_field_to_alias_json,
     t_field_to_alias_two_parts, t_field_to_alias, t_default_or_nested, t_alias_or_nested, t_alias_or_field, t_exact_or_nested,
     t_exact_or_field, t_exact_or_qualified, t_table_name_projection, t_table_name_default, t_table_name_index, t_field_to_column,
     t_field_column_ttl, t_field_ttl_set, t_field_ttl_where, t_field_ttl, t_field_check, t_field_same_alter, t_field_default, t_field_size,

@@ -66,6 +66,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/ProjectionIndex/ProjectionIndexCommitOrder.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
@@ -2296,10 +2297,29 @@ ColumnsOfName getColumnsOfName(
         result.nested = nested->second;
     if (result.columns.size() == 1 && !result.isNested())
         result.not_stored.clear();
-    /// A default is computed in an `INSERT` that possibly does not have the column with exactly this name. Then it reads the other one.
-    else if (result.is_exact && name_parts.size() > 1)
+    /// An analysis that does not find the column with exactly this name reads the other one. So does a default, if the `INSERT` does not
+    /// have that column.
+    else if (result.is_exact && (name_parts.size() > 1 || result.columns.size() > 1))
         result.is_exact = visible_columns != GetColumnsOptions::All && columns.tryGetColumn(visible_columns, result.columns.front()).has_value();
     return result;
+}
+
+/// An `ALIAS` is computed on read. There the name of an `EPHEMERAL` column means the field or the `Nested` of the same name, if there is one.
+void removeEphemeralColumns(ColumnsOfName & name)
+{
+    const auto is_ephemeral = [&](const String & column)
+    {
+        const auto it = name.not_stored.find(column);
+        return it != name.not_stored.end() && it->second == ColumnDefaultKind::Ephemeral;
+    };
+    if (!name.isNested() && std::ranges::all_of(name.columns, is_ephemeral))
+        return;
+
+    name.is_exact = name.is_exact && !is_ephemeral(name.columns.front());
+    std::erase_if(name.columns, is_ephemeral);
+    std::erase_if(name.not_stored, [](const auto & column) { return column.second == ColumnDefaultKind::Ephemeral; });
+    if (name.columns.size() == 1 && !name.isNested())
+        name.not_stored.clear();
 }
 
 /// Only the part that reads columns: the arguments of the type of an index can be identifiers too, but they are not columns.
@@ -2309,7 +2329,25 @@ ASTPtr getExpressionOfDefinition(const IAST & definition)
         return index->getExpression();
 
     const auto & projection = definition.as<const ASTProjectionDeclaration &>();
-    return projection.query ? projection.query->ptr() : projection.index->ptr();
+    if (projection.query)
+        return projection.query->ptr();
+
+    /// `TYPE commit_order` only stores the columns of the list, the other type sorts by them.
+    auto query = make_intrusive<ASTProjectionSelectQuery>();
+    query->setExpression(
+        projection.type->name == ProjectionIndexCommitOrder::name ? ASTProjectionSelectQuery::Expression::SELECT
+                                                                  : ASTProjectionSelectQuery::Expression::ORDER_BY,
+        projection.index->ptr());
+    return query;
+}
+
+/// `nullptr` if the sorting key is a list of several expressions.
+const IAST * getSortingKeyOfProjection(const ASTProjectionSelectQuery & query)
+{
+    const auto order_by = query.orderBy();
+    if (!order_by || !order_by->as<ASTExpressionList>())
+        return order_by.get();
+    return order_by->children.size() == 1 ? order_by->children.front().get() : nullptr;
 }
 
 template <typename Predicate>
@@ -2570,8 +2608,11 @@ public:
     void check(const StorageInMemoryMetadata & metadata)
     {
         const auto nested_by_name = getNestedByName(metadata.columns);
+        const auto aliases_used_on_insert = getAliasesUsedOnInsert(metadata.columns);
         forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
         {
+            const bool is_computed_only_on_read
+                = id.first == COLUMN_DEFAULT && metadata.columns.hasAlias(id.second) && !aliases_used_on_insert.contains(id.second);
             const auto entry = columns_by_expression.extract(id);
             const auto names = getNamesInExpression(id, expression);
             const auto matchers = getMatchersInExpression(expression);
@@ -2582,8 +2623,13 @@ public:
 
             for (size_t i = 0; i < names.size(); ++i)
             {
-                const auto & before = entry.mapped().columns[i];
-                const auto & after = current.columns[i];
+                auto before = entry.mapped().columns[i];
+                auto after = current.columns[i];
+                if (is_computed_only_on_read)
+                {
+                    removeEphemeralColumns(before);
+                    removeEphemeralColumns(after);
+                }
 
                 /// A `RENAME` changes the name in the text too.
                 const bool is_column_itself = before.is_exact && after.is_exact && after.columns.size() == 1 && !after.isNested();
@@ -2688,10 +2734,15 @@ private:
         const bool depends_on_types = findNameThatDependsOnTypes(expression, names, result.columns, matchers) != nullptr;
         if (depends_on_types)
             result.types = getTypesOfNames(names, result.columns, columns);
+        const auto * projection = expression.as<ASTProjectionSelectQuery>();
+        const auto * sorting_key = projection ? getSortingKeyOfProjection(*projection) : nullptr;
         for (const auto & matcher : matchers)
         {
             auto & [selected, not_selected] = result.matchers.emplace_back();
             selected = getColumnsOfMatcher(id, *matcher.ast, visible_columns, columns, context);
+            /// `ORDER BY *` sorts only by the last of the columns, and the others are not read.
+            if (matcher.ast == sorting_key && selected.size() > 1)
+                selected.erase(selected.begin(), selected.end() - 1);
             if (depends_on_types)
                 for (const auto & column : selected)
                     result.types.push_back({getKindAndType(columns.get(column))});
