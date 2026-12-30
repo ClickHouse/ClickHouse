@@ -1,0 +1,18 @@
+reader
+create
+reader	d	['v']
+view	d	[]
+HAVE_DEPENDENT_OBJECTS
+alter
+reader	d	['v']
+view	d	[]
+HAVE_DEPENDENT_OBJECTS
+rename table
+reader	d	['v']
+view	d	[]
+HAVE_DEPENDENT_OBJECTS
+rename database
+reader	d	['v']
+view	d	[]
+HAVE_DEPENDENT_OBJECTS
+reader

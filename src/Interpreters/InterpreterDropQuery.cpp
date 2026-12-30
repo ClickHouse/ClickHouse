@@ -501,7 +501,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
                 /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
                 DatabaseCatalog::instance().removeDependencies(
-                    table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
+                    table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false,
+                    is_drop_or_detach_database, table->isView());
                 NamedCollectionFactory::instance().removeDependencies(table_id);
                 /// Drop table from memory, don't touch data, metadata file renamed and will be skipped during server restart
                 database->detachTablePermanently(context_, table_id.table_name);
@@ -582,6 +583,9 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
+            /// `StorageView::shutdown` removes the edges from the sources of a plain view, so they are taken before it.
+            const auto plain_view_sources = table->isView() ? DatabaseCatalog::instance().getPlainViewSources(table_id) : std::vector<StorageID>{};
+
             context_->onQueryExecutionStarted();
             table->flushAndShutdown(true);
 
@@ -592,8 +596,10 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
 
             /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
-            auto [removed_ref_deps, removed_loading_deps, removed_view_deps] = DatabaseCatalog::instance().removeDependencies(
-                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
+            auto [removed_ref_deps, removed_loading_deps, removed_view_deps, removed_plain_view_deps] = DatabaseCatalog::instance().removeDependencies(
+                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false,
+                is_drop_or_detach_database, table->isView());
+            removed_plain_view_deps.insert(removed_plain_view_deps.end(), plain_view_sources.begin(), plain_view_sources.end());
 
             /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
             auto on_table_gone = [&]
@@ -637,7 +643,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
                     /// The table keeps its metadata and is attached again at the next start, so it must keep its
                     /// dependencies: without them a table it depends on can be dropped while it still needs it.
                     /// Its named-collection dependencies are still registered.
-                    DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
+                    DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps, removed_plain_view_deps);
                 }
                 else
                 {
@@ -728,9 +734,10 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
     std::vector<StorageID> removed_ref_deps;
     std::vector<StorageID> removed_loading_deps;
     std::vector<StorageID> removed_view_deps;
+    std::vector<StorageID> removed_plain_view_deps;
     if (removes_table)
-        std::tie(removed_ref_deps, removed_loading_deps, removed_view_deps)
-            = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+        std::tie(removed_ref_deps, removed_loading_deps, removed_view_deps, removed_plain_view_deps)
+            = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, create.is_ordinary_view);
 
     try
     {
@@ -761,7 +768,7 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
             /// A failed DETACH PERMANENTLY never leaves the `.detached` flag, so it always keeps them.
             if (query.kind == ASTDropQuery::Kind::Detach || hasTableFailedToLoad(*database, table_id.table_name))
                 DatabaseCatalog::instance().addDependencies(
-                    StorageID{table_id.getQualifiedName()}, removed_ref_deps, removed_loading_deps, removed_view_deps);
+                    StorageID{table_id.getQualifiedName()}, removed_ref_deps, removed_loading_deps, removed_view_deps, removed_plain_view_deps);
             else
                 NamedCollectionFactory::instance().removeDependencies(table_id);
         }
