@@ -1,4 +1,5 @@
 #include <Common/OOMCanaryExitCodes.h>
+#include <Common/KernelFileDescriptor.h>
 
 #if defined(OS_LINUX)
 
@@ -9,6 +10,7 @@
 
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -20,6 +22,11 @@
 #include <cstdint>
 #include <cerrno>
 #include <string_view>
+
+/// Older sysroots (e.g. the one of the FIPS builds) do not define it. The number is the same on all architectures.
+#ifndef SYS_close_range
+#    define SYS_close_range 436
+#endif
 
 
 namespace
@@ -65,12 +72,18 @@ void writeStderr(std::string_view message)
         ::_exit(DB::OOMCanaryExitCodes::PERMANENT);
     }
 
-    /// Drop any non-CLOEXEC fds inherited across exec.
-    int max_fd = static_cast<int>(::sysconf(_SC_OPEN_MAX));
-    if (max_fd < 0 || max_fd > 65536)
-        max_fd = 65536;
-    for (int fd = 3; fd < max_fd; ++fd)
-        (void)::close(fd);
+    /// Drop any non-CLOEXEC fds inherited across exec. `close_range` over the whole range closes
+    /// every kernel descriptor, also with the randomized descriptors of the bundled musl, where it
+    /// closes the inherited kernel descriptors that have no descriptor of the program as well
+    /// (see `KernelFileDescriptor.h`). Kernels before 5.9 do not have it: close the descriptors one by one.
+    if (0 != ::syscall(SYS_close_range, 3U, ~0U, 0U))
+    {
+        int max_fd = static_cast<int>(::sysconf(_SC_OPEN_MAX));
+        if (max_fd < 0 || max_fd > 65536)
+            max_fd = 65536;
+        for (int kernel_fd = 3; kernel_fd < max_fd; ++kernel_fd)
+            (void)DB::closeKernelFileDescriptor(kernel_fd);
+    }
 
     /// Make the OOM killer pick us first.
     try

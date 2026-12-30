@@ -659,6 +659,7 @@ protected:
     bool enable_highlight = true;
     bool multiline = false;
     bool rainbow_parentheses = true;
+    bool has_database_override = false; /// Only an explicit `SET database` overrides the prompt, never an inherited setting.
 
     std::unique_ptr<TerminalKeystrokeInterceptor> keystroke_interceptor;
 

@@ -64,6 +64,25 @@ class TestBrokenLinks(unittest.TestCase):
             },
         )
 
+    def test_unified_diff_quoted_path_and_plus_plus_content(self):
+        # A git-quoted non-ASCII path (`+++ "b/..."`) and an added line whose content
+        # begins with `++ ` (so the diff line is `+++ `) must not hide later added links.
+        diff = (
+            'diff --git "a/docs/caf\\303\\251.mdx" "b/docs/caf\\303\\251.mdx"\n'
+            "--- /dev/null\n"
+            '+++ "b/docs/caf\\303\\251.mdx"\n'
+            "@@ -0,0 +1,2 @@\n"
+            "+++ a bullet whose content starts with two pluses\n"
+            "+see https://clickhouse.com/docs/missing\n"
+        )
+        self.assertEqual(
+            list(check_broken_links.added_lines_from_unified_diff(diff)),
+            [
+                ("docs/café.mdx", "++ a bullet whose content starts with two pluses"),
+                ("docs/café.mdx", "see https://clickhouse.com/docs/missing"),
+            ],
+        )
+
     def test_braces_around_concrete_links(self):
         lines = [
             ("ci/x.py", "{https://api.github.com/repos/ClickHouse/ClickHouse}"),
