@@ -1,0 +1,8 @@
+2	2
+3	3
+Row 2:
+Column 0,   name: a, type: UInt64, parsed text: "2"
+Column 1,   name: b, type: UInt64, parsed text: "2"
+Row 3:
+Column 0,   name: a, type: UInt64, ERROR: text "y,3<LINE FEED>" is not like UInt64
+Maybe it's not possible to deserialize field 0 as CSV
