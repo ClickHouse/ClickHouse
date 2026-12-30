@@ -1,4 +1,5 @@
 -- `SYSTEM` queries accept `ON CLUSTER` before the name of the object, so a table or database named `ON` must keep its quotes.
+-- After `SELECT DISTINCT`, a name `on` without quotes is parsed as the `DISTINCT ON` clause.
 
 SELECT
     formatQuerySingleLine(arrayJoin([
@@ -20,7 +21,9 @@ SELECT
         'SYSTEM RESTART DISK `on`',
         'SYSTEM STOP MERGES `on`',
         'SYSTEM RELOAD DICTIONARY `on`.d',
-        'SYSTEM SYNC DATABASE REPLICA `on`'
+        'SYSTEM SYNC DATABASE REPLICA `on`',
+        'SELECT DISTINCT `on` FROM t',
+        'SELECT DISTINCT `on`(b) + 1 FROM t'
     ])) AS q,
     formatQuerySingleLine(q) = q;
 
