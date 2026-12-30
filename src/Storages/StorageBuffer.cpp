@@ -276,7 +276,7 @@ void StorageBuffer::checkAccessToReadSources(const ContextPtr & query_context) c
     if (!destination_id)
         return;
     const auto access = query_context->getAccess();
-    if (!access->isTableVisible(destination_id.database_name, destination_id.table_name))
+    if (!access->isAnyColumnVisible(destination_id.database_name, destination_id.table_name))
         checkSourceNamesCanBeTold(query_context);
     access->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
     if (auto destination = getDestinationTable())

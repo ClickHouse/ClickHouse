@@ -1078,8 +1078,8 @@ protected:
     /// For a table that this table reads. A user who cannot read that table is denied on it, so its sources are not told.
     static void checkAccessToReadSourcesOf(const StoragePtr & table, const ContextPtr & query_context);
 
-    /// Runs before a denial on a source, which tells its name. A user who can neither read this table nor see its definition
-    /// is denied on this table instead.
+    /// Runs before a denial on a source, which tells its name. A user who cannot read this table is denied on this table instead,
+    /// also when they can see its definition: it can be the definer of a view, and then the reader of the view gets the denial.
     void checkSourceNamesCanBeTold(const ContextPtr & query_context) const;
 };
 

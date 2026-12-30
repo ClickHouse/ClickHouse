@@ -79,21 +79,13 @@ void IStorage::checkAccessToReadSourcesOf(const StoragePtr & table, const Contex
 bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
 {
     const auto id = getStorageID();
-    const auto rights = context->getAccess()->getAccessRightsWithImplicit();
-    /// The override of a materialized view looks up its target, whose name may not be checked yet.
-    const auto metadata_snapshot = IStorage::getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-    return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name)
-        || std::ranges::any_of(metadata_snapshot->getColumns(), [&](const auto & column)
-            { return rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name); });
+    return context->getAccess()->getAccessRightsWithImplicit()->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name);
 }
 
 void IStorage::checkSourceNamesCanBeTold(const ContextPtr & query_context) const
 {
-    const auto id = getStorageID();
-    /// `SHOW CREATE TABLE` needs `SHOW COLUMNS`.
-    if (!query_context->getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_COLUMNS, id.database_name, id.table_name)
-        && !hasSelectOnAnyColumn(query_context))
-        query_context->checkAccess(AccessType::SELECT, id);
+    if (!hasSelectOnAnyColumn(query_context))
+        query_context->checkAccess(AccessType::SELECT, getStorageID());
 }
 
 [[noreturn]] void IStorage::throwLockTimedOut(const RWLock & rwlock, RWLockImpl::Type type, const Poco::Timespan & acquire_timeout) const

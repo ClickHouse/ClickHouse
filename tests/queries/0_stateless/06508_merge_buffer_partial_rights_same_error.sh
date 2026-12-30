@@ -22,12 +22,14 @@ u_plain="u_plain_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_see="u_see_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_column="u_column_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 u_definition="u_definition_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_insert="u_insert_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+u_narrow="u_narrow_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
     drop_objects "
         DROP DATABASE IF EXISTS $hid;
-        DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition;
+        DROP USER IF EXISTS $u_none, ${u_none}_renamed, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition, $u_insert, $u_narrow;
     "
 }
 trap cleanup EXIT
@@ -38,6 +40,7 @@ columns="(x UInt8, arr Array(UInt8))"
 denied_early="hid_mt hid_mem hid_absent"
 tables=""
 grants_show=""
+grants_insert="SELECT ON $own.plain"
 grants_see="SELECT ON $own.plain"
 grants_column="SHOW COLUMNS(x) ON $own.merge_hid, SHOW COLUMNS(x) ON $own.merge_nodb"
 grants_plain="SELECT ON $own.plain, SELECT ON $own.merge_plain_mv_renamed_dist"
@@ -50,9 +53,11 @@ do
         CREATE TABLE $own.merge_buffer_$name $columns ENGINE = Merge('$own', '^buffer_$name\$');
         CREATE MATERIALIZED VIEW $own.mv_$name TO $own.buffer_$name DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
         CREATE MATERIALIZED VIEW $own.mv_restricted_$name TO $own.buffer_$name DEFINER = $u_see SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+        CREATE MATERIALIZED VIEW $own.mv_insert_$name TO $own.buffer_$name DEFINER = $u_insert SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
         CREATE MATERIALIZED VIEW $own.mv_direct_$name TO $hid.${name/hid_/src_} DEFINER = $u_none SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;"
     grants_show+=", SHOW TABLES ON $own.buffer_$name, SELECT ON $own.merge_buffer_$name, SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name"
-    grants_see+=", SELECT ON $own.mv_restricted_$name"
+    grants_see+=", SELECT ON $own.mv_restricted_$name, SELECT ON $own.mv_insert_$name"
+    grants_insert+=", INSERT ON $own.buffer_$name"
     grants_column+=", SHOW COLUMNS(x) ON $own.buffer_$name, SHOW COLUMNS(x) ON $own.mv_$name, SHOW COLUMNS(x) ON $own.mv_direct_$name"
     grants_column+=", SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name, SELECT ON $own.merge_buffer_$name"
     grants_plain+=", SELECT(_table) ON $own.buffer_$name"
@@ -66,7 +71,7 @@ do
 done
 
 ${CLICKHOUSE_CLIENT} -mq "
-    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition IDENTIFIED WITH no_password;
+    CREATE USER $u_none, $u_full, $u_show, $u_view, $u_plain, $u_see, $u_column, $u_definition, $u_insert, $u_narrow IDENTIFIED WITH no_password;
     CREATE DATABASE $hid;
     CREATE TABLE $hid.src_mt $columns ENGINE = MergeTree ORDER BY x SAMPLE BY x;
     CREATE TABLE $hid.src_mem $columns ENGINE = Memory;
@@ -94,6 +99,11 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE MATERIALIZED VIEW $own.mv_renamed_type TO $own.dist_type_hid_mt DEFINER = $u_none SQL SECURITY NONE AS SELECT toString(x) AS x, arr FROM $own.plain;
     CREATE TABLE $own.merge_plain_mv_renamed_dist $columns ENGINE = Merge('$own', '^(plain|mv_renamed_dist)\$');
     CREATE MATERIALIZED VIEW $own.mv_definer_type TO $own.dist_type_hid_mt DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT toString(x) AS x, arr FROM $own.plain;
+    CREATE TABLE $own.buffer_visible $columns ENGINE = Buffer($own, plain, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+    CREATE MATERIALIZED VIEW $own.mv_subcolumn TO $own.buffer_visible DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    CREATE MATERIALIZED VIEW $own.mv_virtual TO $own.buffer_visible DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT x, arr FROM $own.plain;
+    GRANT SELECT(\`arr.size0\`) ON $own.mv_subcolumn, SELECT(_table) ON $own.mv_virtual TO $u_narrow;
+    GRANT $grants_insert TO $u_insert;
     GRANT SELECT ON $own.mv_definer_dist, SELECT ON $own.mv_nobody_dist, SELECT ON $own.mv_definer_merge TO $u_view;
     GRANT SELECT ON $own.mv_definer_type, SELECT ON $own.mv_renamed_type TO $u_view;
     GRANT ${grants_show#, } TO $u_show;
@@ -142,6 +152,10 @@ do
 done
 result "$u_view" "SELECT x FROM mv_definer_type ORDER BY x"
 
+section "The user can read only a subcolumn or a virtual column of the view"
+result "$u_narrow" "SELECT arr.size0 FROM mv_subcolumn"
+result "$u_narrow" "SELECT _table FROM mv_virtual"
+
 section "A Merge skips the tables that the user cannot see"
 for table in dist_hid_mt dist_hid_absent merge_hid merge_nodb mv_definer_dist
 do
@@ -169,7 +183,7 @@ section "The read is denied on the matched table itself"
         done
     done
 
-    section "A user who can read only a virtual column of that table is denied on it"
+    section "A user who can read only a virtual column of that table is denied on its source"
     reader="$u_plain"
     same "SELECT x FROM %T PREWHERE x" merge_plain_buffer_ $denied_early
 
@@ -180,7 +194,7 @@ section "The read is denied on the matched table itself"
 
 section "The read is denied on the table behind a Buffer, an Alias or a materialized view"
 reader="$u_show"
-for prefix in nested_buffer_ alias_ mv_restricted_
+for prefix in nested_buffer_ alias_ mv_restricted_ mv_insert_
 do
     if [[ $prefix == mv_* ]]; then reader="$u_see"; fi
     for template in \
@@ -196,7 +210,7 @@ do
     done
 done
 
-section "The source is named to a user who can see the definition of the table, not to one who can see only a column"
+section "The source is not named to a user who can see a column or the definition of the table, but cannot read it"
 for reader in "$u_column" "$u_definition"
 do
     for prefix in buffer_ mv_ mv_direct_ nested_buffer_ alias_ merge_buffer_
