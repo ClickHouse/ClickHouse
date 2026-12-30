@@ -39,6 +39,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/StorageID.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -819,6 +820,11 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
     /// A table identifier outside a table expression, e.g. the right operand of `IN` with the default database added.
     if (query.as<ASTTableIdentifier>())
         return true;
+    /// The declaration of a CTE is not executed by itself: its uses are expanded in place (see `ApplyWithSubqueryVisitor`),
+    /// e.g. as the subquery in `FROM` that reads the inserted block, and they are checked there. A use that is not
+    /// expanded names the CTE like a table, which counts as a read.
+    if (query.as<ASTWithElement>())
+        return false;
     /// A subquery outside `FROM` (scalar, `IN`, `EXISTS`) reads the source table itself.
     if (query.as<ASTSubquery>())
         source_is_block = false;
@@ -857,8 +863,9 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
     return false;
 }
 
-/// Whether an insert into `table` runs materialized views that read tables in the context of the user who inserts, with
-/// the quota of that user: views that depend on the table itself, on the target of a materialized view or of an `Alias`
+/// Whether an insert into `table` reads tables in the context of the user who inserts, with the quota of that user: in
+/// the expressions evaluated on write of the tables it writes (`DEFAULT` / `MATERIALIZED` columns, `CHECK` constraints),
+/// or in materialized views that depend on the table itself, on the target of a materialized view or of an `Alias`
 /// it is, or on a table written by such a view, directly or through other views. A view with `SQL SECURITY DEFINER` or
 /// `NONE` runs in a context of its own (and so do the views it pushes to), without that quota. A view whose query reads
 /// only the inserted block (e.g. `SELECT x FROM src`) reads nothing charged to a quota.
@@ -884,6 +891,25 @@ bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
             add(materialized_view->tryGetTargetTable());
         else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
             add(alias->tryGetTargetTable());
+
+        /// The expressions evaluated on write (`DEFAULT` / `MATERIALIZED` columns, `CHECK` constraints) run in the context
+        /// of the insert too, e.g. `dictGetKeys` in a `DEFAULT` expression. They have no inserted block to read instead
+        /// of a table.
+        if (const auto storage_metadata = storage->getInMemoryMetadataPtr(context, false))
+        {
+            for (const auto & column : storage_metadata->getColumns())
+            {
+                if (column.default_desc.expression
+                    && viewQueryReadsTables(*column.default_desc.expression, StorageID::createEmpty(), storage->getStorageID().getDatabaseName(), /*source_is_block=*/ false))
+                    return true;
+            }
+            for (const auto & constraint : storage_metadata->getConstraints().getConstraints())
+            {
+                if (constraint
+                    && viewQueryReadsTables(*constraint, StorageID::createEmpty(), storage->getStorageID().getDatabaseName(), /*source_is_block=*/ false))
+                    return true;
+            }
+        }
 
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
         {
