@@ -60,9 +60,8 @@ void MMappedFileDescriptor::set(int fd_, size_t offset_, size_t length_)
 
     fd = fd_;
     offset = offset_;
-    length = length_;
 
-    if (!length)
+    if (!length_)
         return;
 
 #if defined(OS_WINDOWS)
@@ -76,7 +75,7 @@ void MMappedFileDescriptor::set(int fd_, size_t offset_, size_t length_)
         throw Exception(
             ErrorCodes::CANNOT_ALLOCATE_MEMORY,
             "MMappedFileDescriptor: Cannot CreateFileMapping {}, error code: {}",
-            ReadableSize(length),
+            ReadableSize(length_),
             GetLastError());
 
     /// Round the offset down to the allocation granularity and lengthen the view to match, then
@@ -92,7 +91,7 @@ void MMappedFileDescriptor::set(int fd_, size_t offset_, size_t length_)
         FILE_MAP_READ,
         static_cast<DWORD>(aligned_offset >> 32),
         static_cast<DWORD>(aligned_offset & 0xFFFFFFFFull),
-        length + delta);
+        length_ + delta);
     if (!buf)
     {
         const auto error = GetLastError();
@@ -101,20 +100,22 @@ void MMappedFileDescriptor::set(int fd_, size_t offset_, size_t length_)
         throw Exception(
             ErrorCodes::CANNOT_ALLOCATE_MEMORY,
             "MMappedFileDescriptor: Cannot MapViewOfFile {}, error code: {}",
-            ReadableSize(length),
+            ReadableSize(length_),
             error);
     }
 
     view_base = static_cast<char *>(buf);
     data = view_base + delta;
 #else
-    void * buf = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, offset);
+    void * buf = mmap(nullptr, length_, PROT_READ, MAP_PRIVATE, fd, offset);
     if (MAP_FAILED == buf)
-        throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "MMappedFileDescriptor: Cannot mmap {}", ReadableSize(length));
+        throw ErrnoException(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "MMappedFileDescriptor: Cannot mmap {}", ReadableSize(length_));
 
     data = static_cast<char *>(buf);
 #endif
 
+    /// Set only now: `finish` unmaps `length` bytes at `data`.
+    length = length_;
     files_metric_increment.changeTo(1);
     bytes_metric_increment.changeTo(length);
 }
