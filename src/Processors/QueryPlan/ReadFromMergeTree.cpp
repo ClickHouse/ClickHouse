@@ -1447,14 +1447,14 @@ static void sortPipe(Pipe & pipe, const SortDescription & sort_description, cons
 
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<PartialSortingTransform>(header, sort_description, limit);
+        return std::make_shared<PartialSortingTransform>(header, bindSortDescription(sort_description, *header), limit);
     });
 
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
         return std::make_shared<MergeSortingTransform>(
             header,
-            sort_description,
+            bindSortDescription(sort_description, *header),
             sort_settings.max_block_size,
             sort_settings.max_block_bytes,
             limit,
