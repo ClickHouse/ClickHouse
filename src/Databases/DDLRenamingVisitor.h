@@ -58,9 +58,9 @@ public:
 };
 
 /// Renames a database in the definition of a view or a TimeSeries table: in its table references, as
-/// `renameDatabaseAndTableNameInCreateQuery` does, in calls of parameterized views and `dictionary`, on the right side of
-/// every variant of `IN`, and in the names `db.table.column`, `db.table.*` and `db.table.COLUMNS(...)` bound to a table
-/// expression `db.table` of their scope.
+/// `renameDatabaseAndTableNameInCreateQuery` does, in calls of parameterized views, `dictionary`, `assignCentroid` and
+/// `predictXGBoost`, on the right side of every variant of `IN`, and in the names `db.table.column`, `db.table.*` and
+/// `db.table.COLUMNS(...)` bound to a table expression `db.table` of their scope.
 class DatabaseRenamingInViewDefinition
 {
 public:
@@ -114,8 +114,8 @@ private:
     QualifiedTableName view_name;
 
     std::vector<WrittenName> names;
-    /// The renamed tables on the right side of `IN`, and the renamed first arguments of `dictGet` and `joinGet` as literals,
-    /// as the analyzer writes them in column names.
+    /// The renamed tables on the right side of `IN`, and the renamed arguments of functions like `dictGet` and `joinGet` as
+    /// literals, as the analyzer writes them in column names.
     NameSet in_tables;
     NameSet function_literals;
     /// The right sides of `IN` written as `database.table` or `database.namespace.table`.

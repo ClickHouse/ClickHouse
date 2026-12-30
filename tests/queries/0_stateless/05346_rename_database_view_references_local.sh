@@ -99,6 +99,30 @@ sed -n -e "s/.*because ext\.\([a-z_]*\) refers to it in a table function.*(\([A-
 cat "${LOCAL_DIR}.out"
 rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
 
+echo "-- a parameterized view call and a dictionary name that are one quoted name or string"
+# \`a.own\` is a view of ext, and \`a.p\` is the view p of the renamed database.
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "
+    CREATE DATABASE a ENGINE = Atomic;
+    CREATE DATABASE ext ENGINE = Atomic;
+    USE ext;
+    CREATE VIEW \`a.own\` AS SELECT {n:UInt64} AS x;
+    CREATE VIEW \`b.own\` AS SELECT {n:UInt64} + 100 AS x;
+    CREATE VIEW a.p AS SELECT {n:UInt64} + 1 AS x;
+    CREATE TABLE c (cid UInt64, vec Array(Float32)) ENGINE = MergeTree ORDER BY cid;
+    INSERT INTO c VALUES (0, [0, 0]), (9, [10, 10]);
+    CREATE DICTIONARY a.d (cid UInt64, vec Array(Float32)) PRIMARY KEY cid SOURCE(CLICKHOUSE(TABLE 'c' DB 'ext')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE VIEW own_v AS SELECT x FROM \`a.own\`(n = 7);
+    CREATE VIEW p_v AS SELECT x FROM \`a.p\`(n = 7);
+    CREATE VIEW centroid_v AS SELECT assignCentroid([8., 8.], 'a.d') AS x;
+    CREATE VIEW centroid_header_v AS SELECT assignCentroid([8., 8.], 'a.d');
+    RENAME DATABASE a TO b;
+    DROP VIEW centroid_header_v;
+    RENAME DATABASE a TO b;
+    SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v);
+" 2>&1 | grep -o -E "the names in ext.centroid_header_v|^[0-9].*|^Code.*UNKNOWN.*"
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -m -q "USE ext; SELECT (SELECT x FROM own_v), (SELECT x FROM p_v), (SELECT x FROM centroid_v)"
+rm -rf "${LOCAL_DIR}"
+
 echo "-- the right side of IN is a column, or becomes one with the new name"
 # Each view still reads what it read before the refused rename. The last two name no column, so the rename succeeds.
 ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "

@@ -2,6 +2,7 @@
 #include <Databases/DDLRenamingVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -24,6 +25,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageView.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Poco/Net/NetException.h>
 #include <base/find_symbols.h>
@@ -486,6 +488,39 @@ namespace
         return res;
     }
 
+    bool isParameterizedView(const QualifiedTableName & name)
+    {
+        auto table = DatabaseCatalog::instance().tryGetTable(StorageID{name.database, name.table}, Context::getGlobalContextInstance());
+        const auto * view = table ? table->as<StorageView>() : nullptr;
+        return view && view->isParameterizedView();
+    }
+
+    /// The argument of `function` that names a table, as in `dictGet('db.dict', ...)` or `x IN db.table`.
+    std::optional<size_t> getTableNameArgumentIndex(const String & function)
+    {
+        if (functionIsJoinGet(function) || functionIsDictGet(function) || function == "dictionary" || function == "predictXGBoost")
+            return 0;
+        if (functionIsInOrGlobalInOperator(function) || function == "assignCentroid")
+            return 1;
+        return {};
+    }
+
+    /// Whether `function` reads a dictionary of the server configuration. It is found first and keeps its name `db.dict`.
+    bool readsConfigDictionary(const ASTFunction & function)
+    {
+        auto index = getTableNameArgumentIndex(function.name);
+        if (!index || functionIsJoinGet(function.name) || functionIsInOrGlobalInOperator(function.name)
+            || !function.arguments || function.arguments->children.size() <= *index)
+            return false;
+        const auto & argument = *function.arguments->children[*index];
+        String name;
+        if (const auto * literal = argument.as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            name = literal->value.safeGet<String>();
+        else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument))
+            name = identifier->name();
+        return Context::getGlobalContextInstance()->getExternalDictionariesLoader().has(name);
+    }
+
     /// A parameterized view is called like a table function named `db.view`.
     void visitParameterizedViewCall(ASTFunction & function, const DDLRenamingVisitor::Data & data)
     {
@@ -494,21 +529,18 @@ namespace
         if (parts.size() != 2 || parts[0].empty() || parts[1].empty())
             return;
 
-        auto new_name = data.renaming_map.getNewTableName({parts[0], parts[1]});
+        QualifiedTableName name{parts[0], parts[1]};
+        auto new_name = data.renaming_map.getNewTableName(name);
+        if (new_name == name)
+            return;
+        /// The quoted `` `db.view`(...) `` is a view `db.view` of the current database unless `db` has a parameterized view `view`.
+        /// This runs both before and after the database is renamed.
+        if (!function.isCompoundName() && !isParameterizedView(name) && !isParameterizedView(new_name))
+            return;
         /// The call splits the name on dots.
         if (new_name.database.contains('.') || new_name.table.contains('.'))
             return;
         function.name = new_name.getFullName();
-    }
-
-    /// The argument of `function` that names a table, as in `dictGet('db.dict', ...)` or `x IN db.table`.
-    std::optional<size_t> getTableNameArgumentIndex(const ASTFunction & function)
-    {
-        if (functionIsJoinGet(function.name) || functionIsDictGet(function.name) || function.name == "dictionary")
-            return 0;
-        if (functionIsInOrGlobalInOperator(function.name))
-            return 1;
-        return {};
     }
 
     const ASTPtr * tryGetMatcherQualifier(const IAST & ast)
@@ -531,7 +563,7 @@ namespace
 
     /// Whether the column name `name` contains, outside its string literals, `database.table.column` as the whole name
     /// or inside an expression like `abs(database.table.column)`, or `database.table` for a table of `in_tables`, as in
-    /// `in(x, database.table)`. Or a literal of `function_literals` as the first argument of `dictGet` or `joinGet`.
+    /// `in(x, database.table)`. Or a literal of `function_literals` where a function like `dictGet` or `joinGet` takes it.
     bool containsNameQualifiedWithDatabase(
         const String & name, const String & database, const NameSet & in_tables, const NameSet & function_literals)
     {
@@ -567,14 +599,18 @@ namespace
             else if (name[pos] == '\'')
             {
                 in_literal = true;
+                if (!std::ranges::any_of(function_literals, [&](const String & literal) { return name.compare(pos, literal.size(), literal) == 0; }))
+                    continue;
+                /// `assignCentroid` takes the name after an expression.
+                if (name.rfind("assignCentroid(", pos) != String::npos)
+                    return true;
                 if (pos == 0 || name[pos - 1] != '(')
                     continue;
                 size_t function_start = pos - 1;
                 while (function_start > 0 && isWordCharASCII(name[function_start - 1]))
                     --function_start;
-                String function = name.substr(function_start, pos - 1 - function_start);
-                if ((functionIsJoinGet(function) || functionIsDictGet(function))
-                    && std::ranges::any_of(function_literals, [&](const String & literal) { return name.compare(pos, literal.size(), literal) == 0; }))
+                auto index = getTableNameArgumentIndex(name.substr(function_start, pos - 1 - function_start));
+                if (index && *index == 0)
                     return true;
             }
         }
@@ -691,7 +727,7 @@ namespace
     bool tableFunctionNamesDatabase(const ASTFunction & function, const String & database)
     {
         if (function.name.starts_with(database + "."))
-            return true;
+            return function.isCompoundName() || isParameterizedView({database, function.name.substr(database.size() + 1)});
         if (!function.arguments || function.arguments->children.empty())
             return false;
 
@@ -701,7 +737,7 @@ namespace
         /// These split the whole name of their only argument, so the quoted `` `db.t` `` is a table of `db` too.
         if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[0].get());
             identifier && arguments.size() == 1 && (function.name == "loop" || function.name == "dictionary"))
-            return identifier->name().starts_with(database + ".");
+            return identifier->name().starts_with(database + ".") && !readsConfigDictionary(function);
         const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), &LocalTableFunction::name);
         if (form == std::end(local_table_functions))
             return false;
@@ -737,8 +773,8 @@ namespace
         return std::ranges::any_of(ast.children, names_database);
     }
 
-    /// `DDLRenamingVisitor` for `RENAME DATABASE` only: it also renames parameterized view calls and the argument of
-    /// `dictionary`, and keeps the names a remote table function sends to other servers.
+    /// `DDLRenamingVisitor` for `RENAME DATABASE` only: it also renames parameterized view calls and every argument of
+    /// `getTableNameArgumentIndex`, and keeps the names a remote table function sends to other servers.
     class LocalRenamingVisitor
     {
     public:
@@ -758,13 +794,13 @@ namespace
             }
 
             /// `apply` renames the tables on the right side of `IN`. A string there is a value.
-            if (function && functionIsInOrGlobalInOperator(function->name))
+            if (function && (functionIsInOrGlobalInOperator(function->name) || readsConfigDictionary(*function)))
                 return;
 
             DDLRenamingVisitor::visit(ast, data);
 
-            if (function && function->name == "dictionary")
-                replaceTableNameInArgument(*function, data, 0);
+            if (auto index = function ? getTableNameArgumentIndex(function->name) : std::nullopt)
+                replaceTableNameInArgument(*function, data, *index);
 
             auto * table_expression = ast->as<ASTTableExpression>();
             if (auto * call = table_expression && table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
@@ -810,7 +846,7 @@ void DatabaseRenamingInViewDefinition::addTableArgument(const ASTFunction & func
     }
 
     auto qualified_name = QualifiedTableName::tryParseFromString(table_name);
-    if (!qualified_name || qualified_name->database != old_database_name)
+    if (!qualified_name || qualified_name->database != old_database_name || readsConfigDictionary(function))
         return;
     if (is_in)
         in_tables.insert(qualified_name->table);
@@ -867,7 +903,7 @@ void DatabaseRenamingInViewDefinition::collect(const ASTPtr & ast, NamePosition 
             for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
                 qualifiers.insert(name);
 
-        auto table_name_argument = getTableNameArgumentIndex(*function);
+        auto table_name_argument = getTableNameArgumentIndex(function->name);
         for (const auto & child : ast->children)
         {
             if (child != function->arguments || !table_name_argument)
