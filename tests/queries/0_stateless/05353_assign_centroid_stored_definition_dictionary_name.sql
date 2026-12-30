@@ -105,3 +105,26 @@ USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_restored ORDER BY id;
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+USE {CLICKHOUSE_DATABASE:Identifier};
+DROP VIEW v_bound;
+DROP VIEW v_output_alias;
+DROP VIEW v_identifier_alias;
+DROP VIEW v_lambda;
+DROP VIEW v_lambda_alias;
+DROP VIEW v_lambda_parameter;
+DROP VIEW v_literal_alias;
+DROP VIEW v_unbound;
+DROP VIEW v_unbound_restored;
+DROP VIEW v_restored;
+DROP VIEW v_identifier_alias_restored;
+DROP VIEW v_literal_alias_restored;
+DROP VIEW mv;
+DROP TABLE mv_src;
+DROP TABLE mv_dst;
+DROP TABLE t_default;
+DROP TABLE t_mut;
+DROP TABLE vectors;
+DROP DICTIONARY centroids_dict_restored;
+DROP DICTIONARY late_dict;
+DROP TABLE centroids;
