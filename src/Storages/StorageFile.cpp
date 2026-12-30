@@ -4035,7 +4035,7 @@ void ReadFromFile::orderFilesByTopKBound(
                         auto buf = createReadBuffer(
                             path, file_stat, /*use_table_fd=*/ false, -1, state->storage->compression_method, state->context);
                         /// The footer is cached under `token`, so it must come from the version of the file that has it.
-                        if (!fileCacheVersionTokenStillHolds(path, token))
+                        if (!fileCacheVersionTokenHoldsForReadBuffer(*buf, path, token))
                             continue;
                         auto bound = ParquetV3BlockInputFormat::getTopKSortColumnBound(
                             *buf, state->header, state->format_settings, state->format_filter_info,
