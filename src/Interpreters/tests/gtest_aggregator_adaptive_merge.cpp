@@ -133,7 +133,12 @@ AggregateDescription makeAggregate(const String & name, const Names & argument_n
 Aggregator::Params makeAdaptiveParams(const Block & header, const Names & keys, const AggregateDescriptions & aggregates)
 {
     const AggregationDescription description(
-        std::make_shared<const Block>(header), keys, aggregates, /*grouping_sets_=*/{}, AggregationDescription::Flags{}, AggregationMethods{});
+        std::make_shared<const Block>(header),
+        keys,
+        aggregates,
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{},
+        AggregationMethods{});
     const AggregationSettings settings{
         .max_block_size = 65536,
         .optimize_group_by_constant_keys = true,

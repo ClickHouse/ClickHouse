@@ -121,7 +121,10 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAg
                 const auto group = std::ranges::find_if(
                     selection.ordering_groups,
                     [&](const AdaptiveRowSelection::OrderingGroup & ordering)
-                    { return ordering.largest == function_selection.largest && position_of(ordering.aggregate, ordering.argument) == position; });
+                    {
+                        return ordering.largest == function_selection.largest
+                            && position_of(ordering.aggregate, ordering.argument) == position;
+                    });
                 if (group != selection.ordering_groups.end())
                 {
                     selection.aggregate_slots[i] = group - selection.ordering_groups.begin();

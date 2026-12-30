@@ -50,7 +50,12 @@ AggregateDescription makeAggregate(const String & name, const Names & argument_n
 Aggregator::Params makeParams(const Block & header, const Names & keys, const AggregateDescriptions & aggregates)
 {
     const AggregationDescription description(
-        std::make_shared<const Block>(header), keys, aggregates, /*grouping_sets_=*/{}, AggregationDescription::Flags{}, AggregationMethods{});
+        std::make_shared<const Block>(header),
+        keys,
+        aggregates,
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{},
+        AggregationMethods{});
     const AggregationSettings settings{
         .max_block_size = 65536,
         .enable_prefetch = true,
@@ -429,7 +434,10 @@ TEST_F(AggregatorParallelPartitionMerge, NonFinalMergeProducesAdoptedStates)
 {
     Scenario scenario(
         makeHeader(uint64_type),
-        makeParams(makeHeader(uint64_type), {"k"}, {makeAggregate("sum", {"v"}, {uint64_type}), makeAggregate("uniqExact", {"v"}, {uint64_type})}));
+        makeParams(
+            makeHeader(uint64_type),
+            {"k"},
+            {makeAggregate("sum", {"v"}, {uint64_type}), makeAggregate("uniqExact", {"v"}, {uint64_type})}));
 
     auto make_block = [](size_t offset)
     {

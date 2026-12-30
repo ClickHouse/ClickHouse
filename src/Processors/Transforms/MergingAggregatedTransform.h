@@ -16,7 +16,12 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class MergingAggregatedTransform final : public IAccumulatingTransform
 {
 public:
-    MergingAggregatedTransform(SharedHeader header_, const Aggregator::Params & params_, bool final_, const GroupingSetsKeys & grouping_sets_keys, size_t output_streams_ = 1);
+    MergingAggregatedTransform(
+        SharedHeader header_,
+        const Aggregator::Params & params_,
+        bool final_,
+        const GroupingSetsKeys & grouping_sets_keys,
+        size_t output_streams_ = 1);
 
     ~MergingAggregatedTransform() override;
 

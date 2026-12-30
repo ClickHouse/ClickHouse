@@ -258,7 +258,8 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
         /*grouping_sets_=*/{},
         AggregationDescription::Flags{.final = true},
         aggregation_methods);
-    aggregator = std::make_unique<Aggregator>(*aggregation.input_header, makeAggregatorParams(aggregation, aggregation_settings, /*hints=*/{}));
+    aggregator = std::make_unique<Aggregator>(
+        *aggregation.input_header, makeAggregatorParams(aggregation, aggregation_settings, /*hints=*/{}));
 
     /// A `max` of 0 next to a nonzero `min` comes from a zero TTL, which never expires, next to TTLs before 1970,
     /// or from TTLs all before 1970 written by older versions. Then the part is done once `min` has expired,

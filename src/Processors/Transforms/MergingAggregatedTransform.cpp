@@ -183,7 +183,9 @@ void MergingAggregatedTransform::addChunk(Columns columns, size_t num_rows, Int3
 
     for (size_t group = 0; group < num_groups; ++group)
         grouping_sets[group].bucket_to_chunks[bucket_num].emplace_back(
-            Chunk(selectColumns(columns_of_group[group], grouping_sets[group].input_columns), rows_of_group[group]), bucket_num, is_overflows);
+            Chunk(selectColumns(columns_of_group[group], grouping_sets[group].input_columns), rows_of_group[group]),
+            bucket_num,
+            is_overflows);
 }
 
 void MergingAggregatedTransform::consume(Chunk chunk)
