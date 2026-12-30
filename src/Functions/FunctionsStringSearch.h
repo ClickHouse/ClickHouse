@@ -513,6 +513,13 @@ public:
         const ColumnConst * col_haystack_const = typeid_cast<const ColumnConst *>(&*column_haystack);
         const ColumnConst * col_needle_const = typeid_cast<const ColumnConst *>(&*effective_needle);
 
+        /// Extracting a constant as `String` below loses the distinction between `String` and `FixedString`.
+        if constexpr (requires { Impl::rejectFixedStringHaystack(); })
+        {
+            if (col_haystack_const && haystack_type.isFixedString())
+                Impl::rejectFixedStringHaystack();
+        }
+
         using ResultType = typename Impl::ResultType;
         auto col_res = ColumnVector<ResultType>::create();
         auto & vec_res = col_res->getData();
