@@ -1,12 +1,26 @@
--- Tags: no-fasttest, no-parallel
--- no-fasttest: needs S3.
--- no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time.
+#!/usr/bin/env bash
+# Tags: no-fasttest, no-parallel
+# no-fasttest: needs S3
+# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
 
--- Like `06506_cpu_lease_park_read_task`, but with object storage: there a thread of a pool asks the initiator for the next file,
--- and the thread of the secondary query that waits for this one must give its slot back.
+# Like `06506_cpu_lease_park_read_task`, but with object storage: there a thread of a pool asks the initiator for the next file,
+# and the thread of the secondary query that waits for this one must give its slot back.
 
-DROP WORKLOAD IF EXISTS 06508_object_storage_wl;
-DROP RESOURCE IF EXISTS 06508_object_storage_cpu;
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+cleanup()
+{
+    $CLICKHOUSE_CLIENT -m -q "
+        DROP WORKLOAD IF EXISTS 06508_object_storage_wl;
+        DROP RESOURCE IF EXISTS 06508_object_storage_cpu;
+    "
+}
+trap cleanup EXIT
+cleanup
+
+$CLICKHOUSE_CLIENT -m -q "
 CREATE RESOURCE 06508_object_storage_cpu (MASTER THREAD, WORKER THREAD);
 CREATE WORKLOAD 06508_object_storage_wl SETTINGS max_concurrent_threads = 2;
 
@@ -23,7 +37,5 @@ FROM
     FROM s3Cluster('test_cluster_one_shard_three_replicas_localhost', s3_conn, filename = currentDatabase() || '/f_{0..99}.tsv', format = 'TSV', structure = 'x UInt64')
     LIMIT 1000000
 )
-WHERE NOT ignore(arrayMap(i -> sipHash64(x, i), range(500)));
-
-DROP WORKLOAD 06508_object_storage_wl;
-DROP RESOURCE 06508_object_storage_cpu;
+WHERE NOT ignore(cityHash64(repeat(toString(x), 5000) AS s, s, s, s));
+"
