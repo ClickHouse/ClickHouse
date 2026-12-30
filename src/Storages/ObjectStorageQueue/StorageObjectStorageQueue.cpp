@@ -69,6 +69,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueSuccessfulCommits;
     extern const Event ObjectStorageQueueUnsuccessfulCommits;
     extern const Event ObjectStorageQueueInsertIterations;
+    extern const Event ObjectStorageQueueIteratorInvalidations;
     extern const Event ObjectStorageQueueProcessedRows;
     extern const Event ObjectStorageQueueRemoveObjectFailures;
     extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
@@ -1306,6 +1307,18 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         const auto transaction_start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
+        /// In ordered mode a file which was not committed as processed must be retried before
+        /// any newer file is committed, so do not continue with the files listed after it.
+        const bool is_ordered = metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED;
+        bool has_files_for_retry = is_ordered;
+        SCOPE_EXIT({
+            if (has_files_for_retry)
+            {
+                file_iterator->invalidate();
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
+            }
+        });
+
         try
         {
             std::atomic_bool cancelled_mid_insert = false;
@@ -1345,6 +1358,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
+                has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1380,6 +1394,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
@@ -1392,14 +1407,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             max_files_override.resetAfterSuccess(batch_size_override);
 
         total_rows += rows;
-
-        /// Park after the durable boundary and before the blocked check below, so a test can
-        /// observe a frozen row count with the backlog still pending and have a SYSTEM PAUSE
-        /// issued while parked be seen by that very check. No-op unless explicitly enabled.
-        /// Only a cycle that produced rows parks: the failpoint is process-global and one-shot,
-        /// so an idle table polling concurrently must not consume the pause.
-        if (rows > 0)
-            FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
 
         if (stream_control.isBlocked())
             break;
@@ -1589,6 +1596,9 @@ void StorageObjectStorageQueue::commit(
             }
             throw zkutil::KeeperMultiException(code.value(), requests, responses);
         }
+
+        /// Process-wide and one-shot: a cycle with nothing to commit returns above, so an idle table cannot consume it.
+        FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_after_commit);
     }
 
     const auto commit_id = generateCommitID();

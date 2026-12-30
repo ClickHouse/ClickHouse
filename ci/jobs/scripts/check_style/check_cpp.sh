@@ -83,6 +83,7 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::Event
     ProfileEvents::Count
     ProfileEvents::Counters
+    ProfileEvents::NonZeroCounters
     ProfileEvents::end
     ProfileEvents::increment
     ProfileEvents::incrementNoTrace
@@ -312,7 +313,7 @@ directories_to_lint_std_containers_usages=(
 
 for dir in "${directories_to_lint_std_containers_usages[@]}"; do
     grep "/$dir/" "$STYLE_TMPDIR/all_excluded" |
-        xargs rg -Hn '(std::(deque|list|map|multimap|multiset|queue|set|stack|unordered_map|unordered_multimap|unordered_multiset|unordered_set|vector)|boost::container::devector)<' |
+        xargs rg -Hn '(std::(deque|list|map|multimap|multiset|queue|set|stack|unordered_map|unordered_multimap|unordered_multiset|unordered_set|vector)|boost::container::devector|\bInlinedVector)<' |
         grep -vE '^[^:]+:[0-9]+:[[:space:]]*(\*|//|/\*)' |
         grep -v "STYLE_CHECK_ALLOW_STD_CONTAINERS" && echo "Use an -WithMemoryTracking alternative or mark these usages with STYLE_CHECK_ALLOW_STD_CONTAINERS"
 done
@@ -432,13 +433,16 @@ xargs < "$STYLE_TMPDIR/nobase_all" grep -l -F '#ifdef NDEBUG' | \
 xargs < "$STYLE_TMPDIR/nobase_all" rg --line-number '(dynamic|typeid)_cast<[^>]+\*>\([^\(\)]+\)->' | grep . && echo "It's suspicious when you are doing a dynamic_cast or typeid_cast with a pointer and immediately dereferencing it. Use references instead of pointers or check a pointer to nullptr."
 } > "$O.12a" 2>&1 &
 
-# 12b: Punctuation, std::regex, and Cyrillic checks on nobase_all
+# 12b: Punctuation, std::regex, USE_SSL, and Cyrillic checks on nobase_all
 {
 # Check for bad punctuation: whitespace before comma.
 xargs < "$STYLE_TMPDIR/nobase_all" rg -H --line-number '\w ,' | grep -v 'bad punctuation is ok here' | $FILTER_DOCS && echo "^ There is bad punctuation: whitespace before comma. You should write it like this: 'Hello, world!'"
 
 # Check usage of std::regex which is too bloated and slow.
 xargs < "$STYLE_TMPDIR/nobase_all" grep -F --line-number 'std::regex' | grep . && echo "^ Please use re2 instead of std::regex"
+
+# `-Wundef` does not catch `#ifdef USE_SSL` or `defined(USE_SSL)`.
+xargs < "$STYLE_TMPDIR/nobase_all" grep -Fw --line-number 'USE_SSL' | grep . && echo "^ OpenSSL is required. Remove the USE_SSL guard."
 
 # Cyrillic characters hiding inside Latin.
 grep -v StorageSystemContributors.generated.cpp "$STYLE_TMPDIR/nobase_all" | \
@@ -593,7 +597,7 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_parser_includes.py) > "$O.24" 2>&1 &
 
 # 25: The gates of the query plan serialization version: a new change uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`,
-# and the version is raised only when a gate uses it. See the rules in src/Core/ProtocolDefines.h.
+# and the version is raised only when a gate uses it. See the rules in src/Core/QueryPlanProtocolDefines.h.
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_query_plan_version_gates.py) > "$O.25" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order

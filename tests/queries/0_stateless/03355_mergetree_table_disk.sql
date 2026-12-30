@@ -1,6 +1,6 @@
 -- Tags: no-parallel, no-fasttest
 -- Tag no-parallel - uses external data source
--- Tag no-fasttest - requires SSL for https
+-- Tag no-fasttest - reads a disk over HTTPS from an external server
 
 DROP TABLE IF EXISTS uk_price_paid;
 

@@ -2,7 +2,7 @@
 
 #include <Core/BaseSettings.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -42,32 +42,28 @@ QueryPlanSerializationSettings serializeAggregatingStep(
     auto type = make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
 
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        /*enable_packed_string_keys=*/true,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    params.enable_adaptive_aggregator = enable_adaptive_aggregator;
-    params.adaptive_aggregator_freeze_threshold = 4096;
-    params.adaptive_aggregator_freeze_threshold_bytes = 4096;
-    params.adaptive_aggregator_disable_thaw = disable_thaw;
-    params.adaptive_aggregator_combine_rows = combine_rows;
-
     AggregatingStep step(
-        std::make_shared<const Block>(header),
-        std::move(params),
-        GroupingSetsParamsList{},
-        /*final=*/true,
-        /*max_block_size=*/65536,
+        AggregationDescription(
+            std::make_shared<const Block>(header),
+            Names{"k"},
+            AggregateDescriptions{},
+            /*grouping_sets=*/{},
+            {.final = true, .only_merge = true},
+            {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .enable_adaptive_aggregator = enable_adaptive_aggregator,
+            .adaptive_aggregator_freeze_threshold = 4096,
+            .adaptive_aggregator_freeze_threshold_bytes = 4096,
+            .adaptive_aggregator_disable_thaw = disable_thaw,
+            .adaptive_aggregator_combine_rows = combine_rows,
+            .max_threads = 1,
+        },
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         /*sort_description_for_merging=*/SortDescription{},
         /*group_by_sort_description=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number=*/false,

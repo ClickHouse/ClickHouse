@@ -173,7 +173,7 @@ public:
     MutationCounters getMutationCounters() const override;
 
 protected:
-    DataPartsVector getActivePartsForColumnDefaultnessStats(ContextPtr query_context) const override;
+    DataPartsVector filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const override;
 public:
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
@@ -209,6 +209,8 @@ public:
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &) override;
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
+
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -373,6 +375,10 @@ public:
 
     /// Get a sequential consistent view of current parts.
     PartitionIdToMaxBlock getMaxAddedBlocks() const;
+
+    /// The cutoff of a read with `select_sequential_consistency`: `getMaxAddedBlocks`, with the partitions named by
+    /// the block numbers of a lightweight update (`Context::getPartitionIdToMaxBlock`) clamped to those numbers.
+    PartitionIdToMaxBlock getMaxBlocksToReadWithSequentialConsistency(ContextPtr local_context) const;
 
     void addLastSentPart(const MergeTreePartInfo & info);
 
@@ -892,6 +898,9 @@ private:
     /// Otherwise some replica may assign merge which intersects part_info.
     bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
                                                 std::optional<EphemeralLockInZooKeeper> & delimiting_block_lock, bool for_replace_range = false);
+    /// The same for an already allocated delimiting block number.
+    static bool getFakePartCoveringAllPartsInPartition(const String & partition_id, MergeTreePartInfo & part_info,
+                                                       Int64 delimiting_block_number, bool for_replace_range = false);
 
     /// Check for a node in ZK. If it is, remember this information, and then immediately answer true.
     mutable std::unordered_set<std::string> existing_nodes_cache;
@@ -913,9 +922,8 @@ private:
     ReplicatedMergeTreeAddress getReplicatedMergeTreeAddress() const;
 
     bool addOpsToDropAllPartsInPartition(
-        zkutil::ZooKeeper & zookeeper, const String & partition_id, bool detach,
+        zkutil::ZooKeeper & zookeeper, const String & partition_id, Int64 delimiting_block_number, bool detach,
         Coordination::Requests & ops, std::vector<LogEntryPtr> & entries,
-        std::vector<EphemeralLockInZooKeeper> & delimiting_block_locks,
         std::vector<size_t> & log_entry_ops_idx);
 
     void dropPartitions(const zkutil::ZooKeeperPtr & zookeeper, const Strings & partition_ids, bool detach, ContextPtr query_context);
@@ -934,7 +942,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         ContextPtr query_context,
         bool allow_attach_while_readonly,
-        bool deduplicate_part);
+        bool deduplicate_part,
+        bool check_simple_aggregate_functions);
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr query_context) override;
     void movePartitionToTable(const StoragePtr & dest_table, const ASTPtr & partition, ContextPtr query_context) override;
     void movePartitionToShard(const ASTPtr & partition, bool move_part, const String & to, ContextPtr query_context) override;
@@ -1046,7 +1055,9 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            return *(it++);
+            DataPartPtr res = *it;
+            ++it;
+            return res;
         }
 
         size_t size() const override

@@ -24,6 +24,7 @@ We recommend using the latest java client directly if performance/direct access 
 ## Environment requirements {#environment-requirements}
 
 - [OpenJDK](https://openjdk.java.net) version >= 8
+- For the hybrid post-quantum TLS key exchange `X25519MLKEM768`: a JDK that offers this group (see [TLS Key Exchange](#tls-key-exchange))
 
 ### Setup {#setup}
 
@@ -245,6 +246,10 @@ Connection conn = Driver.connect("jdbc:ch:https://localhost:8443/", properties);
 // URL equivalent:
 // jdbc:ch:https://localhost:8443?http_header_X-CLICKHOUSE-QUOTA=test&http_header_X-CLICKHOUSE-TEST=value1,value2
 ```
+
+### TLS Key Exchange {#tls-key-exchange}
+
+The driver uses the TLS implementation of the JVM, as the Java client does. A connection uses the hybrid post-quantum key exchange `X25519MLKEM768` only when the JDK offers it, the connection uses TLS 1.3, and the server supports it. Otherwise, the JVM uses a classical key exchange, and the driver shows no error or warning. For the JDK versions, the configuration, and the verification, see [TLS Key Exchange and Post-Quantum Protection](/integrations/language-clients/java/client#tls-key-exchange) in the Java client documentation. Its system properties also apply to the driver. The driver property for the cipher suites is `ssl_cipher_suites`.
 
 ## ClickHouse Cloud Features {#clickhouse-cloud-features}
 
