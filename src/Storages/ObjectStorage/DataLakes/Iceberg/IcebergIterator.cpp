@@ -566,7 +566,8 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
     /// manifest, or else parses the next one, until the file of its call is produced. The n-th call gets
     /// the n-th file produced, so with one thread the files come in the manifests' order.
     UniqueLock lock(data_files_mutex);
-    const size_t request = data_file_requests++;
+    const size_t request = data_file_requests;
+    ++data_file_requests;
     while (true)
     {
         if (data_files_exception)
@@ -804,7 +805,8 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKO
 
     while (order.next_file < order.files.size())
     {
-        auto & file = order.files[order.next_file++];
+        auto & file = order.files[order.next_file];
+        ++order.next_file;
         if (order.canBeSkipped(file))
         {
             ProfileEvents::increment(ProfileEvents::IcebergTopKPrunedFiles);

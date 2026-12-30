@@ -28,7 +28,7 @@ SELECT 'after_reinsert', count(), countIf(v = 'b') FROM uk_ignore_dedup;
 
 DROP TABLE uk_ignore_dedup;
 
--- 2. abort: red if the probe runs before the dedup check (a replay throws), or if an aborted
+-- 2. abort: red if a conflict is refused before the dedup check (a replay throws), or if an aborted
 -- block stays registered (its byte-identical retry succeeds).
 SET async_insert = 0;
 

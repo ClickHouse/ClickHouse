@@ -2240,6 +2240,8 @@ SELECT year, month, day, count(*) FROM t GROUP BY year, month, day WITH CUBE;
 
 If the `WITH TOTALS` modifier is specified, another row will be calculated. This row will have key columns containing default values (zeros or empty lines), and columns of aggregate functions with the values calculated across all the rows (the "total" values).
 
+With [group_by_use_nulls](/reference/settings/session-settings/group-by#group_by_use_nulls) `= 1`, the real `GROUP BY` key columns whose types can be wrapped in [Nullable](/reference/data-types/nullable) are converted to `Nullable` and are reported as `NULL` (instead of their default value) in the totals row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the totals row. This requires [group_by_use_nulls_with_totals](/reference/settings/session-settings/group-by#group_by_use_nulls_with_totals), which is enabled by default.
+
 This extra row is only produced in `JSON*`, `TabSeparated*`, and `Pretty*` formats, separately from the other rows:
 
 - In `XML` and `JSON*` formats, this row is output as a separate 'totals' field.
@@ -2327,9 +2329,9 @@ Example:
 ```sql
 SELECT
     count(),
-    median(FetchTiming > 60 ? 60 : FetchTiming),
+    median(least(FetchTiming, 60)),
     count() - sum(Refresh)
-FROM hits
+FROM datasets.metrica_hits
 ```
 
 As opposed to MySQL (and conforming to standard SQL), you can't get some value of some column that is not in a key or aggregate function (except constant expressions). To work around this, you can use the 'any' aggregate function (get the first encountered value) or 'min/max'.
@@ -2341,8 +2343,10 @@ SELECT
     domainWithoutWWW(URL) AS domain,
     count(),
     any(Title) AS title -- getting the first occurred page header for each domain.
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain
+ORDER BY count() DESC
+LIMIT 10
 ```
 
 For every different key value encountered, `GROUP BY` calculates a set of aggregate function values.
@@ -3638,10 +3642,10 @@ The following query returns the top 5 referrers for each `domain, device_type` p
 ```sql
 SELECT
     domainWithoutWWW(URL) AS domain,
-    domainWithoutWWW(REFERRER_URL) AS referrer,
-    device_type,
+    domainWithoutWWW(Referer) AS referrer,
+    if(IsMobile, 'mobile', 'desktop') AS device_type,
     count() cnt
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain, referrer, device_type
 ORDER BY cnt DESC
 LIMIT 5 BY domain, device_type

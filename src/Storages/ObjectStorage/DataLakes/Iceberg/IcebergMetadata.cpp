@@ -169,7 +169,7 @@ extern const SettingsBool use_iceberg_manifest_list_partition_pruning;
 extern const SettingsBool write_full_path_in_iceberg_metadata;
 extern const SettingsBool input_format_parquet_preserve_order;
 extern const SettingsBool allow_insert_into_iceberg;
-extern const SettingsBool allow_experimental_iceberg_compaction;
+extern const SettingsBool allow_iceberg_compaction;
 extern const SettingsBool allow_geo_types_in_iceberg;
 extern const SettingsBool allow_iceberg_remove_orphan_files;
 extern const SettingsBool allow_expire_snapshots;
@@ -283,7 +283,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
     if (check_access)
         check_access(metadata_file_path, /* is_uri */ false);
-    auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
+    auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log);
     auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
     validateTableMetadata(*metadata_object, metadata_file_path);
     Int32 format_version = metadata_object->getValue<Int32>(f_format_version);
@@ -654,7 +654,7 @@ bool IcebergMetadata::optimize(
 #if CLICKHOUSE_CLOUD
     if (!compaction_enabled)
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_experimental_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
 
     if (!iceberg_compaction_metadata_generator)
         throw Exception(
@@ -674,7 +674,7 @@ bool IcebergMetadata::optimize(
             ErrorCodes::NOT_IMPLEMENTED,
             "OPTIMIZE is not supported with iceberg_use_version_hint on a standalone Iceberg table");
 
-    if (settings[Setting::allow_experimental_iceberg_compaction])
+    if (settings[Setting::allow_iceberg_compaction])
     {
         const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
         auto snapshots_info = getHistory(context);
@@ -692,7 +692,7 @@ bool IcebergMetadata::optimize(
     else
     {
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable 'allow_experimental_iceberg_compaction' setting to call optimize for iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE for Iceberg tables.");
     }
 #endif
 }
@@ -705,7 +705,7 @@ bool IcebergMetadata::optimizeManifestFiles(
 {
     checkTableRootIsQueriedPath("OPTIMIZE TABLE ... MANIFEST");
 
-    if (context->getSettingsRef()[Setting::allow_experimental_iceberg_compaction])
+    if (context->getSettingsRef()[Setting::allow_iceberg_compaction])
     {
         /// Reject manifest compaction on format-version 3: the writer does not yet round-trip the row-lineage `first_row_id`, so a rewrite would drop row ids (fail-close).
         if (persistent_components.format_version >= 3)
@@ -732,7 +732,7 @@ bool IcebergMetadata::optimizeManifestFiles(
     else
     {
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Enable 'allow_experimental_iceberg_compaction' setting to call OPTIMIZE TABLE ... MANIFEST for iceberg tables.");
+            ErrorCodes::BAD_ARGUMENTS, "Enable `allow_iceberg_compaction` setting to call OPTIMIZE TABLE ... MANIFEST for Iceberg tables.");
     }
 }
 
@@ -817,7 +817,7 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
     /// files, and an external writer may pick a different one altogether. It is fully described
     /// by the file name.
     auto metadata_cell = getMetadataJSONManagedObject(
-        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, getCompressionMethodFromMetadataFile(metadata_path), persistent_components.table_uuid);
+        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.table_uuid);
     const auto & metadata_object = metadata_cell->getMetadataObject();
 
     insertRowToLogTable(
@@ -956,7 +956,6 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             persistent_components.metadata_cache,
             context,
             log,
-            compression_method,
             persistent_components.table_uuid));
 
         /// -1 means that the table has no snapshot yet.
@@ -1110,9 +1109,8 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_use_version_hint",
             "iceberg_recent_metadata_file_by_last_updated_ms_field",
             "iceberg_metadata_async_prefetch_period_ms",
-            "allow_experimental_iceberg_compaction",
+            "allow_iceberg_compaction",
             "enable_cleanup_old_data_files_compaction",
-            "allow_experimental_cleanup_old_data_files_compaction", /// The alias of `enable_cleanup_old_data_files_compaction`.
             "iceberg_compaction_lock_lease_seconds",
             "iceberg_compaction_delay_bias",
             "iceberg_compaction_data_cleanup",
@@ -1141,7 +1139,7 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
                     setting_name);
             }
 
-            if (!std::ranges::contains(modifiable_settings, setting_name))
+            if (!std::ranges::contains(modifiable_settings, DataLakeStorageSettings::resolveName(setting_name)))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Setting '{}' cannot be modified for Iceberg storage. Modifiable settings: {}",
@@ -1454,7 +1452,6 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getRelevantDataSnapshotFromTabl
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(table_state_snapshot.metadata_file_path),
         persistent_components.table_uuid);
     if (!table_state_snapshot.snapshot_id.has_value())
         return nullptr;
@@ -1512,7 +1509,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
         persistent_components.metadata_compression_method);
 
     auto metadata_object
-        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, compression_method, persistent_components.table_uuid);
+        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.table_uuid);
 
     /// History
     std::vector<Iceberg::IcebergHistoryRecord> iceberg_history;
@@ -1635,7 +1632,6 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
         persistent_components.metadata_cache,
         local_context,
         log,
-        compression_method,
         persistent_components.table_uuid);
 
     using SnapshotTimestamps = std::vector<std::pair<Int64, Int64>>;
@@ -1828,8 +1824,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
         return true;
 
     auto metadata_object = getMetadataJSONObject(
-        table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log,
-        getCompressionMethodFromMetadataFile(table_state_snapshot->metadata_file_path), persistent_components.table_uuid);
+        table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log, persistent_components.table_uuid);
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
@@ -2856,10 +2851,19 @@ ColumnMapperPtr IcebergMetadata::getColumnMapperForObject(ObjectInfoPtr object_i
 
     auto column_mapper
         = persistent_components.schema_processor->getColumnMapperById(iceberg_object_info->info.underlying_format_read_schema_id);
-    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`.
+    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`. Another field with
+    /// the dot-joined name of the partition source keeps its own default.
     if (column_mapper)
-        for (const auto & [column_name, _] : iceberg_object_info->info.identity_partition_columns)
-            column_mapper->removeIcebergInitialDefault(column_name);
+    {
+        const Int32 schema_id = iceberg_object_info->info.underlying_format_read_schema_id;
+        const auto & identity_partition_columns = iceberg_object_info->info.identity_partition_columns;
+        for (const auto & column : identity_partition_columns)
+            if (auto source_id = Iceberg::tryGetIdentityPartitionSourceId(column, *persistent_components.schema_processor, schema_id))
+                column_mapper->removeIcebergInitialDefault(column.name, *source_id);
+        /// A non-NULL value makes the structs it is in present in every row of the file, also if the file does not store them.
+        Iceberg::addDefaultsOfStructsWithIdentityPartitionValues(
+            *column_mapper, identity_partition_columns, *persistent_components.schema_processor, schema_id);
+    }
     return column_mapper;
 }
 
@@ -2900,7 +2904,6 @@ IcebergNameMappingPtr IcebergMetadata::getNameMappingOfMetadataFile(const String
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(metadata_file_path),
         persistent_components.table_uuid));
     std::lock_guard lock(last_name_mapping_mutex);
     last_name_mapping.emplace(metadata_file_path, name_mapping);
@@ -2915,7 +2918,6 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, const Ta
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(actual_table_state_snapshot.metadata_file_path),
         persistent_components.table_uuid);
 
     if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)

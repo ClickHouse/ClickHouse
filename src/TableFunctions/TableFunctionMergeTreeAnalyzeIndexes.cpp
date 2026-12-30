@@ -362,10 +362,12 @@ void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsDatabaseTable(const AST
 
 void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsForOptimizations(const ASTs & args, ContextPtr context, size_t start_index)
 {
-    auto optimization = checkAndGetLiteralArgument<String>(args[start_index++], "extra_optimization");
+    auto optimization = checkAndGetLiteralArgument<String>(args[start_index], "extra_optimization");
+    ++start_index;
     if (optimization == "vector_search_index_analysis")
     {
-        auto vector_search_args = extractOptimizationArguments(args[start_index++], context);
+        auto vector_search_args = extractOptimizationArguments(args[start_index], context);
+        ++start_index;
         if (vector_search_args.size() != vector_search_parameter_names.size())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "The 'vector_search_index_analysis' optimization requires {} parameters ({}), got {}",
