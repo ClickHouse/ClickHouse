@@ -1,6 +1,10 @@
 <test iceberg="0">
     <!-- A horizontal merge with `merge_use_batch_sorting_queue` of a large part and three small parts whose keys
          interleave with it, so the large part contributes runs of about 10 rows and each small part runs of 5 rows. -->
+    <settings>
+        <optimize_dry_run_check_part>0</optimize_dry_run_check_part>
+    </settings>
+
     <create_query>
         CREATE TABLE t_merge_batch_json (k UInt64, json JSON) ENGINE = MergeTree ORDER BY k
         SETTINGS merge_use_batch_sorting_queue = 1, enable_vertical_merge_algorithm = 0, min_bytes_for_wide_part = 0
