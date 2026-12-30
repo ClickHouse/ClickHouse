@@ -939,7 +939,12 @@ MutationsInterpreter::MutationsInterpreter(
     /// the source reads.
     new_context->setSetting("query_plan_convert_join_to_in", Field(0));
 
-    new_context->setMutation(true);
+    /// Only the admission check of a mutation rejects its conversions from `Nullable` to non-`Nullable` types by type
+    /// (see `FunctionCast::prevent_dropping_nulls`). Execution keeps converting by value: a mutation accepted before
+    /// (by an older server, or with a conversion that is prepared only when the data arrives, like the members of
+    /// `Variant` and `Dynamic`) must still run, and reads applying mutations on the fly must not fail on its type.
+    if (!settings.can_execute)
+        new_context->setValidatingMutation(true);
 
     context = std::move(new_context);
 }

@@ -79,3 +79,12 @@ ALTER TABLE t_nullable_cast UPDATE v = NULL WHERE 1 SETTINGS mutations_sync = 2;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done;
 
 DROP TABLE t_nullable_cast;
+
+-- The conversions of the members of `Variant` and `Dynamic` are prepared only when the data arrives, during execution:
+-- execution converts by value, so a mutation without NULL values completes.
+CREATE TABLE t_variant_cast (src Variant(Array(Nullable(UInt64)), String), dyn Dynamic, dst Array(UInt64), dst2 Array(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_variant_cast (src, dyn) SELECT CAST([1, 2], 'Array(Nullable(UInt64))'), CAST([3, 4], 'Array(Nullable(UInt64))');
+ALTER TABLE t_variant_cast UPDATE dst = CAST(src, 'Array(UInt64)'), dst2 = CAST(dyn, 'Array(UInt64)') WHERE 1 SETTINGS mutations_sync = 2;
+SELECT dst, dst2 FROM t_variant_cast;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_variant_cast' AND NOT is_done;
+DROP TABLE t_variant_cast;

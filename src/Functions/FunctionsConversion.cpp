@@ -5684,7 +5684,7 @@ FunctionBasePtr createFunctionBaseCast(
     }
 
     const bool source_is_const = !arguments.empty() && arguments[0].column && isColumnConst(*arguments[0].column);
-    const bool prevent_dropping_nulls = settings->inside_mutation && !source_is_const;
+    const bool prevent_dropping_nulls = settings->inside_mutation_validation && !source_is_const;
 
     return std::make_unique<detail::FunctionCast>(
         *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only,
