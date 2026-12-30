@@ -825,7 +825,7 @@ private:
     [[nodiscard]] ColumnPtr executeInCommonType(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         const auto & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const auto common_type = getLeastSupertype(DataTypes{element_type, arguments[1].type});
+        const auto common_type = getLeastSupertypeForComparison(element_type, arguments[1].type);
         const auto common_array_type = make_intrusive<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
