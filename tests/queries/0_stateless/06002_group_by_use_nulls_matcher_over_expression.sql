@@ -49,3 +49,7 @@ WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* REP
 WITH tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY (x -> number) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 SELECT * REPLACE (number + 1 AS number) APPLY (x -> argMax(x, number)) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH (y -> x) AS h SELECT * APPLY (x -> h(1)) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH (x -> x * 2) AS h, tuple(number) AS t SELECT t.* APPLY h APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

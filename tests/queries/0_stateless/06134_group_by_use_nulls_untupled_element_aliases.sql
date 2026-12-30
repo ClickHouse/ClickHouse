@@ -232,3 +232,17 @@ WITH 10 AS v, (x -> v) AS h, tuple(arrayMap(function_06134_h, [number])[1]) AS t
 SELECT g(number) AS r
 FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 DROP FUNCTION function_06134_h;
+
+SELECT 'a qualified matcher of an alias of a tuple whose element passes an argument of an enclosing lambda that is a lambda using a name bound around the matcher to a higher-order function';
+WITH 10 AS v, (x -> sum(x)) AS f, (v -> f(t.*)) AS inner_f, (h -> tuple(tuple(arrayMap(h, [number])[1]) AS t, inner_f(number)).2) AS g
+SELECT g(x -> v) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH 10 AS v, (x -> sum(x)) AS f, (v -> f(t.*)) AS inner_f, (h -> tuple(tuple(arrayMap(h, [number])[1]) AS t, inner_f(number)).2) AS g
+SELECT g(x -> v) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH 10 AS v, (x -> sum(x)) AS f, (v -> f(t.*)) AS inner_f, (h -> tuple(tuple(arrayMap(h, [number])[1]) AS t, inner_f(number)).2) AS g
+SELECT g(x -> v) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH 10 AS v, (x -> sum(x)) AS f, (v -> f(t.*)) AS inner_f, (h -> tuple(tuple(h(number)) AS t, inner_f(number)).2) AS g
+SELECT g(x -> v) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

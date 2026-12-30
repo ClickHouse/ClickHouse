@@ -1677,6 +1677,28 @@ const IQueryTreeNode * findAliasInScopes(
     return nullptr;
 }
 
+/** Whether the name is an argument of a lambda in the scope or in its parent scopes (and no alias with this name
+  * is found before it), which is a lambda or can be one. The body of such a lambda is not known from the query as
+  * it is written: it is passed to the enclosing lambda where that one is called.
+  */
+bool isLambdaArgumentThatCanBeLambda(const std::string & name, IdentifierResolveScope & scope)
+{
+    for (auto * argument_scope = &scope; argument_scope; argument_scope = argument_scope->parent_scope)
+    {
+        if (const auto * scope_lambda = argument_scope->scope_node->as<LambdaNode>();
+            scope_lambda && std::ranges::contains(scope_lambda->getArguments().getNames(), name))
+        {
+            auto it = argument_scope->expression_argument_name_to_node.find(name);
+            return it == argument_scope->expression_argument_name_to_node.end()
+                || it->second->getNodeType() == QueryTreeNodeType::LAMBDA;
+        }
+
+        if (argument_scope->aliases.getAliasMap(IdentifierLookupContext::FUNCTION).contains(name))
+            return false;
+    }
+    return false;
+}
+
 /// Whether `outer_scope` is `scope` or one of its parent scopes.
 bool isSameOrOuterScope(const IdentifierResolveScope * outer_scope, const IdentifierResolveScope * scope)
 {
@@ -1762,10 +1784,16 @@ bool isExpressionResolvedTheSameInInnerScope(
           * CREATE FUNCTION h_udf AS x -> h(x);
           * WITH 10 AS v, (x -> v) AS h, tuple(h_udf(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f SELECT g(number)
           * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+          *
+          * An argument of an enclosing lambda can be a lambda as well, and its body is not known here:
+          *
+          * WITH 10 AS v, (x -> sum(x)) AS f, (v -> f(t.*)) AS inner_f,
+          *     (h -> tuple(tuple(arrayMap(h, [number])[1]) AS t, inner_f(number)).2) AS g
+          * SELECT g(x -> v) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
           */
         if (!lambda)
-            return !typeid_cast<const ASTCreateSQLFunctionQuery *>(
-                UserDefinedSQLFunctionFactory::instance().tryGet(*lambda_name).get());
+            return !isLambdaArgumentThatCanBeLambda(*lambda_name, alias_scope)
+                && !typeid_cast<const ASTCreateSQLFunctionQuery *>(UserDefinedSQLFunctionFactory::instance().tryGet(*lambda_name).get());
 
         if (lambda->getNodeType() != QueryTreeNodeType::LAMBDA)
             return false;
@@ -1843,11 +1871,33 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
         return true;
 
     const auto * apply_transformer = transformer->as<ApplyColumnTransformerNode>();
-    if (!apply_transformer || apply_transformer->getApplyTransformerType() != ApplyColumnTransformerType::LAMBDA)
+    if (!apply_transformer)
         return false;
 
-    const auto & lambda = apply_transformer->getExpressionNode()->as<LambdaNode &>();
-    const auto & argument_names = lambda.getArguments().getNames();
+    const LambdaNode * lambda = nullptr;
+    if (apply_transformer->getApplyTransformerType() == ApplyColumnTransformerType::LAMBDA)
+    {
+        lambda = &apply_transformer->getExpressionNode()->as<LambdaNode &>();
+    }
+    else
+    {
+        /** A lambda can be applied by the name of its alias, then the column is the argument of its body:
+          *
+          * WITH (x -> number) AS h, tuple(toUInt64(if(isNullable(number), '1', 'invalid'))) AS t SELECT t.* APPLY h APPLY sum
+          * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+          */
+        const auto * function = apply_transformer->getExpressionNode()->as<FunctionNode>();
+        if (!function || !function->getArguments().getNodes().empty() || !function->getParameters().getNodes().empty()
+            || function->hasWindow() || !isLambdaName(function->getFunctionName(), scope))
+            return false;
+
+        const auto * alias_node = findAliasInScopes(function->getFunctionName(), IdentifierLookupContext::FUNCTION, scope);
+        lambda = alias_node ? alias_node->as<LambdaNode>() : nullptr;
+        if (!lambda)
+            return false;
+    }
+
+    const auto & argument_names = lambda->getArguments().getNames();
     if (argument_names.size() != 1)
         return false;
     const auto & argument_name = argument_names.front();
@@ -1862,7 +1912,7 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
       * WITH (h -> (* APPLY (x -> arrayMap(h, [toUInt64(1)])[1]) APPLY sum)) AS g SELECT g(y -> x)
       * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
-    std::vector<const IQueryTreeNode *> nodes_to_check{lambda.getExpression().get()};
+    std::vector<const IQueryTreeNode *> nodes_to_check{lambda->getExpression().get()};
     while (!nodes_to_check.empty())
     {
         const auto * node = nodes_to_check.back();

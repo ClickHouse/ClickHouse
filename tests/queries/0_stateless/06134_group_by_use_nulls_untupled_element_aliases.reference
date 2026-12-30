@@ -263,3 +263,20 @@ a qualified matcher of an alias of a tuple whose element calls a SQL user define
 10
 10
 30
+a qualified matcher of an alias of a tuple whose element passes an argument of an enclosing lambda that is a lambda using a name bound around the matcher to a higher-order function
+10
+10
+10
+30
+10
+10
+10
+30
+10
+10
+10
+30
+10
+10
+10
+30
