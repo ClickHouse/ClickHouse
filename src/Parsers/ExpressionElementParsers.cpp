@@ -269,7 +269,7 @@ bool ParserSubquery::parseSubquery(Pos & pos, ASTPtr & node, Expected & expected
     /// Unlike a leading `SELECT`, `EXPLAIN` or `VALUES`, that word is therefore not evidence that the
     /// parentheses hold a subquery at all. Where the contents read as an expression over a column
     /// named `from`, that older reading wins and these are not a subquery.
-    if (parenthesesHoldExpressionOverColumnNamedFrom(pos))
+    if (parenthesesHoldExpressionOverColumnNamedFrom(pos, expected))
         return false;
     ++pos;
 

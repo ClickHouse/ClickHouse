@@ -108,6 +108,9 @@ struct Expected
     /// Positions where reading a data type for a cast failed in this parse; copies share it.
     std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
 
+    /// What `parenthesesHoldExpressionOverColumnNamedFrom` parses with, kept for its next calls in this parse; copies share it.
+    std::shared_ptr<Expected> column_named_from_lookahead;
+
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState
     {
