@@ -10,6 +10,7 @@
 
 #include <Common/SipHash.h>
 #include <base/arithmeticOverflow.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
 #include <limits>
@@ -41,7 +42,6 @@ namespace Setting
     extern const SettingsBool cascades_aggregation_pushdown;
     extern const SettingsBool cascades_distinct_aggregation_split;
     extern const SettingsBool enable_cascades_optimizer;
-    extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_join_runtime_filters;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsBool force_optimize_projection;
@@ -102,7 +102,6 @@ namespace Setting
     extern const SettingsBool query_plan_lazy_materialization_with_ties;
     extern const SettingsBool query_plan_push_down_volume_reducing_functions;
     extern const SettingsBool query_plan_push_down_expressions_below_window;
-    extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool query_plan_push_down_limit;
     extern const SettingsBool query_plan_push_limit_by_into_sort;
     extern const SettingsBool query_plan_push_down_limit_below_limit_by;
@@ -353,7 +352,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     remove_unused_subcolumns = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_unused_subcolumns];
 
     optimize_prewhere = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_move_to_prewhere];
-    optimize_prewhere_after_pushdown = optimize_prewhere && from[Setting::optimize_prewhere_after_pushdown];
     read_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_read_in_order];
     distinct_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_distinct_in_order];
     limit_by_in_order = from[Setting::query_plan_enable_optimizations] && from[Setting::optimize_limit_by_in_order];
@@ -379,15 +377,10 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     query_plan_optimize_count_from_text_index = direct_read_from_text_index
         && from[Setting::query_plan_optimize_count_from_text_index]
         && from[Setting::optimize_trivial_count_query];
-    enable_full_text_index = from[Setting::enable_full_text_index];
     const auto & through_join = from[Setting::query_plan_read_in_order_through_join];
     read_in_order_through_join = through_join.is_keyword ? 2 : through_join.base.value;
-    /// In-memory buffer for correlated subqueries uses a non-serializable ChunkBuffer,
-    /// incompatible with distributed execution. When make_distributed_plan is enabled,
-    /// always use the materialization path (materializeQueryPlanReferences) instead.
     correlated_subqueries_use_in_memory_buffer = from[Setting::correlated_subqueries_use_in_memory_buffer]
-        && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-        && !from[Setting::make_distributed_plan];
+        && from[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT;
 
     optimize_use_implicit_projections = optimize_projection && from[Setting::optimize_use_implicit_projections];
     force_use_projection = optimize_projection && from[Setting::force_optimize_projection];
@@ -555,6 +548,11 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
             if (auto nodes = cluster->getAnyShardInfo().getAllNodeCount())
                 max_parallel_replicas = std::min<size_t>(nodes, max_parallel_replicas);
     }
+
+    /// Checked before the exchange kind is selected below: only a kind forced by the user forbids the `Persisted` exchange.
+    distributed_plan_can_share_subplan_results = enable_cascades_optimizer
+        && distributed_plan_force_exchange_kind != "Streaming"
+        && (distributed_plan_execute_locally || from->getConfigRefSlow().has("distributed_query.temporary_files_storage"));
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is

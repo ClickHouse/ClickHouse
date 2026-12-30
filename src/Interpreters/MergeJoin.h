@@ -162,8 +162,8 @@ private:
     mutable SharedMutex rwlock;
     JoinParametersPtr parameters;
     SizeLimits size_limits;
-    SortDescription left_sort_description;
-    SortDescription right_sort_description;
+    PositionalSortDescription left_sort_description;
+    PositionalSortDescription right_sort_description;
     /// The columns of the right input, and then the condition key if the join has one.
     Block right_sample_block;
     /// Columns from right side of join, both key and additional
