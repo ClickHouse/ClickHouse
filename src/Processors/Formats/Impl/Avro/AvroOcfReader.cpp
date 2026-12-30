@@ -12,13 +12,10 @@
 
 #include <avro_rust.h>
 
+#include <IO/Bzip2/Bzip2.h>
 #include <IO/LZMA/LZMA.h>
 #include <zlib.h>
 #include <zstd.h>
-
-#if USE_BZIP2
-#    include <bzlib.h>
-#endif
 
 #if USE_SNAPPY
 #    include <snappy.h>
@@ -47,7 +44,7 @@ constexpr size_t ERROR_CAPACITY = 512;
 constexpr size_t SYNC_SIZE = 16;
 /// Upper bound of the first allocation for a decompressed block; the buffer then grows only when the decoder fills it.
 constexpr size_t MAX_INITIAL_PLAIN_CAPACITY = 64 * 1024;
-/// Input is handed to the zlib family and bzip2 in pieces that fit their 32 bit counters.
+/// Input is handed to the zlib family in pieces that fit their 32 bit counters.
 constexpr size_t MAX_CODEC_CHUNK = 1ULL << 30;
 /// Bytes of the next piece of the input that are copied after the bytes of a value that the end of a piece cut, at least.
 constexpr size_t LOOKAHEAD_BYTES = 8 * 1024;
@@ -205,7 +202,7 @@ protected:
         if (!pending.empty())
             return;
         pending = raw.peek();
-        /// Input is handed to the zlib family and bzip2 in pieces that fit their 32 bit counters.
+        /// Input is handed to the zlib family in pieces that fit their 32 bit counters.
         if (pending.size() > MAX_CODEC_CHUNK)
             pending = pending.first(MAX_CODEC_CHUNK);
         raw.advance(pending.size());
@@ -314,17 +311,13 @@ private:
     std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> dctx;
 };
 
-#if USE_BZIP2
 class Bzip2Stream final : public CodecStream
 {
 public:
     explicit Bzip2Stream(detail::RawPayload raw_)
         : CodecStream(raw_)
     {
-        init();
     }
-
-    ~Bzip2Stream() override { BZ2_bzDecompressEnd(&stream); }
 
     void produce(PODArray<UInt8> & out, size_t limit) override
     {
@@ -335,32 +328,29 @@ public:
             feed();
             output.ensureSpace();
 
-            const size_t out_space = std::min<size_t>(output.space(), std::numeric_limits<unsigned>::max());
-            const size_t in_size = pending.size();
-            stream.next_in = const_cast<char *>(reinterpret_cast<const char *>(pending.data()));
-            stream.avail_in = static_cast<unsigned>(in_size);
-            stream.next_out = reinterpret_cast<char *>(output.tail());
-            stream.avail_out = static_cast<unsigned>(out_space);
+            const UInt8 * const in_begin = pending.data();
+            const UInt8 * in_pos = in_begin;
+            UInt8 * const out_begin = output.tail();
+            UInt8 * out_pos = out_begin;
 
-            const int ret = BZ2_bzDecompress(&stream);
-            const size_t produced = out_space - stream.avail_out;
-            const size_t consumed = in_size - stream.avail_in;
+            const Bzip2::Status status = decoder.decode(in_pos, in_begin + pending.size(), out_pos, out_begin + output.space());
+            const size_t produced = out_pos - out_begin;
+            const size_t consumed = in_pos - in_begin;
             output.produced(produced);
             pending = pending.subspan(consumed);
 
-            if (ret == BZ_STREAM_END)
+            if (status == Bzip2::Status::StreamEnd)
             {
                 if (inputExhausted())
                     done = true;
                 else
                 {
                     /// Concatenated streams: restart the decoder and keep the unread input.
-                    BZ2_bzDecompressEnd(&stream);
-                    init();
+                    decoder.reset();
                 }
             }
-            else if (ret != BZ_OK)
-                throwAvro(fmt::format("Cannot read stream: bzip2 error code {}", ret));
+            else if (status != Bzip2::Status::Ok)
+                throwAvro(fmt::format("Cannot read stream: bzip2 error: {}", Bzip2::toString(status)));
             else if (produced == 0 && consumed == 0 && inputExhausted())
                 throwAvro("Cannot read stream: bzip2 error: unexpected end of data");
         }
@@ -368,17 +358,8 @@ public:
     }
 
 private:
-    void init()
-    {
-        stream = {};
-        const int ret = BZ2_bzDecompressInit(&stream, 0, 0);
-        if (ret != BZ_OK)
-            throwAvro(fmt::format("Cannot initialize the bzip2 decoder: error code {}", ret));
-    }
-
-    bz_stream stream{};
+    Bzip2::Decoder decoder;
 };
-#endif
 
 class XzStream final : public CodecStream
 {
@@ -438,11 +419,7 @@ std::unique_ptr<detail::PlainStream> makeStream(UInt32 codec, detail::RawPayload
         case AVRO_CODEC_ZSTANDARD:
             return std::make_unique<ZstdStream>(raw);
         case AVRO_CODEC_BZIP2:
-#if USE_BZIP2
             return std::make_unique<Bzip2Stream>(raw);
-#else
-            throwAvro("bzip2 codec is not supported in this build");
-#endif
         case AVRO_CODEC_XZ:
             return std::make_unique<XzStream>(raw);
         default:
