@@ -253,7 +253,8 @@
                   ]
                 },
                 "clickstack/observability/migration/datadog/index",
-                "clickstack/observability/migration/jaeger/index"
+                "clickstack/observability/migration/jaeger/index",
+                "clickstack/observability/migration/new-relic/index"
               ]
             }
           ]
