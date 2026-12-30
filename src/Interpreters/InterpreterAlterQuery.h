@@ -65,7 +65,6 @@ public:
 
 private:
     [[nodiscard]] AccessRightsElements getRequiredAccess(const StoragePtr & storage) const;
-    /// The same for a part of the commands of the statement, with the grants of the given name.
     [[nodiscard]] AccessRightsElements getRequiredAccess(
         const StoragePtr & storage, const String & database, const String & table, const ASTs & commands) const;
 
