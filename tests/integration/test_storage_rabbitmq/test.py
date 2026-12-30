@@ -1012,6 +1012,52 @@ def test_rabbitmq_virtual_columns(rabbitmq_cluster, db, unique):
     assert TSV(result) == TSV(expected)
 
 
+def test_rabbitmq_materialized_column_overrides_virtual_column_direct_select(rabbitmq_cluster, db, unique):
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, _exchange_name String MATERIALIZED toString(key + 100))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow';
+    """
+    )
+
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    connection.channel().basic_publish(exchange=unique, routing_key="", body=json.dumps({"key": 0}))
+    connection.close()
+
+    check_direct_select_result_polling(f"SELECT key, _exchange_name FROM {db}.rabbitmq", reference="0\t100")
+
+
+def test_rabbitmq_materialized_column_overrides_virtual_column_materialized_view(rabbitmq_cluster, db, unique):
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, _exchange_name String MATERIALIZED toString(key + 100))
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64, name String) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+            SELECT key, _exchange_name AS name FROM {db}.rabbitmq;
+    """
+    )
+    # Without a definer the background consumption has no user, so it does not compute the column.
+    instance.wait_for_log_line(rf"StorageRabbitMQ \({db}\.rabbitmq\).*Cannot compute the MATERIALIZED column ._exchange_name.")
+    instance.query(f"ALTER TABLE {db}.rabbitmq MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER")
+
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    connection.channel().basic_publish(exchange=unique, routing_key="", body=json.dumps({"key": 0}))
+    connection.close()
+
+    check_expected_result_polling(1, f"SELECT count() FROM {db}.view")
+    assert instance.query(f"SELECT key, name FROM {db}.view") == "0\t100\n"
+
+
 def test_rabbitmq_virtual_columns_with_materialized_view(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
