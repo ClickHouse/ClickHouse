@@ -92,6 +92,10 @@ makeOutputStreams(
     MergeTreeIndexOutputStreams streams;
     std::vector<std::unique_ptr<MergeTreeIndexWriterStream>> streams_holders;
 
+    WriteSettings index_write_settings = settings.query_write_settings;
+    index_write_settings.use_adaptive_write_buffer = settings.use_adaptive_write_buffer_for_skip_indexes;
+    index_write_settings.adaptive_write_buffer_initial_size = settings.adaptive_write_buffer_initial_size;
+
     for (const auto & index_substream : index_substreams)
     {
         auto stream_name = replaceFileNameToHashIfNeeded(index_name + index_substream.suffix, storage_settings, data_part_storage.get());
@@ -107,7 +111,7 @@ makeOutputStreams(
             settings.max_compress_block_size,
             marks_compression_codec,
             settings.marks_compress_block_size,
-            settings.query_write_settings);
+            index_write_settings);
 
         streams[index_substream.type] = stream.get();
         streams_holders.push_back(std::move(stream));
@@ -693,8 +697,8 @@ Block MergeTextIndexesTask::getHeader() const
 
 void MergeTextIndexesTask::initializeTokensQueue()
 {
-    SortDescription description;
-    description.emplace_back("token");
+    PositionalSortDescription description;
+    description.emplace_back(SortColumnOrder{}, /*column_number=*/ 0);
 
     for (size_t source_num = 0; source_num < inputs.size(); ++source_num)
     {
@@ -794,7 +798,7 @@ void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
         }
 
         const auto & tokens = inputs[source_num].tokens;
-        tokens_cursors[source_num].reset({tokens}, getHeader(), tokens->size());
+        tokens_cursors[source_num].reset({tokens}, tokens->size());
         tokens_queue.push(tokens_cursors[source_num]);
         return;
     }

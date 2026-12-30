@@ -20,7 +20,7 @@ LOADER_DB="${CLICKHOUSE_DATABASE}_loader"
 USER_DB="${CLICKHOUSE_DATABASE}_user"
 TEST_USER="u_${CLICKHOUSE_DATABASE}"
 USER_CLIENT="$CLIENT --user $TEST_USER"
-ARGS="min_time = 0, max_time = 9999999999, return_columns = 'timestamp_and_value'"
+ARGS="min_time = 0, max_time = 9999999999, return_columns = 'id_timestamp_value'"
 SEL_COLUMNS="\`id\` Tuple(UInt64, LowCardinality(UUID)), \`timestamp\` DateTime64(3), \`value\` Float64"
 # Every insert below is INSERT ... SELECT: the client keeps reading stdin for further rows of an inline
 # VALUES payload, and stdin here is an inherited pipe that never ends, so the test would hang.
@@ -118,7 +118,7 @@ $CLIENT -mn -q "
 error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_checks, 'up', min_time = 9999999999, max_time = 0)"
 error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_checks, 'rate(up[5m])', $ARGS)"
 error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_checks, 'up', min_time = 'not a time')"
-error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_no_histograms, 'up', return_columns = 'histograms')"
+error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_no_histograms, 'up', return_columns = 'id_histograms')"
 
 echo '--- (l2) a table name that names nothing is reported ---'
 error_of $CLIENT -q "SELECT * FROM timeSeriesSelector('', 'up', $ARGS)"

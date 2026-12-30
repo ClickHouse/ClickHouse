@@ -1,0 +1,14 @@
+StripeLog	asynchronous_metric_log	0
+StripeLog	error_log	0
+StripeLog	metric_log	0
+StripeLog	predicate_statistics_log	0
+StripeLog	query_metric_log	0
+StripeLog, first start	error_log has the row	1
+StripeLog, first start	renamed tables	0
+StripeLog, second start	error_log has the row	1
+StripeLog, second start	renamed tables	0
+Log	asynchronous_metric_log	1
+Log	error_log	1
+Log	metric_log	1
+Log	predicate_statistics_log	1
+Log	query_metric_log	1
