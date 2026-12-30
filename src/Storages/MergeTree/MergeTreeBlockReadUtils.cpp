@@ -278,25 +278,31 @@ bool isFrozenDefaultConvertedFromNullable(const IDataType & frozen_type, const I
         && !(type_in_storage.isNullable() || type_in_storage.isLowCardinalityNullable());
 }
 
-/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or its marker, in a type
-/// that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
+/// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or a frozen default for
+/// it, in a type that lacks the subcolumn (see `injectRequiredColumnsRecursively`).
 static bool isSubcolumnExtractedFromColumnInPart(const IMergeTreeDataPartInfoForReader & part, const NameAndTypePair & subcolumn)
 {
-    auto name_in_storage = subcolumn.getNameInStorage();
-    auto name_in_part = name_in_storage;
+    auto name_in_part = subcolumn.getNameInStorage();
     auto alter_conversions = part.isProjectionPart() ? nullptr : part.getAlterConversions();
     if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
         name_in_part = alter_conversions->getColumnOldName(name_in_part);
 
     bool share_nested = (*part.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
-    if (alter_conversions
-        && (alter_conversions->isColumnDropped(name_in_part, share_nested) || alter_conversions->isColumnDropped(name_in_storage, share_nested)))
-        return false;
+    bool dropped = alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested);
 
-    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part))
+    if (auto column_in_part = part.getColumnsDescription().tryGetPhysical(name_in_part); column_in_part && !dropped)
         return !column_in_part->type->tryGetSubcolumnType(subcolumn.getSubcolumnName(), part.getSerialization(*column_in_part));
 
-    return isSubcolumnMissingFromMarkerType(part, name_in_part, subcolumn.getSubcolumnName());
+    const auto frozen = tryGetFrozenColumnDefault(
+        part.getSerializationInfos(), alter_conversions.get(), name_in_part, share_nested,
+        /*with_pending_freezes=*/ !part.isProjectionPart());
+    if (!frozen)
+        return false;
+
+    auto frozen_type = getStoredDataType(frozen->type_name);
+    if (isFrozenDefaultConvertedFromNullable(*frozen_type, *subcolumn.getTypeInStorage()))
+        frozen_type = removeNullableOrLowCardinalityNullable(frozen_type);
+    return !frozen_type->tryGetSubcolumnType(subcolumn.getSubcolumnName());
 }
 
 /** If some of the requested columns are not in the part,
