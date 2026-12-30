@@ -1,7 +1,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -265,7 +265,7 @@ private:
 
             /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
             if (const auto * join_step = typeid_cast<const JoinStep *>(step);
-                join_step && join_step->getJoin()->getTableJoin().kind() == JoinKind::Paste)
+                join_step && join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
                 return false;
 
             if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step);
