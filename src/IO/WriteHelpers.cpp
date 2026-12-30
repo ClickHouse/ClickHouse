@@ -154,7 +154,9 @@ static inline void writeProbablyQuotedStringImpl(std::string_view s, WriteBuffer
         /// `interval AS DAY` parses as INTERVAL literal
         && !isCaseInsensitiveEqual(s, "interval")
         /// `EXCEPT strict` parses as EXCEPT STRICT modifier
-        && !isCaseInsensitiveEqual(s, "strict"))
+        && !isCaseInsensitiveEqual(s, "strict")
+        /// `SYSTEM FLUSH LOGS on` parses as the start of `ON CLUSTER`
+        && !isCaseInsensitiveEqual(s, "on"))
     {
         writeString(s, buf);
     }

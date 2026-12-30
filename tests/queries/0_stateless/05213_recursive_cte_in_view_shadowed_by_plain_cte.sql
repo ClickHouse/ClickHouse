@@ -152,18 +152,14 @@ CREATE VIEW v_materialized_shadowed AS
 WITH RECURSIVE src AS MATERIALIZED (SELECT 1 AS id UNION ALL SELECT id + 1 FROM src WHERE id < 3)
 SELECT id FROM (WITH src AS (SELECT id * 10 AS id FROM src) SELECT id FROM src); -- { serverError UNSUPPORTED_METHOD }
 
--- A recursive CTE cannot be the right argument of IN in a live query: expression resolution drops the CTE
--- marking before the union is resolved, so the self-reference falls through to the catalog. A stored
--- definition returns rows there because the copy's self-reference reaches the list it was copied from. This
--- divergence predates the fix and is left as it is; the arm exists to show that expression position is
--- untouched.
+-- A recursive CTE as the right argument of IN returns the same rows live and when stored.
 CREATE VIEW v_in_argument AS
 WITH RECURSIVE src AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM src WHERE id < 3)
 SELECT number AS id FROM numbers(10) WHERE number IN src;
 
 SELECT 'boundary: a recursive CTE as the right argument of IN';
 WITH RECURSIVE src AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM src WHERE id < 3)
-SELECT number AS id FROM numbers(10) WHERE number IN src; -- { serverError UNKNOWN_TABLE }
+SELECT number AS id FROM numbers(10) WHERE number IN src ORDER BY id;
 SELECT groupArray(id) FROM (SELECT id FROM v_in_argument ORDER BY id);
 
 CREATE VIEW v_in_inside_body AS

@@ -1,7 +1,7 @@
 name: Enqueue Reviewed PRs
 
-# Adds small test-only PRs approved by the AI review to the merge queue,
-# see `ci/jobs/scripts/enqueue_reviewed_prs.py`.
+# Queues AI-approved PRs for small test changes by anyone or documentation-only
+# changes by ClickHouse members. See `ci/jobs/scripts/enqueue_reviewed_prs.py`.
 
 on:
   schedule:

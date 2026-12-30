@@ -28,8 +28,8 @@ public:
     AggregatingInOrderTransform(
         SharedHeader header,
         AggregatingTransformParamsPtr params,
-        const SortDescription & sort_description_for_merging,
-        const SortDescription & group_by_description_,
+        const PositionalSortDescription & sort_description_for_merging,
+        const PositionalSortDescription & group_by_description_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         ManyAggregatedDataPtr many_data,
@@ -41,8 +41,8 @@ public:
     AggregatingInOrderTransform(
         SharedHeader header,
         AggregatingTransformParamsPtr params,
-        const SortDescription & sort_description_for_merging,
-        const SortDescription & group_by_description_,
+        const PositionalSortDescription & sort_description_for_merging,
+        const PositionalSortDescription & group_by_description_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         size_t limit_hint_,
@@ -82,8 +82,8 @@ private:
     ColumnsMask aggregates_mask;
 
     /// For sortBlock()
-    SortDescription sort_description;
-    SortDescriptionWithPositions group_by_description;
+    PositionalSortDescription sort_description;
+    PositionalSortDescription group_by_description;
     bool group_by_key = false;
     Chunk group_by_chunk;
     ColumnRawPtrs key_columns_raw;
