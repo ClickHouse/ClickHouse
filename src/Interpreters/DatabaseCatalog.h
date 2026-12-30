@@ -181,7 +181,8 @@ public:
 
     /// Renames the databases in one step. A new name may be the old name of another database of the list.
     /// The sources of materialized views keep their names if `keep_source_view_dependencies`, as in `EXCHANGE TABLES`.
-    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies);
+    /// `check_cyclic_dependencies` is false if the rename is already committed elsewhere and must not be refused.
+    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies = true);
 
     /// database_name must be not empty
     DatabasePtr getDatabase(std::string_view database_name) const;
