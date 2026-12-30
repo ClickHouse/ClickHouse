@@ -2,7 +2,7 @@ non-MergeTree left: reads from replicas
 1
 10	45	10
 the join is shipped to the replicas
-0
+1
 non-replicated MergeTree left: reads from replicas
 1
 10	45	28

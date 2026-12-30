@@ -57,6 +57,17 @@ FROM jm_fact JOIN (SELECT k, v FROM jm_dim WHERE k IN (SELECT k FROM jm_log WHER
 SELECT 'set that cannot be shipped', count(), sum(jm_dim.v)
 FROM jm_fact JOIN jm_dim ON jm_fact.k = jm_dim.k WHERE jm_fact.x IN (SELECT v FROM jm_log);
 
+-- The temporary table keeps the rows, not the totals, so a side with totals stays on the initiator.
+SELECT 'totals';
+SELECT f.k, r.v FROM jm_fact AS f ALL LEFT JOIN (SELECT k, sum(v) AS v FROM jm_dim GROUP BY k WITH TOTALS) AS r USING (k)
+WHERE f.k < 3 ORDER BY f.k;
+
+-- A materialized CTE is filled above the join, after the plan is optimized, so a side that reads it stays on the initiator.
+SELECT 'materialized CTE';
+WITH d AS MATERIALIZED (SELECT k, v FROM jm_dim)
+SELECT count(), sum(r.v) FROM jm_fact INNER JOIN (SELECT k, v FROM d UNION ALL SELECT k, v FROM d) AS r USING (k)
+SETTINGS enable_materialized_cte = 1;
+
 SELECT count() FROM jm_fact JOIN jm_dim ON jm_fact.k = jm_dim.k SETTINGS max_rows_to_transfer = 100; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 DROP TABLE jm_fact;

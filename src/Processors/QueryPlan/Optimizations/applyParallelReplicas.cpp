@@ -38,6 +38,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanVisitor.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
+#include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromParallelReplicas.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/StorageFromMergeTreeProjection.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageMerge.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
@@ -196,22 +198,26 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
     return false;
 }
 
-static bool subtreeHasReadFromTable(const QueryPlan::Node * node)
+static bool subtreeHasStep(const QueryPlan::Node * node, const std::function<bool(const IQueryPlanStep &)> & predicate)
 {
-    if (typeid_cast<const ReadFromTableStep *>(node->step.get()))
+    if (predicate(*node->step))
         return true;
     for (const auto * child : node->children)
-        if (subtreeHasReadFromTable(child))
+        if (subtreeHasStep(child, predicate))
             return true;
     return false;
 }
 
-static bool subtreeHasLookup(const QueryPlan::Node * node)
+/// A step that keeps a broadcast side from running into a temporary table, see `runIntoTemporaryTable`:
+/// - a lookup into a dictionary or a `Join` table reads only the keys it needs, and a `cache` dictionary cannot be read in full;
+/// - the table keeps the rows, not the totals;
+/// - a materialized CTE is filled later, above the join.
+static bool keepsSideFromTemporaryTable(const IQueryPlanStep & step)
 {
-    if (typeid_cast<const JoinStepLogicalLookup *>(node->step.get()))
+    if (typeid_cast<const JoinStepLogicalLookup *>(&step) || typeid_cast<const TotalsHavingStep *>(&step))
         return true;
-    for (const auto * child : node->children)
-        if (subtreeHasLookup(child))
+    if (const auto * read = typeid_cast<const ReadFromMemoryStorageStep *>(&step))
+        if (const auto * memory = typeid_cast<const StorageMemory *>(read->getStorage().get()); memory && memory->getMaterializedCTE())
             return true;
     return false;
 }
@@ -610,9 +616,8 @@ public:
 
         /// A broadcast side with a step that cannot be serialized, e.g. a read of a `Memory` table, runs here into a temporary
         /// table, as for a `GLOBAL JOIN`. The table goes to the replicas with the query, which lets the join run on the replicas.
-        /// A lookup into a dictionary or a `Join` table stays as it is: it reads only the keys it needs, and a `cache` dictionary
-        /// cannot be read in full.
-        if (const auto * offending = findNonSerializableStep(broadcast_child); offending && !subtreeHasLookup(broadcast_child)
+        if (const auto * offending = findNonSerializableStep(broadcast_child);
+            offending && !subtreeHasStep(broadcast_child, keepsSideFromTemporaryTable)
             && node->step->isSerializable() && !findNonSerializableStep(coordinated_child, isSplitMarker))
         {
             /// Running the side consumes its nodes.
@@ -984,7 +989,9 @@ public:
             moveCreatingSetsAboveFragment(*local_plan_fragment);
             prepareFragment(*local_plan_fragment);
             /// The local replica reads a broadcast side sent as a temporary table from the table itself, see `runIntoTemporaryTable`.
-            if (subtreeHasReadFromTable(local_plan_fragment->getRootNode()))
+            if (subtreeHasStep(
+                    local_plan_fragment->getRootNode(),
+                    [](const IQueryPlanStep & step) { return typeid_cast<const ReadFromTableStep *>(&step) != nullptr; }))
                 local_plan_fragment->resolveStorages(context);
             return local_plan_fragment;
         };
