@@ -141,6 +141,7 @@ public:
         ContextPtr local_context) const override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override { getTargetTable()->checkMutationIsPossible(commands, settings); }
+    StoragePtr getStorageForMutations(const ContextPtr & local_context) const override { return getTargetTable(TargetAccess{local_context, AccessType::ALTER}); }
 
     /// `write` checks the grant on the target table. With asynchronous inserts, the sink is created in a background flush,
     /// so the check is repeated here, before the data is queued.
@@ -183,6 +184,8 @@ public:
     /// metadata fail closed (return false).
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
+    bool needRewriteQueryWithFinal(const Names & column_names) const override { return getTargetTable()->needRewriteQueryWithFinal(column_names); }
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override { return getTargetTable()->getUnreadableColumns(query_context); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }

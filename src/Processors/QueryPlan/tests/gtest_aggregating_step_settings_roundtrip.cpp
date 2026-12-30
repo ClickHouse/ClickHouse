@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -207,14 +207,19 @@ int deserializeStepErrorCode(const String & bytes, UInt64 version)
 /// The `String` values inside the keys are serialized in memory without a zero byte at the end, while a peer
 /// that still has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from the plan, whose
 /// default for the name is `true`: the layout with the byte. So `false` must reach the wire for every peer
-/// (https://github.com/ClickHouse/ClickHouse/issues/112079 is what happens to such a peer otherwise), and at
-/// every version.
-TEST(AggregatingStepSettingsRoundTrip, StringKeysWithoutZeroByteReachTheWireAtEveryVersion)
+/// (https://github.com/ClickHouse/ClickHouse/issues/112079 is what happens to such a peer otherwise), at every version
+/// below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`. From that version the steps carry
+/// the aggregation methods in their bytes, and the reader does not take the name.
+TEST(AggregatingStepSettingsRoundTrip, StringKeysWithoutZeroByteReachTheWireBelowTheHashVersion)
 {
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    for (UInt64 version : {QueryPlanSerializationVersion::min, QueryPlanSerializationVersion::max})
+    EXPECT_FALSE(wireCarriesSerializeStringWithZeroByte(*makeAggregatingStep(), QueryPlanSerializationVersion::max));
+    EXPECT_FALSE(wireCarriesSerializeStringWithZeroByte(*makeMergingAggregatedStep(), QueryPlanSerializationVersion::max));
+
+    for (UInt64 version :
+         {UInt64(QueryPlanSerializationVersion::min), UInt64(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION - 1)})
     {
         EXPECT_TRUE(wireCarriesSerializeStringWithZeroByte(*makeAggregatingStep(), version)) << "version " << version;
         EXPECT_TRUE(wireCarriesSerializeStringWithZeroByte(*makeMergingAggregatedStep(), version)) << "version " << version;

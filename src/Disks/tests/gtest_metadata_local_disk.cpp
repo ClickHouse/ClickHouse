@@ -90,7 +90,8 @@ public:
 private:
     void injectFault(const std::set<size_t> & armed, size_t & calls, std::string_view method, const std::string & path) const
     {
-        if (!armed.contains(++calls))
+        ++calls;
+        if (!armed.contains(calls))
             return;
 
         if (faults.memory_limit)
@@ -175,7 +176,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<DB::IDisk>> active_disks;
 };
 
-static void verifyBlobsToRemove(const DB::MetadataStoragePtr & metadata, std::set<std::string> expected_blobs)
+static void verifyBlobsToRemove(const DB::MetadataStoragePtr & metadata, const std::set<std::string> & expected_blobs)
 {
     std::unordered_map<DB::Location, DB::LocationInfo> cluster_registry = {{"main", {true, true, ""}}};
     DB::ClusterConfigurationPtr cluster = std::make_shared<DB::ClusterConfiguration>("disk", std::move(cluster_registry));

@@ -19,8 +19,9 @@ size_t computeMaxTableNameLength(const String & database_name, ContextPtr contex
     const String metadata_dropped_path = pathToString(fs::path(context->getPath()) / "metadata_dropped");
 
     // Helper lambda to get the maximum name length
-    auto get_max_name_length = []([[maybe_unused]] const String & path) -> size_t {
+    auto get_max_name_length = [](const String & path) -> size_t {
 #if defined(OS_WINDOWS)
+        UNUSED(path);
         /// Windows has no `pathconf`. The limit is a property of the filesystem rather than of a
         /// path, and it is 255 for every filesystem Windows can create a table directory on
         /// (NTFS, ReFS, exFAT), which is also what `NAME_MAX` is on Linux.

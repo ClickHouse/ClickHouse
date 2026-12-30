@@ -43,6 +43,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"exceptions.text", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Text of 10 most recent exceptions."},
         {"last_poll_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
         {"num_messages_read", make_intrusive<DataTypeUInt64>(), "Number of messages read by the consumer."},
+        {"num_messages_skipped", make_intrusive<DataTypeUInt64>(), "Number of broken messages skipped by the consumer because of `kafka_skip_broken_messages`. For formats with several rows per message, every skipped row is counted."},
         {"last_commit_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
         {"num_commits", make_intrusive<DataTypeUInt64>(), "Total number of commits for the consumer."},
         {"last_rebalance_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent Kafka rebalance."},
@@ -63,38 +64,60 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
     size_t index = 0;
 
-    auto & database = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & table = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index++]); //(number? or string? - single clickhouse table can have many consumers)
+    auto & database = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & table = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index]); //(number? or string? - single clickhouse table can have many consumers)
+    ++index;
 
     auto & assignments_topics = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_partition_id = assert_cast<ColumnInt32 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_current_offset = assert_cast<ColumnInt64 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_intent_size = assert_cast<ColumnNullable &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & exceptions_time = assert_cast<ColumnDateTime &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
     auto & exceptions_text = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
-    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index++]);
-    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index++]);
-    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index++]);
+    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
+    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & num_messages_skipped = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index]);
+    ++index;
+    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index]);
+    ++index;
+    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
 
-    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & dependencies_inner_array_column = assert_cast<ColumnArray &>(dependencies_outer_array_column.getData());
     auto & dependencies_table = assert_cast<ColumnString &>(dependencies_inner_array_column.getData());
 
@@ -102,7 +125,8 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
     auto & dependencies_table_inner_offset = dependencies_inner_array_column.getOffsets(); // Inner array boundaries
 
 
-    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & missing_dependencies_inner_array_column = assert_cast<ColumnArray &>(missing_dependencies_outer_array_column.getData());
     auto & missing_dependencies_table = assert_cast<ColumnString &>(missing_dependencies_inner_array_column.getData());
 
@@ -130,7 +154,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
         // traverse dependent views
         // fill dependencies and missing_dependencies
-        auto check_a_table = [&](const auto & self_, StorageID storage_, const std::vector<String> & route_) -> void
+        auto check_a_table = [&](const auto & self_, const StorageID & storage_, const std::vector<String> & route_) -> void
         {
             checkStackSize();
             const auto view_ids = DatabaseCatalog::instance().getDependentViews(storage_);
@@ -225,6 +249,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
             last_poll_time.insert(consumer_stat.last_poll_time);
             num_messages_read.insert(consumer_stat.num_messages_read);
+            num_messages_skipped.insert(consumer_stat.num_messages_skipped);
             last_commit_time.insert(consumer_stat.last_commit_timestamp);
             num_commits.insert(consumer_stat.num_commits);
             last_rebalance_time.insert(consumer_stat.last_rebalance_timestamp);

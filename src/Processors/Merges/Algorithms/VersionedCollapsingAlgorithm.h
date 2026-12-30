@@ -21,7 +21,7 @@ public:
     /// Don't need version column. It's in primary key.
     VersionedCollapsingAlgorithm(
         SharedHeader header, size_t num_inputs,
-        SortDescription description_, const String & sign_column_,
+        PositionalSortDescription description_, const String & sign_column_,
         size_t max_block_size_rows,
         size_t max_block_size_bytes,
         std::optional<size_t> max_dynamic_subcolumns_,

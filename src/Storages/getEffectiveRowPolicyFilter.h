@@ -21,4 +21,8 @@ RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const 
 RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const ContextPtr & context);
 RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context);
 
+/// Whether a row policy keeps the user of `context` from reading all rows of `storage`, looked up by `storage_id`: it filters them,
+/// or `throw_on_unmatched_row_policies` refuses the user because no row policy of the table is for them.
+bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context);
+
 }
