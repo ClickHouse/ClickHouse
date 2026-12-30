@@ -527,7 +527,11 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
     if (storage_type == StorageType::S3)
     {
         auto credentials = credentials_provider->GetAWSCredentials();
-        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
+        auto s3_creds = std::make_shared<S3Credentials>(
+            credentials.GetAWSAccessKeyId(),
+            credentials.GetAWSSecretKey(),
+            credentials.GetSessionToken(),
+            credentials.GetExpiration().Millis());
         metadata.setStorageCredentials(s3_creds);
     }
     else
@@ -556,7 +560,8 @@ ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCal
         return std::make_shared<S3Credentials>(
             credentials.GetAWSAccessKeyId(),
             credentials.GetAWSSecretKey(),
-            credentials.GetSessionToken());
+            credentials.GetSessionToken(),
+            credentials.GetExpiration().Millis());
     };
 }
 

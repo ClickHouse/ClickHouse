@@ -132,11 +132,16 @@ std::shared_ptr<IStorageCredentials> UnityCatalog::parseS3Credentials(const Poco
     if (!hasValueAndItsNotNone("aws_temp_credentials", response))
         return nullptr;
 
+    std::optional<Int64> expires_at_ms;
+    if (hasValueAndItsNotNone("expiration_time", response))
+        expires_at_ms = response->getValue<Int64>("expiration_time");
+
     const Poco::JSON::Object::Ptr & creds_object = response->getObject("aws_temp_credentials");
     return std::make_shared<S3Credentials>(
         creds_object->get("access_key_id").extract<String>(),
         creds_object->get("secret_access_key").extract<String>(),
-        creds_object->get("session_token").extract<String>());
+        creds_object->get("session_token").extract<String>(),
+        expires_at_ms);
 }
 
 std::shared_ptr<IStorageCredentials> UnityCatalog::parseAzureCredentials(const Poco::JSON::Object::Ptr & response) const

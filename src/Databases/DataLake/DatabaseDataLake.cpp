@@ -1049,6 +1049,8 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
             {
                 LOG_DEBUG(log, "Has credentials");
                 storage_credentials->addCredentialsToEngineArgs(result.args);
+                if (const auto * s3_credentials = dynamic_cast<const DataLake::S3Credentials *>(storage_credentials.get()))
+                    result.vended_credentials_expire_at_ms = s3_credentials->getExpiresAtMs();
             }
             else
             {
@@ -1747,6 +1749,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* with_table_structure */ false,
         /* table_id */ nullptr,
         table_definition_mode);
+    configuration->vended_credentials_expire_at_ms = table_engine_args.vended_credentials_expire_at_ms;
 
 #if USE_HDFS
     if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))
