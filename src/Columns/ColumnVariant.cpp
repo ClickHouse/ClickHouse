@@ -576,9 +576,9 @@ bool ColumnVariant::tryInsert(const DB::Field & x)
 
     if (has_deferred_uint8_variant)
     {
-        for (size_t global_discr = variants.size(); global_discr-- != 0;)
+        for (size_t i = variants.size(); i != 0; --i)
         {
-            const Discriminator local_discr = localDiscriminatorByGlobal(static_cast<Discriminator>(global_discr));
+            const Discriminator local_discr = localDiscriminatorByGlobal(static_cast<Discriminator>(i - 1));
             auto & variant = variants[local_discr];
             if (is_uint8_storage(*variant) && variant->tryInsert(x))
             {

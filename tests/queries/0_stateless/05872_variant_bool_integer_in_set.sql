@@ -26,10 +26,29 @@ SELECT 'nested', [2::UInt32::Variant(Bool, UInt32)] IN ([2]);
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(1+1)');
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, String)', '(2+3)');
 
--- A wrapped `Bool` source keeps the `Bool` alternative.
-SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(true))');
-SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toLowCardinality(true))');
-SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(1+1))');
+-- A wrapped `Bool` source keeps the `Bool` alternative. Expression templates are disabled so that the
+-- single-expression `Field` conversion is used.
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(true))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toLowCardinality(true))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(1+1))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+
+-- A JSON-like `Variant`: an integer constant goes to the integer alternative, not to `Float64`.
+DROP TABLE IF EXISTS t_variant_bool_in_json;
+CREATE TABLE t_variant_bool_in_json (id UInt8, v Variant(Bool, Float64, Int64, String)) ENGINE = Memory;
+INSERT INTO t_variant_bool_in_json VALUES (1, 5), (2, true), (3, 2.5), (4, 'x');
+SELECT 'json_in', id FROM t_variant_bool_in_json WHERE v IN (5) ORDER BY id;
+SELECT 'json_in_true', id FROM t_variant_bool_in_json WHERE v IN (true) ORDER BY id;
+SELECT 'json_in_float', id FROM t_variant_bool_in_json WHERE v IN (2.5) ORDER BY id;
+DROP TABLE t_variant_bool_in_json;
+
+-- Wide integers are converted to the integer alternative, not to `Bool`.
+DROP TABLE IF EXISTS t_variant_bool_in_wide;
+CREATE TABLE t_variant_bool_in_wide (id UInt8, v Variant(Bool, Int64)) ENGINE = Memory;
+INSERT INTO t_variant_bool_in_wide VALUES (1, 2), (2, true);
+SELECT 'wide_uint128', id FROM t_variant_bool_in_wide WHERE v IN (toUInt128(2)) ORDER BY id;
+SELECT 'wide_int256', id FROM t_variant_bool_in_wide WHERE v IN (toInt256(2)) ORDER BY id;
+DROP TABLE t_variant_bool_in_wide;
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, Int64)', '(toUInt128(2))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
 
 -- A `LowCardinality(Bool)` alternative does not take an integer when an integer alternative exists.
 SET allow_suspicious_variant_types = 1;
@@ -37,3 +56,7 @@ SET allow_suspicious_low_cardinality_types = 1;
 SELECT v, variantType(v), toUInt8(variantElement(v, 'LowCardinality(Bool)')) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(1+1)');
 SELECT v, variantType(v) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(true)');
 SELECT v, variantType(v) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(toNullable(true))');
+
+-- `SimpleAggregateFunction(any, Bool)` is stored like `Bool`.
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Int64, SimpleAggregateFunction(any, Bool))', '(1+1)') SETTINGS input_format_values_deduce_templates_of_expressions = 0;
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(CAST(true, \'SimpleAggregateFunction(any, Bool)\'))') SETTINGS input_format_values_deduce_templates_of_expressions = 0;

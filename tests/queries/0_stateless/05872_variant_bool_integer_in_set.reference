@@ -13,6 +13,14 @@ nested	1
 true	Bool
 true	Bool
 2	UInt32
+json_in	1
+json_in_true	2
+json_in_float	3
+wide_uint128	1
+wide_int256	1
+2	Int64
 2	UInt32	\N
 true	LowCardinality(Bool)
 true	LowCardinality(Bool)
+2	Int64
+true	Bool

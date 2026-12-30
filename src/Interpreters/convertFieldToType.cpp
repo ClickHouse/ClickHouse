@@ -1990,14 +1990,16 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// So a `Bool` alternative is only a valid target for a `Bool` `Field`; any other value is converted.
         const bool is_bool_field = src.getType() == Field::Types::Bool;
 
-        /// A `LowCardinality(Bool)` alternative is stored the same way, in the dictionary of `ColumnUInt8`.
-        const auto is_bool_alternative = [](const DataTypePtr & alternative) { return isBool(removeLowCardinality(alternative)); };
+        /// A `LowCardinality(Bool)` or `SimpleAggregateFunction(any, Bool)` alternative is stored the same way.
+        const auto is_bool_type = [](const IDataType & bool_type) { return bool_type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(bool_type); };
+        const auto is_bool_alternative = [&](const DataTypePtr & alternative) { return is_bool_type(*removeLowCardinality(alternative)); };
 
         if (from_type_hint)
         {
-            /// An untagged integer of a `Bool` source, including `Nullable(Bool)` and `LowCardinality(Bool)`, becomes
-            /// a `Bool` `Field` when the `Variant` has a `Bool` alternative, so that it is not taken by an integer alternative.
-            if (!is_bool_field && unwrapNullableAndLowCardinalityHint(from_type_hint)->getName() == "Bool")
+            /// An untagged integer of a `Bool` source, including `Nullable(Bool)`, `LowCardinality(Bool)` and
+            /// `SimpleAggregateFunction(any, Bool)`, becomes a `Bool` `Field` when the `Variant` has a `Bool` alternative,
+            /// so that it is not taken by an integer alternative.
+            if (!is_bool_field && is_bool_type(*unwrapNullableAndLowCardinalityHint(from_type_hint)))
             {
                 for (const auto & alternative : type_variant->getVariants())
                 {
@@ -2060,9 +2062,38 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// exact alternative, so set membership stays consistent with the `=` operator. The
         /// lossy fallback therefore runs only when `strict` is false, and it only rounds floats
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
+        ///
+        /// A `Bool` alternative only accepts a `Bool` result: a conversion of a non-`Bool` value (e.g. of a `UInt128`)
+        /// can return an untagged integer, which would be stored there as a raw byte.
+        ///
+        /// An integer `Field` prefers an integer alternative, like the text parsing of a `Variant` does:
+        /// e.g. 5 in `Variant(Bool, Float64, Int64, String)` goes to `Int64`, not to `Float64`.
+        const auto try_convert = [&](const DataTypePtr & variant, bool strict_conversion) -> Field
+        {
+            Field res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, strict_conversion, convert_inexact_floats && !strict_conversion);
+            if (!res.isNull() && !is_bool_field && res.getType() != Field::Types::Bool && is_bool_alternative(variant))
+                return {};
+            return res;
+        };
+
+        const bool is_integer_field = src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64
+            || src.getType() == Field::Types::UInt128 || src.getType() == Field::Types::Int128
+            || src.getType() == Field::Types::UInt256 || src.getType() == Field::Types::Int256;
+        if (is_integer_field)
+        {
+            for (const auto & variant : type_variant->getVariants())
+            {
+                if (!isInteger(removeLowCardinality(variant)) || is_bool_alternative(variant))
+                    continue;
+                auto res = try_convert(variant, /*strict_conversion=*/true);
+                if (!res.isNull())
+                    return res;
+            }
+        }
+
         for (const auto & variant : type_variant->getVariants())
         {
-            auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/true);
+            auto res = try_convert(variant, /*strict_conversion=*/true);
             if (!res.isNull())
                 return res;
         }
@@ -2071,7 +2102,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             for (const auto & variant : type_variant->getVariants())
             {
-                auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
+                auto res = try_convert(variant, /*strict_conversion=*/false);
                 if (!res.isNull())
                     return res;
             }
