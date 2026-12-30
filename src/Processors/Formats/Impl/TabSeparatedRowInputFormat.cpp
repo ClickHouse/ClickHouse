@@ -169,7 +169,7 @@ void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
 {
     null_as_default_for_field.resize(types.size());
     for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i]);
 }
 
 template <typename Buffer>
@@ -602,8 +602,10 @@ The `TabSeparated` format is convenient for processing data using custom program
 The `TabSeparated` format supports outputting total values (when using WITH TOTALS) and extreme values (when 'extremes' is set to 1). In these cases, the total values and extremes are output after the main data. The main result, total values, and extremes are separated from each other by an empty line. Example:
 
 ```sql
-SELECT EventDate, count() AS c FROM test.hits GROUP BY EventDate WITH TOTALS ORDER BY EventDate FORMAT TabSeparated
+SELECT EventDate, count() AS c FROM datasets.metrica_hits GROUP BY EventDate WITH TOTALS ORDER BY EventDate FORMAT TabSeparated
+```
 
+```response
 2014-03-17      1406958
 2014-03-18      1383658
 2014-03-19      1405797

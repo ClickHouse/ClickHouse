@@ -754,8 +754,8 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         return;
 
     std::vector<StorageID> to_drop = {getTargetTableId()};
-    if (!fixed_uuid)
-        to_drop.push_back(StorageID(to_drop[0].getDatabaseName(), ".tmp" + to_drop[0].getTableName()));
+    if (auto scratch_table_id = getRefreshScratchTableID())
+        to_drop.push_back(*scratch_table_id);
 
     for (const StorageID & inner_table_id : to_drop)
     {
@@ -771,11 +771,24 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         /// (I'm not the author of this code and don't know for sure, just commenting).
         /// (Why not reverse DDLGuard locking order everywhere? Because in another place we lock
         /// DDLGuard for table "<name><suffix>" while holding DDLGuard for table "<name>".)
-        auto table_exists = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext()) != nullptr;
-        if (table_exists)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
-                                                   sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
+        auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext());
+        if (!inner_table)
+            continue;
+
+        /// Do not hold the table while it is being dropped.
+        inner_table.reset();
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                                               sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
     }
+}
+
+std::optional<StorageID> StorageMaterializedView::getRefreshScratchTableID() const
+{
+    if (!has_inner_table || fixed_uuid)
+        return {};
+
+    auto target_id = getTargetTableId();
+    return StorageID(target_id.getDatabaseName(), ".tmp" + target_id.getTableName());
 }
 
 void StorageMaterializedView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
@@ -796,10 +809,9 @@ void StorageMaterializedView::checkTableSizeBelowDropLimit(ContextPtr query_cont
     /// table name. We must size-check every table that the implicit drop could delete,
     /// otherwise the zeroed `max_table_size_to_drop` context would silently bypass the
     /// guard for a non-empty `.tmp.inner...` produced by a previous refresh.
-    auto target_id = getTargetTableId();
-    std::vector<StorageID> to_check = {target_id};
-    if (!fixed_uuid)
-        to_check.push_back(StorageID(target_id.getDatabaseName(), ".tmp" + target_id.getTableName()));
+    std::vector<StorageID> to_check = {getTargetTableId()};
+    if (auto scratch_table_id = getRefreshScratchTableID())
+        to_check.push_back(*scratch_table_id);
 
     for (const StorageID & inner_id : to_check)
     {
