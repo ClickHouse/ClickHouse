@@ -1144,8 +1144,7 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Chunk & chunk) const
     if (!right_condition_position)
         return false;
 
-    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(
-        chunk.getColumns()[*right_condition_position], hash_join_sample_block.getByPosition(*right_condition_position).type);
+    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(chunk.getColumns()[*right_condition_position]);
     if (mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
         return false;
     for (size_t row = 0, rows = chunk.getNumRows(); row < rows; ++row)

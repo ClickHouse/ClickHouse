@@ -1404,7 +1404,7 @@ bool HashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool is_saved
 
             const auto condition_position = clause.right_condition ? std::optional(source_position(*clause.right_condition)) : std::nullopt;
             auto join_mask_col = condition_position
-                ? JoinCommon::getColumnAsMask(source_columns[*condition_position], header.getByPosition(*condition_position).type)
+                ? JoinCommon::getColumnAsMask(source_columns[*condition_position])
                 : JoinCommon::JoinMask(true, source_rows);
             /// Save blocks that do not hold conditions in ON section
             ColumnUInt8::MutablePtr not_joined_map = nullptr;

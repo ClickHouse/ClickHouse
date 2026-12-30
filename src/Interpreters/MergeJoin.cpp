@@ -67,7 +67,7 @@ ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t
     auto null_map = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
 
     const auto join_mask = condition
-        ? JoinCommon::getColumnAsMask(block.getByPosition(*condition).column, block.getByPosition(*condition).type)
+        ? JoinCommon::getColumnAsMask(block.getByPosition(*condition).column)
         : JoinCommon::JoinMask(true, res_size);
     for (size_t i = 0; i < res_size; ++i)
         null_map->getData()[i] = join_mask.isRowFiltered(i);

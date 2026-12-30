@@ -26,14 +26,13 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
 {
     constexpr JoinFeatures<KIND, STRICTNESS, MapsTemplate> join_features;
 
-    const Block & left_header = *join.getJoinSpec().left_header;
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
         disjuncts.reserve(join.clauses.size());
         for (const auto & clause : join.clauses)
             disjuncts.emplace_back(
-                JoinOnKeyColumns(block, left_header, clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
+                JoinOnKeyColumns(block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
         left_block_state.key_type = join.keyType();
     }
     else if (left_block_state.key_type != join.keyType())
@@ -116,7 +115,6 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
         std::move(block),
         HashJoinResult::Properties{
             *join.parameters,
-            left_header,
             join.required_right_keys,
             join.required_right_keys_sources,
             join.requiredAsofKey(),

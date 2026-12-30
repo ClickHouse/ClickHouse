@@ -35,9 +35,9 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
-    /// The positions are positions in `block`, which has the columns of `left_header`.
+    /// The positions are positions in `left_chunk`.
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const Block & left_header, const VectorWithMemoryTracking<size_t> & key_positions,
+        const Chunk & left_chunk, const VectorWithMemoryTracking<size_t> & key_positions,
         std::optional<size_t> condition_position, bool keep_lowcardinality = false);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same

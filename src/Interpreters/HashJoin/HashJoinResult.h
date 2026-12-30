@@ -20,8 +20,6 @@ public:
     struct Properties
     {
         const JoinParameters & parameters;
-        /// The header of the left block.
-        const Block & left_header;
         const Block & required_right_keys;
         /// The position in a left block of the left key that has the values of each column of `required_right_keys`.
         const VectorWithMemoryTracking<size_t> & required_right_keys_sources;

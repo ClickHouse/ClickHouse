@@ -177,7 +177,7 @@ void addDefaultValues(IColumn & column, const DataTypePtr & type, size_t count);
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
-JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type);
+JoinMask getColumnAsMask(const ColumnPtr & column);
 
 /// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the positions in `sample_block`
 /// of its columns.

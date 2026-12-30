@@ -655,12 +655,11 @@ static ColumnPtr castToBoolColumn(ColumnPtr column)
     return column;
 }
 
-JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type)
+JoinMask getColumnAsMask(const ColumnPtr & column)
 {
     const size_t num_rows = column->size();
 
-    DataTypePtr col_type = recursiveRemoveLowCardinality(type);
-    if (isNothing(col_type))
+    if (column->getDataType() == TypeIndex::Nothing)
         return JoinMask(false, num_rows);
 
     if (const auto * const_cond = checkAndGetColumn<ColumnConst>(&*column))
@@ -671,7 +670,7 @@ JoinMask getColumnAsMask(const ColumnPtr & column, const DataTypePtr & type)
     ColumnPtr join_condition_col = materializeColumn(column);
     if (const auto * nullable_col = typeid_cast<const ColumnNullable *>(join_condition_col.get()))
     {
-        if (isNothing(assert_cast<const DataTypeNullable &>(*col_type).getNestedType()))
+        if (nullable_col->getNestedColumn().getDataType() == TypeIndex::Nothing)
             return JoinMask(false, num_rows);
 
         auto nested_column = castToBoolColumn(nullable_col->getNestedColumnPtr());

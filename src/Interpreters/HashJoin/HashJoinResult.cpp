@@ -140,7 +140,7 @@ static Chunk appendRightColumns(
         else
         {
             const size_t source = properties.required_right_keys_sources[i];
-            const auto & left_key = properties.left_header.getByPosition(source);
+            const auto & left_key = parameters.spec->left_header->getByPosition(source);
             const auto * filter_ptr = properties.need_filter ? nullptr : &filter;
             result.push_back(copyLeftKeyColumnToRight(right_key.type, {result[source], left_key.type, left_key.name}, filter_ptr));
         }
@@ -428,7 +428,7 @@ static size_t getCopiedRightKeysBytesPerRow(const Chunk & chunk, const HashJoinR
             continue;
 
         const size_t source = properties.required_right_keys_sources[i];
-        const auto & source_type = properties.left_header.getByPosition(source).type;
+        const auto & source_type = properties.parameters.spec->left_header->getByPosition(source).type;
         size_t key_bytes = getMaterializedByteSize(*chunk.getColumns()[source]);
         /// A nullability change is not a cast, but a cast to a fixed-size type can widen every value,
         /// e.g. String to FixedString.

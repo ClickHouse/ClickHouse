@@ -8,18 +8,17 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Block & left_header, const VectorWithMemoryTracking<size_t> & key_positions,
+    const Chunk & left_chunk, const VectorWithMemoryTracking<size_t> & key_positions,
     std::optional<size_t> condition_position, bool keep_lowcardinality)
     /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
     /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
     : materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceChunk().getColumns(), key_positions)
-          : JoinCommon::materializeColumns(block.getSourceChunk().getColumns(), key_positions))
+          ? JoinCommon::materializeColumnsKeepLowCardinality(left_chunk.getColumns(), key_positions)
+          : JoinCommon::materializeColumns(left_chunk.getColumns(), key_positions))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
     , join_mask_column(condition_position
-          ? JoinCommon::getColumnAsMask(
-                block.getSourceChunk().getColumns()[*condition_position], left_header.getByPosition(*condition_position).type)
-          : JoinCommon::JoinMask(true, block.getSourceChunk().getNumRows()))
+          ? JoinCommon::getColumnAsMask(left_chunk.getColumns()[*condition_position])
+          : JoinCommon::JoinMask(true, left_chunk.getNumRows()))
 {
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
