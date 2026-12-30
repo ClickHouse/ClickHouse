@@ -9,6 +9,10 @@ doc_type: 'reference'
 
 ## Customer-managed virtual network (BYO-VNet) for Azure {#customer-managed-vnet-azure}
 
+<Note>
+Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before you prepare network resources or change onboarding permissions as described below.
+</Note>
+
 If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network instead of having ClickHouse Cloud provision a new one, follow the steps below. ClickHouse then observes your network and joins its subnets rather than creating network resources, giving you control over your network topology, egress path, and address space.
 
 <Steps>
@@ -19,7 +23,7 @@ In a [region supported by ClickHouse BYOC](/products/cloud/reference/supported-r
 | Subnet | Minimum size | Delegation | Also required |
 |--------|--------------|------------|---------------|
 | **Node** | `/27` (larger is recommended, e.g. `/24`) | None | The egress path for your chosen `outboundType` — see the next step. |
-| **Pod** | `/25` | `Microsoft.ContainerService/managedClusters` | Azure CNI assigns every pod a real virtual-network IP, so size this for your target pod count. |
+| **Pod** | `/25` | `Microsoft.ContainerService/managedClusters` | The same egress path as the node subnet. Azure CNI assigns every pod a real virtual-network IP, so size this for your target pod count. |
 | **API server** (optional, for a private API server) | `/28` | `Microsoft.ContainerService/managedClusters` | Used only for [API Server VNet Integration](https://learn.microsoft.com/en-us/azure/aks/api-server-vnet-integration). |
 | **Private Link** (optional, for private link) | `/28` | None | `privateLinkServiceNetworkPolicies` set to `Disabled`, so the ingress Private Link Service can be created. |
 
@@ -30,17 +34,17 @@ Sizes are minimums. Larger ranges are fine and recommended for the node and pod 
 
 **Egress (`outboundType`)**
 
-Unlike EKS and GKE, Azure Kubernetes Service (AKS) requires you to state how cluster nodes reach the internet, so you choose an `outboundType` and prepare the node subnet to match:
+Unlike EKS and GKE, Azure Kubernetes Service (AKS) requires you to state how cluster nodes reach the internet, so you choose an `outboundType` and prepare **both** the node and pod subnets to match. Azure CNI places pods in their own subnet, and NAT gateway and route table associations apply per subnet, so configuring only the node subnet leaves pods without outbound connectivity:
 
-- **`userAssignedNATGateway`** (the default): attach a NAT gateway to the node subnet. Create a NAT gateway with public IP addresses of the matching SKU — a `StandardV2` NAT gateway with `StandardV2` public IPs for zone redundancy, or a `Standard` NAT gateway with `Standard` public IPs (zonal, not zone-redundant) — and associate it with the node subnet. Azure does not accept `Standard` public IPs on a `StandardV2` NAT gateway; see [NAT gateway requirements](https://learn.microsoft.com/en-us/azure/reliability/reliability-nat-gateway#requirements).
-- **`userDefinedRouting`**: attach a route table to the node subnet with a `0.0.0.0/0` route to your firewall or network virtual appliance. Use this when all egress must flow through your own inspection point.
+- **`userAssignedNATGateway`** (the default): attach a NAT gateway to both the node and pod subnets. Create a NAT gateway with public IP addresses of the matching SKU — a `StandardV2` NAT gateway with `StandardV2` public IPs for zone redundancy, or a `Standard` NAT gateway with `Standard` public IPs (zonal, not zone-redundant) — and associate it with both subnets. AKS rejects cluster creation if the pod subnet is not associated with a NAT gateway. Azure does not accept `Standard` public IPs on a `StandardV2` NAT gateway; see [NAT gateway requirements](https://learn.microsoft.com/en-us/azure/reliability/reliability-nat-gateway#requirements).
+- **`userDefinedRouting`**: attach a route table to both the node and pod subnets with a `0.0.0.0/0` route to your firewall or network virtual appliance. Use this when all egress must flow through your own inspection point.
 
 Outbound access is required either way, and two things depend on it:
 
 - **Tailscale.** ClickHouse BYOC components register with the Tailscale control plane, which provides secure, zero-trust networking for private management operations without requiring inbound public access.
 - **Container images.** Some images the deployment runs are not mirrored into the BYOC registry, including community images, and are pulled from their upstream registries.
 
-A node subnet with no outbound path will not finish provisioning; pre-flight validation checks that the node subnet has the egress path for your `outboundType`.
+A network whose node or pod subnet has no outbound path will not finish provisioning; pre-flight validation checks that the node subnet has the egress path for your `outboundType`.
 
 **AKS service CIDR**
 
@@ -61,7 +65,7 @@ Onboard your subscription with the [ClickHouse BYOC Azure onboarding Terraform m
 When you set up the infrastructure, ClickHouse Cloud automatically runs [pre-flight validation](/products/bring-your-own-cloud/onboarding/standard#preflight-validation) before provisioning. It checks that the provisioner has the required permissions, and it validates the virtual network you bring: that the network and subnets resolve and belong to the network, that each subnet is large enough and has the correct delegation, that the Private Link subnet disables network policies, that the AKS service CIDR does not overlap the network, and that the node subnet has the egress path for your `outboundType`. If anything is missing, setup halts with the specific issues to fix.
 </Note>
 
-When setting up new infrastructure, select the option to use an existing virtual network and provide:
+Once Azure BYO-VNet is enabled for your organization, when setting up new infrastructure, select the option to use an existing virtual network and provide:
 
 1. The **virtual network resource ID**.
 2. The **node** and **pod** subnet resource IDs (and the **API server** and **Private Link** subnet IDs if you created them).
