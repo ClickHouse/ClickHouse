@@ -1743,6 +1743,14 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
 }
 
+DataTypePtr IcebergSchemaProcessor::getFieldTypeFromIcebergField(const Poco::JSON::Object::Ptr & field)
+{
+    /// A throwaway processor: with is_subfield_of_root left false nothing is written to the
+    /// per-schema caches, so this cannot disturb the state of a live processor.
+    IcebergSchemaProcessor processor;
+    return processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+}
+
 DataTypePtr IcebergSchemaProcessor::getComplexTypeFromObject(
     const Poco::JSON::Object::Ptr & type, String & current_full_name, Names & current_path, bool is_subfield_of_root)
 {
