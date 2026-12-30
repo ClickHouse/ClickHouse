@@ -109,7 +109,7 @@ public:
     /// must not depend on the key being loadable.
     MetadataStorageProperties getMetadataStorageProperties();
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// Describes the key of the metadata storage, which must be encrypted (see
     /// `MetadataStorageProperties::is_encrypted`), see
     /// NamedCollectionsMetadataStorage::getEncryptionKeyInfo. Loads the key if it is not loaded

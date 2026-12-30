@@ -1,6 +1,7 @@
 #include <IO/FileEncryptionKeys.h>
 
-#if USE_SSL
+#include "config.h"
+
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 
@@ -252,5 +253,3 @@ Keys parseKeysFromConfig(const Poco::Util::AbstractConfiguration & config, const
 }
 
 }
-
-#endif

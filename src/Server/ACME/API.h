@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
 #include <Common/Crypto/KeyPair.h>
 #include <Common/Crypto/X509Certificate.h>
 #include <Common/ProxyConfiguration.h>
@@ -103,5 +100,4 @@ private:
 
 }
 }
-#endif
 
