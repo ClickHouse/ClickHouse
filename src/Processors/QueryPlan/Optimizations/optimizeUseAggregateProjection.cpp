@@ -1758,7 +1758,8 @@ UseProjectionsResult optimizeUseAggregateProjections(
                     continue;
                 }
 
-                if (best_candidate == nullptr || best_candidate->sum_cost > candidate.sum_cost)
+                if (best_candidate == nullptr
+                    || (best_candidate->sum_cost > candidate.sum_cost && !projectionCostsEqual(best_candidate->sum_cost, candidate.sum_cost)))
                     best_candidate = &candidate;
             }
         }

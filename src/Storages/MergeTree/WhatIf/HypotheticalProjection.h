@@ -31,6 +31,9 @@ struct HypotheticalProjection
         /// the optimizer weighs a mark of the projection as this many marks of the base table,
         /// less than one for a projection with a smaller `index_granularity`, see `ProjectionCandidate::sum_cost`
         double projection_mark_weight = 1;
+        /// the cost of the read in marks of the base table that the optimizer compared with `parent_marks`,
+        /// see `ProjectionCandidate::sum_cost`
+        double cost = 0;
         bool chosen = false;
         /// the optimizer weighed the projection for this query
         bool weighed = false;

@@ -1,0 +1,5 @@
+└──ReadFromMergeTree (default.t_finer)
+└──ReadFromMergeTree (p_b)
+707143
+marks_span: 4 to 5
+verdict: not chosen

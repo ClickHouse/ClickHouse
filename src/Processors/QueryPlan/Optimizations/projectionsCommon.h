@@ -31,7 +31,10 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
 /// reads none or `wins_tie` holds.
 bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie);
 /// The same with the marks of the projection that can be fractional, see `ProjectionCandidate::sum_cost`.
+/// Equal costs within the rounding errors of their computation also count as a tie.
 bool projectionBeatsParent(double projection_marks, size_t parent_marks, bool wins_tie);
+/// Whether two costs of reads in marks, see `ProjectionCandidate::sum_cost`, are equal up to the rounding errors.
+bool projectionCostsEqual(double lhs, double rhs);
 
 struct ProjectionCandidate;
 

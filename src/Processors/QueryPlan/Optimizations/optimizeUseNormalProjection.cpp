@@ -743,9 +743,17 @@ UseProjectionsResult optimizeUseNormalProjections(
                 continue;
 
             bool sort_order_helps = projection_sort_order_useful(candidate.projection);
-            if (best_candidate == nullptr
-                || candidate.sum_cost < best_candidate->sum_cost
-                || (candidate.sum_cost == best_candidate->sum_cost && sort_order_helps && !projection_sort_order_useful(best_candidate->projection)))
+            if (best_candidate == nullptr)
+            {
+                best_candidate = &candidate;
+                continue;
+            }
+            if (projectionCostsEqual(candidate.sum_cost, best_candidate->sum_cost))
+            {
+                if (sort_order_helps && !projection_sort_order_useful(best_candidate->projection))
+                    best_candidate = &candidate;
+            }
+            else if (candidate.sum_cost < best_candidate->sum_cost)
                 best_candidate = &candidate;
         }
     };
