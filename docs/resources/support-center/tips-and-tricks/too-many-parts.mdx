@@ -35,7 +35,7 @@ ClickHouse will throw a "Too many parts" error to prevent severe performance deg
 
 This query monitors table fragmentation by analyzing part counts and sizes across all active tables. It identifies tables with excessive or undersized parts that may need merge optimization. Use this regularly to catch fragmentation issues before they impact query performance.
 
-```sql runnable editable
+```sql
 -- Challenge: Replace with your actual database and table names for production use
 -- Experiment: Adjust the part count thresholds (1000, 500, 100) based on your system
 SELECT 

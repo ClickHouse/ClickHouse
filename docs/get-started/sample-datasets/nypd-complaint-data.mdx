@@ -563,6 +563,8 @@ WHERE name = 'NYPD_Complaint'
 
 ## Run some queries {#run-queries}
 
+Try these queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To run them on the table you loaded, replace `datasets.nypd_complaints` with `NYPD_Complaint`.
+
 ### Query 1. Compare the number of complaints by month {#query-1-compare-the-number-of-complaints-by-month}
 
 ```sql title="Query"
@@ -570,7 +572,7 @@ SELECT
     dateName('month', date_reported) AS month,
     count() AS complaints,
     bar(complaints, 0, 50000, 80)
-FROM NYPD_Complaint
+FROM datasets.nypd_complaints
 GROUP BY month
 ORDER BY complaints DESC
 ```
@@ -603,7 +605,7 @@ SELECT
     borough,
     count() AS complaints,
     bar(complaints, 0, 125000, 60)
-FROM NYPD_Complaint
+FROM datasets.nypd_complaints
 GROUP BY borough
 ORDER BY complaints DESC
 ```

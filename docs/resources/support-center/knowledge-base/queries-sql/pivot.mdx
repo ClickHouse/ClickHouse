@@ -95,21 +95,21 @@ FROM values;
 Hopefully that's given you an idea of how these function combinators work.
 
 ## Real-World Application: UK housing prices dataset {#real-world-application-uk-housing-prices-dataset}
-Now we're going to use them on a bigger dataset in the [ClickHouse SQL playground](https://clickhouse.com/blog/announcing-the-new-sql-playground).
+Now try these combinators on a larger dataset on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets).
 
 We can connect to the playground using clickhouse-client:
 
 ```bash
 clickhouse client -m \
-  -h sql-clickhouse.clickhouse.com \
-  -u demo \
+  -h play.clickhouse.com \
+  -u play \
   --secure
 ```
 
 We're going to query the `uk_price_paid` table, so let's explore the data in that table:
 
 ```sql
-SELECT * FROM uk.uk_price_paid LIMIT 1 FORMAT Vertical;
+SELECT * FROM datasets.uk_price_paid LIMIT 1 FORMAT Vertical;
 ```
 
 ```text
@@ -142,7 +142,7 @@ WITH year(toStartOfInterval(date, toIntervalYear(10))) AS year
 SELECT
     county,
     medianMap(map(year, price)) AS medianPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 GROUP BY ALL
 ORDER BY max(price) DESC
 LIMIT 10;
@@ -171,7 +171,7 @@ WITH year(toStartOfInterval(date, toIntervalYear(10))) AS year
 SELECT
     county,
     medianMap(map(year, price)) AS medianPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 WHERE year >= 2010
 GROUP BY ALL
 ORDER BY max(price) DESC
@@ -202,7 +202,7 @@ SELECT
     county,
     medianMap(map(year, price)) AS medianPrices,
     maxMap(map(year, price)) AS maxPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 WHERE year >= 2010
 GROUP BY ALL
 ORDER BY max(price) DESC
@@ -234,7 +234,7 @@ SELECT
     county,
     medianMap(map(year, price)) AS medianPrices,
     mapApply((k, v) -> (k, floor(v)), avgMap(map(year, price))) AS avgPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 WHERE year >= 2010
 GROUP BY ALL
 ORDER BY max(price) DESC
@@ -266,7 +266,7 @@ SELECT
     county,
     district,
     medianMap(map(year, price)) AS medianPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 WHERE year >= 2010
 GROUP BY ALL
 ORDER BY max(price) DESC
@@ -295,7 +295,7 @@ WITH year(toStartOfInterval(date, toIntervalYear(10))) AS year
 SELECT
     year,
     medianMap(map(postcode1 || ' ' || postcode2, price)) AS medianPrices
-FROM uk.uk_price_paid
+FROM datasets.uk_price_paid
 WHERE postcode1 LIKE 'NP1'
 GROUP BY ALL;
 ```

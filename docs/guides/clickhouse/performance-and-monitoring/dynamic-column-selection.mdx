@@ -8,7 +8,7 @@ keywords: ['dynamic column selection', 'regular expressions', 'APPLY modifier', 
 
 [Dynamic column selection](/reference/statements/select/index#dynamic-column-selection) is a powerful but underutilized ClickHouse feature that allows you to select columns using regular expressions instead of naming each column individually. You can also apply functions to matching columns using the `APPLY` modifier, making it incredibly useful for data analysis and transformation tasks.
 
-We're going to learn how to use this feature with help from the [New York taxis dataset](/get-started/sample-datasets/nyc-taxi), which you can also find in the [ClickHouse SQL playground](https://sql.clickhouse.com?query=LS0gRGF0YXNldCBjb250YWluaW5nIHRheGkgcmlkZSBkYXRhIGluIE5ZQyBmcm9tIDIwMDkuIE1vcmUgaW5mbyBoZXJlOiBodHRwczovL2NsaWNraG91c2UuY29tL2RvY3MvZW4vZ2V0dGluZy1zdGFydGVkL2V4YW1wbGUtZGF0YXNldHMvbnljLXRheGkKU0VMRUNUICogRlJPTSBueWNfdGF4aS50cmlwcyBMSU1JVCAxMDA).
+We're going to learn how to use this feature with help from the [New York taxis dataset](/get-started/sample-datasets/nyc-taxi) on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets).
 
 <Frame>
 <iframe src="https://www.youtube.com/embed/moabRqqHNo4?si=jgmInV-u3UxtLvMS" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
@@ -19,12 +19,10 @@ We're going to learn how to use this feature with help from the [New York taxis 
 Let's start with a common scenario: selecting only the columns that contain `_amount` from the NYC taxi dataset. Instead of manually typing each column name, we can use the `COLUMNS` expression with a regular expression:
 
 ```sql
-FROM nyc_taxi.trips
+FROM datasets.nyc_taxi_trips
 SELECT COLUMNS('.*_amount')
 LIMIT 10;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudCcpCkZST00gbnljX3RheGkudHJpcHMKTElNSVQgMTA7&run_query=true)
 
 This query returns the first 10 rows, but only for columns whose names match the pattern `.*_amount` (any characters followed by "_amount").
 
@@ -48,12 +46,10 @@ We can update the regular expression to include those:
 
 ```sql
 SELECT COLUMNS('.*_amount|fee|tax')
-FROM nyc_taxi.trips
+FROM datasets.nyc_taxi_trips
 ORDER BY rand() 
 LIMIT 3;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykKRlJPTSBueWNfdGF4aS50cmlwcwpPUkRFUiBCWSByYW5kKCkgCkxJTUlUIDM7&run_query=true)
 
 ```text
    ┌─fare_amount─┬─mta_tax─┬─tip_amount─┬─tolls_amount─┬─ehail_fee─┬─total_amount─┐
@@ -71,11 +67,9 @@ We can combine multiple column patterns in a single query:
 SELECT 
     COLUMNS('.*_amount'),
     COLUMNS('.*_date.*')
-FROM nyc_taxi.trips
+FROM datasets.nyc_taxi_trips
 LIMIT 5;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIAogICAgQ09MVU1OUygnLipfYW1vdW50JyksCiAgICBDT0xVTU5TKCcuKl9kYXRlLionKQpGUk9NIG55Y190YXhpLnRyaXBzCkxJTUlUIDU7&run_query=true)
 
 ```text
    ┌─fare_amount─┬─tip_amount─┬─tolls_amount─┬─total_amount─┬─pickup_date─┬─────pickup_datetime─┬─dropoff_date─┬────dropoff_datetime─┐
@@ -94,10 +88,8 @@ For example, if we wanted to find the maximum value of each of those columns, we
 
 ```sql
 SELECT COLUMNS('.*_amount|fee|tax') APPLY(max)
-FROM nyc_taxi.trips;
+FROM datasets.nyc_taxi_trips;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykgQVBQTFkobWF4KQpGUk9NIG55Y190YXhpLnRyaXBzOw&run_query=true)
 
 ```text
    ┌─max(fare_amount)─┬─max(mta_tax)─┬─max(tip_amount)─┬─max(tolls_amount)─┬─max(ehail_fee)─┬─max(total_amount)─┐
@@ -109,10 +101,8 @@ Or maybe, we’d like to see the average instead:
 
 ```sql
 SELECT COLUMNS('.*_amount|fee|tax') APPLY(avg)
-FROM nyc_taxi.trips
+FROM datasets.nyc_taxi_trips
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykgQVBQTFkoYXZnKQpGUk9NIG55Y190YXhpLnRyaXBzOw&run_query=true)
 
 ```text
    ┌─avg(fare_amount)─┬───────avg(mta_tax)─┬────avg(tip_amount)─┬──avg(tolls_amount)─┬──────avg(ehail_fee)─┬──avg(total_amount)─┐
@@ -124,10 +114,8 @@ Those values contain a lot of decimal places, but luckily we can fix that by cha
 
 ```sql
 SELECT COLUMNS('.*_amount|fee|tax') APPLY(avg) APPLY(round)
-FROM nyc_taxi.trips;
+FROM datasets.nyc_taxi_trips;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykgQVBQTFkoYXZnKSBBUFBMWShyb3VuZCkKRlJPTSBueWNfdGF4aS50cmlwczs&run_query=true)
 
 ```text
    ┌─round(avg(fare_amount))─┬─round(avg(mta_tax))─┬─round(avg(tip_amount))─┬─round(avg(tolls_amount))─┬─round(avg(ehail_fee))─┬─round(avg(total_amount))─┐
@@ -139,10 +127,8 @@ But that rounds the averages to whole numbers. If we want to round to, say, 2 de
 
 ```sql
 SELECT COLUMNS('.*_amount|fee|tax') APPLY(avg) APPLY(x -> round(x, 2))
-FROM nyc_taxi.trips;
+FROM datasets.nyc_taxi_trips;
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=U0VMRUNUIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykgQVBQTFkgYXZnIEFQUExZIHggLT4gcm91bmQoeCwgMikKRlJPTSBueWNfdGF4aS50cmlwcw&run_query=true)
 
 ```text
    ┌─round(avg(fare_amount), 2)─┬─round(avg(mta_tax), 2)─┬─round(avg(tip_amount), 2)─┬─round(avg(tolls_amount), 2)─┬─round(avg(ehail_fee), 2)─┬─round(avg(total_amount), 2)─┐
@@ -155,7 +141,7 @@ FROM nyc_taxi.trips;
 So far so good. But let’s say we want to adjust one of the values, while leaving the other ones as they're. For example, maybe we want to double the total amount and divide the MTA tax by 1.1. We can do that by using the [`REPLACE`](/reference/statements/select/index) modifier, which will replace a column while leaving the other ones as they're.
 
 ```sql
-FROM nyc_taxi.trips 
+FROM datasets.nyc_taxi_trips
 SELECT 
   COLUMNS('.*_amount|fee|tax')
   REPLACE(
@@ -165,8 +151,6 @@ SELECT
   APPLY(avg)
   APPLY(col -> round(col, 2));
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=RlJPTSBueWNfdGF4aS50cmlwcyAKU0VMRUNUIAogIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykKICBSRVBMQUNFKAogICAgdG90YWxfYW1vdW50KjIgQVMgdG90YWxfYW1vdW50LAogICAgbXRhX3RheC8xLjEgQVMgbXRhX3RheAogICkgCiAgQVBQTFkoYXZnKQogIEFQUExZKGNvbCAtPiByb3VuZChjb2wsIDIpKTs&run_query=true)
 
 ```text
    ┌─round(avg(fare_amount), 2)─┬─round(avg(di⋯, 1.1)), 2)─┬─round(avg(tip_amount), 2)─┬─round(avg(tolls_amount), 2)─┬─round(avg(ehail_fee), 2)─┬─round(avg(mu⋯nt, 2)), 2)─┐
@@ -179,7 +163,7 @@ SELECT
 We can also choose to exclude a field by using the [`EXCEPT`](/reference/statements/select/index) modifier. For example, to remove the `tolls_amount` column, we would write the following query:
 
 ```sql
-FROM nyc_taxi.trips 
+FROM datasets.nyc_taxi_trips
 SELECT 
   COLUMNS('.*_amount|fee|tax') EXCEPT(tolls_amount)
   REPLACE(
@@ -189,8 +173,6 @@ SELECT
   APPLY(avg)
   APPLY(col -> round(col, 2));
 ```
-
-> [Try this query in the SQL playground](https://sql.clickhouse.com?query=RlJPTSBueWNfdGF4aS50cmlwcyAKU0VMRUNUIAogIENPTFVNTlMoJy4qX2Ftb3VudHxmZWV8dGF4JykgRVhDRVBUKHRvbGxzX2Ftb3VudCkKICBSRVBMQUNFKAogICAgdG90YWxfYW1vdW50KjIgQVMgdG90YWxfYW1vdW50LAogICAgbXRhX3RheC8xLjEgQVMgbXRhX3RheAogICkgCiAgQVBQTFkoYXZnKQogIEFQUExZKGNvbCAtPiByb3VuZChjb2wsIDIpKTs&run_query=true)
 
 ```text
    ┌─round(avg(fare_amount), 2)─┬─round(avg(di⋯, 1.1)), 2)─┬─round(avg(tip_amount), 2)─┬─round(avg(ehail_fee), 2)─┬─round(avg(mu⋯nt, 2)), 2)─┐

@@ -7,8 +7,14 @@ title: 'ClickHouse playground'
 doc_type: 'guide'
 ---
 
-[ClickHouse Playground](https://sql.clickhouse.com) allows people to experiment with ClickHouse by running queries instantly, without setting up their server or cluster.
-Several example datasets are available in Playground.
+[ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) allows people to experiment with ClickHouse by running queries instantly, without setting up their server or cluster.
+Click **Run** on a SQL example to execute it here in the documentation. Use **Open in ClickHouse Play** to continue editing in a separate tab.
+
+To see the available tables, run the following query.
+
+```sql
+SHOW TABLES FROM datasets
+```
 
 You can make queries to Playground using any HTTP client, for example [curl](https://curl.haxx.se) or [wget](https://www.gnu.org/software/wget/), or set up a connection using [JDBC](/integrations/language-clients/java/jdbc) or [ODBC](/concepts/features/interfaces/odbc) drivers. More information about software products that support ClickHouse is available [here](/integrations/home).
 
@@ -19,6 +25,7 @@ You can make queries to Playground using any HTTP client, for example [curl](htt
 | HTTPS endpoint      | `https://play.clickhouse.com:443/` |
 | Native TCP endpoint | `play.clickhouse.com:9440`         |
 | User                | `explorer` or `play`               |
+| Database            | `datasets`                         |
 | Password            | (empty)                            |
 
 ## Limitations {#limitations}
@@ -37,13 +44,13 @@ To avoid the read-only limitations and experiment with loading your own data, yo
 HTTPS endpoint example with `curl`:
 
 ```bash
-curl "https://play.clickhouse.com/?user=explorer" --data-binary "SELECT 'Play ClickHouse'"
+curl "https://play.clickhouse.com/?user=play&database=datasets" --data-binary "SELECT count() FROM datasets.amazon_reviews"
 ```
 
 TCP endpoint example with [ClickHouse client](/concepts/features/interfaces/client):
 
 ```bash
-clickhouse client --secure --host play.clickhouse.com --user explorer
+clickhouse client --secure --host play.clickhouse.com --user play --database datasets
 ```
 
 ## Playground specifications {#specifications}
