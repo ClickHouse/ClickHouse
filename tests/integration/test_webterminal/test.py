@@ -621,7 +621,24 @@ def test_first_prompt_does_not_wait_long_for_history():
                 sock.close()
         assert "toTypeName" in output, f"no hint from the history: {output!r}"
 
+        # The model is built in the background: the session works while the build is paused.
+        instance.query("SYSTEM ENABLE FAILPOINT autocomplete_pause_before_model_build")
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(sock, auth)
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"the prompt waits for the model: {output!r}"
+            instance.query("SYSTEM WAIT FAILPOINT autocomplete_pause_before_model_build PAUSE", timeout=20)
+            _ws_send_binary(sock, b"SELECT 1234 + 1\r")
+            output = _read_pty_until(sock, timeout=20, marker="1235")
+            assert "1235" in output, f"the embedded client does not respond: {output!r}"
+        finally:
+            # The end of the session waits for the paused thread, so the failpoint is disabled first.
+            instance.query("SYSTEM DISABLE FAILPOINT autocomplete_pause_before_model_build")
+            sock.close()
+
         # The user has at least three queries in the history, so reading it takes a minute or more.
+        policy_time = instance.query("SELECT now64(6)").strip()
         instance.query(
             "CREATE ROW POLICY slow_history ON system.user_query_log USING sleepEachRow(30) = 0 TO history_reader"
         )
@@ -630,6 +647,9 @@ def test_first_prompt_does_not_wait_long_for_history():
             _ws_send_text(sock, auth)
             output = _read_pty_until(sock, timeout=20, marker=":) ")
             assert ":) " in output, f"the prompt waits for the history: {output!r}"
+            assert "Cannot load data for command line autocomplete" not in output, (
+                f"the stopped read is reported as a failure: {output!r}"
+            )
 
             # The connection of the session is usable after the history query was cancelled.
             _ws_send_binary(sock, b"SELECT 1234 + 1\r")
@@ -641,6 +661,14 @@ def test_first_prompt_does_not_wait_long_for_history():
                 "SELECT count() FROM system.processes WHERE user = 'history_reader' AND query LIKE '%autocomplete history seed%'",
                 "0",
             )
+            instance.query("SYSTEM FLUSH LOGS query_log")
+            stopped = instance.query(
+                "SELECT count() FROM system.query_log WHERE user = 'history_reader' "
+                "AND query LIKE '%autocomplete history seed%' "
+                "AND errorCodeToName(exception_code) = 'QUERY_WAS_CANCELLED' "
+                f"AND event_time_microseconds >= toDateTime64('{policy_time}', 6)"
+            )
+            assert int(stopped) > 0, "the history query was not stopped by the time limit"
         finally:
             sock.close()
     finally:

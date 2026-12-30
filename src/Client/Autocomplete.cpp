@@ -6,6 +6,7 @@
 #include <Client/LocalConnection.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
@@ -28,6 +29,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char autocomplete_pause_before_model_build[];
+}
 
 namespace Setting
 {
@@ -98,7 +104,8 @@ constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
 constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
 
 /// How long the history is read through the connection of the session: the user is waiting for the
-/// prompt meanwhile. The query takes longer only on a slow or busy server.
+/// prompt meanwhile. The query takes longer only on a slow or busy server. The embedded client looks
+/// at the limit every `interactive_delay`.
 constexpr UInt64 HISTORY_READ_TIME_LIMIT_MILLISECONDS = 3000;
 
 /// The model is on by default, so a failure to read the history is reported to users who have
@@ -506,6 +513,7 @@ void Autocomplete::seed(const std::vector<String> & history, bool final)
     /// The model of the history is built without the lock: it takes a while, and a query of the
     /// session that finishes in the meantime does not wait for it (see `addQuery`).
     AutocompleteModel history_model;
+    FailPointInjection::pauseFailPoint(FailPoints::autocomplete_pause_before_model_build);
     for (const auto & query : history)
     {
         /// The client is leaving: it does not wait for a model that nobody is going to ask.
