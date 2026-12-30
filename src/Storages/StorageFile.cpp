@@ -197,6 +197,11 @@ namespace ErrorCodes
     extern const int SNAPPY_UNCOMPRESS_FAILED;
     extern const int BROTLI_READ_FAILED;
     extern const int CANNOT_UNPACK_ARCHIVE;
+    extern const int INCORRECT_DATA;
+    extern const int UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION;
+    extern const int AVRO_EXCEPTION;
+    extern const int UNKNOWN_PROTOBUF_FORMAT;
+    extern const int CANNOT_SKIP_UNKNOWN_FIELD;
     extern const int UNKNOWN_TYPE;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
     extern const int TOO_LARGE_ARRAY_SIZE;
@@ -336,6 +341,16 @@ size_t levelsToCommonDirectory(const std::string & a, const std::string & b)
             return level;
     }
     return std::numeric_limits<size_t>::max();
+}
+
+/// Whether it is impossible to tell if `path` exists, e.g. because its directory cannot be searched or because of a loop
+/// of symlinks. The error is returned in `ec`. A too long name is a name of a missing file, see `existsOrFileNameTooLong`.
+bool isInaccessible(const fs::path & path, std::error_code & ec, bool * exists = nullptr)
+{
+    const bool found = fs::exists(path, ec);
+    if (exists)
+        *exists = found;
+    return ec && ec != std::errc::filename_too_long;
 }
 
 /// Classifies a filesystem query that failed while a glob was being expanded, at a place that
@@ -1012,7 +1027,8 @@ void listFilesWithRegexpMatchingImpl(
 std::vector<std::string> listFilesWithRegexpMatching(
     const std::string & for_match,
     size_t & total_bytes_to_read,
-    bool & collapsed_a_match)
+    bool & collapsed_a_match,
+    bool keep_inaccessible_files)
 {
     std::vector<std::string> result;
 
@@ -1020,6 +1036,18 @@ std::vector<std::string> listFilesWithRegexpMatching(
 
     for (const auto & for_match_expanded : for_match_paths_expanded)
     {
+        /// An alternative without globs, as in `{a,b}.csv`, names a single file, like a path that is not a pattern.
+        if (keep_inaccessible_files && for_match_expanded.find_first_of("*?{") == std::string::npos)
+        {
+            std::error_code ec;
+            const fs::path path = pathFromString(for_match_expanded).lexically_normal();
+            if (isInaccessible(path, ec))
+            {
+                result.push_back(pathToGenericString(path));
+                continue;
+            }
+        }
+
         /// Tracks the normalized form of every matched path so that adjacent globstars such as
         /// `**/**/*.tsv` do not emit the same filesystem entry more than once. The map is scoped
         /// to a single expanded pattern on purpose: independent brace-expanded alternatives
@@ -1102,7 +1130,8 @@ void checkCreationIsAllowed(
     ContextPtr context_global,
     const std::string & db_dir_path,
     const std::string & table_path,
-    bool can_be_directory)
+    bool can_be_directory,
+    bool can_be_inaccessible)
 {
     if (context_global->getApplicationType() != Context::ApplicationType::SERVER)
         return;
@@ -1113,6 +1142,11 @@ void checkCreationIsAllowed(
 
     if (can_be_directory)
     {
+        /// The containment is checked above, and the read of the file will fail.
+        std::error_code ec;
+        if (can_be_inaccessible && isInaccessible(pathFromString(table_path), ec))
+            return;
+
         const bool is_existing_directory = existsOrFileNameTooLong([&]
         {
             const auto table_path_stat = fs::status(pathFromString(table_path));
@@ -1134,11 +1168,13 @@ void throwIfPathContainsEmbeddedNul(const std::string & path)
 }
 
 /// Use this instead of checkCreationIsAllowed for a path that can still carry a `..`.
+/// With `can_be_inaccessible`, a file inside `db_dir_path` is allowed even if it is impossible to tell whether it is a directory.
 void checkCreationIsAllowedResolvingDotDot(
     ContextPtr context_global,
     const std::string & db_dir_path,
     const std::string & path,
-    bool can_be_directory)
+    bool can_be_directory,
+    bool can_be_inaccessible = false)
 {
     /// The resolver below canonicalizes the head of the path on the filesystem.
     throwIfPathContainsEmbeddedNul(path);
@@ -1149,7 +1185,7 @@ void checkCreationIsAllowedResolvingDotDot(
         throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Cannot check whether file `{}` is inside `{}`: {}",
             path, db_dir_path, ec.message());
 
-    checkCreationIsAllowed(context_global, db_dir_path, pathToGenericString(checked_path), can_be_directory);
+    checkCreationIsAllowed(context_global, db_dir_path, pathToGenericString(checked_path), can_be_directory, can_be_inaccessible);
 }
 
 /// Finds files matching a specified pattern with globs.
@@ -1172,6 +1208,10 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     String pattern = pathToGenericString(pattern_path);
     bool can_be_directory = true;
 
+    /// The files that cannot be accessed stay in the list, for the reader to skip them with a warning.
+    const bool keep_inaccessible_files = context->getSettingsRef()[Setting::engine_file_skip_failed_data_files];
+    std::error_code access_ec;
+
     if (pattern.contains(PartitionedSink::PARTITION_ID_WILDCARD))
     {
         /// Patterns containing "{_partition_id}" are not used for reading and require special handling for writing
@@ -1180,7 +1220,11 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
     }
     else if (pattern.find_first_of("*?{") == std::string::npos)
     {
-        if (!existsOrFileNameTooLong([&] { return fs::is_directory(pattern_path); }))
+        if (keep_inaccessible_files && isInaccessible(pattern_path, access_ec))
+        {
+            paths.push_back(pattern);
+        }
+        else if (!existsOrFileNameTooLong([&] { return fs::is_directory(pattern_path); }))
         {
             std::error_code error;
             size_t size = fs::file_size(pattern_path, error);
@@ -1192,21 +1236,21 @@ Strings getPathsList(const String & path_with_globs, const String & user_files_p
         else
         {
             /// We list non-directory files under that directory.
-            paths = listFilesWithRegexpMatching(pathToGenericString(pattern_path / "*"), total_bytes_to_read, collapsed_a_match);
+            paths = listFilesWithRegexpMatching(pathToGenericString(pattern_path / "*"), total_bytes_to_read, collapsed_a_match, keep_inaccessible_files);
             can_be_directory = false;
         }
     }
     else
     {
         /// We list only non-directory files.
-        paths = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match);
+        paths = listFilesWithRegexpMatching(pattern, total_bytes_to_read, collapsed_a_match, keep_inaccessible_files);
         can_be_directory = false;
     }
 
     for (const auto & path : paths)
     {
         /// Brace expansion runs after the normalization above, so a matched path can still carry a `..`.
-        checkCreationIsAllowedResolvingDotDot(context, pathToGenericString(user_files_absolute_path), path, can_be_directory);
+        checkCreationIsAllowedResolvingDotDot(context, pathToGenericString(user_files_absolute_path), path, can_be_directory, keep_inaccessible_files);
     }
 
     return paths;
@@ -2439,7 +2483,8 @@ String StorageFileSource::FilesIterator::next()
             return {};
 
         /// The read task may come from a client impersonating an initiator server, so validate the path.
-        checkCreationIsAllowedResolvingDotDot(getContext(), getContext()->getUserFilesPath(), task->path, /*can_be_directory=*/ true);
+        checkCreationIsAllowedResolvingDotDot(getContext(), getContext()->getUserFilesPath(), task->path, /*can_be_directory=*/ true,
+            /*can_be_inaccessible=*/ getContext()->getSettingsRef()[Setting::engine_file_skip_failed_data_files]);
 
         return task->path;
     }
@@ -2724,7 +2769,9 @@ namespace
     /// belong to the configuration of the query, not to the input file, which must not be skipped
     /// because of them. So an error is attributed to the input file only if:
     /// - it was thrown by a read of the input buffer, which `ReadBuffer::next` cancels then, whatever
-    ///   the format, e.g. a decompression error while the format peeks at the start of the input;
+    ///   the format, e.g. a decompression error while the format peeks at the start of the input. The
+    ///   buffer is also canceled by `FormatFactory::getInput` if a read of its wrapper over the buffer
+    ///   failed, e.g. of the one that decodes UTF-16;
     /// - or it is a read or seek error that names the input file, e.g. from a read at a position, which
     ///   does not use `ReadBuffer::next`. A failure to open or to stat a file never is: the input file
     ///   is already open at this point;
@@ -2761,15 +2808,20 @@ namespace
 
     /// Errors that input formats raise on broken data while reading it - a malformed type name in a
     /// `Native` file, data that does not match the template of the `Template` format, a column of an
-    /// unexpected type. While the format is created, the same codes come from its configuration (a
+    /// unexpected type, a truncated `Avro` file, a malformed `Protobuf` message, a corrupted name of a column in the header of
+    /// a `RowBinaryWithNames` file. While the format is created, the same codes come from its configuration (a
     /// template, a schema), so they are skippable only while the data is read, when the format only
     /// parses the input: the conditions of the query are not evaluated by it, and the errors of the
-    /// transforms after it are tracked by `RowTransformTrackingErrors`.
+    /// transforms after it are tracked by `RowTransformTrackingErrors`, and the errors of the schema
+    /// registry of `AvroConfluent`, by `IInputFormat::isErrorOfExternalSchema`.
     bool isBrokenDataErrorWhileReading(int code)
     {
         return code == ErrorCodes::SYNTAX_ERROR
             || code == ErrorCodes::INVALID_TEMPLATE_FORMAT
-            || code == ErrorCodes::TYPE_MISMATCH;
+            || code == ErrorCodes::TYPE_MISMATCH
+            || code == ErrorCodes::AVRO_EXCEPTION
+            || code == ErrorCodes::UNKNOWN_PROTOBUF_FORMAT
+            || code == ErrorCodes::CANNOT_SKIP_UNKNOWN_FIELD;
     }
 
     /// Errors that `engine_file_skip_failed_data_files` may skip: those caused by a file that
@@ -2805,7 +2857,9 @@ namespace
             || code == ErrorCodes::LZ4_DECODER_FAILED
             || code == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED
             || code == ErrorCodes::BROTLI_READ_FAILED
-            || code == ErrorCodes::CANNOT_UNPACK_ARCHIVE;
+            || code == ErrorCodes::CANNOT_UNPACK_ARCHIVE
+            /// A file of the `Distributed` format that does not start with the signature of a batch.
+            || code == ErrorCodes::UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION;
     }
 }
 
@@ -2820,6 +2874,16 @@ Chunk StorageFileSource::generate()
         current_file_size = file_stat.st_size;
         current_file_last_modified = Poco::Timestamp::fromEpochTime(file_stat.st_mtime);
         return file_stat;
+    };
+
+    /// Throws `CANNOT_STAT`, which is an error of the file, if it is impossible to tell whether the file exists.
+    auto file_exists = [](const String & path)
+    {
+        std::error_code ec;
+        bool exists = false;
+        if (isInaccessible(pathFromString(path), ec, &exists))
+            throw Exception(ErrorCodes::CANNOT_STAT, "Cannot stat file {}: {}", path, ec.message());
+        return exists;
     };
 
     /// Rethrows the in-flight exception unless `engine_file_skip_failed_data_files` is enabled
@@ -2921,7 +2985,7 @@ Chunk StorageFileSource::generate()
                         current_path = archive;
                         try
                         {
-                            if (!existsOrFileNameTooLong([&] { return fs::exists(archive); }))
+                            if (!file_exists(archive))
                             {
                                 if (getContext()->getSettingsRef()[Setting::engine_file_empty_if_not_exists])
                                     continue;
@@ -2983,7 +3047,7 @@ Chunk StorageFileSource::generate()
                                         return {};
 
                                     current_path = archive;
-                                    if (!existsOrFileNameTooLong([&] { return fs::exists(archive); }))
+                                    if (!file_exists(archive))
                                     {
                                         if (getContext()->getSettingsRef()[Setting::engine_file_empty_if_not_exists])
                                             continue;
@@ -3072,7 +3136,18 @@ Chunk StorageFileSource::generate()
                         return {};
                     }
 
-                    if (!existsOrFileNameTooLong([&] { return fs::exists(pathFromString(current_path)); }))
+                    bool exists = false;
+                    try
+                    {
+                        exists = file_exists(current_path);
+                    }
+                    catch (const Exception & e)
+                    {
+                        skip_or_rethrow(e.code(), /*while_reading_data=*/ false);
+                        continue;
+                    }
+
+                    if (!exists)
                     {
                         /// The file existed when it was split, and the other buckets may be read already:
                         /// skipping only this one would return a part of the file.
@@ -3102,13 +3177,39 @@ Chunk StorageFileSource::generate()
                 /// Special case for distributed format. Defaults are not needed here.
                 if (storage->format_name == "Distributed")
                 {
-                    stat_current_file();
+                    try
+                    {
+                        stat_current_file();
+                    }
+                    catch (const Exception & e)
+                    {
+                        skip_or_rethrow(e.code(), /*while_reading_data=*/ false);
+                        continue;
+                    }
+
+                    /// The constructor opens the file and reads its header and its first block, and nothing else,
+                    /// so its errors are those of reading the data. The transforms are created outside of the skip
+                    /// handling: their errors, e.g. a missing column, belong to the query.
+                    std::shared_ptr<DistributedAsyncInsertSource> source;
+                    try
+                    {
+                        source = std::make_shared<DistributedAsyncInsertSource>(current_path);
+
+                        /// E.g. the file is truncated right after its header.
+                        if (!requested_columns.empty() && source->getPort().getHeader().empty())
+                            throw Exception(ErrorCodes::INCORRECT_DATA, "File {} of the Distributed format has no blocks", current_path);
+                    }
+                    catch (const Exception & e)
+                    {
+                        skip_or_rethrow(e.code(), /*while_reading_data=*/ true);
+                        continue;
+                    }
 
                     QueryPipelineBuilder builder;
-                    builder.init(Pipe(std::make_shared<DistributedAsyncInsertSource>(current_path)));
+                    builder.init(Pipe(std::move(source)));
                     builder.addSimpleTransform([&](const SharedHeader & header)
                     {
-                        return std::make_shared<ExtractColumnsTransform>(header, requested_columns);
+                        return std::make_shared<RowTransformTrackingErrors<ExtractColumnsTransform>>(row_transform_failed, header, requested_columns);
                     });
 
                     pipeline = std::make_unique<QueryPipeline>(QueryPipelineBuilder::getPipeline(std::move(builder)));
@@ -3496,6 +3597,12 @@ Chunk StorageFileSource::generate()
             ProfileEvents::increment(ProfileEvents::EngineFileLikeReadFiles);
         }
 
+        /// Whether the pipeline failed on something other than the contents of the file, whatever the code of the error.
+        auto is_error_of_query = [&]
+        {
+            return row_transform_failed->load() || (input_format && input_format->isErrorOfExternalSchema());
+        };
+
         Chunk chunk;
         bool pulled = false;
         try
@@ -3507,9 +3614,19 @@ Chunk StorageFileSource::generate()
             /// The pipeline also runs the transforms of the rows read from the file. Their errors
             /// belong to the query, not to the file, even when their codes are those of a broken
             /// file - e.g. `CANNOT_PARSE_TEXT` from a conversion in a default expression.
-            if (row_transform_failed->load())
+            /// So do the errors of a schema that the format gets from a schema registry.
+            if (is_error_of_query())
                 throw;
             skip_or_rethrow(e.code(), /*while_reading_data=*/ true);
+            continue;
+        }
+        catch (const std::exception & e)
+        {
+            /// The library that reads `Avro` files throws exceptions of its own type, which get the code `AVRO_EXCEPTION`
+            /// when they are converted. The other ones (e.g. `std::bad_alloc`) get a code that is never skipped.
+            if (is_error_of_query())
+                throw;
+            skip_or_rethrow(Exception(Exception::CreateFromSTDTag{}, e).code(), /*while_reading_data=*/ true);
             continue;
         }
 
@@ -3907,6 +4024,10 @@ bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_
 
 bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
 {
+    /// The filter is not passed to the format then, see `initializePipeline`.
+    if (getContext()->getSettingsRef()[Setting::engine_file_skip_failed_data_files])
+        return false;
+
     const auto settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
     return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column);
 }
@@ -4440,9 +4561,10 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     if (split_file && !format_filter_info->hasFilter())
         split_file_rows = getNumRowsOfBuckets(split_file->buckets);
 
-    /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`.
+    /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`. Not if broken files are
+    /// skipped: the rest of a file that breaks after it was counted is not read, and the total can't be lowered.
     RowsToReadTotalPtr rows_to_read_total;
-    if (!split_file_rows && !storage->use_table_fd && storage->format_name != "Distributed")
+    if (!split_file_rows && !skip_failed_data_files && !storage->use_table_fd && storage->format_name != "Distributed")
     {
         if (split_file)
             rows_to_read_total = std::make_shared<RowsToReadTotal>(split_file->buckets.size(), getQueryInfo().trivial_limit);

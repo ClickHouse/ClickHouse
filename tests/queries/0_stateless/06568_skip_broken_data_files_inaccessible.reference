@@ -1,0 +1,19 @@
+list
+fails
+4
+single
+fails
+0
+archive
+fails
+0
+archive with globs
+fails
+0
+cluster
+fails
+0
+alternatives
+4
+outside
+DATABASE_ACCESS_DENIED

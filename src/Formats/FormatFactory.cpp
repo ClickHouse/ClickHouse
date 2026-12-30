@@ -1,6 +1,7 @@
 #include <Formats/FormatFactory.h>
 
 #include <unistd.h>
+#include <base/scope_guard.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatEncodingRunner.h>
@@ -716,6 +717,15 @@ InputFormatPtr FormatFactory::getInputImpl(
             owned_buf = std::make_unique<UTFConvertingReadBuffer>(_buf, format_settings.utf_replace_invalid_sequences);
     }
     auto & buf = owned_buf ? *owned_buf : _buf;
+
+    /// The format may read the input while it is created. If a read of our wrapper fails (e.g. on malformed UTF-16),
+    /// only the wrapper is canceled and it is destroyed here, while an unknown part of `_buf` is consumed.
+    /// Cancel `_buf` as well, as if its own read failed, so that the caller can tell that the input is broken.
+    /// If the format is created, it owns the wrapper and `owned_buf` is empty.
+    SCOPE_EXIT({
+        if (owned_buf && owned_buf->isCanceled() && !_buf.isCanceled())
+            _buf.cancel();
+    });
 
     /// With `aggregate_function_input_format` = 'value' or 'array', the format parses the values the aggregate functions take
     /// instead of their states, and a wrapper on top of it builds the states. See AggregateFunctionStatesFromValuesInputFormat.

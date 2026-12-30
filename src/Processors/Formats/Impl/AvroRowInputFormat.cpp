@@ -1728,15 +1728,19 @@ void AvroConfluentRowInputFormat::syncAfterError()
 
 const AvroDeserializer & AvroConfluentRowInputFormat::getOrCreateDeserializer(SchemaId schema_id)
 {
+    external_schema_failed = false;
     auto it = deserializer_cache.find(schema_id);
     if (it == deserializer_cache.end())
     {
+        /// Stays set if anything below throws.
+        external_schema_failed = true;
         auto schema = schema_registry->getSchema(
             schema_id,
             format_settings.avro.schema_registry_timeouts,
             format_settings.avro.schema_registry_retry);
         it = deserializer_cache.try_emplace(
             schema_id, output.getHeader(), schema, format_settings.avro.allow_missing_fields, format_settings.null_as_default, format_settings).first;
+        external_schema_failed = false;
     }
     return it->second;
 }

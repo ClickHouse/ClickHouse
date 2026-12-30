@@ -224,6 +224,10 @@ public:
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}
 
+    /// Whether reading failed on a schema that the format gets from an external source while it reads the data
+    /// (the schema registry of `AvroConfluent`), so the error does not mean that the data is broken.
+    [[nodiscard]] virtual bool isErrorOfExternalSchema() const { return false; }
+
     virtual void needOnlyCount() { need_only_count = true; }
 
     virtual void prefetch() {}

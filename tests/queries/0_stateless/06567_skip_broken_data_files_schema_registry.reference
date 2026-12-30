@@ -1,0 +1,16 @@
+invalid_schema, engine_file_skip_failed_data_files = 0
+INCORRECT_DATA
+invalid_schema, engine_file_skip_failed_data_files = 1
+INCORRECT_DATA
+not_a_record, engine_file_skip_failed_data_files = 0
+TYPE_MISMATCH
+not_a_record, engine_file_skip_failed_data_files = 1
+TYPE_MISMATCH
+broken_magic, engine_file_skip_failed_data_files = 0
+INCORRECT_DATA
+broken_magic, engine_file_skip_failed_data_files = 1
+1
+truncated, engine_file_skip_failed_data_files = 0
+AVRO_EXCEPTION
+truncated, engine_file_skip_failed_data_files = 1
+1

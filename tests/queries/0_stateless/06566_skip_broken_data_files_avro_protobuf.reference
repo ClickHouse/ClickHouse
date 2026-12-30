@@ -1,0 +1,32 @@
+magic.Avro, max_parsing_threads = 4
+AVRO_EXCEPTION
+3
+magic.Avro, max_parsing_threads = 1
+AVRO_EXCEPTION
+3
+metadata.Avro, max_parsing_threads = 4
+AVRO_EXCEPTION
+3
+metadata.Avro, max_parsing_threads = 1
+AVRO_EXCEPTION
+3
+garbage.Avro, max_parsing_threads = 4
+AVRO_EXCEPTION
+3
+garbage.Avro, max_parsing_threads = 1
+AVRO_EXCEPTION
+3
+message.Protobuf, max_parsing_threads = 4
+UNKNOWN_PROTOBUF_FORMAT
+3
+message.Protobuf, max_parsing_threads = 1
+UNKNOWN_PROTOBUF_FORMAT
+3
+name.RowBinaryWithNames, max_parsing_threads = 4
+CANNOT_SKIP_UNKNOWN_FIELD
+3
+name.RowBinaryWithNames, max_parsing_threads = 1
+CANNOT_SKIP_UNKNOWN_FIELD
+3
+schema registry
+NETWORK_ERROR
