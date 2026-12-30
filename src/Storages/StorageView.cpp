@@ -904,6 +904,9 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                 case QueryTreeNodeType::TABLE:
                 {
                     const auto & table_node = node->as<const TableNode &>();
+                    if (table_node.hasTableExpressionModifiers() && table_node.getTableExpressionModifiers()->hasStream())
+                        return nullptr;
+
                     const auto & storage = table_node.getStorage();
 
                     /// If the table is itself a view, recursively check its inner query.

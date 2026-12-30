@@ -127,6 +127,9 @@ static bool canUseTableFunctionForParallelReplicas(
     if (!tableFunctionCanDriveParallelReplicasRead(table_function_node, queryTreeSetsAdditionalTableFilters(query_tree_root)))
         return false;
 
+    if (table_function_node.hasTableExpressionModifiers() && table_function_node.getTableExpressionModifiers()->hasStream())
+        return false;
+
     const bool has_final
         = table_function_node.hasTableExpressionModifiers() && table_function_node.getTableExpressionModifiers()->hasFinal();
     return isStorageEligibleForParallelReplicas(table_function_node.getStorage(), has_final, context);
@@ -147,6 +150,9 @@ bool canRunQueryOnEachReplicaShare(const QueryNode & query_node)
 
 bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextPtr & context)
 {
+    if (table_node.hasTableExpressionModifiers() && table_node.getTableExpressionModifiers()->hasStream())
+        return false;
+
     const auto & settings = context->getSettingsRef();
     auto storage = table_node.getStorage();
 
