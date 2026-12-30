@@ -13,14 +13,17 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
-#include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
+#include <IO/parseDateTimeBestEffort.h>
 
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -40,9 +43,11 @@
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/validateColumnType.h>
 
+#include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
@@ -1606,28 +1611,233 @@ void removeExpressionsThatDoNotDependOnTableIdentifiers(
 namespace
 {
 
-/// `datetime64_as_numbers` is only set while building the text of a JSON/Object constant for exact
-/// serialization (columnConstantToExactLiteralAST). When set, typed DateTime64/Time64 leaves are
-/// rendered as a bare number instead of local date-time text, which round-trips losslessly and is
-/// unambiguous across DST overlaps: the shard reads the number back through the leaf's declared type
-/// (`JSONExtractTree`'s `DateTime64Node`/`Time64Node`). The two types read a bare
-/// number differently - a DateTime64 path reads a Unix timestamp in seconds, a Time64 path reads the
-/// raw scaled ticks - so each leaf is written in the form its own parser expects. Reading a DateTime64
-/// number as ticks again is only possible under the legacy `input_format_read_datetime_number_as_raw_value`
-/// (`compatibility` of `26.7` or below), where the JSON leaf of such a constant is off by the scale.
-/// This must not leak into dynamic JSON paths or Variant/Dynamic, where the value's type is inferred
-/// from the JSON token and a bare number would be read as a number, not a date-time.
+/// A typed `DateTime64` leaf of a `JSON` constant in a form the typed path of the shard parses back
+/// identically under every `date_time_input_format`, every time zone, and every peer version, with no
+/// `Float64` precision loss and no dependency on `compatibility = '26.7'` raw-ticks reading:
+/// 1. Non-negative Unix timestamps with up to 10 whole-second digits are zero-padded to 10 digits (e.g.
+///    `0.001` -> `"0000000000.001"`), so every `date_time_input_format` and peer version reads any value
+///    from 1970-01-01 through 2286-11-20 identically and without consulting a time zone.
+/// 2. Outside that range, if the column type carries an explicit time zone and its UTC offset is constant
+///    around the instant (no DST overlap), local date-time text (`YYYY-MM-DD HH:MM:SS.fff`) is accepted
+///    identically by every `date_time_input_format` and every peer version.
+/// 3. Any remaining value that round-trips losslessly as a bare fractional JSON number (`ElementType::DOUBLE`,
+///    always containing `.` so `compatibility = '26.7'` raw-ticks reading never triggers, e.g. `-2.000` or
+///    `-0.001`) is emitted as a `NumberLiteral`: independent of time zone, `date_time_input_format`
+///    (including `READONLY` remote profiles), and peer version (avoiding the pre-PR-#135130 `"-0.001"` bug).
+/// 4. If none of 1-3 applies (implicit time zone or DST overlap outside `[1970, 2286]` with more precision
+///    than `Float64` preserves, e.g. `2286-11-20 17:46:40.123456` or `1900-01-01 00:00:00.123456789`),
+///    `*needs_utc_carrier` is set so `columnConstantToExactLiteralASTImpl` re-serializes the enclosing `JSON`
+///    through a `UTC`-typed carrier `JSON` (where step 2 succeeds unambiguously) and casts back to the target type.
+Field dateTime64AsExactField(
+    DateTime64 value,
+    const DataTypeDateTime64 & type,
+    bool * needs_utc_carrier)
+{
+    const UInt32 scale = type.getScale();
+    const auto & utc_time_zone = DateLUT::instance("UTC");
+
+    auto reads_back = [&](const String & text, FormatSettings::DateTimeInputFormat format, const DateLUTImpl & time_zone)
+    {
+        DateTime64 parsed;
+        ReadBufferFromMemory in(text);
+        bool parsed_ok = false;
+        switch (format)
+        {
+            case FormatSettings::DateTimeInputFormat::Basic:
+                parsed_ok = tryReadDateTime64Text(parsed, scale, in, time_zone);
+                break;
+            case FormatSettings::DateTimeInputFormat::BestEffort:
+                parsed_ok = tryParseDateTime64BestEffort(parsed, scale, in, time_zone, utc_time_zone);
+                break;
+            case FormatSettings::DateTimeInputFormat::BestEffortUS:
+                parsed_ok = tryParseDateTime64BestEffortUS(parsed, scale, in, time_zone, utc_time_zone);
+                break;
+        }
+        return parsed_ok && in.eof() && parsed == value;
+    };
+
+    WriteBufferFromOwnString timestamp_out;
+    writeDateTimeUnixTimestamp(value, scale, timestamp_out);
+    String timestamp = timestamp_out.str();
+
+    String padded_timestamp = timestamp;
+    if (!padded_timestamp.starts_with('-'))
+    {
+        size_t whole_digits = padded_timestamp.find('.');
+        if (whole_digits == String::npos)
+            whole_digits = padded_timestamp.size();
+        if (whole_digits < 10)
+            padded_timestamp.insert(0, 10 - whole_digits, '0');
+    }
+
+    if (reads_back(padded_timestamp, FormatSettings::DateTimeInputFormat::Basic, utc_time_zone)
+        && reads_back(padded_timestamp, FormatSettings::DateTimeInputFormat::BestEffort, utc_time_zone)
+        && reads_back(padded_timestamp, FormatSettings::DateTimeInputFormat::BestEffortUS, utc_time_zone))
+        return Field(std::move(padded_timestamp));
+
+    const auto components = DecimalUtils::split(value, scale);
+
+    if (type.hasExplicitTimeZone())
+    {
+        Int64 floor_sec = components.whole;
+        if (value.value < 0 && components.fractional != 0)
+            --floor_sec;
+
+        constexpr Int64 two_days = 2 * 86400;
+        const auto & type_time_zone = type.getTimeZone();
+        const bool near_int64_bounds = floor_sec < std::numeric_limits<Int64>::min() + two_days
+            || floor_sec > std::numeric_limits<Int64>::max() - two_days;
+        if (!near_int64_bounds)
+        {
+            const auto offset = type_time_zone.timezoneOffset(floor_sec);
+            if (type_time_zone.timezoneOffset(floor_sec - two_days) == offset
+                && type_time_zone.timezoneOffset(floor_sec + two_days) == offset)
+            {
+                WriteBufferFromOwnString local_out;
+                writeDateTimeText(value, scale, local_out, type_time_zone);
+                String local_text = local_out.str();
+                if (reads_back(local_text, FormatSettings::DateTimeInputFormat::Basic, type_time_zone)
+                    && reads_back(local_text, FormatSettings::DateTimeInputFormat::BestEffort, type_time_zone)
+                    && reads_back(local_text, FormatSettings::DateTimeInputFormat::BestEffortUS, type_time_zone))
+                    return Field(std::move(local_text));
+            }
+        }
+    }
+
+    String double_text = timestamp;
+    if (!double_text.contains('.'))
+        double_text += ".0";
+
+    {
+        Float64 parsed_double = 0;
+        ReadBufferFromMemory float_in(double_text);
+        if (tryReadFloatTextPrecise(parsed_double, float_in) && float_in.eof() && std::isfinite(parsed_double))
+        {
+            WriteBufferFromOwnString float_out;
+            writeFloatText(parsed_double, float_out);
+            String formatted_double = float_out.str();
+
+            DateTime64 parsed;
+            ReadBufferFromMemory num_in(formatted_double);
+            if (tryReadDateTime64AsNumber(parsed, scale, num_in) && num_in.eof() && parsed == value)
+                return Field(NumberLiteral(std::move(double_text)));
+        }
+    }
+
+    if (needs_utc_carrier != nullptr)
+        *needs_utc_carrier = true;
+    return Field(std::move(timestamp));
+}
+
+DataTypePtr makeDateTime64UTCCarrierType(const DataTypePtr & type)
+{
+    checkStackSize();
+    if (type->hasCustomName())
+        return type;
+
+    switch (type->getTypeId())
+    {
+        case TypeIndex::DateTime64:
+        {
+            const auto & dt64 = assert_cast<const DataTypeDateTime64 &>(*type);
+            if (dt64.hasExplicitTimeZone() && dt64.getTimeZone().getTimeZone() == "UTC")
+                return type;
+            return make_intrusive<DataTypeDateTime64>(dt64.getScale(), "UTC");
+        }
+        case TypeIndex::Nullable:
+        {
+            const auto & nested = assert_cast<const DataTypeNullable &>(*type).getNestedType();
+            auto carrier = makeDateTime64UTCCarrierType(nested);
+            return carrier == nested ? type : makeNullable(carrier);
+        }
+        case TypeIndex::Array:
+        {
+            const auto & nested = assert_cast<const DataTypeArray &>(*type).getNestedType();
+            auto carrier = makeDateTime64UTCCarrierType(nested);
+            return carrier == nested ? type : make_intrusive<DataTypeArray>(std::move(carrier));
+        }
+        case TypeIndex::Map:
+        {
+            const auto & map_type = assert_cast<const DataTypeMap &>(*type);
+            auto key_carrier = makeDateTime64UTCCarrierType(map_type.getKeyType());
+            auto val_carrier = makeDateTime64UTCCarrierType(map_type.getValueType());
+            if (key_carrier == map_type.getKeyType() && val_carrier == map_type.getValueType())
+                return type;
+            return make_intrusive<DataTypeMap>(std::move(key_carrier), std::move(val_carrier));
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto & tuple_type = assert_cast<const DataTypeTuple &>(*type);
+            const auto & elements = tuple_type.getElements();
+            DataTypes new_elements;
+            new_elements.reserve(elements.size());
+            bool changed = false;
+            for (const auto & elem : elements)
+            {
+                auto carrier = makeDateTime64UTCCarrierType(elem);
+                if (carrier != elem)
+                    changed = true;
+                new_elements.push_back(std::move(carrier));
+            }
+            if (!changed)
+                return type;
+            if (tuple_type.hasExplicitNames())
+                return make_intrusive<DataTypeTuple>(std::move(new_elements), tuple_type.getElementNames());
+            return make_intrusive<DataTypeTuple>(std::move(new_elements));
+        }
+        case TypeIndex::Object:
+        {
+            const auto & obj_type = assert_cast<const DataTypeObject &>(*type);
+            DataTypeObject::TypedPathsMap new_typed_paths;
+            bool changed = false;
+            for (const auto & [path, path_type] : obj_type.getTypedPaths())
+            {
+                auto carrier = makeDateTime64UTCCarrierType(path_type);
+                if (carrier != path_type)
+                    changed = true;
+                new_typed_paths.emplace(path, std::move(carrier));
+            }
+            if (!changed)
+                return type;
+            return make_intrusive<DataTypeObject>(
+                obj_type.getSchemaFormat(),
+                std::move(new_typed_paths),
+                obj_type.getPathsToSkip(),
+                obj_type.getPathRegexpsToSkip(),
+                obj_type.getMaxDynamicPaths(),
+                obj_type.getMaxDynamicTypes(),
+                obj_type.getSharedTypedPaths());
+        }
+        default:
+            return type;
+    }
+}
+
+/// `exact_datetime64` is only set while building the text of a JSON/Object constant for exact
+/// serialization (columnConstantToExactLiteralAST). When set, typed DateTime64/Time64 leaves are rendered
+/// in a form that does not depend on the time zone or `date_time_input_format` of the server that reads
+/// it: the shard reads the leaf back through its declared type (`JSONExtractTree`'s `DateTime64Node` /
+/// `Time64Node`). A Time64 path reads a bare integer as the raw scaled ticks, and a DateTime64 path is
+/// rendered by `dateTime64AsExactField`. This must not leak into dynamic JSON paths or Variant/Dynamic,
+/// where the value's type is inferred from the JSON token.
 ///
 /// `date_time_as_numbers` is the same answer for a plain `DateTime` leaf, and it is set for every consumer
 /// that re-applies the leaf's declared type. It is cleared wherever the value's type is inferred from the
 /// literal instead: `Variant`, `Dynamic`, dynamic `JSON` paths, shared data and `JSON` object names.
-Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool is_inside_object, bool datetime64_as_numbers, bool date_time_as_numbers)
+Field getFieldFromColumnForASTLiteralImpl(
+    const ColumnPtr & column,
+    size_t row,
+    const DataTypePtr & data_type,
+    bool is_inside_object,
+    bool exact_datetime64,
+    bool date_time_as_numbers,
+    bool * needs_utc_carrier = nullptr)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
 
     if (isColumnConst(*column))
-        return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+        return getFieldFromColumnForASTLiteralImpl(assert_cast<const ColumnConst& >(*column).getDataColumnPtr(), 0, data_type, is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier);
 
     switch (data_type->getTypeId())
     {
@@ -1637,22 +1847,21 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & nullable_column = assert_cast<const ColumnNullable &>(*column);
             if (nullable_column.isNullAt(row))
                 return Null();
-            return getFieldFromColumnForASTLiteralImpl(nullable_column.getNestedColumnPtr(), row, nullable_data_type.getNestedType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+            return getFieldFromColumnForASTLiteralImpl(nullable_column.getNestedColumnPtr(), row, nullable_data_type.getNestedType(), is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier);
         }
         case TypeIndex::DateTime64: [[fallthrough]];
         case TypeIndex::Time64:
         {
             /// DateTime64/Time64 are backed by a scaled Int64. Inside a JSON object the exact path renders
-            /// them as a bare number so the typed path parses them back losslessly (see above). The two
-            /// types read a bare number differently: a typed Time64 path reads an integer as the raw ticks,
-            /// while a typed DateTime64 path reads the number as a Unix timestamp in seconds and parses its
-            /// fractional part exactly (`readDateTime64AsNumber`), which is what the scaled decimal value
-            /// already spells out.
-            if (datetime64_as_numbers)
+            /// them in the form the typed path parses back exactly (see above): a typed Time64 path reads an
+            /// integer as the raw ticks, and a typed DateTime64 path reads the field of `dateTime64AsExactField`.
+            if (exact_datetime64)
             {
                 if (data_type->getTypeId() == TypeIndex::Time64)
                     return Field(static_cast<Int64>((*column)[row].safeGet<DecimalField<Decimal64>>().getValue()));
-                return (*column)[row];
+
+                const DateTime64 value = assert_cast<const ColumnDateTime64 &>(*column).getElement(row);
+                return dateTime64AsExactField(value, assert_cast<const DataTypeDateTime64 &>(*data_type), needs_utc_carrier);
             }
             if (data_type->getTypeId() == TypeIndex::Time64)
                 return (*column)[row];
@@ -1693,7 +1902,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             Array array;
             array.reserve(end - start);
             for (size_t i = start; i != end; ++i)
-                array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers));
+                array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier));
             return array;
         }
         case TypeIndex::Map:
@@ -1713,7 +1922,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
                 {
                     /// Keys become JSON object path names (always strings), so they keep the text form.
                     auto key_field = convertFieldToString(getFieldFromColumnForASTLiteralImpl(key_column, i, map_type.getKeyType(), is_inside_object, false, false));
-                    auto value_field = getFieldFromColumnForASTLiteralImpl(value_column, i, map_type.getValueType(), is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+                    auto value_field = getFieldFromColumnForASTLiteralImpl(value_column, i, map_type.getValueType(), is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier);
                     object[key_field] = value_field;
                 }
 
@@ -1722,7 +1931,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
 
             const auto & nested_type = assert_cast<const DataTypeMap &>(*data_type).getNestedType();
             const auto & nested_column = assert_cast<const ColumnMap &>(*column).getNestedColumnPtr();
-            return getFieldFromColumnForASTLiteralImpl(nested_column, row, nested_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
+            return getFieldFromColumnForASTLiteralImpl(nested_column, row, nested_type, is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier);
         }
         case TypeIndex::Tuple:
         {
@@ -1731,7 +1940,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             Tuple tuple;
             tuple.reserve(element_columns.size());
             for (size_t i = 0; i != element_types.size(); ++i)
-                tuple.push_back(getFieldFromColumnForASTLiteralImpl(element_columns[i], row, element_types[i], is_inside_object, datetime64_as_numbers, date_time_as_numbers));
+                tuple.push_back(getFieldFromColumnForASTLiteralImpl(element_columns[i], row, element_types[i], is_inside_object, exact_datetime64, date_time_as_numbers, needs_utc_carrier));
             return tuple;
         }
         case TypeIndex::Variant:
@@ -1769,11 +1978,11 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             const auto & object_column = assert_cast<const ColumnObject &>(*column);
             const auto & typed_paths_types = assert_cast<const DataTypeObject &>(*data_type).getTypedPaths();
             Object object;
-            /// Typed paths have an explicit declared type, so DateTime64/Time64 leaves can be rendered as
-            /// exact ticks. Dynamic and shared-data paths infer their type from the JSON token and must
-            /// keep the text form (a bare integer there would be read back as an integer, not a date-time).
+            /// Typed paths have an explicit declared type, so DateTime64/Time64 leaves can be rendered in
+            /// their exact form. Dynamic and shared-data paths infer their type from the JSON token and must
+            /// keep the text form (a bare number there would be read back as a number, not a date-time).
             for (const auto & [path, path_column] : object_column.getTypedPaths())
-                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
+                object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, exact_datetime64, date_time_as_numbers, needs_utc_carrier);
 
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
@@ -2036,7 +2245,11 @@ ASTPtr makeOffsetCastAST(ASTPtr base, Int64 offset, const String & type_name)
         "_CAST", makeASTFunction("plus", std::move(base), make_intrusive<ASTLiteral>(offset)), make_intrusive<ASTLiteral>(type_name));
 }
 
-ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
+ASTPtr columnConstantToExactLiteralASTImpl(
+    const ColumnPtr & column,
+    size_t row,
+    const DataTypePtr & type,
+    bool date_time_as_numbers)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
@@ -2235,17 +2448,33 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             tmp_column->reserve(1);
             decoded_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return name_member(
-                columnConstantToExactLiteralASTImpl(std::move(tmp_column), 0, decoded_type, date_time_as_numbers), decoded_type);
+                columnConstantToExactLiteralASTImpl(std::move(tmp_column), 0, decoded_type, date_time_as_numbers),
+                decoded_type);
         }
         case TypeIndex::Object:
         {
             /// JSON has no per-leaf literal syntax, so it is serialized as a JSON-text String cast to the
-            /// object type. Render typed DateTime64/Time64 leaves as bare numbers (datetime64_as_numbers) so
-            /// the shard reparses each into the exact stored value, instead of through the DST-ambiguous
-            /// local date-time text used by the default String path. Dynamic/shared-data paths keep the text
-            /// form because their value type is inferred from the JSON token.
-            return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteralImpl(
-                column, row, type, /*is_inside_object=*/false, /*datetime64_as_numbers=*/true, date_time_as_numbers));
+            /// object type. Render typed DateTime64/Time64 leaves in a format- and timezone-independent form;
+            /// if any typed DateTime64 leaf outside `[1970, 2286]` needs a `UTC`-typed carrier (implicit zone
+            /// or DST overlap with more precision than `Float64` preserves), parse into the `UTC` carrier
+            /// `JSON` first and cast back to `type`.
+            bool needs_utc_carrier = false;
+            Field json_field = getFieldFromColumnForASTLiteralImpl(
+                column, row, type, /*is_inside_object=*/false, /*exact_datetime64=*/true, date_time_as_numbers, &needs_utc_carrier);
+            if (!needs_utc_carrier)
+                return make_intrusive<ASTLiteral>(std::move(json_field));
+
+            auto carrier_type = makeDateTime64UTCCarrierType(type);
+            if (carrier_type != type)
+            {
+                Field utc_json_field = getFieldFromColumnForASTLiteralImpl(
+                    column, row, carrier_type, /*is_inside_object=*/false, /*exact_datetime64=*/true, date_time_as_numbers, nullptr);
+                auto inner_cast = makeASTFunction(
+                    "_CAST", make_intrusive<ASTLiteral>(std::move(utc_json_field)), make_intrusive<ASTLiteral>(carrier_type->getName()));
+                return makeASTFunction("_CAST", std::move(inner_cast), make_intrusive<ASTLiteral>(type->getName()));
+            }
+
+            return make_intrusive<ASTLiteral>(std::move(json_field));
         }
         default:
             return make_intrusive<ASTLiteral>(getFieldFromColumnForASTLiteral(column, row, type, date_time_as_numbers));
@@ -2265,7 +2494,11 @@ bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataT
         || (anyInTypeTree(type, isRangeLimitedLiteralType) && hasDateOrTimeOutOfRange(column, type));
 }
 
-ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
+ASTPtr columnConstantToExactLiteralAST(
+    const ColumnPtr & column,
+    size_t row,
+    const DataTypePtr & type,
+    bool date_time_as_numbers)
 {
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
