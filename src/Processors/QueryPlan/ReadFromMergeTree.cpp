@@ -3537,6 +3537,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
                 context->getIndexUncompressedCache(),
                 context->getVectorSimilarityIndexCache(),
                 reader_settings,
+                context,
                 getLogger("MergeTreeSkipIndexReader"));
         }
     }

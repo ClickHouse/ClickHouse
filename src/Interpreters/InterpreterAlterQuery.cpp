@@ -24,6 +24,7 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -216,6 +217,44 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.apply(metadata, context);
 }
 
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage,
+    const ContextPtr & context)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataPtr metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr();
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    /// A subcolumn is checked as its column: a grant on the column does not cover the name of the subcolumn.
+    for (auto & name : columns)
+        name = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)->getNameInStorage();
+
+    std::ranges::sort(columns);
+    required_access.emplace_back(
+        AccessType::SELECT, database, table,
+        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
+}
+
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -313,6 +352,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
@@ -702,7 +743,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
 
     /// The grants of some settings depend on the engine. A table that is not loaded yet is a stand-in without its name.
-    const String engine = storage ? resolveStorageProxyLoading(storage)->getName() : String{};
+    const StoragePtr resolved_storage = storage ? resolveStorageProxyLoading(storage) : nullptr;
+    const String engine = resolved_storage ? resolved_storage->getName() : String{};
 
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
     /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
@@ -714,6 +756,16 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         const auto & command = child->as<ASTAlterCommand &>();
         boost::range::push_back(required_access, getRequiredAccessForCommand(
             command, alter.getDatabase(), alter.getTable(), engine));
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(
+                    required_access, command, alter.getDatabase(), alter.getTable(), resolved_storage, getContext());
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
 
         if (const ASTs expressions = getExpressionsEvaluatedByCommand(command); !expressions.empty())
         {
