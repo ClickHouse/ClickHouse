@@ -147,8 +147,8 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
-# With full debug info, these files compiled together under MSan need about all the memory of a CI build machine.
 if (OMIT_HEAVY_DEBUG_SYMBOLS AND SANITIZE STREQUAL "memory")
+    # Files that need too much memory to compile under MSan with full debug info
     set_source_files_properties(
         Interpreters/Aggregator.cpp
         Interpreters/AdaptiveAggregation/Merge.cpp
