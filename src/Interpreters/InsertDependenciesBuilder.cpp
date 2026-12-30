@@ -6,6 +6,7 @@
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Processors/ForkProcessor.h>
 #include <Processors/ISink.h>
 #include <Processors/ResizeProcessor.h>
@@ -134,6 +135,7 @@ namespace Setting
     extern const SettingsBool materialized_views_ignore_errors;
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
+    extern const SettingsString additional_result_filter;
 }
 
 namespace MergeTreeSetting
@@ -1309,6 +1311,26 @@ private:
     QuerySnapshotStorePtr query_snapshot_store;
 };
 
+/// Stands in for the sink of a view that failed to be created, so that `FinalizingViewsTransform` handles the error.
+class RethrowingSink final : public SinkToStorage
+{
+public:
+    RethrowingSink(SharedHeader header, std::exception_ptr exception_)
+        : SinkToStorage(std::move(header))
+        , exception(std::move(exception_))
+    {
+    }
+
+    String getName() const override { return "RethrowingSink"; }
+
+protected:
+    void onStart() override { std::rethrow_exception(exception); }
+    void consume(Chunk & /*chunk*/) override {}
+
+private:
+    std::exception_ptr exception;
+};
+
 }
 
 bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
@@ -1587,7 +1609,20 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
+    {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+        /// An `INSERT` has no result to filter.
+        if (!select_context->getSettingsRef()[Setting::additional_result_filter].value.empty())
+            select_context->setSetting("additional_result_filter", Field{""});
+        /// Nor does the caller's constraint on it apply to the `SETTINGS` of the view's own query.
+        auto caller_constraints = select_context->getSettingsConstraintsAndCurrentProfiles();
+        if (caller_constraints->constraints.has("additional_result_filter"))
+        {
+            auto view_constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*caller_constraints);
+            view_constraints->constraints.erase("additional_result_filter");
+            select_context->setSettingsConstraintsAndCurrentProfiles(std::move(view_constraints));
+        }
+    }
     // Processing of blocks for MVs is done block by block, and there will
     // be no parallel reading after (plus it is not a costless operation)
     select_context->setSetting("parallelize_output_from_storages", Field{false});
@@ -2150,6 +2185,7 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     if (view_id.empty())
         return createSinkImpl(view_id);
 
+    std::exception_ptr exception;
     try
     {
         return createSinkImpl(view_id);
@@ -2158,8 +2194,17 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     {
         e.addMessage("while writing to target table {} of materialized view {}",
             inner_tables.at(view_id).getNameForLogs(), view_id.getNameForLogs());
-        throw;
+        exception = std::current_exception();
     }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
+
+    if (!materialized_views_ignore_errors || view_id == root_view)
+        std::rethrow_exception(exception);
+
+    return Chain(std::make_shared<RethrowingSink>(output_headers.at(view_id), exception));
 }
 
 
@@ -2201,7 +2246,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     }
     else
     {
-        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+        const bool locks_table = inner_storage->locksTableUntilSinkFinishes();
+        if (locks_table && tables_with_locking_sink.contains(inner_table_id))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
@@ -2210,6 +2256,11 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
                 inner_storage->getName());
 
         auto sink = getWriteSession(view_id)->createSink();
+
+        /// Only now: a view that failed to get a sink must not keep another view from writing into the table.
+        if (locks_table)
+            tables_with_locking_sink.insert(inner_table_id);
+
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
         sink->setCheckPreconditionsOnStart(view_id != root_view);

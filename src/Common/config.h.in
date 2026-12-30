@@ -5,7 +5,6 @@
 #cmakedefine01 USE_ARROWFLIGHT
 #cmakedefine01 CLICKHOUSE_CLOUD
 #cmakedefine01 USE_GPU
-#cmakedefine01 USE_SSL
 #cmakedefine01 USE_OPENSSL_FIPS
 #cmakedefine01 USE_SSH
 #cmakedefine01 USE_HDFS
