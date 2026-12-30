@@ -45,3 +45,10 @@ SYSTEM RELOAD DICTIONARY d_06564;
 SELECT 'used by another column', countIf(v != x), countIf(i != k), count(), any(s != '')
 FROM (SELECT k, v, x, s, i FROM (SELECT k, s, dictGet('c_06564', 'f', k) AS v, if(v = 1, rand() * 0 + 1, 0) AS x, dictGet('d_06564', 'v', k) AS i FROM small) AS a JOIN r USING (k) ORDER BY w LIMIT 9);
 SELECT 'independent lookups', query_count FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd_06564';
+
+DROP DICTIONARY c_06564;
+DROP VIEW src;
+DROP TABLE small;
+DROP DICTIONARY d_06564;
+DROP TABLE r;
+DROP TABLE t;
