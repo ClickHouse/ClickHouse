@@ -363,7 +363,8 @@ void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, cons
         String new_name;
         do
         {
-            new_name = fmt::format("{}{}", new_name_prefix, suffix++);
+            new_name = fmt::format("{}{}", new_name_prefix, suffix);
+            ++suffix;
         } while (used_names.contains(new_name));
         used_names.insert(new_name);
         new_names.emplace(compound_alias, std::move(new_name));

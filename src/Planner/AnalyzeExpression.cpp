@@ -357,8 +357,10 @@ public:
 
                 String unique_name;
                 do
-                    unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index++);
-                while (taken_names.contains(unique_name));
+                {
+                    unique_name = fmt::format("__analyze_expression_column_{}", next_unique_name_index);
+                    ++next_unique_name_index;
+                } while (taken_names.contains(unique_name));
 
                 taken_names.insert(unique_name);
                 new_renamed_columns.emplace(column_name, std::move(unique_name));
@@ -507,8 +509,10 @@ private:
 
                 String unique_name;
                 do
-                    unique_name = fmt::format("__analyze_expression_lambda_argument_{}", next_unique_name_index++);
-                while (taken_names.contains(unique_name));
+                {
+                    unique_name = fmt::format("__analyze_expression_lambda_argument_{}", next_unique_name_index);
+                    ++next_unique_name_index;
+                } while (taken_names.contains(unique_name));
 
                 taken_names.insert(unique_name);
                 renamed_arguments.emplace(argument_name, unique_name);
