@@ -288,16 +288,17 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
     UInt16 fast_tables[MAX_TABLES][1 << MAX_FAST_BITS];
 
     /// The linked list of the inverse BWT. After it is used, the memory holds the bytes of the block.
-    std::unique_ptr<UInt32[]> links;
+    CodecArray<UInt32> links;
     /// The last column of the sorted matrix. After it is used, the memory holds the parts of the text.
-    std::unique_ptr<uint8_t[]> bytes;
+    CodecArray<uint8_t> bytes;
     /// The parts of the text are stored in pieces of `WALK_STEPS` bytes; this is the next piece of the same part.
-    std::unique_ptr<UInt32[]> slot_links;
+    CodecArray<UInt32> slot_links;
     /// For every part: its first byte, the first piece, the length without the first byte, and the part that follows.
-    std::unique_ptr<UInt32[]> stream_info;
+    CodecArray<UInt32> stream_info;
     UInt32 allocated_block_size = 0;
+    CodecMemory memory;
 
-    Impl() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    explicit Impl(const CodecMemory & memory_) : memory(memory_) {} /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
 
     static size_t numSlots(UInt32 size) { return size / WALK_STEPS + numStreams(size) + 1; }
     static size_t numStreams(UInt32 size) { return (size >> START_ROW_SHIFT) + 3; }
@@ -314,10 +315,10 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
         allocated_block_size = 0;
 
         /// The memory is not initialized: most of it is not touched if the data is small.
-        links = std::make_unique_for_overwrite<UInt32[]>(max_block_size + 16);
-        bytes = std::make_unique_for_overwrite<uint8_t[]>(std::max<size_t>(max_block_size, numSlots(max_block_size) * WALK_STEPS) + 64);
-        slot_links = std::make_unique_for_overwrite<UInt32[]>(numSlots(max_block_size));
-        stream_info = std::make_unique_for_overwrite<UInt32[]>(4 * numStreams(max_block_size));
+        links = allocateCodecArray<UInt32>(memory, max_block_size + 16);
+        bytes = allocateCodecArray<uint8_t>(memory, std::max<size_t>(max_block_size, numSlots(max_block_size) * WALK_STEPS) + 64);
+        slot_links = allocateCodecArray<UInt32>(memory, numSlots(max_block_size));
+        stream_info = allocateCodecArray<UInt32>(memory, 4 * numStreams(max_block_size));
         allocated_block_size = max_block_size;
     }
 
@@ -1319,8 +1320,8 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
 };
 
 
-Decoder::Decoder()
-    : impl(std::make_unique_for_overwrite<Impl>())
+Decoder::Decoder(const CodecMemory & memory)
+    : impl(std::make_unique<Impl>(memory))
 {
 }
 

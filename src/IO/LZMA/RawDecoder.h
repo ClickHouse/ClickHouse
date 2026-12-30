@@ -18,6 +18,8 @@ namespace DB::LZMA
 class RawDecoder
 {
 public:
+    explicit RawDecoder(const CodecMemory & memory_ = {}) : memory(memory_) {}
+
     /// Returns `Ok`, or `OptionsError` if the chain is not supported.
     Status init(const FilterChain & chain);
 
@@ -38,6 +40,8 @@ private:
     /// If the output has less room than this, the data goes through the intermediate buffer.
     static constexpr size_t MIN_DIRECT_OUTPUT = 256;
     static constexpr size_t PENDING_BUFFER_SIZE = 4096;
+
+    CodecMemory memory;
 
     std::unique_ptr<DictionaryDecoder> lz;
 

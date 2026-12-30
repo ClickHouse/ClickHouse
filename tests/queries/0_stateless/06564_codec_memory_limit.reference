@@ -1,0 +1,8 @@
+One xz encoder takes 675 MiB at the level 9
+MEMORY_LIMIT_EXCEEDED
+One bz2 encoder takes 8 MiB at the level 9
+MEMORY_LIMIT_EXCEEDED
+One gz encoder takes 11 MiB at the level 12
+MEMORY_LIMIT_EXCEEDED
+One xz decoder takes 64 MiB, the size of the dictionary at the level 9
+MEMORY_LIMIT_EXCEEDED

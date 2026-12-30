@@ -2,6 +2,7 @@
 
 #include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/Deflate/Deflate.h>
 
 #include <lz4.h>
@@ -241,7 +242,7 @@ public:
     ZlibCompressor()
         /// The level is the same as in the C++ ORC library with its default compression strategy, "speed":
         /// the level 2 of zlib.
-        : compressor(Deflate::Compressor::optionsForZlibLevel(2))
+        : compressor(Deflate::Compressor::optionsForZlibLevel(2, codecMemoryWithTracking()))
     {
         if (!compressor.isValid())
             throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot initialize zlib compression for ORC");

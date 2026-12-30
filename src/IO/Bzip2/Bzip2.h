@@ -1,5 +1,7 @@
 #pragma once
 
+#include <IO/CodecMemory.h>
+
 #include <base/types.h>
 
 #include <memory>
@@ -81,7 +83,7 @@ inline constexpr int MAX_LEVEL = 9;
 class Decoder
 {
 public:
-    Decoder();
+    explicit Decoder(const CodecMemory & memory = {});
     ~Decoder();
 
     Decoder(const Decoder &) = delete;
@@ -112,7 +114,7 @@ class Encoder
 {
 public:
     /// The level has to be from `MIN_LEVEL` to `MAX_LEVEL`.
-    explicit Encoder(int level);
+    explicit Encoder(int level, const CodecMemory & memory = {});
     ~Encoder();
 
     Encoder(const Encoder &) = delete;

@@ -21,13 +21,13 @@ Status RawDecoder::init(const FilterChain & chain)
     switch (last.id)
     {
         case FilterID::LZMA2:
-            lz = std::make_unique<LZMA2Decoder>(last.lzma);
+            lz = std::make_unique<LZMA2Decoder>(last.lzma, memory);
             break;
         case FilterID::LZMA1:
-            lz = std::make_unique<LZMA1Decoder>(last.lzma, false);
+            lz = std::make_unique<LZMA1Decoder>(last.lzma, false, memory);
             break;
         case FilterID::LZMA1Ext:
-            lz = std::make_unique<LZMA1Decoder>(last.lzma, true);
+            lz = std::make_unique<LZMA1Decoder>(last.lzma, true, memory);
             break;
         default:
             return Status::OptionsError;

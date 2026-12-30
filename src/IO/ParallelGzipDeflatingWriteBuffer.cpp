@@ -1,4 +1,5 @@
 #include <IO/ParallelGzipDeflatingWriteBuffer.h>
+#include <IO/CodecMemoryTracking.h>
 #include <IO/Deflate/Checksums.h>
 #include <IO/Deflate/Compressor.h>
 #include <IO/SharedThreadPools.h>
@@ -140,7 +141,7 @@ ParallelGzipDeflatingWriteBuffer::CompressedBuf ParallelGzipDeflatingWriteBuffer
     if (level < 0 || level > 9)
         throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Compression level {} is out of range for gzip", compression_level);
 
-    Deflate::Compressor compressor(Deflate::Compressor::optionsForZlibLevel(level));
+    Deflate::Compressor compressor(Deflate::Compressor::optionsForZlibLevel(level, codecMemoryWithTracking()));
     if (!compressor.isValid())
         throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot allocate memory for the compressor with the level {}", level);
 

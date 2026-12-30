@@ -1,5 +1,7 @@
 #pragma once
 
+#include <IO/CodecMemory.h>
+
 #include <base/types.h>
 
 #include <memory>
@@ -197,15 +199,16 @@ enum DecoderFlags : UInt32
 };
 
 /** Factories. If the options are not supported, they return nullptr and write the reason to `status`.
+  * `memory` is used for the arrays whose size depends on the options or on the compressed data.
   */
 
 /// The `.xz` format.
-CoderPtr createStreamDecoder(UInt64 memory_limit, UInt32 flags, Status & status);
-CoderPtr createStreamEncoder(const FilterChain & filters, CheckType check, Status & status);
+CoderPtr createStreamDecoder(UInt64 memory_limit, UInt32 flags, Status & status, const CodecMemory & memory = {});
+CoderPtr createStreamEncoder(const FilterChain & filters, CheckType check, Status & status, const CodecMemory & memory = {});
 
 /// The legacy `.lzma` format.
-CoderPtr createAloneDecoder(UInt64 memory_limit, Status & status);
-CoderPtr createAloneEncoder(const LZMAOptions & options, Status & status);
+CoderPtr createAloneDecoder(UInt64 memory_limit, Status & status, const CodecMemory & memory = {});
+CoderPtr createAloneEncoder(const LZMAOptions & options, Status & status, const CodecMemory & memory = {});
 
 /// Raw data of a filter chain without any container.
 CoderPtr createRawDecoder(const FilterChain & filters, Status & status);

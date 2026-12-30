@@ -15,7 +15,8 @@
   *   this header     compression and decompression of a whole buffer in any of the three formats;
   *   `compat/zlib.h` the API of zlib for the third-party libraries written against it.
   *
-  * The library is self-contained: it depends only on the headers from `base`, does not throw exceptions,
+  * The library is self-contained: it depends only on the headers from `base`, does not throw exceptions by itself
+  * (only the function for allocation that is given by the caller can throw),
   * and allocates memory only for the state of a compressor.
   *
   * The formats and the basic algorithms are the classic ones by Phil Katz, Jean-loup Gailly and Mark Adler.

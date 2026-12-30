@@ -1,3 +1,4 @@
+#include <IO/CodecMemoryTracking.h>
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/LZMAInflatingReadBuffer.h>
 #include <IO/WithFileName.h>
@@ -17,7 +18,7 @@ LZMAInflatingReadBuffer::LZMAInflatingReadBuffer(std::unique_ptr<ReadBuffer> in_
     UInt64 memory_limit = 500ULL << 20;
 
     LZMA::Status status = LZMA::Status::Ok;
-    decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status);
+    decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status, codecMemoryWithTracking());
     if (!decoder)
         throw Exception(
             ErrorCodes::LZMA_STREAM_DECODER_FAILED,

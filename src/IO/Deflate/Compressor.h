@@ -1,18 +1,11 @@
 #pragma once
 
+#include <IO/CodecMemory.h>
 #include <IO/Deflate/DeflateCommon.h>
 
 
 namespace DB::Deflate
 {
-
-/// The functions to allocate and free the memory of a compressor. By default, `malloc` and `free`.
-struct MemoryFunctions
-{
-    void * (*allocate)(void * opaque, size_t size) = nullptr;
-    void (*free)(void * opaque, void * ptr) = nullptr;
-    void * opaque = nullptr;
-};
 
 /// What a compressor is restricted to, in addition to the level: the strategies of zlib.
 enum class CompressionStrategy : UInt8
@@ -52,7 +45,8 @@ struct CompressorOptions
     /// called at all: the state of the compressor is smaller then.
     size_t max_part_size = 0;
 
-    MemoryFunctions memory_functions;
+    /// By default, `malloc` and `free`.
+    CodecMemory memory_functions;
 };
 
 /// Where the compressed bits go. The bits that do not make a whole byte yet are kept in `bitbuf`.
@@ -99,13 +93,14 @@ public:
       * of zlib-ng at this level, and the result is not larger or larger by a fraction of a percent, for different kinds
       * of data (text, rows in TSV and JSON, columns of numbers, logs, machine code) on x86-64 and AArch64.
       */
-    static CompressorOptions optionsForZlibLevel(int zlib_level);
+    static CompressorOptions optionsForZlibLevel(int zlib_level, const CodecMemory & memory_functions = {});
 
     /// An empty object: only to be assigned to.
     Compressor() = default;
 
     /// The compressor is not usable (`isValid` returns false) if the level is out of range or there is no memory.
-    explicit Compressor(int level, const MemoryFunctions & memory_functions = {});
+    /// An exception is thrown only if the given function for allocation throws it.
+    explicit Compressor(int level, const CodecMemory & memory_functions = {});
     explicit Compressor(const CompressorOptions & options);
     ~Compressor();
 
@@ -163,7 +158,7 @@ private:
     void create(const CompressorOptions & options);
 
     State * state = nullptr;
-    MemoryFunctions memory;
+    CodecMemory memory;
 };
 
 }

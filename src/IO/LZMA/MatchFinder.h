@@ -6,7 +6,6 @@
 #include <base/unaligned.h>
 
 #include <bit>
-#include <cstdlib>
 #include <memory>
 
 
@@ -68,7 +67,7 @@ public:
     };
 
     /// Returns false if the options are not supported.
-    bool init(const Options & options);
+    bool init(const Options & options, const CodecMemory & memory);
 
     static UInt64 memoryUsage(const Options & options);
 
@@ -162,18 +161,14 @@ private:
 
     MatchFinderType type = MatchFinderType::BT4;
 
-    std::unique_ptr<UInt8[]> buffer_holder;
+    CodecArray<UInt8> buffer_holder;
     /// The hash table has to be zeroed, and its size depends on the size of the dictionary, not of the data.
     /// It is allocated with `calloc`, which can give memory that is already zeroed without touching it:
     /// otherwise the zeroing would take most of the time of compression of a small piece of data.
-    struct Free
-    {
-        void operator()(void * ptr) const { free(ptr); } /// NOLINT(cppcoreguidelines-no-malloc)
-    };
-    std::unique_ptr<UInt32[], Free> hash;
+    CodecArray<UInt32> hash;
     /// For the hash chains: the previous position with the same hash, for every position in the dictionary.
     /// For the binary trees: two children for every position.
-    std::unique_ptr<UInt32[]> son;
+    CodecArray<UInt32> son;
 
     UInt32 cyclic_pos = 0;
     UInt32 cyclic_size = 0;
