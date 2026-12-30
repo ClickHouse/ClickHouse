@@ -255,6 +255,19 @@ struct AdaptiveAggregationSession
     /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
+    /// The first sample decides for all producers. The merge can use bins only if every producer
+    /// accounted for its staged rows (see `Aggregator::accountAdaptiveLearningRows`).
+    enum class CountBins : UInt8
+    {
+        Undecided,
+        Collect,
+        Skip,
+    };
+
+    std::atomic<CountBins> count_bins{CountBins::Undecided};
+
+    [[nodiscard]] bool skipCountBins() const { return count_bins.load(std::memory_order_relaxed) == CountBins::Skip; }
+
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveMerge` creates it after the finish barrier for
     /// every bucket merge of a top-K except a positive sum or an `avg` without pruning.
@@ -342,6 +355,7 @@ struct AdaptiveMergeTask
     AdaptiveRecordRanges ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
+    PaddedPODArray<UInt64> best_hash_bits;
 
     /// Where the states of a spilled group are read back before they merge into those of its key, and the
     /// arena of the memory that they allocate (see `Aggregator::mergeSpilledStates`).
@@ -682,7 +696,7 @@ struct AdaptiveAggregationProducer
     /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
     void ensureTopKBins()
     {
-        if (!session->top_k_pruning || top_k_bins.isAllocated())
+        if (!session->top_k_pruning || top_k_bins.isAllocated() || session->skipCountBins())
             return;
         top_k_bins.allocate(session->top_k_pruning->bound());
     }
