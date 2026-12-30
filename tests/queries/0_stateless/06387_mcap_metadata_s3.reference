@@ -1,0 +1,10 @@
+=== one row per file ===
+attachments.mcap		clickhouse-test	30	['/imu','/pose','/log']	7	['calibration.txt','notes.txt']	[('robot',{'name':'r2','site':'lab'})]
+long.mcap	ros2	clickhouse-test	6000	['/log']	6000	['map.bin']	[('robot',{'name':'r2'})]
+=== the requests of a column, and whether they read less than 300 KB ===
+attachments num_messages	1	1
+attachments library	1	1
+long num_messages	2	1
+long chunks	2	0
+long library	3	1
+long metadata	3	1

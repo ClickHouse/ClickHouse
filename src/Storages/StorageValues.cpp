@@ -20,6 +20,20 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
+
+NameSet getColumnsMissingIn(const ColumnsDescription & columns, const Block & data)
+{
+    NameSet missing;
+    for (const auto & column : columns.getAllPhysical())
+        if (!data.has(column.name))
+            missing.insert(column.name);
+    return missing;
+}
+
+}
+
 StorageValues::StorageValues(
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
@@ -31,6 +45,7 @@ StorageValues::StorageValues(
     storage_metadata.setColumns(columns_);
     storage_metadata.setVirtuals(std::move(virtuals_));
     setInMemoryMetadata(storage_metadata);
+    unreadable_columns = getColumnsMissingIn(columns_, res_block);
 }
 
 StorageValues::StorageValues(
@@ -44,6 +59,8 @@ StorageValues::StorageValues(
     storage_metadata.setColumns(columns_);
     storage_metadata.setVirtuals(std::move(virtuals_));
     setInMemoryMetadata(storage_metadata);
+    if (has_prepared_pipe)
+        unreadable_columns = getColumnsMissingIn(columns_, prepared_pipe.getHeader());
 }
 
 Pipe StorageValues::read(
@@ -111,7 +128,13 @@ Pipe StorageValues::read(
         block.insert(res_block.getColumnOrSubcolumnByName(name));
 
     Chunk chunk(block.getColumns(), block.rows());
-    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
+
+    /// The header is compared with the headers of other parts of the query, so it must not have replicated columns.
+    auto header = block.cloneEmpty();
+    for (auto & column : header)
+        column.column = column.column->convertToFullColumnIfReplicated();
+
+    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(header)), std::move(chunk)));
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const
@@ -119,6 +142,11 @@ std::optional<UInt64> StorageValues::totalRows(ContextPtr) const
     if (has_prepared_pipe)
         return {};
     return res_block.rows();
+}
+
+NameSet StorageValues::getUnreadableColumns(const ContextPtr &) const
+{
+    return unreadable_columns;
 }
 
 std::optional<Pipe> StorageValues::extractPreparedPipe()

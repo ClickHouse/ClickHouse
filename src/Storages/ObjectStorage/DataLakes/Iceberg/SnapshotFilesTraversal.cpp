@@ -10,10 +10,13 @@
 
 #include <Common/logger_useful.h>
 
+#include <Interpreters/CancellationBudget.h>
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <base/pathToString.h>
 
 namespace DB::Iceberg
 {
@@ -25,7 +28,9 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
     ContextPtr context,
     LoggerPtr log,
     Int32 current_schema_id,
-    Int32 table_format_version)
+    Int32 table_format_version,
+    const Poco::JSON::Array::Ptr & table_partition_specs,
+    std::string_view operation)
 {
     SnapshotReferencedFiles files;
 
@@ -37,6 +42,7 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
         {
             auto manifest_list_path = IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(Iceberg::f_manifest_list));
             files.manifest_list_paths.insert(manifest_list_path);
+            throwIfQueryCancelled(context, operation);
             manifest_keys = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
         }
         else if (snapshot->has(Iceberg::f_manifests))
@@ -50,8 +56,10 @@ SnapshotReferencedFiles collectSnapshotReferencedFiles(
             if (!files.manifest_paths.insert(manifest_entry.manifest_file_path).second)
                 continue;
 
+            throwIfQueryCancelled(context, operation);
             auto entries_handle = getManifestFileEntriesHandle(
-                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version);
+                object_storage, persistent_table_components, context, log, manifest_entry, current_schema_id, table_format_version,
+                table_partition_specs);
 
             for (const auto & entry : entries_handle.getFilesWithoutDeleted(FileContentType::DATA))
                 files.data_file_paths.insert(entry->parsed_entry->file_path_key);
@@ -102,7 +110,7 @@ void collectMetadataRootFiles(
     out.insert(metadata_path);
 
     /// version-hint.text is not a metadata path: it is a fixed object under the storage root.
-    out.insert(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text");
+    out.insert(pathToGenericString(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text"));
 
     if (metadata->has(f_metadata_log))
     {
@@ -134,9 +142,11 @@ ReachableFilesResult collectReachableFiles(
     const DataLakeStorageSettings & data_lake_settings,
     ContextPtr context,
     LoggerPtr log,
+    std::string_view operation,
     const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_identifier)
 {
+    throwIfQueryCancelled(context, operation);
     auto [version, metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
@@ -156,7 +166,6 @@ ReachableFilesResult collectReachableFiles(
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid);
 
     std::unordered_set<String> reachable;
@@ -190,7 +199,9 @@ ReachableFilesResult collectReachableFiles(
         context,
         log,
         current_schema_id,
-        metadata->getValue<Int32>(f_format_version));
+        metadata->getValue<Int32>(f_format_version),
+        tryGetPartitionSpecs(metadata),
+        operation);
 
     for (const auto & path : snapshot_files.manifest_list_paths)
         reachable.insert(resolver.resolve(path));
