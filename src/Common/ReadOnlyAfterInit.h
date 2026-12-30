@@ -24,7 +24,8 @@
 /// The list of variables is found by observation, so it can contain a variable that some code writes later.
 /// That is why there is a mode in which a write is not fatal (`ReadOnlyAfterInitMode::Report`): the signal
 /// handler records it, makes the page writable and restarts the instruction, and a background thread reports
-/// the variable with the stack trace of the writer and makes the pages read-only again.
+/// the variable with the stack trace of the writer and makes the pages read-only again. Until then, the other
+/// writes to this page are not faults: the thread reports the variables whose values have changed.
 /// In `ReadOnlyAfterInitMode::Enforce`, a write is a segmentation fault.
 namespace DB
 {
@@ -51,6 +52,9 @@ public:
 
     /// The number of writes that were allowed in the `Report` mode since the process started.
     [[nodiscard]] static size_t getNumAllowedWrites();
+
+    /// The number of variables that were reported in the `Report` mode since the process started.
+    [[nodiscard]] static size_t getNumReports();
 
 private:
     void start(ReadOnlyAfterInitMode mode);

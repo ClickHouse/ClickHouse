@@ -86,19 +86,29 @@ char * mapPage()
         require(page[0] == 1, "the write is done");
         require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1, "the write was a fault that the handler allowed");
 
-        /// The write left the page writable. The monitor makes it read-only again, and then a write is a fault again.
-        for (size_t i = 0; i < 600 && ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 1; ++i)
+        /// The write left the page writable, so a write to another place of the page is usually not a fault.
+        /// It is reported as well: with the stack trace if it was a fault, by the changed value otherwise.
+        write(page + 1024, 2);
+        require(page[1024] == 2, "the second write is done");
+        for (size_t i = 0; i < 600 && ReadOnlyAfterInitMonitor::getNumReports() < 2; ++i)
+            sleepForMilliseconds(100);
+        require(ReadOnlyAfterInitMonitor::getNumReports() >= 2, "both writes are reported");
+
+        /// The monitor makes the page read-only again, and then a write is a fault again.
+        const size_t writes_before = ReadOnlyAfterInitMonitor::getNumAllowedWrites();
+        for (size_t i = 0; i < 600 && ReadOnlyAfterInitMonitor::getNumAllowedWrites() == writes_before; ++i)
         {
             sleepForMilliseconds(100);
-            write(page + 1, 2);
+            write(page + 2048, 3);
         }
-        require(page[1] == 2, "the second write is done");
-        require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 2, "the page became read-only again");
+        require(page[2048] == 3, "the third write is done");
+        require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == writes_before + 1, "the page became read-only again");
     }
 
-    write(page + 2, 3);
-    require(page[2] == 3, "the write after the monitor is destroyed is done");
-    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 2, "the destroyed monitor left the page writable");
+    const size_t writes_before = ReadOnlyAfterInitMonitor::getNumAllowedWrites();
+    write(page + 3072, 4);
+    require(page[3072] == 4, "the write after the monitor is destroyed is done");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == writes_before, "the destroyed monitor left the page writable");
 
     std::_Exit(0);
 }
@@ -162,7 +172,8 @@ char * mapPage()
 
 }
 
-/// A write is allowed and counted, the page becomes read-only again, and the destroyed monitor leaves it writable.
+/// A write is allowed and reported, also when it is not a fault because of an earlier write to the page.
+/// The page becomes read-only again, and the destroyed monitor leaves it writable.
 TEST(ReadOnlyAfterInitDeathTest, ReportMode)
 {
     if (!ReadOnlyAfterInitMonitor::isSupported())

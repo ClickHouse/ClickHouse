@@ -7,6 +7,7 @@
 #include <Common/StackTrace.h>
 #include <Common/SymbolIndex.h>
 #include <Common/ThreadPool.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <base/demangle.h>
@@ -16,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <optional>
 
@@ -77,6 +79,9 @@ constexpr size_t max_events = 256;
 Event events[max_events];
 std::atomic<size_t> num_events{0};
 std::atomic<size_t> num_writes{0};
+
+/// The number of the reported findings, for the tests.
+std::atomic<size_t> num_reports{0};
 
 /// The two ranges of the variables, in `.data` and in `.bss`; zeros until the variables become read-only
 /// for the first time. The handler reads only these. They are never reset: a write can fault right before
@@ -214,8 +219,15 @@ String describeReadOnlyAfterInitVariable(const void * address_)
 struct ReadOnlyAfterInitMonitor::Impl
 {
     Impl()
-        : thread([this] { run(); })
     {
+        /// The variables are read-only already. A write from now on is a fault, which the handler records.
+        for (size_t i = 0; i < std::size(ranges); ++i)
+        {
+            const char * begin = reinterpret_cast<const char *>(ranges[i].begin.load());
+            const char * end = reinterpret_cast<const char *>(ranges[i].end.load());
+            snapshots[i].assign(begin, end);
+        }
+        thread = ThreadFromGlobalPool([this] { run(); });
     }
 
     ~Impl()
@@ -240,7 +252,7 @@ struct ReadOnlyAfterInitMonitor::Impl
         setThreadName(ThreadName::READ_ONLY_AFTER_INIT);
 
         /// A page that was written stays writable until the next iteration, so a variable that is written
-        /// all the time costs one fault per page per interval.
+        /// all the time costs one fault per page and one comparison of the ranges per interval.
         constexpr auto interval = std::chrono::seconds(1);
 
         std::unique_lock lock(mutex);
@@ -249,7 +261,8 @@ struct ReadOnlyAfterInitMonitor::Impl
             try
             {
                 const size_t writes = num_writes.load(std::memory_order_relaxed);
-                if (writes != num_handled_writes)
+                const bool had_writable_pages = writes != num_handled_writes;
+                if (had_writable_pages)
                 {
                     num_handled_writes = writes;
                     protect(PROT_READ);
@@ -258,6 +271,9 @@ struct ReadOnlyAfterInitMonitor::Impl
                 /// Also when there are no new writes: the handler publishes a record after it has counted
                 /// the write, so the record of the last write can appear later than its count.
                 report();
+
+                if (had_writable_pages)
+                    reportChanges();
             }
             catch (...)
             {
@@ -289,9 +305,11 @@ struct ReadOnlyAfterInitMonitor::Impl
             {
                 /// For example, the padding between two variables.
                 variable = describeUnknownAddress(event.address);
+                reported_variables.insert(variable);
             }
 
             /// The `Fatal` level makes the tests in CI fail, although the server continues to work.
+            num_reports.fetch_add(1, std::memory_order_relaxed);
             LOG_FATAL(
                 log,
                 "A write to the global variable `{}` that is expected to be read-only after startup, from thread {}. "
@@ -313,10 +331,72 @@ struct ReadOnlyAfterInitMonitor::Impl
         }
     }
 
+    /// A write makes its page writable until the thread makes it read-only again, and the other writes
+    /// to the page in this time are not faults. They are found by the values that have changed since
+    /// the previous check. Call it when the pages are read-only again, or when the thread is stopped.
+    void reportChanges()
+    {
+        const size_t page_bytes = page_size.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < std::size(ranges); ++i)
+        {
+            const char * begin = reinterpret_cast<const char *>(ranges[i].begin.load());
+            auto & snapshot = snapshots[i];
+
+            for (size_t page = 0; page < snapshot.size(); page += page_bytes)
+            {
+                const size_t page_end = std::min(page + page_bytes, snapshot.size());
+                if (0 == memcmp(begin + page, snapshot.data() + page, page_end - page))
+                    continue;
+
+                const SymbolIndex::Symbol * previous_symbol = nullptr;
+                for (size_t offset = page; offset < page_end; ++offset)
+                {
+                    const char value = begin[offset];
+                    if (value == snapshot[offset])
+                        continue;
+                    snapshot[offset] = value;
+
+                    const void * address = begin + offset;
+                    const auto * symbol = SymbolIndex::instance().findSymbolByAddress(address);
+                    if (symbol && symbol == previous_symbol)
+                        continue;
+                    previous_symbol = symbol;
+                    reportChange(reinterpret_cast<uintptr_t>(address));
+                }
+            }
+        }
+    }
+
+    void reportChange(uintptr_t address)
+    {
+        String variable;
+        if (auto name = findVariable(address))
+            variable = std::move(*name);
+        else
+            variable = describeUnknownAddress(address);
+
+        /// The write that made the page writable changes the variable too, and it is reported with its stack trace.
+        if (reported_variables.contains(variable) || !changed_variables.insert(variable).second)
+            return;
+
+        num_reports.fetch_add(1, std::memory_order_relaxed);
+        LOG_FATAL(
+            log,
+            "The global variable `{}` that is expected to be read-only after startup has changed. "
+            "It is either a memory corruption or a variable to be removed from "
+            "`programs/ro_after_init_variables.txt`. It was written while its page was writable "
+            "after a write to another variable, so there is no stack trace of the writer",
+            variable);
+    }
+
     LoggerPtr log = getLogger("ReadOnlyAfterInit");
     size_t num_reported_events = 0;
     size_t num_handled_writes = 0;
+    /// The variables that are reported with a stack trace, and the ones that are reported without it.
     SetWithMemoryTracking<String> reported_variables;
+    SetWithMemoryTracking<String> changed_variables;
+    /// The contents of the ranges at the previous check.
+    VectorWithMemoryTracking<char> snapshots[std::size(ranges)];
     bool overflow_reported = false;
 
     std::mutex mutex;
@@ -395,6 +475,11 @@ size_t ReadOnlyAfterInitMonitor::getNumAllowedWrites()
     return num_writes.load(std::memory_order_relaxed);
 }
 
+size_t ReadOnlyAfterInitMonitor::getNumReports()
+{
+    return num_reports.load(std::memory_order_relaxed);
+}
+
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
 {
     if (!sealed_bytes)
@@ -404,8 +489,13 @@ ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
     {
         /// Stop the thread first: it would make the variables read-only again.
         if (impl)
+        {
             impl->stopThread();
+            impl->report();
+            impl->reportChanges();
+        }
         protect(PROT_READ | PROT_WRITE);
+        /// The record of a write that the handler has not finished before.
         if (impl)
             impl->report();
     }
@@ -441,6 +531,11 @@ bool ReadOnlyAfterInitMonitor::isSupported()
 }
 
 size_t ReadOnlyAfterInitMonitor::getNumAllowedWrites()
+{
+    return 0;
+}
+
+size_t ReadOnlyAfterInitMonitor::getNumReports()
 {
     return 0;
 }
