@@ -23,6 +23,8 @@ class ReadBuffer;
 /// State of query processing.
 struct LocalQueryState
 {
+    ~LocalQueryState();
+
     /// Identifier of the query.
     String query_id;
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete;
@@ -195,6 +197,7 @@ public:
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
 
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
+    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) override;
 
     bool poll(size_t timeout_microseconds/* = 0 */) override;
 
