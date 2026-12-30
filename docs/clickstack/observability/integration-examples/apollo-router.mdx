@@ -37,7 +37,7 @@ GraphOS Router and Apollo Router Core have built-in OTLP exporters for traces an
 </Tab>
 <Tab title="Self-managed" id="self-managed">
 
-Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header.
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
 
 </Tab>
 </Tabs>
@@ -84,7 +84,7 @@ Configuration values can read environment variables through the router's `env.` 
 
 ## Adjust what the router sends {#adjust}
 
-- `telemetry.exporters.tracing.common.sampler` sets the share of requests the router traces: `always_on`, which is the default, `always_off`, or a ratio from `0.0` to `1.0`.
+- `telemetry.exporters.tracing.common.sampler` sets the share of requests the router traces: `always_on`, which is the default, `always_off`, or a ratio from `0.0` to `1.0`. For `always_off` or a ratio below `0.01`, also set `telemetry.apollo.field_level_instrumentation_sampler` to the same value. It defaults to `0.01`, even if you don't use GraphOS, and the router doesn't start when it's higher than the common sampler.
 - By default, the router follows the sampling decision in an incoming `traceparent` header, whatever the sampler says. It drops a trace that the caller didn't sample. Set `parent_based_sampler` to `false`, next to `sampler`, to decide in the router alone.
 - From Router 2.16, `telemetry.exporters.tracing.otlp.sampler` samples traces for the OTLP exporter alone, for example to send fewer traces to ClickHouse Observability than to GraphOS. It can't sample more traces than the common sampler.
 
