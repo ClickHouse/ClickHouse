@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -2245,14 +2246,24 @@ void MutationsInterpreter::prepare(bool dry_run)
                             : parseQuery(
                                   expression_parser, frozen->default_expression, "frozen default expression", 0,
                                   DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                        /// A read converts a frozen NULL to a column that is not `Nullable` into the current default,
+                        /// and another frozen value into the nested type, which is converted without the default
+                        /// (see `IMergeTreeReader::getColumnAndSerializationInPart`), and so does this stage. Which
+                        /// of the two applies is decided here, as the reader does, and not by `ifNull`, which would
+                        /// need a common type of the frozen value and the current default.
                         cleared_value = makeASTFunction("_CAST",
                             std::move(frozen_value),
                             make_intrusive<ASTLiteral>(frozen->type->getName()));
 
-                        /// A read converts a frozen NULL to a column that is not `Nullable` into the current default
-                        /// (see `IMergeTreeReader::getColumnAndSerializationInPart`), and so does this stage.
                         if (isFrozenDefaultConvertedFromNullable(*frozen->type, *col_decl.type))
-                            cleared_value = makeASTFunction("ifNull", std::move(cleared_value), get_current_value());
+                        {
+                            if (isFrozenDefaultNull(frozen->type, frozen->default_expression, context))
+                                cleared_value = get_current_value();
+                            else
+                                cleared_value = makeASTFunction("_CAST",
+                                    std::move(cleared_value),
+                                    make_intrusive<ASTLiteral>(removeNullableOrLowCardinalityNullable(frozen->type)->getName()));
+                        }
                     }
                     else
                     {

@@ -22,6 +22,13 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/evaluateConstantExpression.h>
+#include <Databases/enableAllExperimentalSettings.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -276,6 +283,25 @@ bool isFrozenDefaultConvertedFromNullable(const IDataType & frozen_type, const I
 {
     return (frozen_type.isNullable() || frozen_type.isLowCardinalityNullable())
         && !(type_in_storage.isNullable() || type_in_storage.isLowCardinalityNullable());
+}
+
+bool isFrozenDefaultNull(const DataTypePtr & frozen_type, const String & default_expression, const ContextPtr & context)
+{
+    if (default_expression.empty())
+        return frozen_type->getDefault().isNull();
+
+    ParserExpression parser;
+    auto expression = parseQuery(
+        parser, default_expression.data(), default_expression.data() + default_expression.size(),
+        "frozen default expression", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+
+    /// Converted to the frozen type as the reader does (see `IMergeTreeReader::evaluateFrozenDefaultExpression`), which
+    /// does not check the settings that forbid experimental or suspicious types either.
+    auto context_copy = Context::createCopy(context);
+    enableAllExperimentalSettings(context_copy);
+    auto value = evaluateConstantExpression(
+        makeASTFunction("_CAST", std::move(expression), make_intrusive<ASTLiteral>(frozen_type->getName())), context_copy);
+    return value.first.isNull();
 }
 
 /// Whether the read of the part extracts `subcolumn` from its own column: the part has the column, or a frozen default for

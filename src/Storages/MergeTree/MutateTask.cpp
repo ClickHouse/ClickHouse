@@ -2,6 +2,11 @@
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/TreeRewriter.h>
 
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
+#include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTExpressionList.h>
@@ -1657,6 +1662,57 @@ static DataTypePtr getTypeForNewDataPart(const DataTypePtr & header_type, const 
     return header_type;
 }
 
+/// The frozen default of a column that a `CLEAR COLUMN` removes from the new part while a `MODIFY COLUMN` of the same
+/// mutation changes it from a `Nullable` type to a type that is not `Nullable`. A read converts a frozen NULL into the
+/// current default of the column (see `IMergeTreeReader::getColumnAndSerializationInPart`), so if the record kept the
+/// `Nullable` type, the rows would follow every later change of the default, and a later `FREEZE COLUMN DEFAULT` would
+/// not record anything, as the part has a record already. The conversion is complete, so its result is recorded: a
+/// value that is not NULL in the nested type, and NULL as the current default, if that can be recorded (see
+/// `tryCreateFreezeColumnDefaultCommand`).
+static SerializationInfoByName::MissingColumnInfo getFrozenDefaultAfterConversionFromNullable(
+    const SerializationInfoByName::MissingColumnInfo & frozen,
+    const String & new_name,
+    const ColumnsDescription & storage_columns_description,
+    const ContextPtr & context)
+{
+    const auto * column_in_storage = storage_columns_description.tryGet(new_name);
+    if (!column_in_storage)
+        return frozen;
+
+    auto frozen_type = getStoredDataType(frozen.type_name);
+    if (!isFrozenDefaultConvertedFromNullable(*frozen_type, *column_in_storage->type))
+        return frozen;
+
+    if (!isFrozenDefaultNull(frozen_type, frozen.default_expression, context))
+        return {frozen.name, removeNullableOrLowCardinalityNullable(frozen_type)->getName(), frozen.default_expression};
+
+    const auto & current_default = column_in_storage->default_desc;
+    if (!current_default.expression)
+        return {frozen.name, column_in_storage->type->getName(), {}};
+
+    if (current_default.kind != ColumnDefaultKind::Default && current_default.kind != ColumnDefaultKind::Materialized)
+        return frozen;
+
+    auto expression = current_default.expression->clone();
+    RequiredSourceColumnsVisitor::Data required_columns;
+    RequiredSourceColumnsVisitor(required_columns).visit(expression);
+    if (!required_columns.requiredColumns().empty() || isNonDeterministicDefaultExpression(current_default.expression, context))
+        return frozen;
+
+    /// The recorded text is parsed with the built-in parser limits.
+    String expression_text = current_default.expression->formatWithSecretsOneLine();
+    ParserExpression expression_parser;
+    String error_message;
+    const char * begin = expression_text.data();
+    if (!tryParseQuery(
+            expression_parser, begin, begin + expression_text.size(), error_message, /*hilite=*/ false,
+            "default expression", /*allow_multi_statements=*/ false,
+            0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /*skip_insignificant=*/ true))
+        return frozen;
+
+    return {frozen.name, column_in_storage->type->getName(), std::move(expression_text)};
+}
+
 /// Get the columns list of the resulting part in the same order as storage_columns.
 static std::tuple<NamesAndTypesList, SerializationInfoByName, ColumnsSubstreams>
 getColumnsForNewDataPart(
@@ -1671,7 +1727,9 @@ getColumnsForNewDataPart(
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
     bool rewrites_all_columns,
-    bool changes_storage_type)
+    bool changes_storage_type,
+    const ColumnsDescription & storage_columns_description,
+    const ContextPtr & context)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
@@ -1946,8 +2004,12 @@ getColumnsForNewDataPart(
             if (part_columns.has(frozen.name) && !removed_columns.contains(frozen.name))
                 continue;
 
+            SerializationInfoByName::MissingColumnInfo entry{new_name, frozen.type_name, frozen.default_expression};
+            if (updated_header.has(new_name))
+                entry = getFrozenDefaultAfterConversionFromNullable(entry, new_name, storage_columns_description, context);
+
             std::erase_if(new_missing, [&](const auto & mc) { return mc.name == new_name; });
-            new_missing.push_back({new_name, frozen.type_name, frozen.default_expression});
+            new_missing.push_back(std::move(entry));
         }
 
         if (!new_missing.empty())
@@ -1981,6 +2043,12 @@ getColumnsForNewDataPart(
             storage_types.emplace(column.name, column.type);
 
         auto new_columns = updated_header.getNamesAndTypesList();
+
+        /// A column removed by `CLEAR COLUMN` can be in `updated_header` (`CLEAR COLUMN y, MODIFY COLUMN y UInt32` reads
+        /// `y` for the type change), as in a `Wide` part below. The new part does not store it: it records its frozen
+        /// default instead, if any (see above).
+        std::erase_if(new_columns, [&](const auto & column) { return is_removed_from_new_part(column.name); });
+
         for (auto & column : new_columns)
         {
             auto storage_type = storage_types.find(column.name);
@@ -6094,7 +6162,8 @@ bool MutateTask::prepare()
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), pending_frozen_defaults, *alter_conversions,
             ctx->for_interpreter, ctx->for_file_renames,
-            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type,
+            ctx->metadata_snapshot->getColumns(), ctx->context);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())

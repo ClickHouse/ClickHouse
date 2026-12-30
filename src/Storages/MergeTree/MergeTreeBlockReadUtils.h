@@ -37,6 +37,10 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
 /// (see `IMergeTreeReader::getColumnAndSerializationInPart`).
 bool isFrozenDefaultConvertedFromNullable(const IDataType & frozen_type, const IDataType & type_in_storage);
 
+/// Whether the frozen default of type `frozen_type` with the expression `default_expression` (empty for the default of
+/// the type) is NULL. The expression reads no columns (see `SerializationInfoByName::MissingColumnInfo`).
+bool isFrozenDefaultNull(const DataTypePtr & frozen_type, const String & default_expression, const ContextPtr & context);
+
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 
 void addPatchPartsColumns(
