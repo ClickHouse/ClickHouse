@@ -10,6 +10,7 @@
 #include <Common/StringUtils.h>
 #include <Common/randomSeed.h>
 #include <pcg_random.hpp>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -187,6 +188,8 @@ String prepareEnumAndGetCapnProtoTypeName(WriteBuffer & buf, const DataTypePtr &
 
 String prepareAndGetCapnProtoTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent)
 {
+    checkStackSize();
+
     TypeIndex type_id = data_type->getTypeId();
 
     switch (data_type->getTypeId())

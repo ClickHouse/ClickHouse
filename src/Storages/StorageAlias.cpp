@@ -295,7 +295,7 @@ SinkToStoragePtr StorageAlias::write(
 
 void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
-    /// `InterpreterAlterQuery` checks the export grants (`SELECT` on the table and its row policy) on the name in the query,
+    /// `InterpreterAlterQuery` checks the grants (`SELECT` on the table or its columns, its row policy) on the name in the query,
     /// which is the alias, not the target. The refusal does not need the user, so it also holds on the hosts of `ON CLUSTER`.
     for (const auto & command : commands)
     {
@@ -305,6 +305,15 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Changing the settings that send the data of a table elsewhere through an alias is not supported. "
                 "Execute the ALTER directly on the target table: {}.{}",
+                backQuoteIfNeed(target_database),
+                backQuoteIfNeed(target_table));
+        }
+
+        if (command.type == AlterCommand::MODIFY_SAMPLE_BY)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Changing the sampling key through an alias is not supported. Execute the ALTER directly on the target table: {}.{}",
                 backQuoteIfNeed(target_database),
                 backQuoteIfNeed(target_table));
         }
@@ -349,6 +358,9 @@ void StorageAlias::truncate(
     TableExclusiveLockHolder & /*table_lock_holder*/)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
+
+    /// Dropping an alias leaves the target intact, but truncating it must pass the target's drop check.
+    target_storage->checkTableCanBeDropped(local_context);
 
     /// The target is what executes the truncate, so it carries the lock its own engine needs, and the
     /// caller's holder is the alias's, not the target's. A MergeTree removes its data under its own

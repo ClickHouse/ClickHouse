@@ -128,6 +128,7 @@ ProcessList::EntryPtr ProcessList::insert(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query id cannot be empty");
 
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
+    const IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
     std::shared_ptr<QueryStatus> query;
 
     // Acquire a query slot and a memory reservation from the resource scheduler if necessary.
@@ -151,7 +152,10 @@ ProcessList::EntryPtr ProcessList::insert(
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name))
                 query_slot = std::make_unique<QuerySlot>(link);
         }
-        String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+        /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+        String memory_reservation_resource_name;
+        if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
+            memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name))
@@ -169,8 +173,6 @@ ProcessList::EntryPtr ProcessList::insert(
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
         auto & lock = locker.getUnderlyingLock();
-        IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
-
         const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
         if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
         {
@@ -547,7 +549,11 @@ void QueryStatus::releaseQuerySlot()
 
 void QueryStatus::releaseMemoryReservation()
 {
-    memory_reservation.reset();
+    MemoryReservationPtr delete_memory_reservation;
+    {
+        std::lock_guard lock(memory_reservation_mutex);
+        delete_memory_reservation = std::move(memory_reservation);
+    }
 }
 
 QueryStatus::~QueryStatus()
@@ -928,7 +934,8 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.elapsed_microseconds = watch.elapsedMicroseconds();
     res.is_cancelled      = is_killed.load(std::memory_order_relaxed);
     res.is_all_data_sent  = is_all_data_sent.load(std::memory_order_relaxed);
-    res.is_internal       = is_internal;
+    /// The flag inherited from the initiator comes from the wire, so it is only reported and never gates limits.
+    res.is_internal       = is_internal || client_info.is_internal;
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;

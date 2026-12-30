@@ -109,7 +109,8 @@ protected:
 
     /// Acquired workload resources
     QuerySlotPtr query_slot;
-    MemoryReservationPtr memory_reservation;
+    mutable std::mutex memory_reservation_mutex;
+    MemoryReservationPtr memory_reservation TSA_GUARDED_BY(memory_reservation_mutex);
 
     /// Info about all threads involved in query execution
     ThreadGroupPtr thread_group;
@@ -242,6 +243,7 @@ public:
 
     MemoryReservation * getMemoryReservation() const
     {
+        std::lock_guard lock(memory_reservation_mutex);
         return memory_reservation.get();
     }
 
