@@ -2384,8 +2384,10 @@ ExpressionActionsPtr getCombinedIndicesExpression(
     {
         if (!combined_expr_list->children.empty())
         {
-            auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals));
-            key_dag = ActionsDAG::merge(std::move(*key_dag), ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActionsDAG(false));
+            key_dag = ActionsDAG::merge(
+                std::move(*key_dag),
+                analyzeExpressionToActionsDAG(
+                    combined_expr_list, VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals), context));
         }
         return std::make_shared<ExpressionActions>(std::move(*key_dag), ExpressionActionsSettings(context));
     }

@@ -1,0 +1,7 @@
+INSERT, index over a whole Nested
+2	['aa']	['b']
+INSERT, index over a tuple element of a lambda argument
+2	[(2,'b')]
+mutation that rewrites the whole part
+2	['aa']	['b']
+3
