@@ -237,6 +237,9 @@ void terminateAndRoute(FiberSocket & client, const FrontendContext & ctx)
 
     /// The backend leg is in the handshake until it accepts the login; `runRelay` sets the steady-state timeouts.
     backend_socket.setTimeouts(ctx.config.handshake_timeout_ms, ctx.config.send_timeout_ms);
+    /// The per-read timeout restarts with every byte the backend sends: bound the whole exchange with the backend
+    /// by the deadline of the client's handshake, which shuts down only the client's descriptor.
+    backend_socket.armHandshakeDeadlineOf(client);
     ReadBufferFromPocoSocket backend_in(backend_socket.raw());
     AutoCanceledWriteBuffer<WriteBufferFromPocoSocket> backend_out(backend_socket.raw());
     uint8_t backend_seq = 0;

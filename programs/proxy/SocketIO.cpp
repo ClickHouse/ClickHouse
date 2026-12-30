@@ -11,6 +11,7 @@
 
 #include <silk/fibers/fiber.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <sys/socket.h>
 
@@ -97,7 +98,19 @@ void FiberSocket::armHandshakeDeadline(UInt64 timeout_ms)
 {
     /// Zero means no timeout, as for the socket timeouts.
     if (timeout_ms)
+    {
         handshake_deadline = std::make_unique<HandshakeDeadline>(adopted_fd >= 0 ? adopted_fd : fd(), timeout_ms);
+        handshake_deadline_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    }
+}
+
+void FiberSocket::armHandshakeDeadlineOf(const FiberSocket & other)
+{
+    if (!other.handshake_deadline)
+        return;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(other.handshake_deadline_at - std::chrono::steady_clock::now());
+    /// Zero would mean no deadline at all.
+    armHandshakeDeadline(std::max<Int64>(remaining.count(), 1));
 }
 
 /// Take ownership of an accepted descriptor: from now on the returned socket closes it. If the socket

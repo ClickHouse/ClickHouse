@@ -271,6 +271,7 @@ void runRelay(
     /// client I/O has run it yet, before leaving the deadline behind.
     client.completeTLSHandshake();
     client.disarmHandshakeDeadline();
+    backend_socket.disarmHandshakeDeadline();
     client.setTimeouts(/*receive_ms=*/ 0, send_timeout_ms);
     backend_socket.setTimeouts(/*receive_ms=*/ 0, send_timeout_ms);
     /// The two directions below read and write each socket concurrently.

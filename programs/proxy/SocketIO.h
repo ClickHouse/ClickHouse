@@ -12,6 +12,7 @@
 #include <silk/fibers/event.h>
 #include <silk/fibers/future.h>
 
+#include <chrono>
 #include <memory>
 
 #include <Poco/Net/Context.h>
@@ -107,6 +108,11 @@ public:
     /// Bound the whole handshake of an accepted connection, or a whole exchange over a connected socket,
     /// by @p timeout_ms (see `HandshakeDeadline`).
     void armHandshakeDeadline(UInt64 timeout_ms);
+    /// Bound this socket by the same point in time as the armed handshake deadline of @p other, if any,
+    /// e.g. the backend leg of a handshake that the proxy completes on behalf of the client: a backend that
+    /// drip-feeds its packets must not hold the connection past the deadline of the client's handshake.
+    /// If that point has already passed, the socket is shut down almost immediately.
+    void armHandshakeDeadlineOf(const FiberSocket & other);
     /// The handshake is over: the connection is no longer bounded by the handshake deadline.
     void disarmHandshakeDeadline() { handshake_deadline.reset(); }
 
@@ -127,6 +133,8 @@ private:
     int adopted_fd = -1;    /// The descriptor of an accepted connection.
     /// Declared after `socket`, so the watchdog is joined before the socket is destroyed.
     std::unique_ptr<HandshakeDeadline> handshake_deadline;
+    /// When the armed `handshake_deadline` expires.
+    std::chrono::steady_clock::time_point handshake_deadline_at {};
 };
 
 /// A buffered reader over a FiberSocket that keeps every byte it received, so the consumed
