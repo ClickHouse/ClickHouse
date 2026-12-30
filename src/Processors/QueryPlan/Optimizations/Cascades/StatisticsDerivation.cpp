@@ -26,6 +26,7 @@
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Storages/IStorage.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <base/types.h>
@@ -111,6 +112,16 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
 
     auto expression = group->logical_expressions.front();
     const IQueryPlanStep * plan_step = expression->getQueryPlanStep();
+
+    /// A reader of the result of a common subplan outputs the rows of its writer with the same header.
+    /// The writer is not an input of the reader, so its statistics are derived here.
+    if (const auto * reader = typeid_cast<const ReadFromCommonBufferStep *>(plan_step))
+    {
+        const GroupId writer_group_id = memo.getCommonBufferWriterGroup(reader->getBufferId());
+        deriveStatistics(writer_group_id);
+        group->statistics = memo.getGroup(writer_group_id)->statistics;
+        return;
+    }
 
     /// Ensure all input groups have statistics first (bottom-up derivation)
     for (const auto & input : expression->inputs)

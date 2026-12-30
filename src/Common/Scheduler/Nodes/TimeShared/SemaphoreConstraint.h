@@ -51,7 +51,10 @@ public:
     {
         if (child.get() == child_)
         {
-            child_active = false; // deactivate
+            {
+                std::unique_lock lock(mutex);
+                child_active = false; // deactivate
+            }
             flushThroughputOnDeactivation();
             child->setParentNode(nullptr); // detach
             child.reset();
@@ -72,6 +75,9 @@ public:
             // The parent still counts this node active, but the lowered limit may be exceeded
             limit_lowered = false;
             std::unique_lock lock(mutex);
+            // Drop any activation a concurrent finishRequest queued: this call reports the state to the parent itself,
+            // and a later activation could make a full node active again
+            cancelActivation();
             if (!satisfied())
                 return {nullptr, false};
         }
