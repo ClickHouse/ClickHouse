@@ -325,6 +325,14 @@ Allow missing columns while reading Parquet input formats
     DECLARE(UInt64, input_format_parquet_local_file_min_bytes_for_seek, 8192, R"(
 Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format
 )", 0) \
+    DECLARE(Bool, input_format_parquet_adaptive_remote_min_bytes_for_seek, true, R"(
+Lets the Parquet reader skip gaps on S3 that cost more to read than a new request.
+
+The reader measures the time to first byte and the transfer rate of its own S3 requests. Their product is the number of bytes that take as long to transfer as a new request takes to start. When it is below `remote_read_min_bytes_for_seek`, it is used instead as the longest gap that is read through, with a minimum of 64 KiB.
+
+In that case the first read of a file's tail, which holds the footer, is also limited to this size. It is never cut below 128 KiB.
+)", 0, \
+        {"27.1", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
     DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 8192, R"(
 Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
 )", 0, \
@@ -445,6 +453,10 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
+    DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
+)", 0, \
+        {"27.1", false, false, "New setting: read an `MCAP` file that is truncated."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \

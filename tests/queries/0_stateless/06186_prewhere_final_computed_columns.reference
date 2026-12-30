@@ -5,8 +5,8 @@
 1	3
 Filter column: v > 0
 Output: k, v
-Prewhere filter column:  k * 10 > 5
+Prewhere filter column: k * 10 > 5
 Filter column: v > 0
 Output: k, v
-Prewhere filter column:  k * 10 > 5
+Prewhere filter column: k * 10 > 5
 1
