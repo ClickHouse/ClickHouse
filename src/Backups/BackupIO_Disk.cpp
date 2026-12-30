@@ -181,8 +181,7 @@ void BackupWriterDisk::removeFile(const String & file_name)
 
 void BackupWriterDisk::removeEmptyDirectories()
 {
-    /// When using archive-based backups, root_path is the parent of the archive filename.
-    /// For single-component paths like "backup1.tzst", this becomes empty (the disk root).
+    /// An empty `root_path` is the disk root: a backup written there has no directory of its own.
     /// We must not traverse and remove directories starting from the disk root,
     /// as that would affect the entire disk, not just the backup's directories.
     if (root_path.empty())
@@ -200,6 +199,11 @@ void BackupWriterDisk::removeEmptyRootDirectory()
         return;
     if (disk->existsDirectory(root) && disk->isDirectoryEmpty(root))
         disk->removeDirectory(root);
+}
+
+bool BackupWriterDisk::rootDirectoryExists()
+{
+    return root_path.empty() || disk->existsDirectory(pathToGenericString(root_path));
 }
 
 void BackupWriterDisk::removeEmptyDirectoriesImpl(const fs::path & current_dir)

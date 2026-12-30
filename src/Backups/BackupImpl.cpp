@@ -438,6 +438,11 @@ void BackupImpl::open()
                 if (!uuid)
                     uuid = UUIDHelpers::generateV4();
 
+                /// Nothing is written yet, so a root directory that is missing now is one this backup creates.
+                /// Only an archive has to know: its root directory is not its own, see `tryRemoveAllFiles`.
+                if (isArchive())
+                    root_directory_existed = writer->rootDirectoryExists();
+
                 /// Check that we can write a backup there and create the lock file to own this destination.
                 checkBackupDoesntExist();
                 if (!params.is_internal_backup)
@@ -2567,7 +2572,14 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
         /// when it cannot verify the lock is still ours. Returning true then would tell the caller the
         /// destination is empty while it is still fenced by a lock no later attempt can match.
         const bool removed_lock_file = removeLockFile();
-        writer->removeEmptyDirectories();
+        /// The root of the writer is the backup's own directory, unless the backup is an archive: then it is
+        /// the directory the archive is in, where the backup created files but no directories. Sweeping it
+        /// would remove the empty directories that were there before, so only that directory itself is
+        /// removed, and only if the backup created it.
+        if (!isArchive())
+            writer->removeEmptyDirectories();
+        else if (!root_directory_existed)
+            writer->removeEmptyRootDirectory();
         return removed_lock_file;
     }
     catch (...)

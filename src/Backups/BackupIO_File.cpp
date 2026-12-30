@@ -188,6 +188,13 @@ void BackupWriterFile::removeEmptyRootDirectory()
         (void)fs::remove(path);
 }
 
+bool BackupWriterFile::rootDirectoryExists()
+{
+    /// On an error the answer is yes: the directory is not taken for one the backup created.
+    std::error_code ec;
+    return root_path.empty() || fs::exists(root_path, ec) || ec;
+}
+
 void BackupWriterFile::removeEmptyDirectoriesImpl(const fs::path & current_dir)
 {
     checkStackSize();
