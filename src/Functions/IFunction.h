@@ -151,8 +151,8 @@ protected:
       *
       * Also used when executing on Nullable columns: `createBlockWithNestedColumns` leaves the rows
       * behind a NULL untouched, so a function that declines this contract is not executed on them
-      * either - they are filtered out first, and their result is masked out as NULL anyway. This
-      * means the nested value under a NULL is not observable for such a function, e.g.:
+      * either - they are filtered out first and get NULL, or the default if the result type cannot be
+      * `Nullable`. This means the nested value under a NULL is not observable for such a function, e.g.:
       *   select assumeNotNull(materialize(null::Nullable(Int32)) + 42) as x
       *   ┌──x─┐
       *   │ 42 │
@@ -349,6 +349,24 @@ public:
       *       function injective or not is overkill).
       */
     virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /** Function is called "idempotent" if f(f(x, c...), c...) = f(x, c...), and an "involution" if f(f(x, c...), c...) = x,
+      * for every value of the first argument `x`, where the other arguments `c...` are the same constants.
+      * Examples: `lower`, `toDate` and `floor` are idempotent, `reverse` and `bitNot` are involutions.
+      *
+      * If the result has the type of `x`, a function with one of these properties does not throw for any value of this type,
+      * except for a value that is too large for the function.
+      *
+      * sample_columns are the same as for `isInjective`.
+      */
+    virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+
+    /** For an idempotent function whose result has the type of the first argument: a `UInt8` column that tells which of the values
+      * in the first argument the function can return. nullptr means exactly the values that the function does not change.
+      * A function that is not exactly idempotent because of rounding errors must override it.
+      */
+    virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
 
     /** Return the shared ordering used by this resolved comparison.
       * An invalid domain means that composing this comparison transitively is not proven safe.
@@ -586,7 +604,7 @@ public:
     /// For higher-order functions (functions, that have lambda expression as at least one argument).
     /// You pass data types with empty DataTypeFunction for lambda arguments.
     /// This function will replace it with DataTypeFunction containing actual types.
-    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments [[maybe_unused]]) const;
+    virtual void getLambdaArgumentTypesImpl(DataTypes & arguments) const;
 
     /// Returns indexes of arguments, that must be ColumnConst
     virtual ColumnNumbers getArgumentsThatAreAlwaysConstant() const { return {}; }
@@ -855,6 +873,10 @@ public:
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
     [[nodiscard]] virtual ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/) const { return nullptr; }
     [[nodiscard]] virtual bool isInjective(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    /// The function states only the property itself: the conditions that all functions share are in `FunctionToFunctionBaseAdaptor`.
+    [[nodiscard]] virtual bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual bool isInvolution(const ColumnsWithTypeAndName & /*sample_columns*/) const { return false; }
+    [[nodiscard]] virtual ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & /*arguments*/, size_t /*input_rows_count*/) const { return nullptr; }
     [[nodiscard]] virtual ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & /*arguments*/) const
     {
         return {};

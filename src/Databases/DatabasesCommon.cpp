@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -14,6 +15,8 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -23,7 +26,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
+#include <IO/ReadSettings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
@@ -320,6 +325,52 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
         ast_create_query.columns_list->projections->children.push_back(definition_ast->clone());
 }
 
+void rewriteStoredDataTypes(ASTCreateQuery & create)
+{
+    if (create.columns_list && create.columns_list->columns)
+    {
+        for (const auto & column : create.columns_list->columns->children)
+        {
+            auto * declaration = column->as<ASTColumnDeclaration>();
+            if (!declaration || !declaration->getType())
+                continue;
+            const ASTPtr type = declaration->getType();
+
+            /// A stored `T NULL` is read as a stored `Nullable(T)`, see `InterpreterCreateQuery::getColumnType`.
+            if (declaration->null_modifier && *declaration->null_modifier)
+            {
+                ASTPtr nullable = getStoredDataTypeAST(makeASTDataType("Nullable", type));
+                if (const auto * top = nullable->as<ASTDataType>(); top && top->name != "Nullable")
+                {
+                    declaration->setType(std::move(nullable));
+                    declaration->null_modifier.reset();
+                    continue;
+                }
+            }
+
+            if (ASTPtr stored = getStoredDataTypeAST(type); stored != type)
+                declaration->setType(std::move(stored));
+        }
+    }
+
+    if (create.dictionary_attributes_list)
+    {
+        for (const auto & attribute : create.dictionary_attributes_list->children)
+        {
+            auto * declaration = attribute->as<ASTDictionaryAttributeDeclaration>();
+            if (!declaration || !declaration->type)
+                continue;
+            ASTPtr stored = getStoredDataTypeAST(declaration->type);
+            if (stored == declaration->type)
+                continue;
+            declaration->replace(declaration->type, std::move(stored));
+        }
+    }
+
+    if (create.is_time_series_table)
+        rewriteTimeSeriesStoredTypes(create);
+}
+
 
 ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
     uint32_t max_parser_depth, uint32_t max_parser_backtracks, bool throw_on_error, ContextPtr context)
@@ -415,7 +466,10 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query)
 
 String readMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path)
 {
-    auto read_buf = disk->readFile(file_path, getReadSettingsForMetadata());
+    /// A concurrent `ALTER` can replace the file after its size was taken and before it is opened.
+    auto read_settings = getReadSettingsForMetadata();
+    read_settings.remote_fs_settings.ignore_object_size = true;
+    auto read_buf = disk->readFile(file_path, read_settings);
     String content;
     readStringUntilEOF(content, *read_buf);
 

@@ -37,6 +37,9 @@ public:
 
     bool hasInnerTable() const { return has_inner_table; }
 
+    /// The name of the table that a refresh without `APPEND` fills and then exchanges with the target table.
+    std::optional<StorageID> getRefreshScratchTableID() const;
+
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override;
@@ -85,6 +88,7 @@ public:
     void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
+    StoragePtr getStorageForMutations(const ContextPtr & context) const override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
@@ -153,6 +157,9 @@ public:
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void finalizeRestoreFromBackup() override;
     bool supportsBackupPartition() const override;
+
+    /// Whether BACKUP and RESTORE process the data of the target table: only if it is inner and is not replaced on each refresh.
+    bool isInnerTableDataInBackup() const { return has_inner_table && fixed_uuid; }
 
     static String generateInnerTableName(const StorageID & view_id);
 

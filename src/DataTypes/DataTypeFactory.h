@@ -41,6 +41,9 @@ public:
     static constexpr size_t data_type_max_parse_depth = 300;
 #endif
 
+    /// Whether `get` refuses `type_name` because its AST is deeper than data_type_max_parse_depth.
+    [[nodiscard]] static bool isTypeNameTooDeep(const String & type_name);
+
     [[nodiscard]] DataTypePtr get(const String & full_name) const;
     [[nodiscard]] DataTypePtr get(const String & family_name, const ASTPtr & parameters) const;
     [[nodiscard]] DataTypePtr get(const ASTPtr & ast) const;

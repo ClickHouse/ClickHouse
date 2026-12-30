@@ -17,3 +17,9 @@ Prewhere filter column: greater(k, 100) (removed)
 1
 = join runtime filter on the sorting key is still moved =
 1
+= condition with IN a Set table is not moved =
+0
+0
+0
+0
+1
