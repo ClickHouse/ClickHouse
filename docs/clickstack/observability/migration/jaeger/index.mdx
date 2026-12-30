@@ -1,0 +1,152 @@
+---
+title: 'Migrating from Jaeger'
+sidebarTitle: 'Migrating from Jaeger'
+description: 'Send spans from Jaeger v2 agents and collectors to managed or self-managed ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['Jaeger', 'Jaeger v2', 'tracing', 'migration', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['traces']} />
+
+Jaeger v2 can send the spans it receives to any OTLP endpoint. Point its OTLP HTTP exporter at ClickHouse Observability. Your applications don't change.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Jaeger v2. Jaeger v1 can't send spans over OTLP, and it [reached end of life](https://www.jaegertracing.io/download/) on December 31, 2025. If you run v1, [upgrade to v2](https://www.jaegertracing.io/docs/latest/external-guides/migration/) first.
+- **Tested with:** Jaeger 2.23.0, 2.15.0, and 2.0.0, December 2026.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, send that token without the `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Configure Jaeger {#configure-jaeger}
+
+Jaeger v2 is configured with a YAML file, which you pass with `--config`. In it, the `traces` pipeline connects receivers, which take spans in, to exporters, which send them on. `otlp_http` is the exporter for OTLP endpoints. What you change depends on the [role](https://www.jaegertracing.io/docs/latest/architecture/#roles) Jaeger runs in.
+
+<Tabs>
+<Tab title="Agent" id="agent">
+
+A Jaeger agent runs on the host or as a sidecar and forwards spans. Forward them to ClickHouse Observability instead of your Jaeger collector. This is a complete configuration file for an agent:
+
+```yaml
+service:
+  pipelines:
+    traces:
+      receivers: [otlp, jaeger]
+      processors: [batch]
+      exporters: [otlp_http]
+
+receivers:
+  otlp:
+    protocols:
+      grpc: {}
+      http: {}
+  jaeger:
+    protocols:
+      grpc: {}
+      thrift_binary: {}
+      thrift_compact: {}
+      thrift_http: {}
+
+processors:
+  batch: {}
+
+exporters:
+  otlp_http:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+```
+
+If you already run agents, keep your receivers and processors, and change only the exporter. To keep sending to your Jaeger collector as well, leave its exporter in the list.
+
+</Tab>
+<Tab title="Collector or all-in-one" id="collector">
+
+A Jaeger collector writes spans to storage. To send a copy to ClickHouse Observability, add `otlp_http` to its configuration file, next to the storage exporter:
+
+```yaml
+service:
+  pipelines:
+    traces:
+      # Keep the exporters you already have in this list.
+      exporters: [jaeger_storage_exporter, otlp_http]
+
+exporters:
+  otlp_http:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+```
+
+Everything else in the file stays as it is, and Jaeger keeps storing spans, so you can compare both.
+
+</Tab>
+</Tabs>
+
+Before Jaeger 2.15, this exporter is called `otlphttp`. Restart Jaeger to apply the change.
+
+### Flags and environment variables {#flags}
+
+If you start the all-in-one without a configuration file, add the exporter to its built-in configuration with `--set` flags:
+
+```shell
+jaeger \
+  --set='exporters.otlp_http.endpoint=https://YOUR_OTEL_ENDPOINT:4318' \
+  --set='exporters.otlp_http.headers.authorization=Bearer YOUR_API_KEY' \
+  --set='service.pipelines.traces.exporters=[jaeger_storage_exporter, otlp_http]'
+```
+
+Jaeger v2 doesn't read its settings from environment variables, as v1 did. The configuration file can refer to them, for example `Bearer ${env:OTLP_API_KEY}`, which keeps the key out of the file.
+
+### Kubernetes {#kubernetes}
+
+Jaeger v2 runs on Kubernetes [with the OpenTelemetry Operator or with its Helm chart](https://www.jaegertracing.io/docs/latest/deployment/kubernetes/).
+
+With the Operator, the configuration goes under `spec.config` of an `OpenTelemetryCollector` resource that runs the Jaeger image. For agents, set `mode` to `sidecar`, or to `daemonset` for one agent per node:
+
+```yaml
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: jaeger-agent
+spec:
+  mode: sidecar
+  image: jaegertracing/jaeger:2.23.0
+  config:
+    # The configuration for an agent from above goes here.
+```
+
+Keep the `{}` after keys without settings, because Kubernetes drops keys that have no value.
+
+The Helm chart runs the all-in-one. Its `userconfig` value is the whole configuration file, so put the complete file there, not only the lines you add. If you don't set `userconfig`, pass the `--set` flags from above in `jaeger.args`.
+
+## Verify {#verify}
+
+Use an application that reports to Jaeger. In ClickHouse Observability, open **Search**, select your traces source, and search for the service name you know from Jaeger. The Jaeger service becomes `ServiceName`, process tags become resource attributes, and span tags become span attributes.
+
+## Troubleshooting {#troubleshooting}
+
+- **Jaeger doesn't start and reports `references exporter "otlp_http" which is not configured`.** The pipeline lists the exporter, but it's missing under the top-level `exporters` key, or spelled differently there.
+- **Jaeger doesn't start and reports `unknown type: "otlp_http"`.** You run a version before 2.15. Use `otlphttp` in both places.
+- **Jaeger logs `Exporting failed` with status 401.** Check that the header value is `Bearer`, a space, and your API key.
+- **Spans arrive in ClickHouse Observability but no longer in Jaeger.** On a collector or all-in-one, the storage exporter is missing from the `exporters` list. It's `jaeger_storage_exporter` unless you renamed it.

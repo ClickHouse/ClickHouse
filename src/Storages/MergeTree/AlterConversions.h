@@ -8,6 +8,7 @@ namespace DB
 {
 
 struct StorageInMemoryMetadata;
+class ColumnsDescription;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -167,6 +168,21 @@ private:
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
+struct NestedSizesSource
+{
+    String name;
+    String name_in_part;
+};
+
+/// The members of each `Nested` of `nested_names` that give its array sizes in a part: arrays in `columns`, stored as arrays
+/// in `part_columns` (under the old name of a pending rename), not dropped by a pending mutation. In the order of `columns`.
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets);
 
 struct MutationCounters
 {

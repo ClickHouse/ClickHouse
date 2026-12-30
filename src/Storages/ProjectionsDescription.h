@@ -184,6 +184,16 @@ struct ProjectionDescription
     /// it is not kept in the description, because each table has at least one projection
     [[nodiscard]] StoragePtr createQuerySource(const StorageInMemoryMetadata & table_metadata) const;
 
+    struct KeyAndWhere
+    {
+        ASTPtr key;
+        ASTPtr where;
+    };
+
+    /// The sorting key and the `WHERE` that `query_ast` has over the columns of `table_metadata`. A constant that the analyzer
+    /// folded, such as `now64`, is the expression it comes from, so the result depends only on the columns.
+    [[nodiscard]] KeyAndWhere getKeyAndWhere(const StorageInMemoryMetadata & table_metadata, const ContextPtr & context) const;
+
     /// Inserts into `to` the column `name` that a projection requires, taken from `block` of columns of the table
     /// described by `columns`. A subcolumn (`j.a`) is taken from the storage column that `columns` resolves it to,
     /// when the block has it: a block of a mutation can also hold a `j.a` read from the source part with the old

@@ -348,10 +348,10 @@ private:
     /// lengths before decoding. Otherwise, skips unrequested values without reading their buffers.
     /// With `validate_lengths`, also collects the non-nullable fields with nulls into `undeclared_null_fields`.
     void advanceField(const ArrowField & field, bool validate_lengths = false);
-    /// Converts the buffers of `fields` in the current batch from big-endian to little-endian in place: walks
+    /// Converts the buffers of `fields` in the current batch to the byte order of the host in place: walks
     /// them in layout order with `advanceField`, which byte-swaps every buffer it passes, then rewinds the
-    /// cursors. `prepareBuffers` has already copied a big-endian batch's buffers into `decompressed_body`.
-    void convertBuffersFromBigEndian(const ArrowField * fields, size_t count);
+    /// cursors. `prepareBuffers` has already copied the buffers of such a batch into `decompressed_body`.
+    void convertBuffersToNativeEndian(const ArrowField * fields, size_t count);
     ColumnPtr decodeInner(
         const ArrowField & field, size_t rows, const DataTypePtr & target_hint, const String & path,
         size_t list_depth, const std::optional<NullMapView> & invisible_rows);
@@ -446,8 +446,7 @@ private:
     /// For BinaryView/Utf8View columns: the per-field count of variadic data buffers.
     VectorWithMemoryTracking<Int64> variadic_counts;
     size_t variadic_index = 0;
-    /// Set during `convertBuffersFromBigEndian`: `advanceField` byte-swaps the buffers it passes.
-    bool swap_from_big_endian = false;
+    bool swap_bytes = false;
     UnorderedSetWithMemoryTracking<const ArrowField *> undeclared_null_fields;
 };
 
