@@ -791,7 +791,11 @@ In the above operation, only one row is retrieved from the users table for the u
 
 `UNION ALL` queries are commonly used to combine data from multiple source tables into a single result set.
 
-While `UNION ALL` isn't directly supported in Incremental Materialized Views, you can achieve the same outcome by creating a separate materialized view for each `SELECT` branch and writing their results to a shared target table.
+If all `SELECT`s of the union read the same source table, one materialized view is enough. An insert into the source table runs every `SELECT` on the inserted rows.
+
+Since version 27.1, this also works for a `UNION ALL` at the top level of the view. Earlier versions can run only the first `SELECT` of such a view. There, put the union in a subquery: `SELECT * FROM (... UNION ALL ...)`.
+
+If the `SELECT`s read different tables, only inserts into the table of the first `SELECT` trigger the view. Each of these inserts reads the other tables in full. In this case, create a separate materialized view for each `SELECT` and write the results to a shared target table.
 
 For our example, we'll use the Stack Overflow dataset. Consider the `badges` and `comments` tables below, which represent the badges earned by a user and the comments they make on posts:
 

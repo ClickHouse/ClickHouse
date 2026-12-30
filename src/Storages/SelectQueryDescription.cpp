@@ -58,14 +58,8 @@ ASTSelectQuery * getSimpleSelectQuery(const ASTPtr & operand)
     return nullptr;
 }
 
-StorageID extractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPtr context, bool add_default_db = true)
+StorageID extractDependentTableFromSelectQuery(const ASTSelectQuery & query)
 {
-    if (add_default_db)
-    {
-        AddDefaultDatabaseVisitor visitor(context, context->getCurrentDatabase());
-        visitor.visit(query);
-    }
-
     if (auto db_and_table = getDatabaseAndTable(query, 0))
     {
         return StorageID(db_and_table->database, db_and_table->table/*, db_and_table->uuid*/);
@@ -83,7 +77,7 @@ StorageID extractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPt
         if (!inner_query)
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
 
-        return extractDependentTableFromSelectQuery(*inner_query, context, false);
+        return extractDependentTableFromSelectQuery(*inner_query);
     }
     return StorageID::createEmpty();
 }
@@ -128,11 +122,14 @@ SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(c
         return result;
 
     checkAllowedQueries(query);
+    AddDefaultDatabaseVisitor(context, context->getCurrentDatabase()).visit(query);
+
+    const auto & selects = query.list_of_selects->children;
+    const auto & first_select = *getSimpleSelectQuery(selects.at(0));
     /// We trigger only for the first found table
-    ASTSelectQuery & new_inner_query = *getSimpleSelectQuery(query.list_of_selects->children.at(0));
-    /// Extracting first found table ID
-    result.select_table_id = extractDependentTableFromSelectQuery(new_inner_query, context);
-    result.inner_query = new_inner_query.clone();
+    result.select_table_id = extractDependentTableFromSelectQuery(first_select);
+    /// `pushOrderByIntoView` takes a union of one `SELECT` for the query of an ordinary view.
+    result.inner_query = selects.size() == 1 ? first_select.clone() : result.select_query->clone();
 
     return result;
 }
