@@ -28,6 +28,7 @@
 #include <Common/logger_useful.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace DB
 {
@@ -284,6 +285,26 @@ std::pair<MarkRanges, MarkRanges> splitRanges(const MarkRanges & selected, const
     return {std::move(exact), std::move(boundary)};
 }
 
+/// The relative cost of reading `columns` from the selected ranges of `parts`: the uncompressed bytes of the
+/// columns in the selected share of each part. Parts without per-column sizes (compact parts) count each
+/// column of a mark as one unit, which still distinguishes a read of one column from a read of several.
+double estimateReadCost(const RangesInDataParts & parts, const Names & columns)
+{
+    double cost = 0;
+    for (const auto & part : parts)
+    {
+        const size_t part_marks = part.data_part->getMarksCount();
+        if (part_marks == 0)
+            continue;
+        size_t bytes = 0;
+        for (const auto & column : columns)
+            bytes += part.data_part->getColumnSize(column).data_uncompressed;
+        const double cost_per_mark = bytes ? static_cast<double>(bytes) / static_cast<double>(part_marks) : static_cast<double>(columns.size());
+        cost += cost_per_mark * static_cast<double>(part.getMarksCount());
+    }
+    return cost;
+}
+
 ReadFromMergeTree::AnalysisResultPtr withRanges(
     const ReadFromMergeTree::AnalysisResult & original, RangesInDataParts parts, const Names & columns)
 {
@@ -465,11 +486,21 @@ bool optimizePrimaryKeyFilterElimination(
         || exact_analysis->selected_marks < selected_marks - exact_analysis->selected_marks)
         return false;
 
+    /// When the proven and the uncertain granules interleave, for example for a range on a key column
+    /// after a column that changes often, the split cuts both reads into many short ranges with a seek
+    /// and a partially used compressed block each, which costs more than the skipped columns save.
+    /// A few proven ranges per part are expected: one interior for each value of the leading key columns.
+    static constexpr size_t max_exact_ranges_per_part = 2;
+    static constexpr size_t min_average_exact_range_marks = 16;
+    if (exact_analysis->selected_ranges > max_exact_ranges_per_part * exact_analysis->selected_parts
+        && exact_analysis->selected_marks < min_average_exact_range_marks * exact_analysis->selected_ranges)
+        return false;
+
     if (!canSplitReadDefaults(*reading, ordinary_analysis->parts_with_ranges))
         return false;
 
     /// Both reads feed the same aggregation, which creates one partial aggregation per stream.
-    /// Split the original number of streams by marks instead of doubling the pipeline width,
+    /// Split the original number of streams between the reads instead of doubling the pipeline width,
     /// which would also increase the memory of a high-cardinality `GROUP BY`. With asynchronous
     /// reads the budget is the output width of the original read, not its internal read pool width.
     /// It is the width that the original read actually creates, after its reduction for small reads.
@@ -479,14 +510,27 @@ bool optimizePrimaryKeyFilterElimination(
     /// aggregation creates fewer partial states. The replacement reads must preserve this marker.
     const bool stream_count_was_reduced = num_streams < reading->getNumStreams();
     size_t exact_num_streams = num_streams;
+    size_t boundary_num_streams = 0;
     if (!boundary_parts.empty())
     {
         /// Each read needs at least one stream, so a single-stream budget cannot be split
         /// without doubling the partial aggregations. Keep the original read.
         if (num_streams < 2)
             return false;
-        exact_num_streams = (num_streams * exact_analysis->selected_marks + selected_marks / 2) / selected_marks;
-        exact_num_streams = std::clamp<size_t>(exact_num_streams, 1, num_streams - 1);
+        /// The reads do not share their tasks, so the slower one determines the time of the query. Split the
+        /// streams by the bytes each read reads, not by marks: a mark of the boundary read reads all columns,
+        /// a mark of the proven read only the payload. Each read rounds its share to the nearest number of
+        /// streams, but gets at least one, so the reads together may create one stream more than the original
+        /// read: taking a whole stream from the proven read for a few boundary granules slows the query down.
+        /// The union above resizes them back to the original width, which keeps the number of partial aggregations.
+        const double exact_cost = estimateReadCost(exact_analysis->parts_with_ranges, payload_columns);
+        const double boundary_cost = estimateReadCost(boundary_parts, reading->getAllColumnNames());
+        const double total_cost = exact_cost + boundary_cost;
+        /// Both costs are positive: each read has marks, and a mark of a column costs at least one unit.
+        const auto share = [&](double cost)
+        { return static_cast<size_t>(std::llround(static_cast<double>(num_streams) * cost / total_cost)); };
+        exact_num_streams = std::clamp<size_t>(share(exact_cost), 1, num_streams);
+        boundary_num_streams = std::clamp<size_t>(share(boundary_cost), 1, num_streams);
     }
 
     query_info.filter_actions_dag = nullptr;
@@ -509,10 +553,11 @@ bool optimizePrimaryKeyFilterElimination(
     else
     {
         reading->setAnalyzedResult(withRanges(*ordinary_analysis, std::move(boundary_parts), reading->getAllColumnNames()));
-        reading->limitNumOutputStreams(num_streams - exact_num_streams);
+        reading->limitNumOutputStreams(boundary_num_streams);
         auto union_step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()});
         if (stream_count_was_reduced)
             union_step->markReadStreamCountReduced();
+        union_step->limitNumOutputStreams(num_streams);
         auto & union_node = nodes.emplace_back(QueryPlan::Node{.step = std::move(union_step), .children = {original_root, &exact_root}});
         node.children.front() = &union_node;
     }

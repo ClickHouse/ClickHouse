@@ -112,6 +112,8 @@
         WHERE site_id = 3 AND event_date &gt;= toDate('2024-01-10') AND event_date &lt; toDate('2024-03-20')
         GROUP BY k
     </query>
+    <!-- `event_date` is not constrained, so the proven and the uncertain granules of the `event_time` range
+         interleave at every date change. The rewrite declines such a fragmented split. -->
     <query>
         SELECT count(), sum(duration) FROM primary_key_filter_elimination_events
         WHERE site_id = 3 AND event_time &gt;= toDateTime('2024-01-10 12:34:56') AND event_time &lt; toDateTime('2024-03-20 01:02:03')

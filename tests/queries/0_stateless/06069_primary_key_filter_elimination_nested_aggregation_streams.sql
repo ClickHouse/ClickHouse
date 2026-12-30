@@ -58,6 +58,8 @@ FROM (EXPLAIN PIPELINE
     SETTINGS query_plan_optimize_primary_key_filter_elimination = 0)
 WHERE explain LIKE '%AggregatingTransform%' OR explain LIKE '%Resize%';
 
+-- The split reads may create one stream more than the original read; the trailing `Resize 3 → 2`
+-- of the union brings them back to the original width before the inner aggregation.
 SELECT 'enabled', arrayStringConcat(groupArray(trimLeft(explain)), ', ')
 FROM (EXPLAIN PIPELINE
     SELECT amount, uniqExact(tenant) FROM
