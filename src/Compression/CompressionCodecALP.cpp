@@ -544,8 +544,8 @@ private:
 
         /// A block out of the range of `tryEncodeValuesFast` is usually out of it from the start, so a few values are tried first
         const UInt16 probe_count = std::min<UInt16>(float_count, 32);
-        if (!tryEncodeValuesFast(source, probe_count, block.params, block.encoded_floats, block.is_exception)
-            || !tryEncodeValuesFast(source, float_count, block.params, block.encoded_floats, block.is_exception))
+        if (!tryEncodeValuesFast<std::endian::little>(source, probe_count, block.params, block.encoded_floats, block.is_exception)
+            || !tryEncodeValuesFast<std::endian::little>(source, float_count, block.params, block.encoded_floats, block.is_exception))
         {
             for (UInt16 i = 0; i < float_count; ++i, source += sizeof(T))
             {
@@ -760,7 +760,8 @@ private:
 
     /// Encodes the values without `Float64` <-> `Int64` conversions; a value that changes when decoded back is an exception.
     /// Returns false if |v * 10^e * 10^-f| >= 2^51 for some value as the result is not exact then, see `FAST_ENCODE_LIMIT`.
-    template <typename Flag>
+    /// `endian` is the byte order of `source`: little for column data, native for values that are already loaded.
+    template <std::endian endian, typename Flag>
     static ALWAYS_INLINE bool
     tryEncodeValuesFast(const char * source, const UInt32 float_count, const EncodingParams & params, Int64 * encoded, Flag * is_exception)
     {
@@ -772,7 +773,7 @@ private:
         bool is_out_of_range = false;
         for (UInt32 i = 0; i < float_count; ++i, source += sizeof(T))
         {
-            const T value = unalignedLoadLittleEndian<T>(source);
+            const T value = unalignedLoadEndian<endian, T>(source);
             const Float64 scaled = static_cast<Float64>(value) * encode_exponent * encode_fraction;
             const Float64 shifted = scaled + ALPFloatUtils::ROUND_MAGIC;
             const T value_dec = static_cast<T>((shifted - ALPFloatUtils::ROUND_MAGIC) * decode_exponent * decode_fraction);
@@ -818,7 +819,7 @@ private:
         Int64 encoded[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
         Int64 is_exception[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
         [[maybe_unused]] const bool is_exact
-            = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
+            = tryEncodeValuesFast<std::endian::native>(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
         chassert(is_exact);
 
         return findMinMax(encoded, is_exception, float_count);
