@@ -155,6 +155,7 @@ public:
     static UInt128 getHash(bool only_null_);
     static SerializationPtr create(bool only_null_);
     size_t allocatedBytes() const override;
+    bool supportsRowRanges() const override { return false; }
 
     void serializeBinaryBulkStatePrefix(
         const IColumn & column,

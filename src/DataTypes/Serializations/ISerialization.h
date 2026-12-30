@@ -401,11 +401,20 @@ public:
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
     };
 
+    /// Half-open ranges `[first, second)` of rows, sorted and non-overlapping.
+    using RowRanges = std::vector<std::pair<size_t, size_t>>;
+
     struct DeserializeBinaryBulkSettings
     {
         InputStreamGetter getter;
         SubstreamPath path;
 
+        /// If set, out of the next `limit` rows only the rows inside these ranges are appended to the column, the others
+        /// are skipped. Set only for serializations with `supportsRowRanges`. The substreams cache then holds the
+        /// filtered rows, except for the sizes of `Array`, which are needed for all rows to skip the elements.
+        const RowRanges * row_ranges = nullptr;
+        /// Incremented by the number of bytes the values skipped because of `row_ranges` would take in a column.
+        size_t num_skipped_bytes = 0;
         /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own regions
         /// in a v2 part; a wider sub-object makes every reader of its paths read them from the plain layout. Used at the
         /// prefix.
@@ -536,12 +545,16 @@ public:
         SerializeBinaryBulkStatePtr & state) const;
 
     /// Read no more than limit values and append them into column.
+    /// An override has to support `DeserializeBinaryBulkSettings::row_ranges` or make `supportsRowRanges` return false.
     virtual void deserializeBinaryBulkWithMultipleStreams(
         IColumn & column,
         size_t limit,
         DeserializeBinaryBulkSettings & settings,
         DeserializeBinaryBulkStatePtr & state,
         SubstreamsCache * cache) const;
+
+    /// Whether `deserializeBinaryBulkWithMultipleStreams` supports `DeserializeBinaryBulkSettings::row_ranges`.
+    virtual bool supportsRowRanges() const { return false; }
 
     /** Override these methods for data types that require just single stream (most of data types).
       */
@@ -550,6 +563,18 @@ public:
         IColumn & column,
         ReadBuffer & istr,
         size_t limit,
+        double avg_value_size_hint) const;
+
+    /// Returns the size of the values of fixed size skipped because of `row_ranges` out of `limit` values, 0 if `row_ranges` is null.
+    static size_t getSizeOfSkippedValues(const IColumn & column, size_t limit, const RowRanges * row_ranges);
+
+    /// Reads `limit` values with `deserializeBinaryBulk` and appends only the values inside `row_ranges` (all of them if it is null).
+    /// The values outside `row_ranges` are skipped, which requires a column of values of fixed size. Returns the size of the skipped values.
+    size_t deserializeBinaryBulkWithRowRanges(
+        IColumn & column,
+        ReadBuffer & istr,
+        size_t limit,
+        const RowRanges * row_ranges,
         double avg_value_size_hint) const;
 
     /** Serialization/deserialization of individual values.

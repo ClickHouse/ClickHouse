@@ -251,11 +251,13 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             if (insertDataFromSubstreamsCacheIfAny(cache, settings, col.getNullMapColumn()))
             {
                 /// Data was inserted from cache.
+                settings.num_skipped_bytes += getSizeOfSkippedValues(col.getNullMapColumn(), limit, settings.row_ranges);
             }
             else if (auto * stream = settings.getter(settings.path))
             {
                 size_t prev_size = col.getNullMapColumn().size();
-                SerializationNumber<UInt8>::create()->deserializeBinaryBulk(col.getNullMapColumn(), *stream, limit, 0);
+                settings.num_skipped_bytes += SerializationNumber<UInt8>::create()->deserializeBinaryBulkWithRowRanges(
+                    col.getNullMapColumn(), *stream, limit, settings.row_ranges, 0);
                 if (col.onlyNull())
                     setNullFrom(col.getNullMapColumn(), prev_size);
                 size_t n = col.getNullMapColumn().size() - prev_size;
@@ -270,10 +272,12 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             if (insertDataFromSubstreamsCacheIfAny(cache, settings, *null_map))
             {
                 /// Data was inserted from cache.
+                settings.num_skipped_bytes += getSizeOfSkippedValues(*null_map, limit, settings.row_ranges);
             }
             else if (auto * stream = settings.getter(settings.path))
             {
-                SerializationNumber<UInt8>::create()->deserializeBinaryBulk(*null_map, *stream, limit, 0);
+                settings.num_skipped_bytes += SerializationNumber<UInt8>::create()->deserializeBinaryBulkWithRowRanges(
+                    *null_map, *stream, limit, settings.row_ranges, 0);
                 if (col.onlyNull())
                     setNullFrom(*null_map, 0);
                 addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, null_map->getPtr(), null_map->size());
