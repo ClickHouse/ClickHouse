@@ -1,9 +1,10 @@
 #!/usr/bin/expect -f
 
 # Keys typed while a query runs are replayed at the next prompt with the edits they make in the line reader: the
-# Enter after Delete must not run the statement as it was before the Delete. A key the line reader does not decode
-# leaves the statement in the prompt, so it runs only on the next Enter. A key or a character split by the handoff to
-# the prompt is completed there. The results start with `z`, which a query id, printed in hex, cannot contain.
+# Enter after Delete must not run the statement as it was before the Delete. A decoded key with no binding
+# (Ctrl+Delete) changes nothing, so the Enter after it runs the statement as typed. A key or a character split
+# by the handoff to the prompt is completed there. The results start with `z`, which a query id, printed in
+# hex, cannot contain.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]
@@ -53,18 +54,14 @@ expect {
 }
 expect ":) "
 
-# Ctrl+Delete (`ESC [ 3 ; 5 ~`) is not a key of the line reader: the statement waits in the prompt for an Enter.
+# Ctrl+Delete (`ESC [ 3 ; 5 ~`) is decoded by the line editor as Ctrl+Delete, which has no binding: it
+# changes nothing (in particular it does not delete the `4`), and the Enter after it runs the statement.
 run_slow_query
 send -- "SELECT 'z' || toString(2000 + 34);\033\[D\033\[D\033\[D\033\[3;5~\r"
-expect ":) "
-expect -ex "SELECT 'z' || toString(2000 + 34);"
 expect {
-    -timeout 3
-    -ex "z2034" { exit 1 }
-    timeout { }
+    -ex "z203\r" { exit 1 }
+    -ex "z2034" { }
 }
-send -- "\r"
-expect -ex "z2034"
 expect ":) "
 
 # Delete split by the handoff right after its ESC: the ESC waits at the prompt for the rest of the key.
