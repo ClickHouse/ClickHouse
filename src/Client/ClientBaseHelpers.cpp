@@ -190,6 +190,37 @@ bool isCloudEndpoint(const std::string & host)
     return endsWith(host, ".clickhouse.cloud") || endsWith(host, ".clickhouse-staging.com") || endsWith(host, ".clickhouse-dev.com");
 }
 
+/// Colors a whole interactive client command (e.g. `\jobs`) with one color, so it is not split by
+/// the SQL highlighter's error color. Returns false when the input is not exactly one such command
+/// (allowing leading whitespace, a trailing `;` and nothing after it), leaving it to the SQL path.
+bool highlightClientCommand(
+    const String & query, std::vector<LineEditor::Color> & colors, std::span<const std::string_view> command_names)
+{
+    size_t command_begin = 0;
+    while (command_begin < query.size() && isWhitespaceASCII(query[command_begin]))
+        ++command_begin;
+
+    for (const auto command : command_names)
+    {
+        if (command_begin + command.size() > query.size()
+            || !equalsCaseInsensitive(std::string_view(query).substr(command_begin, command.size()), command))
+            continue;
+
+        const size_t command_end = command_begin + command.size();
+        if (command_end < query.size() && !isWhitespaceASCII(query[command_end]) && query[command_end] != ';')
+            continue;
+        if (command_end < query.size() && query[command_end] == ';'
+            && std::ranges::any_of(query.begin() + command_end, query.end(), [](char c) { return c != ';' && !isWhitespaceASCII(c); }))
+            continue;
+
+        const auto command_color = LineEditor::bold(LineEditor::Color::Default);
+        std::fill(colors.begin() + command_begin, colors.begin() + command_end, command_color);
+        return true;
+    }
+
+    return false;
+}
+
 /// Like `UTF8::seqLength`, but a malformed sequence covers only the continuation bytes that follow it, up to `end`.
 static size_t codePointLength(const char * pos, const char * end)
 {
