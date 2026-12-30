@@ -279,6 +279,7 @@ namespace FailPoints
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
+    extern const char rmt_mutations_finalizing_task_skip[];
     extern const char rmt_merge_selecting_task_max_part_size[];
     extern const char rmt_delay_execute_drop_range[];
     extern const char replicated_table_remove_zk_before_get_children[];
@@ -4985,7 +4986,12 @@ void StorageReplicatedMergeTree::mutationsFinalizingTask()
             throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode (replica path: {}), cannot finalize mutations", replica_path);
         }
 
-        needs_reschedule = queue.tryFinalizeMutations(zookeeper);
+        bool skip = false;
+        fiu_do_on(FailPoints::rmt_mutations_finalizing_task_skip, { skip = true; });
+        if (skip)
+            needs_reschedule = true;
+        else
+            needs_reschedule = queue.tryFinalizeMutations(zookeeper);
     }
     catch (...)
     {
@@ -6721,6 +6727,25 @@ void StorageReplicatedMergeTree::read(
     readLocalImpl(query_plan, column_names, storage_snapshot, query_info, local_context, max_block_size, num_streams);
 }
 
+PartitionIdToMaxBlock StorageReplicatedMergeTree::getMaxBlocksToReadWithSequentialConsistency(ContextPtr local_context) const
+{
+    auto max_added_blocks = getMaxAddedBlocks();
+
+    /// The block numbers allocated by a lightweight update only clamp the partitions they name.
+    /// A partition absent from them stays readable up to the quorum boundary.
+    if (auto additional_blocks = local_context->getPartitionIdToMaxBlock(getStorageID().uuid))
+    {
+        for (const auto & [partition_id, max_block] : *additional_blocks)
+        {
+            auto [it, inserted] = max_added_blocks.emplace(partition_id, max_block);
+            if (!inserted)
+                it->second = std::min(it->second, max_block);
+        }
+    }
+
+    return max_added_blocks;
+}
+
 void StorageReplicatedMergeTree::readLocalSequentialConsistencyImpl(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -6730,17 +6755,7 @@ void StorageReplicatedMergeTree::readLocalSequentialConsistencyImpl(
     size_t max_block_size,
     size_t num_streams)
 {
-    auto max_added_blocks = std::make_shared<PartitionIdToMaxBlock>(getMaxAddedBlocks());
-
-    if (auto additional_blocks = local_context->getPartitionIdToMaxBlock(getStorageID().uuid))
-    {
-        for (const auto & [partition_id, max_block] : *additional_blocks)
-        {
-            auto [it, inserted] = max_added_blocks->emplace(partition_id, max_block);
-            if (!inserted)
-                it->second = std::min(it->second, max_block);
-        }
-    }
+    auto max_added_blocks = std::make_shared<PartitionIdToMaxBlock>(getMaxBlocksToReadWithSequentialConsistency(local_context));
 
     /// A boundary that binds comes from ZooKeeper and is identical on every replica, so the clamped read can be coordinated.
     const bool enable_parallel_reading = local_context->canUseParallelReplicasOnFollower();
@@ -6840,12 +6855,22 @@ std::optional<UInt64> StorageReplicatedMergeTree::totalRowsByPartitionPredicate(
 }
 
 MergeTreeData::DataPartsVector
-StorageReplicatedMergeTree::getActivePartsForColumnDefaultnessStats(ContextPtr query_context) const
+StorageReplicatedMergeTree::filterPartsForColumnDefaultnessStats(DataPartsVector parts, ContextPtr query_context) const
 {
-    DataPartsVector parts;
-    foreachActiveParts(
-        [&](auto & part) { parts.push_back(part); },
-        query_context->getSettingsRef()[Setting::select_sequential_consistency]);
+    /// Without `select_sequential_consistency` the row scan reads the parts up to the block numbers allocated
+    /// by a lightweight update, if the query is a part of one (see `readLocalImpl`), the same as the base does.
+    if (!query_context->getSettingsRef()[Setting::select_sequential_consistency])
+        return MergeTreeData::filterPartsForColumnDefaultnessStats(std::move(parts), query_context);
+
+    /// With it, the row scan uses the quorum boundary clamped by those block numbers, which is not the same
+    /// as applying both filters one after another: a partition that the lightweight update did not allocate
+    /// a block number in is still read. Use exactly the cutoff of `readLocalSequentialConsistencyImpl`.
+    const auto max_blocks_to_read = getMaxBlocksToReadWithSequentialConsistency(query_context);
+    std::erase_if(parts, [&](const DataPartPtr & part)
+    {
+        auto blocks_iterator = max_blocks_to_read.find(part->info.getPartitionId());
+        return blocks_iterator == max_blocks_to_read.end() || part->info.max_block > blocks_iterator->second;
+    });
     return parts;
 }
 
@@ -8060,12 +8085,15 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
         for (const auto & part_name : active_parts_names)
         {
             command.partition = make_intrusive<ASTLiteral>(part_name);
+            /// These are the table's own active parts, which may keep the function their column had
+            /// before an `ALTER` changed it through a plain type.
             attachPartitionImpl(
                 command,
                 metadata_snapshot,
                 getContext(),
                 /* allow_attach_while_readonly */ true,
-                /* deduplicate_part */ false);
+                /* deduplicate_part */ false,
+                /* check_simple_aggregate_functions */ false);
         }
     }
 
@@ -8184,7 +8212,12 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartition(
     const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context)
 {
     return attachPartitionImpl(
-        command, metadata_snapshot, query_context, /* allow_attach_while_readonly */ false, /* deduplicate_part */ true);
+        command,
+        metadata_snapshot,
+        query_context,
+        /* allow_attach_while_readonly */ false,
+        /* deduplicate_part */ true,
+        /* check_simple_aggregate_functions */ true);
 }
 
 PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
@@ -8192,7 +8225,8 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr query_context,
     bool allow_attach_while_readonly,
-    bool deduplicate_part)
+    bool deduplicate_part,
+    bool check_simple_aggregate_functions)
 {
     if (!allow_attach_while_readonly)
         assertNotReadonly();
@@ -8200,7 +8234,9 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachPartition");
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// An attached part keeps its metadata version, so the newer `RENAME COLUMN` and `DROP COLUMN` apply to it.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, check_simple_aggregate_functions, /* pending_metadata_mutations_apply */ true);
 
     /// TODO Allow to use quorum here.
     ReplicatedMergeTreeSink output(
@@ -8278,6 +8314,16 @@ void StorageReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & new_na
                         "Cannot move Replicated table to Ordinary database, because zookeeper_path contains implicit "
                         "'uuid' macro. If you really want to rename table, you should edit metadata file first "
                         "and restart server or reattach the table.");
+}
+
+void StorageReplicatedMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    /// The name is in use only in `EXCHANGE DATABASES`. A table of the other database may own the path this table would get.
+    if (zookeeper_info.depends_on_database_name && DatabaseCatalog::instance().isDatabaseExist(new_database_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange the database of Replicated table {} with {}, because zookeeper_path or replica name of the table "
+            "contains implicit 'database' macro. The table would use another path in ZooKeeper after it is loaded again",
+            getStorageID().getNameForLogs(), backQuoteIfNeed(new_database_name));
 }
 
 void StorageReplicatedMergeTree::rename(const String & new_path_to_table_data, const StorageID & new_table_id)

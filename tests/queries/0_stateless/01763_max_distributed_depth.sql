@@ -17,6 +17,9 @@ ENGINE = Distributed('test_shard_localhost', '', 'tt7', rand());
 
 DROP TABLE IF EXISTS tt7;
 
+-- Reattaching `tt6` must preserve its dependency on `tt7` in the current database.
+SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1;
+
 CREATE TABLE tt7 as tt6 ENGINE = Distributed('test_shard_localhost', '', 'tt6', rand()); -- {serverError INFINITE_LOOP}
 
 DROP TABLE tt6;
