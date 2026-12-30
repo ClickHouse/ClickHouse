@@ -1,10 +1,12 @@
 #include <Analyzer/expandGraphTable.h>
 #include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -19,6 +21,7 @@
 #include <Storages/StoragePropertyGraph.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -28,6 +31,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsOverflowMode set_overflow_mode;
@@ -36,6 +40,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int TOO_BIG_AST;
     extern const int UNKNOWN_IDENTIFIER;
 }
@@ -66,6 +71,152 @@ void nameAnonymousElements(Pattern & pattern)
             } while (names.contains(term.variable));
         }
 }
+
+/// The body of a lambda in `WITH` or of a SQL UDF is resolved in the scope of the call, which is the generated query.
+/// It can name any column of a table there, such as a key that is not a property, and can make an expression that
+/// looks like it reads keys only read other properties. So substitute such calls before `checkProperties`
+/// sees the expressions, like the analyzer would do, and validate the result.
+class UserFunctionInliner
+{
+public:
+    UserFunctionInliner(const ASTPtr & query, const ContextPtr & context)
+        : ignore_case(context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        , limit(context->getSettingsRef()[Setting::max_expanded_ast_elements])
+    {
+        collectAliases(query);
+    }
+
+    void inlineCalls(ASTPtr & ast, size_t depth = 0)
+    {
+        checkStackSize();
+        for (auto & child : ast->children)
+            inlineCalls(child, depth);
+        auto * function = ast->as<ASTFunction>();
+        if (!function || function->name == "lambda" || function->isWindowFunction())
+            return;
+        auto lambda = findLambda(function->name, 0);
+        if (!lambda)
+            return;
+        if (depth > max_depth)
+            throw Exception(ErrorCodes::TOO_BIG_AST, "Too deep nesting of lambdas and SQL user-defined functions in GRAPH_TABLE");
+        if (function->parameters)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda {} in GRAPH_TABLE cannot have parameters", function->name);
+
+        const auto & lambda_args = lambda->as<ASTFunction &>().arguments->children;
+        const auto & parameters = lambda_args[0]->as<ASTFunction &>().arguments->children;
+        const ASTs arguments = function->arguments ? function->arguments->children : ASTs{};
+        if (parameters.size() != arguments.size())
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                "Lambda {} in GRAPH_TABLE expects {} arguments, got {}", function->name, parameters.size(), arguments.size());
+        MapWithMemoryTracking<String, ASTPtr> substitutions;
+        for (size_t i = 0; i < parameters.size(); ++i)
+            substitutions[parameters[i]->as<ASTIdentifier &>().name()] = arguments[i];
+
+        auto alias = function->tryGetAlias();
+        auto body = lambda_args[1]->clone();
+        substitute(body, substitutions);
+        if (!alias.empty())
+            body->setAlias(alias);
+        ast = body;
+        inlineCalls(ast, depth + 1);
+    }
+
+private:
+    static constexpr size_t max_depth = 100;
+    const bool ignore_case;
+    const size_t limit;
+    size_t size = 0;
+    MultiMapWithMemoryTracking<String, ASTPtr> aliases;
+
+    String normalize(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
+
+    void collectAliases(const ASTPtr & ast)
+    {
+        checkStackSize();
+        if (auto alias = ast->tryGetAlias(); !alias.empty())
+            aliases.emplace(normalize(alias), ast);
+        for (const auto & child : ast->children)
+            collectAliases(child);
+    }
+
+    static bool isLambda(const ASTPtr & ast)
+    {
+        const auto * function = ast->as<ASTFunction>();
+        if (!function || function->name != "lambda" || !function->arguments || function->arguments->children.size() != 2)
+            return false;
+        const auto * parameters = function->arguments->children[0]->as<ASTFunction>();
+        return parameters && parameters->name == "tuple" && parameters->arguments
+            && std::ranges::all_of(parameters->arguments->children, [](const auto & parameter)
+            {
+                const auto * id = parameter->template as<ASTIdentifier>();
+                return id && id->name_parts.size() == 1;
+            });
+    }
+
+    /// An alias in the query takes precedence over a SQL UDF, as in the analyzer. An alias of a single identifier can
+    /// name another lambda. Without the scopes of the analyzer, refuse a name that can mean several different lambdas.
+    ASTPtr findLambda(const String & name, size_t depth)
+    {
+        if (depth > max_depth)
+            throw Exception(ErrorCodes::TOO_BIG_AST, "Too deep nesting of aliases in GRAPH_TABLE");
+        ASTPtr result;
+        auto [begin, end] = aliases.equal_range(normalize(name));
+        for (auto it = begin; it != end; ++it)
+        {
+            ASTPtr lambda;
+            if (const auto * function = it->second->as<ASTFunction>(); function && function->name == "lambda")
+            {
+                if (!isLambda(it->second))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported lambda {} in GRAPH_TABLE", name);
+                lambda = it->second;
+            }
+            else if (const auto * id = it->second->as<ASTIdentifier>(); id && id->name_parts.size() == 1 && normalize(id->name()) != normalize(name))
+                lambda = findLambda(id->name(), depth + 1);
+            if (!lambda)
+                continue;
+            if (result && result->formatWithSecretsOneLine() != lambda->formatWithSecretsOneLine())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Ambiguous lambda {} in GRAPH_TABLE: it has several definitions", name);
+            result = lambda;
+        }
+        if (result)
+            return result;
+        if (auto udf = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        {
+            if (const auto * create = udf->as<ASTCreateSQLFunctionQuery>(); create && create->function_core)
+            {
+                if (!isLambda(create->function_core))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported SQL user-defined function {} in GRAPH_TABLE", name);
+                return create->function_core;
+            }
+        }
+        return nullptr;
+    }
+
+    /// A lambda nested in the body could rebind a parameter. `checkProperties` rejects nested lambdas anyway.
+    void substitute(ASTPtr & ast, const MapWithMemoryTracking<String, ASTPtr> & substitutions)
+    {
+        checkStackSize();
+        if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambdas nested in the body of a lambda are not supported in GRAPH_TABLE");
+        if (const auto * id = ast->as<ASTIdentifier>(); id && id->name_parts.size() == 1)
+        {
+            if (auto it = substitutions.find(id->name()); it != substitutions.end())
+            {
+                auto alias = id->tryGetAlias();
+                ast = it->second->clone();
+                if (!alias.empty())
+                    ast->setAlias(alias);
+                /// The size of the result can grow exponentially with the depth of the calls.
+                size += ast->size();
+                if (limit && size > limit)
+                    throw Exception(ErrorCodes::TOO_BIG_AST, "GRAPH_TABLE expansion exceeds max_expanded_ast_elements ({})", limit);
+            }
+            return;
+        }
+        for (auto & child : ast->children)
+            substitute(child, substitutions);
+    }
+};
 
 /// Validate user expressions before adding the join predicates. Keys need not be exposed as properties.
 /// Return whether every referenced vertex property is its single-column key.
@@ -823,7 +974,7 @@ private:
 
 }
 
-ASTPtr expandGraphTable(const ASTPtr & function, const ContextPtr & context)
+ASTPtr expandGraphTable(const ASTPtr & function, const ContextPtr & context, const ASTPtr & query_root)
 {
     StoragePropertyGraph::checkEnabled(context);
     auto query = GraphTable::tryRead(function->as<ASTFunction &>());
@@ -837,6 +988,21 @@ ASTPtr expandGraphTable(const ASTPtr & function, const ContextPtr & context)
     auto graph = std::dynamic_pointer_cast<StoragePropertyGraph>(storage);
     if (!graph)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} is not a property graph", id.getNameForLogs());
+
+    UserFunctionInliner inliner(query_root ? query_root : function, context);
+    query->columns = query->columns->clone();
+    for (auto & column : query->columns->children)
+        inliner.inlineCalls(column);
+    if (query->filter)
+    {
+        query->filter = query->filter->clone();
+        inliner.inlineCalls(query->filter);
+    }
+    if (query->traversal && query->traversal->seeds)
+    {
+        query->traversal->seeds = query->traversal->seeds->clone();
+        inliner.inlineCalls(query->traversal->seeds);
+    }
 
     auto result = GraphExpansion(*graph, *query, context).expand();
     result->setAlias(function->tryGetAlias());

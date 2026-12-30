@@ -40,6 +40,12 @@ query "WITH (x -> a.hidden) AS expose SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a) 
 query "WITH (x -> hidden) AS expose SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a) COLUMNS (expose(1) AS value))"
 query "WITH (x -> e.secret) AS expose SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a)-[e]->(b) COLUMNS (expose(1) AS value))"
 
+echo "WITH lambda reading a key that is not a property"
+query "WITH (x -> a.id) AS expose SELECT * FROM GRAPH_TABLE(pgq_g_none MATCH (a) COLUMNS (expose(1) AS value))"
+query "WITH (x -> a.id) AS expose SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a) COLUMNS (expose(1) AS value))"
+query "WITH (x -> e.src) AS expose SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a)-[e]->(b) COLUMNS (expose(1) AS value))"
+query "WITH (x -> e.dst) AS expose, expose AS other SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a)-[e]->(b) COLUMNS (other(1) AS value))"
+
 echo "WITH lambda in WHERE"
 query "WITH (x -> a.hidden = x) AS check SELECT * FROM GRAPH_TABLE(pgq_g MATCH (a) WHERE check('secret 1') COLUMNS (a.name))"
 

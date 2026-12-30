@@ -182,6 +182,9 @@ private:
 
     /// For an alias, a CTE, a window or a column name.
     [[nodiscard]] static String lowerName(const String & name, BuildState state);
+
+    /// The whole query being built. `GRAPH_TABLE` looks up the lambdas that its expressions call there.
+    ASTPtr query_root;
 };
 
 QueryTreeBuilder::BuildState QueryTreeBuilder::getQueryBuildState(const ContextPtr & context) const
@@ -225,6 +228,7 @@ Names QueryTreeBuilder::getColumnAliasNames(const ASTPtr & column_aliases, Build
 QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr context_)
 {
     auto query = query_->clone();
+    query_root = query;
     QueryTreeNodePtr query_tree_node;
     auto state = getQueryBuildState(context_);
 
@@ -1159,7 +1163,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
             ASTPtr subquery = table_expression.subquery;
             if (table_expression.table_function && table_expression.table_function->as<ASTFunction &>().name == "GRAPH_TABLE")
-                subquery = expandGraphTable(table_expression.table_function, context);
+                subquery = expandGraphTable(table_expression.table_function, context, query_root);
 
             if (table_expression.database_and_table_name)
             {
