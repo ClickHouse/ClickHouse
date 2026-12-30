@@ -1,6 +1,7 @@
 #include <Interpreters/misc.h>
 
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 
 #include <unordered_map>
 #include <unordered_set>
@@ -43,6 +44,33 @@ bool mayResolveToLambda(const IAST & ast, std::string_view name)
         for (auto it = begin; it != end; ++it)
             if (visited.insert(it->second).second)
                 names.push_back(it->second);
+    }
+    return false;
+}
+
+bool isAliasUsed(const IAST & ast, const String & name)
+{
+    if (ast.tryGetAlias() == name)
+        return true;
+    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && (identifier->name() == name || identifier->name_parts.front() == name))
+        return true;
+
+    const auto * function = ast.as<ASTFunction>();
+    const auto dictionary_name_position = function ? getDictionaryNameArgumentPosition(function->name) : std::nullopt;
+    for (const auto & child : ast.children)
+    {
+        if (dictionary_name_position && child == function->arguments)
+        {
+            for (size_t i = 0; i < child->children.size(); ++i)
+            {
+                const auto & argument = *child->children[i];
+                const bool is_dictionary_name = i == *dictionary_name_position && argument.as<ASTLiteral>();
+                if (!is_dictionary_name && isAliasUsed(argument, name))
+                    return true;
+            }
+        }
+        else if (isAliasUsed(*child, name))
+            return true;
     }
     return false;
 }

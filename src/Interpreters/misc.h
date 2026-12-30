@@ -57,6 +57,9 @@ inline std::optional<size_t> getDictionaryNameArgumentPosition(const std::string
 /// or the alias of a short identifier that may resolve to a lambda itself.
 bool mayResolveToLambda(const IAST & ast, std::string_view name);
 
+/// Whether an identifier in `ast` reads `name`, or `name` is the alias of anything but a dictionary name.
+bool isAliasUsed(const IAST & ast, const String & name);
+
 inline bool checkFunctionIsInOrGlobalInOperator(const ASTFunction & func)
 {
     if (functionIsInOrGlobalInOperator(func.name))

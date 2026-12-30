@@ -53,6 +53,10 @@ SELECT * FROM v_lambda_parameter;
 CREATE VIEW v_literal_alias AS SELECT c, s FROM (SELECT assignCentroid([1.0, 1.0], 'centroids_dict' AS s) AS c, s);
 SELECT * FROM v_literal_alias;
 
+-- So does a literal whose text is already used as a name in the definition: it cannot become the alias.
+CREATE VIEW v_literal_text_as_name AS SELECT ignore(assignCentroid([1.0, 1.0], 'centroids_dict')), `'centroids_dict'` AS s FROM (SELECT 'column' AS `'centroids_dict'`);
+SELECT s FROM v_literal_text_as_name;
+
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_bound ORDER BY id;
 SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_inferred_name ORDER BY c;
@@ -121,6 +125,7 @@ DROP VIEW v_lambda;
 DROP VIEW v_lambda_alias;
 DROP VIEW v_lambda_parameter;
 DROP VIEW v_literal_alias;
+DROP VIEW v_literal_text_as_name;
 DROP VIEW v_unbound;
 DROP VIEW v_unbound_restored;
 DROP VIEW v_restored;

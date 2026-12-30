@@ -339,12 +339,12 @@ namespace
         }
         else if (auto dictionary_name_position = getDictionaryNameArgumentPosition(function.name))
         {
-            /// Only an unaliased literal is just a dictionary name here: an identifier is an expression, an aliased literal
-            /// may also be read through its alias, and the call may be a lambda. An alias in single quotes is the old name.
+            /// Only a literal is just a dictionary name here: an identifier is an expression, the call may be a lambda,
+            /// and the literal may also be read through its alias.
             auto * literal = function.arguments && *dictionary_name_position < function.arguments->children.size()
                 ? function.arguments->children[*dictionary_name_position]->as<ASTLiteral>()
                 : nullptr;
-            if (literal && (literal->alias.empty() || literal->alias.starts_with('\''))
+            if (literal && !isAliasUsed(*data.create_query, literal->getAliasOrColumnName())
                 && !mayResolveToLambda(*data.create_query, function.name))
             {
                 const String column_name = literal->getColumnName();
