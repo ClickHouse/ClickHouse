@@ -190,6 +190,18 @@ function restore_keeper_feature_flags()
         sudo sed -i "/<feature_flags>/,/<\/feature_flags>/s|<${flag%=*}>[01]</${flag%=*}>|<${flag%=*}>${flag#*=}</${flag%=*}>|" \
             /etc/clickhouse-server/config.d/keeper_port.xml
     done
+
+    # A feature flag that the previous release does not know is not in its config (see `remove_keeper_config` in
+    # tests/config/install.sh), so the upgraded server does not get it either: a new feature flag is enabled when
+    # all servers of the Keeper cluster are upgraded, not by the upgrade itself.
+    local name
+    for flag in $(read_keeper_feature_flags); do
+        name=${flag%=*}
+        if [[ " $1 " != *" $name="* ]]; then
+            sudo sed -i "/<feature_flags>/,/<\/feature_flags>/{/<$name>[01]<\/$name>/d}" \
+                /etc/clickhouse-server/config.d/keeper_port.xml
+        fi
+    done
 }
 
 keeper_feature_flags=$(read_keeper_feature_flags)
@@ -221,9 +233,12 @@ mkdir tmp_stress_output
 # 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
 # Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
 # behind it would run only on the upgraded server, after their initiators are gone.
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
-    && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
-    || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
+run_capturing_output /tmp/stress_script.log \
+    stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200
+stress_script_exit_code=$?
+set -e
+append_script_result_row /test_output/test_results.tsv "$stress_script_exit_code" \
+    /tmp/stress_script.log
 
 # The full server stacktrace dumps must survive the removal of the phase
 # output folder below.
@@ -279,6 +294,14 @@ then
         -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
 fi
 
+# The previous release's copy of `05331_table_disk_single_writer` runs with the memory fault injection of the stress
+# worker, which can skip the `ATTACH` of `writer` or `detached` after their `DETACH` and the `DROP` of the table that took
+# their `table_disk` root meanwhile. The restart below would load both tables on one root and fail every query over the
+# tables of their database, so mark these two detached permanently. Removable once the previous release's copy of the
+# test pins `memory_tracker_fault_probability = 0`.
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \( -name writer.sql -o -name detached.sql \) \
+    -exec grep -qF "'05331_table_disk_single_writer_" {} \; -exec touch {}.detached \; ||:
+
 # The previous release's copy of `05564_custom_disk_source_grant` leaves `t_05564_n_src`, whose `storage_policy` names the
 # policy of a disk that another table of the test defines inline. A starting server resolves that name while it reads the
 # metadata, possibly before it has created the disk, and then cannot start (`UNKNOWN_POLICY`), so mark every table that
@@ -286,6 +309,15 @@ fi
 # copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+
+# The previous release's copy of `05443_elasticsearch_query_function` detaches `es_query_persisted_collection`, which uses a named
+# collection, without `PERMANENTLY`, so an interrupted run leaves it detached and its cleanup drops the collection. Mark every leftover of
+# the table detached permanently, except in a `Replicated` database as above, as the test does on master. The copies of 27.1 do it.
+if previous_release_at_most 26.12 "the permanent detach of the table of 05443 that uses its named collection"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name es_query_persisted_collection.sql \
+        -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
+fi
 
 # The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
 # `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
@@ -295,6 +327,16 @@ if previous_release_at_most 26.12 "the named collections of the databases that 0
 then
     grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
         | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
+
+# The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
+# (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
+# table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
+# release's tests leave detached permanently, except in a `Replicated` database as above.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
+        | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
 fi
 
 detached_objects=unknown
@@ -600,9 +642,11 @@ echo "Drop the row policies that cannot be applied to a table they cover"
 row_policy_check_failed=0
 row_policy_drop_failed=0
 # The errors of the server failing to analyze a query: an unknown column, table, database or function, a wrong type or
-# number of arguments or columns, an invalid constant, or a construct the server does not implement. A resource limit,
-# a timeout, a lost connection or an error that depends on the reader (access, settings) is none of them.
-analysis_errors='6|20|36|38|41|42|43|44|46|47|48|53|59|60|69|81|153|184|190|386|407|675'
+# number of arguments or columns, an invalid constant or one that cannot be converted to the type of the column it is
+# compared with (72: the policy `a = 'hello'` of one test over the `tab` of another, whose `a` is `Float64`), or a
+# construct the server does not implement. A resource limit, a timeout, a lost connection or an error that depends on
+# the reader (access, settings) is none of them.
+analysis_errors='6|20|36|38|41|42|43|44|46|47|48|53|59|60|69|72|81|153|184|190|386|407|675'
 if timeout 1m clickhouse-client --query "
         SELECT id FROM system.row_policies WHERE storage != 'users_xml' AND select_filter IS NOT NULL" > /tmp/row_policy_ids.txt
 then
@@ -614,8 +658,10 @@ then
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
         # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
+        # A table created with `s3_allow_server_credentials_in_user_queries`, as under an old `compatibility`, refuses a
+        # session without it (497) before the filter is analyzed, so the checks enable it.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
-                WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
+                WITH format('SET s3_allow_server_credentials_in_user_queries = 1; USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
                     replaceAll(replaceAll(t.name, char(92), char(92, 92)), char(96), char(92, 96))) AS table_check
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')
@@ -638,8 +684,9 @@ then
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
         # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
-        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # credentials or the host of a `URL` table with a glob that nothing listens on, or its glob cannot be compiled
+        # (427), tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -660,7 +707,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|427|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt

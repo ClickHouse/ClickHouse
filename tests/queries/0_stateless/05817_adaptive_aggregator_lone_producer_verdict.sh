@@ -4,8 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A run of the adaptive aggregator whose producers thaw stores a verdict in the hash-table statistics, and the
-# verdict keeps the later runs of the query on the ordinary path. A lone producer thaws by a lower bound than one
+# A run of the adaptive aggregator whose producers thaw stores a verdict in the hash-table statistics, by which the
+# tables of the later runs of the query start thawed and never freeze. A lone producer thaws by a lower bound than one
 # of several, so the statistics keep its verdict apart: after a run with one stream thawed, the same query with
 # several streams still freezes its tables, and a later run with one stream does not.
 #
