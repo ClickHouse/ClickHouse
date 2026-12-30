@@ -26,6 +26,12 @@ namespace Mongo
   */
 ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value);
 
+/** `parseMongoAggregateExpression` for a value that leaves the expression: a projected field, a group
+  * key. A computed boolean, such as a comparison, is a `Bool` rather than the `UInt8` `0` or `1` of
+  * ClickHouse, so that a later stage and the encoding of a document take it as a boolean, not a number.
+  */
+ASTPtr parseMongoAggregateOutput(const rapidjson::Value & value);
+
 /** Translates an expression of the Mongo aggregation language that is used as a condition, the
   * one of `$expr`, into its Mongo truth value: `null`, a missing field, `false` and a zero are
   * false, while every other value - a string, including the empty one, an array, a date - is true.

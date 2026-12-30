@@ -747,10 +747,18 @@ ASTPtr withGuard(ASTPtr value, ASTPtr condition, const std::string & message)
   * A result of one type or another is not something a query can have, so such a result is an
   * error instead. `approximate` is the same computation in `Float64`: a result that did not wrap
   * around differs from it by the rounding of a few operations, while one that did by a multiple of
-  * `2^64`, so the two are told apart by a margin of `2^62`. A result of any other type - a float,
-  * a decimal, a smaller integer - is not checked, the condition folds away.
+  * `2^64`, so the two are told apart by a margin of `2^62`.
+  *
+  * ClickHouse does not check the multiplication of 128 and 256-bit integers and decimals either,
+  * and does not check the addition of 128 and 256-bit integers, e.g. a `Decimal128` of `9e37`
+  * times `2` is negative. When `magnitude` is given - the same computation as `approximate` over
+  * the absolute values of the operands - a result of such a type is checked as well. Its scale is
+  * the one of its type, so the margin is relative to `magnitude` instead: at most `1000` operands
+  * (`max_folded_operands`) round a result by less than `2^-42` of it, while a result that wrapped
+  * around differs by at least `2 / 1000` of it, as each operand fits the type. A result of any
+  * other type - a float, a smaller integer - is not checked, the condition folds away.
   */
-ASTPtr withIntegerOverflowCheck(const ASTPtr & exact, ASTPtr approximate)
+ASTPtr withIntegerOverflowCheck(const ASTPtr & exact, ASTPtr approximate, ASTPtr magnitude = nullptr)
 {
     /// The type of a `Dynamic` result is the one of its value in each row, see `makeRuntimeTypeName`.
     auto is_wide_integer = makeASTFunction(
@@ -758,17 +766,40 @@ ASTPtr withIntegerOverflowCheck(const ASTPtr & exact, ASTPtr approximate)
         makeRuntimeTypeName(exact),
         makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*U?Int64\)*$)"))));
     auto deviation = makeASTFunction(
-        "abs", makeASTFunction("minus", makeASTFunction("toFloat64", exact->clone()), std::move(approximate)));
+        "abs", makeASTFunction("minus", makeASTFunction("toFloat64", exact->clone()), approximate->clone()));
     auto overflow = makeASTFunction(
         "ifNull",
         makeASTFunction(
             "and",
             std::move(is_wide_integer),
-            makeASTFunction("greater", std::move(deviation), makeLiteral(Field(UInt64(1) << 62)))),
+            makeASTFunction("greater", deviation->clone(), makeLiteral(Field(UInt64(1) << 62)))),
         makeLiteral(Field(false)));
-    auto guard = makeASTFunction(
-        "throwIf", std::move(overflow), makeLiteral(Field(String("The result of an integer arithmetic does not fit a 64-bit integer"))));
-    return makeASTFunction("tupleElement", makeASTFunction("tuple", exact->clone(), std::move(guard)), makeLiteral(Field(UInt64(1))));
+    auto guards = makeASTFunction(
+        "tuple",
+        exact->clone(),
+        makeASTFunction(
+            "throwIf", std::move(overflow), makeLiteral(Field(String("The result of an integer arithmetic does not fit a 64-bit integer")))));
+    if (magnitude)
+    {
+        auto is_unchecked = makeASTFunction(
+            "match",
+            makeRuntimeTypeName(exact),
+            makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*(U?Int(128|256)|Decimal)\b)"))));
+        /// A result of at most `76` digits is finite, so an infinite approximation is an overflow too.
+        auto wrapped = makeASTFunction(
+            "or",
+            makeASTFunction(
+                "greater",
+                std::move(deviation),
+                makeASTFunction("multiply", std::move(magnitude), makeLiteral(Field(Float64(1.0 / static_cast<double>(UInt64(1) << 30)))))),
+            makeASTFunction("isInfinite", std::move(approximate)));
+        guards->arguments->children.push_back(makeASTFunction(
+            "throwIf",
+            makeASTFunction(
+                "ifNull", makeASTFunction("and", std::move(is_unchecked), std::move(wrapped)), makeLiteral(Field(false))),
+            makeLiteral(Field(String("The result of an arithmetic does not fit its type")))));
+    }
+    return makeASTFunction("tupleElement", std::move(guards), makeLiteral(Field(UInt64(1))));
 }
 
 /// `body` applied to the values of all of `values`, each bound once, see `withValue`.
@@ -1946,9 +1977,11 @@ ASTPtr makeExactIntegerPower(const ASTPtr & base, UInt64 exponent)
 {
     const auto checked_multiply = [](const ASTPtr & left, const ASTPtr & right)
     {
+        auto approximate
+            = makeASTFunction("multiply", makeASTFunction("toFloat64", left->clone()), makeASTFunction("toFloat64", right->clone()));
+        auto magnitude = makeASTFunction("abs", approximate->clone());
         return withIntegerOverflowCheck(
-            makeASTFunction("multiply", left->clone(), right->clone()),
-            makeASTFunction("multiply", makeASTFunction("toFloat64", left->clone()), makeASTFunction("toFloat64", right->clone())));
+            makeASTFunction("multiply", left->clone(), right->clone()), std::move(approximate), std::move(magnitude));
     };
 
     /// The power of a value other than `0`, `1` and `-1` overflows a 64-bit integer at the exponent
@@ -2283,12 +2316,18 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         return withValues(arguments, [&](const ASTs & operands)
         {
             ASTs approximate_operands;
+            ASTs magnitude_operands;
             approximate_operands.reserve(operands.size());
+            magnitude_operands.reserve(operands.size());
             for (const auto & operand : operands)
+            {
                 approximate_operands.push_back(makeASTFunction("toFloat64", operand->clone()));
+                magnitude_operands.push_back(makeASTFunction("abs", approximate_operands.back()->clone()));
+            }
             ASTPtr exact = makeBalancedFold(it->second, operands, 0, operands.size());
             ASTPtr approximate = makeBalancedFold(it->second, approximate_operands, 0, approximate_operands.size());
-            auto checked = withIntegerOverflowCheck(exact, std::move(approximate));
+            ASTPtr magnitude = makeBalancedFold(it->second, magnitude_operands, 0, magnitude_operands.size());
+            auto checked = withIntegerOverflowCheck(exact, std::move(approximate), std::move(magnitude));
             /// A floating point result is computed in the order of the operands instead, see
             /// `makeSequentialFloatFold`, and converted to the type of the balanced one. The type
             /// name is a constant, so only one of the branches survives the analysis. The other one
@@ -2352,7 +2391,11 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                     withIntegerOverflowCheck(
                         makeASTFunction("minus", minuend->clone(), subtrahend->clone()),
                         makeASTFunction(
-                            "minus", makeASTFunction("toFloat64", minuend->clone()), makeASTFunction("toFloat64", subtrahend->clone()))),
+                            "minus", makeASTFunction("toFloat64", minuend->clone()), makeASTFunction("toFloat64", subtrahend->clone())),
+                        makeASTFunction(
+                            "plus",
+                            makeASTFunction("abs", makeASTFunction("toFloat64", minuend->clone())),
+                            makeASTFunction("abs", makeASTFunction("toFloat64", subtrahend->clone())))),
                     makeASTFunction("or", makeIsDate(minuend), makeIsDate(subtrahend)),
                     date_arithmetic_message);
                 /// A date held by a `Dynamic` operand is only known in each row.
@@ -3092,6 +3135,11 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot translate the aggregation expression");
 }
 
+ASTPtr parseMongoAggregateOutput(const rapidjson::Value & value)
+{
+    return parseMarkingBoolean(value);
+}
+
 ASTPtr parseMongoAggregateCondition(const rapidjson::Value & value)
 {
     /// The operators that already answer a boolean, or `NULL`, which a condition takes as false
@@ -3644,7 +3692,7 @@ void expandMongoProjectedField(const std::string & name, const rapidjson::Value 
         }
     }
 
-    result.push_back({name, parseMongoAggregateExpression(value)});
+    result.push_back({name, parseMongoAggregateOutput(value)});
 }
 
 }

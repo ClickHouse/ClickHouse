@@ -7,11 +7,11 @@
 1
 4
 5
-1	0	1
-2	1	0
-3	1	0
-4	0	1
-5	0	1
+1	false	true
+2	true	false
+3	true	false
+4	false	true
+5	false	true
 2
 3
 -- $eq and $ne of ordinary columns

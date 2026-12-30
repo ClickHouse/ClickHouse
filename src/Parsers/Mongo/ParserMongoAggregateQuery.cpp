@@ -770,7 +770,7 @@ void translateSortByCount(SelectChain & chain, const rapidjson::Value & stage)
         chain.wrap();
 
     /// Equal numbers are one group whatever their types, see `makeMongoGroupKey`.
-    auto key = makeMongoGroupKey(parseMongoAggregateExpression(stage));
+    auto key = makeMongoGroupKey(parseMongoAggregateOutput(stage));
 
     auto select_list = make_intrusive<ASTExpressionList>();
     select_list->children.push_back(withAlias(key->clone(), "_id"));

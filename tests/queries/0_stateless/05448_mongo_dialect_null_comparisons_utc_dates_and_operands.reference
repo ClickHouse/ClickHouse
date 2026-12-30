@@ -1,6 +1,6 @@
 -- comparisons with null
-{"id":1,"eq":1,"ne":0,"lt":1,"lte":1,"gt":0,"gte":1,"cmp":0,"null_eq":1}
-{"id":2,"eq":0,"ne":1,"lt":0,"lte":0,"gt":1,"gte":0,"cmp":1,"null_eq":1}
+{"id":1,"eq":true,"ne":false,"lt":true,"lte":true,"gt":false,"gte":true,"cmp":0,"null_eq":true}
+{"id":2,"eq":false,"ne":true,"lt":false,"lte":false,"gt":true,"gte":false,"cmp":1,"null_eq":true}
 {"id":1}
 {"id":2}
 1	7

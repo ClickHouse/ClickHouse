@@ -87,7 +87,7 @@ bool ParserMongoProjection::addMember(
     /// Anything else computes the field with an aggregation expression, as Mongo allows in a
     /// projection of `find`: a string is a literal, `"$a"` refers to the field `a`, and a document
     /// is an operator such as `{"$add": ["$a", 1]}`.
-    auto child_node = parseMongoAggregateExpression(value);
+    auto child_node = parseMongoAggregateOutput(value);
     child_node->setAlias(name);
     result->children.push_back(child_node);
     return true;
