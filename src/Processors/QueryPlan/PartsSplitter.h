@@ -86,6 +86,13 @@ struct SplitPartsByRanges
     VectorWithMemoryTracking<RangesInDataParts> layers;
     VectorWithMemoryTracking<Values> borders;
     bool in_reverse_order = false;
+
+    /// The number of streams which read each layer, which is also the number of its output ports.
+    /// Empty: one stream for every layer. Only for the layers without `borders`.
+    VectorWithMemoryTracking<size_t> streams;
+
+    /// The number of the output ports of the read.
+    [[nodiscard]] size_t numStreams() const;
 };
 
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(

@@ -18,7 +18,7 @@ namespace DB
 
 ColumnsDescription ObjectStorageQueueLogElement::getColumnsDescription()
 {
-    auto status_datatype = std::make_shared<DataTypeEnum8>(
+    auto status_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Processed", static_cast<Int8>(ObjectStorageQueueLogElement::ObjectStorageQueueStatus::Processed)},
@@ -27,58 +27,86 @@ ColumnsDescription ObjectStorageQueueLogElement::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname"},
-        {"clickhouse_version", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Event date of writing this log row"},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time of writing this log row"},
-        {"database", std::make_shared<DataTypeString>(), "The name of the database where the queue table (`S3Queue` or `AzureQueue`) lives."},
-        {"table", std::make_shared<DataTypeString>(), "The name of the queue table (`S3Queue` or `AzureQueue`)."},
-        {"uuid", std::make_shared<DataTypeString>(), "The UUID of the queue table (`S3Queue` or `AzureQueue`)."},
-        {"file_name", std::make_shared<DataTypeString>(), "File name of the processing file."},
-        {"rows_processed", std::make_shared<DataTypeUInt64>(), "Number of processed rows."},
+        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname"},
+        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
+        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Event date of writing this log row"},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time of writing this log row"},
+        {"database", make_intrusive<DataTypeString>(), "The name of the database where the queue table (`S3Queue` or `AzureQueue`) lives."},
+        {"table", make_intrusive<DataTypeString>(), "The name of the queue table (`S3Queue` or `AzureQueue`)."},
+        {"uuid", make_intrusive<DataTypeString>(), "The UUID of the queue table (`S3Queue` or `AzureQueue`)."},
+        {"file_name", make_intrusive<DataTypeString>(), "File name of the processing file."},
+        {"rows_processed", make_intrusive<DataTypeUInt64>(), "Number of processed rows."},
         {"status", status_datatype, "Status of the processing file."},
-        {"processing_start_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "Time of the start of processing the file."},
-        {"processing_end_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "Time of the end of processing the file."},
-        {"exception", std::make_shared<DataTypeString>(), "Exception message if happened."},
-        {"commit_id", std::make_shared<DataTypeUInt64>(), "Id of the transaction in which this file was committed."},
-        {"commit_time", std::make_shared<DataTypeDateTime>(), "Time of committing file in keeper (as either failed or processed)."},
-        {"transaction_start_time", std::make_shared<DataTypeDateTime>(), "Time when the whole processing transaction started."},
-        {"get_object_time_ms", std::make_shared<DataTypeUInt64>(), "Time which took us to find the object in object storage."},
+        {"processing_start_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "Time of the start of processing the file."},
+        {"processing_end_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "Time of the end of processing the file."},
+        {"exception", make_intrusive<DataTypeString>(), "Exception message if happened."},
+        {"commit_id", make_intrusive<DataTypeUInt64>(), "Id of the transaction in which this file was committed."},
+        {"commit_time", make_intrusive<DataTypeDateTime>(), "Time of committing file in keeper (as either failed or processed)."},
+        {"transaction_start_time", make_intrusive<DataTypeDateTime>(), "Time when the whole processing transaction started."},
+        {"get_object_time_ms", make_intrusive<DataTypeUInt64>(), "Time which took us to find the object in object storage."},
     };
 }
 
 void ObjectStorageQueueLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(database);
-    columns[i++]->insert(table);
-    columns[i++]->insert(uuid);
-    columns[i++]->insert(file_name);
-    columns[i++]->insert(rows_processed);
-    columns[i++]->insert(status);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(database);
+    ++i;
+    columns[i]->insert(table);
+    ++i;
+    columns[i]->insert(uuid);
+    ++i;
+    columns[i]->insert(file_name);
+    ++i;
+    columns[i]->insert(rows_processed);
+    ++i;
+    columns[i]->insert(status);
+    ++i;
 
     if (processing_start_time)
-        columns[i++]->insert(processing_start_time);
+    {
+        columns[i]->insert(processing_start_time);
+        ++i;
+    }
     else
-        columns[i++]->insertDefault();
+    {
+        columns[i]->insertDefault();
+        ++i;
+    }
 
     if (processing_end_time)
-        columns[i++]->insert(processing_end_time);
+    {
+        columns[i]->insert(processing_end_time);
+        ++i;
+    }
     else
-        columns[i++]->insertDefault();
+    {
+        columns[i]->insertDefault();
+        ++i;
+    }
 
-    columns[i++]->insert(exception);
+    columns[i]->insert(exception);
+    ++i;
 
-    columns[i++]->insert(commit_id);
-    columns[i++]->insert(commit_time);
-    columns[i++]->insert(transaction_start_time);
-    columns[i++]->insert(get_object_time_ms);
+    columns[i]->insert(commit_id);
+    ++i;
+    columns[i]->insert(commit_time);
+    ++i;
+    columns[i]->insert(transaction_start_time);
+    ++i;
+    columns[i]->insert(get_object_time_ms);
+    ++i;
 }
 
 }

@@ -153,10 +153,7 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
         if (spill_target)
             return;
 
-        /// Update read progress only for source nodes.
-        bool is_source = processor.getInputs().empty();
-
-        if (is_source && read_progress_callback)
+        if (read_progress_callback)
         {
             if (auto read_progress = processor.getReadProgress())
             {
@@ -196,6 +193,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     {
         span = std::make_unique<OpenTelemetry::SpanHolder>(processor->getUniqID());
         span->addAttribute("thread_number", thread_number);
+        span->addAttribute("processor_id", processor->processor_index);
     }
 
     std::optional<Stopwatch> execution_time_watch;
@@ -245,7 +243,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         elapsed_ns = execution_time_watch->elapsedNanoseconds();
         processor->elapsed_ns += elapsed_ns;
         if (trace_processors)
-            span->addAttribute("execution_time_ms", elapsed_ns / 1000U);
+            span->addAttribute("execution_time_ms", elapsed_ns / 1'000'000U);
     }
 
     if (clock)

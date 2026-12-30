@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <string>
 
@@ -53,6 +49,11 @@ public:
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) override
     {
         return delegate->tryCommit(options);
+    }
+
+    void setSyncMetadata(bool sync) override
+    {
+        delegate->setSyncMetadata(sync);
     }
 
     void writeStringToFile(const std::string & path, const std::string & data) override
@@ -143,7 +144,6 @@ public:
     ObjectStorageKey generateObjectKeyForPath(const std::string & path) override { return delegate->generateObjectKeyForPath(path); }
     void recordBlobsReplication(const StoredObject & blob, const Locations & missing_locations) override { delegate->recordBlobsReplication(blob, missing_locations); }
     StoredObjects getSubmittedForRemovalBlobs() override { return delegate->getSubmittedForRemovalBlobs(); }
-    BatchIds getSubmittedForRemovalBatches() override { return delegate->getSubmittedForRemovalBatches(); }
 };
 
 class MetadataStorageWithPathWrapper final : public IMetadataStorage
@@ -185,10 +185,14 @@ public:
 
     [[nodiscard]] MetadataStorageType getType() const override { return delegate->getType(); }
 
+    void syncMetadataFile(const std::string & path) override { delegate->syncMetadataFile(wrappedPath(path)); }
+
     /// Metadata on disk for an empty file can store empty list of blobs and size=0
     [[nodiscard]] bool supportsEmptyFilesWithoutBlobs() const override { return delegate->supportsEmptyFilesWithoutBlobs(); }
 
     [[nodiscard]] bool supportsInlineData() const override { return delegate->supportsInlineData(); }
+
+    [[nodiscard]] bool writesMetadataSnapshot() const override { return delegate->writesMetadataSnapshot(); }
 
     [[nodiscard]] bool appliesOperationsEagerly() const override { return delegate->appliesOperationsEagerly(); }
 
@@ -316,16 +320,6 @@ public:
         return delegate->recordBatchesAsRemoved(batches);
     }
 
-    [[nodiscard]] bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override
-    {
-        return delegate->hasPendingRemovalBlobs(blobs);
-    }
-
-    [[nodiscard]] bool hasPendingRemovalBatches(const BatchIds & batch_ids) const override
-    {
-        return delegate->hasPendingRemovalBatches(batch_ids);
-    }
-
     [[nodiscard]] bool hasDeadBlobsQueue() const override
     {
         return delegate->hasDeadBlobsQueue();
@@ -353,5 +347,3 @@ public:
 };
 
 }
-
-#endif

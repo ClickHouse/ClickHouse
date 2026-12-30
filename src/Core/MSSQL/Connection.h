@@ -13,12 +13,8 @@
 #include <mutex>
 #include <optional>
 
-#include "config.h"
-
-#if USE_SSL
 using SSL = struct ssl_st;
 using BIO = struct bio_st;
-#endif
 
 namespace DB
 {
@@ -26,7 +22,6 @@ namespace DB
 class ReadBuffer;
 class WriteBuffer;
 class ReadBufferFromPocoSocket;
-class WriteBufferFromPocoSocket;
 
 namespace MSSQL
 {
@@ -148,6 +143,13 @@ public:
     /// Interrupts the current operation, also the connecting, by closing the connection. Can be called from another thread.
     void cancel();
 
+    /// For fuzzing: the connection reads the bytes from the server from `server_in` and writes the bytes to the server
+    /// into `server_out`, without a socket and without encryption, as if the login was done.
+    void attachForFuzzing(std::unique_ptr<ReadBuffer> server_in, std::unique_ptr<WriteBuffer> server_out);
+
+    /// For fuzzing: reads the answer to the pre-login request and the answer to the login, as `connect` does.
+    void receiveLoginForFuzzing();
+
     [[nodiscard]] const ConnectionParameters & getParameters() const { return parameters; }
     [[nodiscard]] String getDescription() const;
 
@@ -219,14 +221,15 @@ private:
     bool socket_is_open = false;
     bool cancelled = false;
 
-    std::unique_ptr<ReadBufferFromPocoSocket> socket_in;
-    std::unique_ptr<WriteBufferFromPocoSocket> socket_out;
+    /// The bytes as they go over the network. They are the buffers of the socket, except in a connection for fuzzing.
+    std::unique_ptr<ReadBuffer> socket_in;
+    std::unique_ptr<WriteBuffer> socket_out;
+    /// `socket_in` if it is the buffer of the socket: it limits the time of a whole exchange.
+    ReadBufferFromPocoSocket * socket_in_with_timeout = nullptr;
 
-#if USE_SSL
     SSL * ssl = nullptr;
     BIO * tls_read_bio = nullptr;
     BIO * tls_write_bio = nullptr;
-#endif
     bool encryption_is_on = false;
 
     std::unique_ptr<MessageReadBuffer> in;

@@ -1,0 +1,16 @@
+<functions>
+    <function>
+        <type>executable</type>
+        <name>add_parameter</name>
+        <argument>
+            <name>value</name>
+            <type>UInt64</type>
+        </argument>
+        <return_type>UInt64</return_type>
+        <format>TabSeparated</format>
+        <command>add_parameter.sh {p:UInt64}</command>
+        <execute_direct>1</execute_direct>
+        <deterministic>true</deterministic>
+        <command_read_timeout>30000</command_read_timeout>
+    </function>
+</functions>

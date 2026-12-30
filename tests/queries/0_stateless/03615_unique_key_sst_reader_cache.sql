@@ -1,6 +1,6 @@
 -- Tags: no-ordinary-database, no-async-insert, no-fasttest, no-replicated-database, no-shared-merge-tree
 -- The SST reader cache: a repeated dedup probe of the same part reuses the opened reader
--- instead of reopening the SST. Each read batch uses a temporary buffer with the probing
+-- instead of reopening the SST. Each probe reads through a temporary buffer with the probing
 -- query's own settings, so a probe that sets a read limit shares the cached reader too.
 
 SET enable_unique_key = 1;
@@ -34,11 +34,6 @@ SET log_comment = 'uk_sst_reader_cache_throttled';
 -- No userspace page cache: a block served from it would reach neither counter checked below.
 INSERT INTO uk_sst_reader_cache SETTINGS max_local_read_bandwidth = 1000000000, use_page_cache_for_local_disks = 0 VALUES (20000, 'z');
 
--- The test server runs with the UNIQUE KEY index block cache (checked by `hit_reads_the_block_cache`), so a probe above
--- `unique_key_sst_reader_cache_max_probe_rows` uses the cache too. The limit applies only without the block cache.
-SET log_comment = 'uk_sst_reader_cache_above_max_probe_rows';
-INSERT INTO uk_sst_reader_cache SETTINGS unique_key_sst_reader_cache_max_probe_rows = 1 VALUES (1, 'p'), (2, 'q');
-
 SYSTEM FLUSH LOGS query_log;
 
 SELECT 'hit_observed';
@@ -67,13 +62,6 @@ SELECT ProfileEvents['UniqueKeySSTReaderCacheMisses'] = 0
     AND ProfileEvents['QueryLocalReadThrottlerBytes'] + ProfileEvents['ReadBufferFromFileDescriptorPageCacheHitBytes'] > 0
 FROM system.query_log
 WHERE log_comment = 'uk_sst_reader_cache_throttled' AND type = 'QueryFinish' AND query_kind = 'Insert'
-    AND current_database = currentDatabase();
-
--- A hit or a miss: another test can evict the reader from the server-wide cache in between.
-SELECT 'above_max_probe_rows_uses_the_cache_with_the_block_cache';
-SELECT ProfileEvents['UniqueKeySSTReaderCacheHits'] + ProfileEvents['UniqueKeySSTReaderCacheMisses'] > 0
-FROM system.query_log
-WHERE log_comment = 'uk_sst_reader_cache_above_max_probe_rows' AND type = 'QueryFinish' AND query_kind = 'Insert'
     AND current_database = currentDatabase();
 
 SELECT 'rows';

@@ -204,6 +204,11 @@ SERVED = ["us.mock.text-profiled-v1:0", "eu.mock.text-profiled-v1:0", "mock.text
 REDIRECTED_MODEL = "mock.redirected-v1:0"
 MODEL_AFTER_REDIRECT = "mock.text-on-demand-v1:0"
 
+# The clocks of the clients are moved by this many seconds in the `clock offset` CI job (`MUSL_CLOCK_REALTIME_OFFSET`
+# of the bundled musl), and so is the `Date` of the responses of the mock: the AWS SDK sends a request again when it
+# is refused by a server whose clock is minutes away from its own.
+CLOCK_OFFSET_SECONDS = int(os.environ.get("MUSL_CLOCK_REALTIME_OFFSET") or 0)
+
 requests = []
 
 # The addresses of the mock provider, without TLS and with it. The ports are different in every
@@ -522,6 +527,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
+
+    def date_time_string(self, timestamp=None):
+        """The `Date` of a response, by the clock of the clients."""
+        return super().date_time_string(time.time() + CLOCK_OFFSET_SECONDS if timestamp is None else timestamp)
 
     def log_message(self, *args):
         pass

@@ -1,0 +1,164 @@
+---
+title: 'Comment activer les statistiques de colonne pour l’optimisation des JOIN lorsque compatibility est défini sur une version antérieure'
+sidebarTitle: 'Statistiques avec une ancienne compatibility'
+slug: /resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility
+description: 'Si le paramètre de compatibilité du profil par défaut est inférieur à 26.4, les tables ne disposent d’aucune statistique de colonne automatique après une mise à niveau. Activez-les table par table et effectuez un chargement de données historiques pour les parts existantes.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Troubleshooting']
+keywords: ['statistiques de colonne', 'compatibility', 'auto_statistics_types', 'MATERIALIZE STATISTICS', 'allow_statistics', 'ordre des JOIN', 'réordonnancement des JOIN']
+---
+
+Depuis la version 26.4, les tables `MergeTree` collectent automatiquement des statistiques de colonne, que l’optimiseur de requêtes utilise pour estimer la sélectivité des filtres et choisir l’ordre des `JOIN`. Si le paramètre [`compatibility`](/fr/reference/settings/session-settings/compatibility#compatibility) du profil par défaut est défini sur une version inférieure à 26.4, un serveur mis à niveau conserve l’ancienne valeur par défaut et ne crée aucune statistique. Vous pouvez néanmoins les activer table par table : définissez `auto_statistics_types` sur la table, puis matérialisez les statistiques pour les parts existantes. L’optimiseur de requêtes utilise les statistiques dès qu’elles sont disponibles.
+
+Dans ClickHouse Cloud, la valeur `compatibility` au niveau du service est fixée à la création du service et ne change pas lors des mises à niveau ; voir [Compatibilité des versions](/fr/products/cloud/features/admin-features/upgrades#version-compatibility).
+
+## Pourquoi les tables n&#39;ont pas de statistiques {#why-the-tables-have-no-statistics}
+
+`compatibility` rétablit toutes les valeurs par défaut modifiées après la version indiquée. Voici les valeurs concernées dans la version 26.12 :
+
+| Paramètre                                         | Valeur par défaut | `compatibility = '26.2'` | `compatibility = '25.11'` |
+| ------------------------------------------------- | ----------------- | ------------------------ | ------------------------- |
+| `auto_statistics_types` (paramètre `MergeTree`)   | `basic, uniq_v2`  | vide                     | vide                      |
+| `allow_statistics`                                | `1`               | `0`                      | `0`                       |
+| `use_statistics`                                  | `1`               | `1`                      | `1`                       |
+| `materialize_statistics_on_insert_max_table_size` | `26843545600`     | `0`                      | `0`                       |
+| `use_statistics_for_part_pruning`                 | `1`               | `0`                      | `0`                       |
+| `enable_join_transitive_predicates`               | `1`               | `0`                      | `0`                       |
+| `enable_join_runtime_filters`                     | `1`               | `1`                      | `0`                       |
+| `query_plan_optimize_join_order_limit`            | `10`              | `10`                     | `1`                       |
+
+La valeur par défaut de `auto_statistics_types` est devenue non vide en 26.4, et `allow_statistics` a été activé en 26.3. `use_statistics` reste activé quelle que soit la valeur de `compatibility`, c&#39;est pourquoi les statistiques sont utilisées dès qu&#39;elles existent.
+
+Les valeurs par défaut des paramètres `MergeTree` à l&#39;échelle du serveur sont déterminées une seule fois à partir de la valeur `compatibility` du profil par défaut. Augmenter `compatibility` pour un utilisateur, une session ou une requête ne les modifie pas : il faut donc définir `auto_statistics_types` sur chaque table.
+
+Pour connaître les valeurs utilisées par votre serveur :
+
+```sql
+SELECT name, value
+FROM system.merge_tree_settings
+WHERE name = 'auto_statistics_types';
+
+SELECT name, value
+FROM system.settings
+WHERE name IN ('compatibility', 'allow_statistics', 'use_statistics')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────┬─value─┐
+1. │ auto_statistics_types │       │
+   └───────────────────────┴───────┘
+   ┌─name─────────────┬─value─┐
+1. │ allow_statistics │ 0     │
+2. │ compatibility    │ 26.2  │
+3. │ use_statistics   │ 1     │
+   └──────────────────┴───────┘
+```
+
+## Activer les statistiques sur une table {#enable-statistics-on-a-table}
+
+L&#39;exemple ci-dessous a été exécuté sur la version 26.12 avec `compatibility = '26.2'`. La requête effectue une jointure entre deux tables et cite la petite table en premier :
+
+```sql
+CREATE TABLE customers
+(
+    customer_id UInt32,
+    country LowCardinality(String)
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(18, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO customers SELECT number, ['DE', 'FR', 'NL', 'ES'][number % 4 + 1] FROM numbers(10000);
+INSERT INTO orders SELECT number, number % 10000, number % 500 FROM numbers(1000000);
+
+SELECT trimLeft(explain) AS plan
+FROM
+(
+    EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT count()
+    FROM customers AS c
+    INNER JOIN orders AS o ON o.customer_id = c.customer_id
+    WHERE c.country = 'DE'
+)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+```
+
+```text
+   ┌─plan──────────────────────────────────────┐
+1. │ Join: c[no_stats~?] ⋈ o[no_stats~1000000] │
+2. │ ResultRows: unknown                       │
+   └───────────────────────────────────────────┘
+```
+
+Sans statistiques, l&#39;optimiseur de requêtes ne dispose d&#39;aucune estimation pour la table `customers` filtrée et conserve l&#39;ordre de la requête : la table de hachage est donc construite à partir du million de lignes de `orders`.
+
+Commencez par déclarer les statistiques. Cette opération ne modifie que les métadonnées de la table et s&#39;applique à toutes les parts écrites désormais, qu&#39;elles proviennent d&#39;insertions ou de fusions :
+
+```sql
+ALTER TABLE customers MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+ALTER TABLE orders MODIFY SETTING auto_statistics_types = 'basic, uniq_v2';
+```
+
+Pour une nouvelle table, ajoutez `SETTINGS auto_statistics_types = 'basic, uniq_v2'` à `CREATE TABLE`.
+
+Construisez ensuite les statistiques des parts existantes. Il s&#39;agit d&#39;une mutation qui lit les colonnes de chaque part et en écrit les statistiques. Sur une table volumineuse, commencez par les colonnes utilisées dans les conditions `JOIN` et `WHERE`. Une valeur de `compatibility` inférieure à 26.3 définit `allow_statistics = 0` ; le statement nécessite donc `allow_statistics = 1`. Sans ce paramètre, il échoue avec l&#39;erreur `Alter table with statistics is disabled. Turn on allow_statistics.`
+
+```sql
+ALTER TABLE customers MATERIALIZE STATISTICS ALL SETTINGS allow_statistics = 1, mutations_sync = 1;
+ALTER TABLE orders MATERIALIZE STATISTICS customer_id SETTINGS allow_statistics = 1, mutations_sync = 1;
+```
+
+`mutations_sync = 1` fait en sorte que le statement attende la fin de la mutation ; omettez ce paramètre sur les tables volumineuses et suivez la progression dans `system.mutations`. La colonne `statistics` de `system.parts_columns` indique les statistiques dont dispose chaque part :
+
+```sql
+SELECT table, column, statistics, count() AS parts
+FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('customers', 'orders') AND active
+GROUP BY table, column, statistics
+ORDER BY table, column;
+```
+
+```text
+   ┌─table─────┬─column──────┬─statistics─────────┬─parts─┐
+1. │ customers │ country     │ ['Basic','UniqV2'] │     1 │
+2. │ customers │ customer_id │ ['Basic','UniqV2'] │     1 │
+3. │ orders    │ amount      │ []                 │     1 │
+4. │ orders    │ customer_id │ ['Basic','UniqV2'] │     1 │
+5. │ orders    │ order_id    │ []                 │     1 │
+   └───────────┴─────────────┴────────────────────┴───────┘
+```
+
+Le même `EXPLAIN` affiche désormais des estimations, et c&#39;est le côté le plus petit qui sert à construire la table de hachage :
+
+```text
+   ┌─plan───────────────────────┐
+1. │ Join: o[1000000] ⋈ c[2000] │
+2. │ ResultRows: 201025         │
+   └────────────────────────────┘
+```
+
+## Points à connaître {#things-to-know}
+
+* **Utilisez une version qui inclut le correctif pour les mutations de statistiques bloquées.** Dans les versions antérieures, les commandes `MATERIALIZE STATISTICS` et `DROP STATISTICS` lancées avec `allow_statistics = 1` dans la requête échouaient indéfiniment lorsque le profil du serveur définissait `allow_statistics = 0`, et bloquaient toutes les mutations ultérieures de la table. Ce problème est corrigé dans la version 26.10 ainsi que dans les versions correctives 26.7.31, 26.8.27 et 26.9.19.
+* **Effectuez un chargement de données historiques pour les clés de jointure.** Si seules certaines parts disposent de statistiques, les estimations peuvent être très éloignées de la réalité. Lors d&#39;un test avec des statistiques dans une seule part nouvellement insérée de 1,000 lignes et aucune dans la part existante d&#39;un million de lignes, le résultat JOIN estimé était de 1,001,000 lignes ; après le chargement de données historiques pour la clé de jointure, il est tombé à 201,226.
+* **Vous pouvez effectuer le chargement de données historiques partition par partition** avec une liste de colonnes : `ALTER TABLE orders MATERIALIZE STATISTICS customer_id IN PARTITION 202601`. `IN PARTITION` ne peut pas être combiné avec `ALL`.
+* **Les insertions construisent des statistiques quelle que soit la taille de la table.** Lorsque `compatibility` est inférieur à 26.4, `materialize_statistics_on_insert_max_table_size` vaut `0`, ce qui supprime la limite de 25 GiB appliquée dans les versions plus récentes. Pour rétablir cette limite, définissez ce paramètre pour les utilisateurs qui effectuent des insertions : `ALTER USER etl_user MODIFY SETTING materialize_statistics_on_insert_max_table_size = 26843545600`.
+* **Les autres valeurs par défaut de l&#39;optimiseur de requêtes restent également à leurs anciennes valeurs**, par exemple `enable_join_transitive_predicates` et `use_statistics_for_part_pruning`. Activez celles qui vous intéressent pour un utilisateur avec `ALTER USER ... MODIFY SETTING` ; un paramètre défini explicitement n&#39;est pas modifié par `compatibility`. Vous pouvez également définir une valeur `compatibility` plus récente pour un utilisateur, un rôle ou une session, comme décrit sur la page [Compatibilité des versions](/fr/products/cloud/features/admin-features/upgrades#version-compatibility). Cela apporte toutefois tous les autres changements de comportement intervenus depuis la version figée : testez donc d&#39;abord vos requêtes.
+* Pour vérifier qu&#39;une requête a utilisé les statistiques, consultez `ProfileEvents['LoadedStatistics']` dans `system.query_log`. Pour comparer les plans, exécutez la requête avec `SETTINGS use_statistics = 0`.
+
+## Pages connexes {#related-pages}
+
+* [Statistiques de colonne](/fr/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)
+* [`ALTER TABLE ... STATISTICS`](/fr/reference/statements/alter/statistics)
+* [Paramètre `compatibility`](/fr/reference/settings/session-settings/compatibility#compatibility)
+* [`auto_statistics_types`](/fr/reference/settings/merge-tree-settings/other#auto_statistics_types)

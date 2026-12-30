@@ -1,11 +1,11 @@
-/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell:
-/// the default image built `FROM scratch` and the distroless image.
-/// Replaces entrypoint.sh in shell-free environments (no bash, no coreutils).
+/// clickhouse docker-init — Docker entrypoint for the ClickHouse images, server and Keeper: the ones built
+/// `FROM scratch`, without a shell or coreutils, and the ones built on top of `ubuntu` and `alpine`.
+/// It needs no other program than `clickhouse`. Only the `*.sh` init scripts need a shell from the image.
 ///
 /// Usage:
 ///   clickhouse docker-init [--keeper] [-- <extra-server-args>...]
 ///
-/// Environment variables (same as entrypoint.sh):
+/// Environment variables:
 ///   CLICKHOUSE_CONFIG, CLICKHOUSE_RUN_AS_ROOT, CLICKHOUSE_DO_NOT_CHOWN,
 ///   CLICKHOUSE_UID, CLICKHOUSE_GID, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD,
 ///   CLICKHOUSE_PASSWORD_FILE, CLICKHOUSE_DB, CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT,
@@ -13,16 +13,17 @@
 ///   CLICKHOUSE_INIT_TIMEOUT, CLICKHOUSE_WATCHDOG_ENABLE, KEEPER_CONFIG
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -32,6 +33,7 @@
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>
 #include <Poco/Exception.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -39,19 +41,20 @@
 #include <Poco/Util/Application.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <base/argsToConfig.h>
+#include <Access/Authentication.h>
+#include <Access/AuthenticationData.h>
+#include <Access/UsersConfigParser.h>
+#include <base/clickhouseGetEnv.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/copyData.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
+#include <Common/unsetEnvironmentVariable.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
 
 #include <fcntl.h>
 #include <grp.h>
@@ -90,11 +93,11 @@ void shutdownHandler(int sig)
 }
 
 /// Get an environment variable value, returning default_value if not set.
-/// An empty variable is the same as an unset one, as `${VAR:-default}` in entrypoint.sh: e.g. `CLICKHOUSE_USER=`
+/// An empty variable is the same as an unset one, as `${VAR:-default}` in a shell: e.g. `CLICKHOUSE_USER=`
 /// is the user `default`, and `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=` is `0`.
 std::string getEnv(const char * name, const std::string & default_value = "")
 {
-    const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * val = clickhouseGetEnv(name);
     return (val && *val) ? std::string(val) : default_value;
 }
 
@@ -112,9 +115,9 @@ bool trySetResourceLimit(int resource, rlim_t soft, rlim_t hard)
 /// a soft limit up to the hard one. Raising a hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run
 /// --cap-add=SYS_RESOURCE`), and the server does not have it after `clickhouse su` switches the user, even if the
 /// container does. The limits are inherited, so they are raised here, as far as this process is permitted to: without
-/// the capability the hard limits stay as they are. The same as `raise_resource_limits` in entrypoint.sh.
+/// the capability the hard limits stay as they are.
 /// `has_max_open_files` tells if `max_open_files` is set in the configuration or in the arguments of the server.
-void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
+void raiseResourceLimits(bool has_max_open_files)
 {
 #if defined(OS_LINUX)
     struct rlimit limit{};
@@ -152,6 +155,8 @@ void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
         if (nr_open >> system_maximum && system_maximum > limit.rlim_max)
             trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, system_maximum);
     }
+#else
+    UNUSED(has_max_open_files);
 #endif
 }
 
@@ -167,7 +172,8 @@ std::vector<char *> buildArgv(const std::vector<std::string> & args)
 }
 
 /// Run a command and wait for it. Returns the exit code (or -1 on error).
-int runCommand(const std::vector<std::string> & args)
+/// `environment` is set for the command only, over the environment of this process.
+int runCommand(const std::vector<std::string> & args, const std::vector<std::pair<std::string, std::string>> & environment = {})
 {
     pid_t pid = fork();
     if (pid < 0)
@@ -175,6 +181,9 @@ int runCommand(const std::vector<std::string> & args)
 
     if (pid == 0)
     {
+        for (const auto & [name, value] : environment)
+            if (setenv(name.c_str(), value.c_str(), 1) != 0) // NOLINT(concurrency-mt-unsafe)
+                _exit(127);
         auto argv = buildArgv(args);
         execvp(argv[0], argv.data());
         _exit(127);
@@ -259,7 +268,7 @@ std::pair<int, std::vector<std::string>> captureCommand(const std::vector<std::s
 
 /// Decompress the gzip file `path` into the standard input of the command `rhs`, as `gunzip -c path | rhs`: streaming,
 /// so the memory does not depend on the size of the file. Returns the exit code of `rhs`, or non-zero if the
-/// decompression fails (then the input of `rhs` ends early, like with `set -o pipefail` in entrypoint.sh).
+/// decompression fails (then the input of `rhs` ends early), like a pipeline of a shell with `set -o pipefail`.
 int runDecompressedGzipInto(const std::string & path, const std::vector<std::string> & rhs)
 {
     /// An empty file is not gzip (`gunzip -c` fails on it), although the decompressing buffer reads it as an empty
@@ -428,6 +437,54 @@ bool isMultipleConfigKey(const std::string & key, const std::string & name)
     return key == name || (key.starts_with(name + "[") && key.ends_with("]"));
 }
 
+/// The keys of a repeated top-level element (`listen_host`, `listen_host[1]`, ...) in the configuration as the server
+/// loads it: `config_file` with `config.d`, includes and substitutions applied. As in `getConfigChildren`, a configuration
+/// where an element included from ZooKeeper can add or change the element is rejected.
+std::vector<std::string> getMultipleConfigKeys(const std::string & config_file, const std::string & name)
+{
+    DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
+    if (loaded.has_zk_includes
+        && hasZooKeeperIncludeAffecting(
+            *loaded.preprocessed_xml->documentElement(), /* is_root = */ true, /* in_selector = */ false, {name}))
+        throw Poco::Exception("`" + name + "` is affected by elements included from ZooKeeper (`from_zk`), "
+            "so it cannot be read without ZooKeeper");
+    Poco::Util::AbstractConfiguration::Keys children;
+    loaded.configuration->keys("", children);
+    std::erase_if(children, [&](const std::string & key) { return !isMultipleConfigKey(key, name); });
+    return children;
+}
+
+/// The first of the given users that the server lets in with an empty password, or an empty string if there is none.
+/// The users configuration file is read as the server loads it: with its `.d` directory, includes and substitutions
+/// applied, and with the encrypted elements decrypted, for which the keys are in the main configuration. The answer
+/// is the one of the server itself: its parser of the users configuration gives the authentication methods of a user
+/// (its own fields, or the elements of `auth_methods`, any of which lets the user in), and its check of the
+/// credentials tells whether a method accepts an empty password. So `no_password`, an empty `password` and the hash
+/// of an empty password are no password, and a user that also needs a one-time password is protected.
+/// A user that does not exist has nothing to protect.
+/// Throws if a user cannot be read: the server would not load it either, or its authentication or the keys are in
+/// ZooKeeper, which is not read here. An element that cannot be decrypted is never taken for a value.
+std::string findUserWithoutPassword(
+    const std::string & config_file, const std::string & users_file, const std::vector<std::string> & user_names)
+{
+    DB::ConfigProcessor config_processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto config = config_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(config, /* skip_zk_encryption_keys = */ true);
+
+    DB::ConfigProcessor users_processor(users_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
+    auto users = users_processor.loadConfig(/* allow_zk_includes = */ true);
+    DB::ConfigProcessor::decryptConfig(users);
+
+    for (const auto & user_name : user_names)
+    {
+        const auto methods = DB::UsersConfigParser::parseUserAuthenticationMethods(*users.configuration, user_name);
+        if (std::ranges::any_of(methods, DB::Authentication::acceptsEmptyPassword))
+            return user_name;
+    }
+    return {};
+}
+
 /// Append every property of `config` under `prefix` to `out` as `--key=value`, except the top-level keys rejected by `keep`.
 void appendConfigProperties(
     const Poco::Util::AbstractConfiguration & config,
@@ -527,7 +584,7 @@ bool createDirectoryAndChown(const std::string & dir, uid_t uid, gid_t gid, bool
         /// Running as root with CLICKHOUSE_DO_NOT_CHOWN or CLICKHOUSE_RUN_AS_ROOT.
         /// On NFS mounts root may be remapped to nobody, so create the directory as
         /// the target user. Fork a child that drops privileges before calling
-        /// fs::create_directories — distroless has no mkdir binary.
+        /// fs::create_directories — the image has no mkdir binary.
         pid_t pid = fork();
         if (pid < 0)
         {
@@ -674,17 +731,29 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
 /// (`/etc/clickhouse-server/users.d` for the shipped configuration).
 /// Returns false if a user-requested setup (CLICKHOUSE_USER/PASSWORD/ACCESS_MANAGEMENT)
 /// is invalid or the file cannot be written — caller should treat this as fatal.
+///
+/// Sets `listen_all` to whether the server may accept connections from other hosts: only if the access is protected.
+/// That is, the user `default` has a password after the setup (or does not exist), and so does the user requested with
+/// `CLICKHOUSE_USER`; or the users are managed by the configuration (`CLICKHOUSE_SKIP_USER_SETUP=1`).
+/// The wildcard addresses of `docker_related_config.xml` are taken from the variables that the caller exports for
+/// the final server when it is set. Without them, the server listens only on the loopback interface.
 bool manageClickHouseUser(
     const std::string & config_file,
     const std::vector<std::string> & extra_args,
     const std::string & clickhouse_user,
     const std::string & clickhouse_password,
     const std::string & access_management,
-    bool skip_user_setup)
+    bool skip_user_setup,
+    bool & listen_all)
 {
+    listen_all = false;
+
     if (skip_user_setup)
     {
-        std::cerr << "docker-init: explicitly skip changing user 'default'\n";
+        std::cerr << "docker-init: explicitly skip changing user 'default'\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -715,7 +784,10 @@ bool manageClickHouseUser(
             return false;
         }
         std::cerr << "docker-init: " << config_file << " has no `users.xml` storage in `user_directories`, "
-                     "so there is no user 'default' to restrict to local connections\n";
+                     "so there is no user 'default' to restrict to local connections\n"
+                     "docker-init: the users are managed by your configuration, and the server listens on all interfaces: "
+                     "make sure that no user can connect from other hosts without a password\n";
+        listen_all = true;
         return true;
     }
 
@@ -739,7 +811,7 @@ bool manageClickHouseUser(
             return s;
         };
 
-        /// Read the shipped configuration from a copy in a separate directory, like entrypoint.sh: in place,
+        /// Read the shipped configuration from a copy in a separate directory: in place,
         /// `extract-from-config` would merge `users.d` into it as well, and a `default` user customised there
         /// would look unchanged.
         char tmp_dir_template[] = "/tmp/docker-init-users-XXXXXX";
@@ -824,7 +896,7 @@ bool manageClickHouseUser(
               << "    <" << clickhouse_user << ">\n"
               << "      <profile>default</profile>\n"
               << "      <networks>\n"
-              << "        <ip>::/0</ip>\n"
+              << (has_password ? "        <ip>::/0</ip>\n" : "        <ip>::1</ip>\n        <ip>127.0.0.1</ip>\n")
               << "      </networks>\n"
               << "      <password><![CDATA[" << escaped_password << "]]></password>\n"
               << "      <quota>default</quota>\n"
@@ -835,11 +907,21 @@ bool manageClickHouseUser(
             f.close();
             if (!f)
             {
-                /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
+                /// Fail closed: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
+        }
+
+        if (!has_password)
+        {
+            /// A user without a password is not available from other hosts, the same as `default` when nothing is set.
+            std::cerr << "docker-init: CLICKHOUSE_PASSWORD is not set: user '" << clickhouse_user
+                      << "' can connect only from localhost, and the server listens only on localhost. "
+                         "Set CLICKHOUSE_PASSWORD to accept connections from other hosts\n";
+            return true;
         }
     }
     else if (clickhouse_default_changed)
@@ -867,13 +949,45 @@ bool manageClickHouseUser(
             f.close();
             if (!f)
             {
-                /// Fail closed, like entrypoint.sh with `set -e`: starting without this file would leave
+                /// Fail closed: starting without this file would leave
                 /// the shipped `default` user without the requested password or network restriction.
-                std::cerr << "docker-init: error: failed to write " << default_user_xml << "\n";
+                std::cerr << "docker-init: error: failed to write " << default_user_xml
+                          << "; set CLICKHOUSE_SKIP_USER_SETUP=1 to manage the users yourself\n";
                 return false;
             }
         }
     }
+
+    /// The server accepts connections from other hosts only if `default` has a password after the setup above, with
+    /// the mounted files merged, or does not exist, and the same holds for the user requested with CLICKHOUSE_USER.
+    /// It is checked in the configuration as the server reads it, not assumed from the environment: a mounted file
+    /// can define a user again, after the user written above.
+    std::string user_without_password;
+    try
+    {
+        std::vector<std::string> checked_users = {"default"};
+        if (has_custom_user)
+            checked_users.push_back(clickhouse_user);
+        user_without_password = findUserWithoutPassword(config_file, abs_users_xml, checked_users);
+    }
+    catch (...)
+    {
+        /// Without the answer, the server is not opened to other hosts. It is not a reason to stop: the server may
+        /// load these users with what is not read here, such as the values included from ZooKeeper.
+        std::cerr << "docker-init: the users in " << abs_users_xml << " cannot be checked: "
+                  << DB::getCurrentExceptionMessage(false) << ". The server listens only on localhost. "
+                     "Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+        return true;
+    }
+    if (!user_without_password.empty() && has_password)
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password, although CLICKHOUSE_PASSWORD is set: "
+                     "the configuration overrides the user written to " << default_user_xml << ". The server listens only on localhost\n";
+    else if (!user_without_password.empty())
+        std::cerr << "docker-init: user '" << user_without_password << "' has no password: the server listens only on localhost. "
+                     "Set CLICKHOUSE_PASSWORD to accept connections from other hosts, "
+                     "or CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users\n";
+    else
+        listen_all = true;
     return true;
 }
 
@@ -902,15 +1016,27 @@ bool createClickHouseDatabase(
     return true;
 }
 
+/// Sends a request without a body, and reads the response with its body to the end.
+std::string exchangeWithServer(Poco::Net::HTTPClientSession & session, Poco::Net::HTTPRequest & request, Poco::Net::HTTPResponse & response)
+{
+    session.sendRequestHeaders(request);
+    Poco::Net::HTTPResponseBodyReader body(session, session.receiveResponseHeaders(response));
+
+    std::string text;
+    char buffer[4096];
+    while (size_t size = body.read(buffer, sizeof(buffer)))
+        text.append(buffer, size);
+    return text;
+}
+
 /// Whether the server on 127.0.0.1:`port` answers `/ping`. It is polled while the server is starting,
-/// so failing to connect means "not ready yet". The certificate of HTTPS is not verified, as `wget --no-check-certificate`
-/// in entrypoint.sh: the server is local, and the check sends nothing secret.
-bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
+/// so failing to connect means "not ready yet". The certificate of HTTPS is not verified:
+/// the server is local, and the check sends nothing secret.
+bool pingServer(Poco::UInt16 port_number, bool secure)
 {
     try
     {
         std::unique_ptr<Poco::Net::HTTPClientSession> session;
-#if USE_SSL
         if (secure)
         {
             Poco::Net::Context::Ptr context = new Poco::Net::Context(
@@ -918,15 +1044,12 @@ bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
             session = std::make_unique<Poco::Net::HTTPSClientSession>("127.0.0.1", port_number, context);
         }
         else
-#endif
             session = std::make_unique<Poco::Net::HTTPClientSession>("127.0.0.1", port_number);
         session->setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_1);
-        session->sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session->receiveResponse(response);
-        body.ignore(std::numeric_limits<std::streamsize>::max());
+        exchangeWithServer(*session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK;
     }
     catch (const Poco::Exception &)
@@ -948,10 +1071,8 @@ bool pingNativeServer(Poco::UInt16 port_number)
         session.setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_0);
-        session.sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session.receiveResponse(response);
-        std::string text{std::istreambuf_iterator<char>(body), std::istreambuf_iterator<char>()};
+        const std::string text = exchangeWithServer(session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
             && text.contains("is for clickhouse-client program");
     }
@@ -961,18 +1082,55 @@ bool pingNativeServer(Poco::UInt16 port_number)
     }
 }
 
-/// Returns false on first script failure (fail-fast, matches shell `set -e`).
-bool runInitScripts(const std::vector<std::string> & client_base)
+/// The path of a program as `execvp` finds it by name, in the directories of `PATH`, or an empty string if there is none.
+std::string findProgram(const std::string & name)
 {
+    const std::string search_path = getEnv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    size_t pos = 0;
+    while (pos <= search_path.size())
+    {
+        size_t end = search_path.find(':', pos);
+        if (end == std::string::npos)
+            end = search_path.size();
+        /// An empty entry of `PATH` is the current directory.
+        const fs::path candidate = fs::path(pos == end ? "." : search_path.substr(pos, end - pos)) / name;
+        std::error_code ec;
+        if (fs::is_regular_file(candidate, ec) && access(candidate.c_str(), X_OK) == 0)
+            return candidate.string();
+        pos = end + 1;
+    }
+    return {};
+}
+
+/// The init scripts in `/docker-entrypoint-initdb.d`, in the order they run: sorted by name, byte by byte.
+/// Hidden files are not init scripts, as with the shell pattern `/docker-entrypoint-initdb.d/*`: e.g. the `..data`
+/// link of a Kubernetes volume, or a file that an editor keeps next to the one being edited.
+std::vector<fs::path> listInitScripts()
+{
+    std::vector<fs::path> init_files;
     std::error_code ec;
     if (!fs::is_directory("/docker-entrypoint-initdb.d", ec))
-        return true;
-    std::vector<fs::path> init_files;
+        return init_files;
     for (const auto & entry : fs::directory_iterator("/docker-entrypoint-initdb.d", ec))
-        init_files.push_back(entry.path());
+        if (!entry.path().filename().string().starts_with('.'))
+            init_files.push_back(entry.path());
     std::sort(init_files.begin(), init_files.end());
+    return init_files;
+}
 
-    for (const auto & path : init_files)
+/// Returns false on first script failure (fail-fast, matches shell `set -e`).
+/// `clickhouse_user` and `clickhouse_password` are the user of the initialization, the one of `client_base`.
+bool runInitScripts(
+    const std::vector<std::string> & client_base,
+    const std::string & clickhouse_user,
+    const std::string & clickhouse_password)
+{
+    /// A non-executable `*.sh` script is run by `bash` if the image has it (the images built on top of `ubuntu`
+    /// and `alpine`), else by `sh` (e.g. a busybox mounted into the image built `FROM scratch`): `sh` can be a shell
+    /// that such a script was not written for, or one without `pipefail`, like `dash` of Ubuntu.
+    const std::string bash = findProgram("bash");
+
+    for (const auto & path : listInitScripts())
     {
         std::string filename = path.filename().string();
 
@@ -991,7 +1149,7 @@ bool runInitScripts(const std::vector<std::string> & client_base)
         else if (filename.ends_with(".sql.gz"))
         {
             std::cerr << "docker-init: running " << path << " (decompressing)\n";
-            /// Streaming, like `gunzip -c` in entrypoint.sh: the decompressed script can be larger than the memory.
+            /// Streaming: the decompressed script can be larger than the memory.
             if (runDecompressedGzipInto(path.string(), client_base) != 0)
             {
                 std::cerr << "docker-init: error: init script " << path << " failed\n";
@@ -1001,21 +1159,30 @@ bool runInitScripts(const std::vector<std::string> & client_base)
         else if (filename.ends_with(".sh"))
         {
             /// An executable script is run directly, so the kernel starts the interpreter from its `#!` line.
-            /// A non-executable one is given to `sh`: unlike entrypoint.sh, which sources it, we have no shell
-            /// to source it into, so the variables it sets do not reach the scripts that follow.
+            /// A non-executable one is given to a shell. It is a process of its own, the script is not sourced:
+            /// the variables it sets do not reach the scripts that follow.
             /// The image may have no shell at all. Then the script cannot run, and the initialization fails
             /// instead of starting the server without it.
             const bool executable = access(path.c_str(), X_OK) == 0;
             std::vector<std::string> args;
             if (executable)
                 args = {path.string()};
+            else if (!bash.empty())
+                /// Fail on the first failed command, including one in a pipeline. And `nullglob`: the shell script
+                /// that used to be the entrypoint of the images with `bash` sourced these scripts with all three set.
+                args = {bash, "-e", "-o", "pipefail", "-O", "nullglob", path.string()};
             else
-                /// Fail on the first failed command, including one in a pipeline, as `set -eo pipefail` in entrypoint.sh.
                 /// A shell without `pipefail` rejects the option and exits with an error, so the script does not run.
                 args = {"sh", "-e", "-o", "pipefail", path.string()};
 
-            std::cerr << "docker-init: running " << path << (executable ? "" : " with sh -e -o pipefail") << "\n";
-            const int code = runCommand(args);
+            std::cerr << "docker-init: running " << path;
+            if (!executable)
+                std::cerr << " with " << (bash.empty() ? "sh -e -o pipefail" : "bash -e -o pipefail -O nullglob");
+            std::cerr << "\n";
+            /// The script gets the user of the initialization and its password, with which it can connect to
+            /// the server: `clickhouse-client` takes them from these variables. In the environment of the container,
+            /// the user may be unset (it is `default` then), and the password may be in `CLICKHOUSE_PASSWORD_FILE`.
+            const int code = runCommand(args, {{"CLICKHOUSE_USER", clickhouse_user}, {"CLICKHOUSE_PASSWORD", clickhouse_password}});
             if (code != 0)
             {
                 std::cerr << "docker-init: error: init script " << path << " failed with exit code " << code << "\n";
@@ -1023,7 +1190,7 @@ bool runInitScripts(const std::vector<std::string> & client_base)
                     std::cerr << "docker-init: the image may have no shell to run it; mount one into the container "
                                  "(for example, a statically linked busybox as /bin/sh), "
                                  "or use the `*.sql` and `*.sql.gz` init scripts\n";
-                else if (code == 2 && !executable)
+                else if (code == 2 && !executable && bash.empty())
                     std::cerr << "docker-init: if the shell does not support `-o pipefail`, mount one that does "
                                  "(for example, a statically linked busybox as /bin/sh), or make the script executable "
                                  "so that it runs with the interpreter from its `#!` line\n";
@@ -1060,12 +1227,7 @@ bool initClickHouseDB(
 
     std::string clickhouse_db = getEnv("CLICKHOUSE_DB");
 
-    /// Check whether /docker-entrypoint-initdb.d has any files.
-    std::error_code ec;
-    bool has_init_files = fs::is_directory("/docker-entrypoint-initdb.d", ec)
-        && fs::directory_iterator("/docker-entrypoint-initdb.d", ec) != fs::directory_iterator{};
-
-    if (!has_init_files && clickhouse_db.empty())
+    if (listInitScripts().empty() && clickhouse_db.empty())
         return true;
 
     /// The temporary server gets the same arguments as the final one (e.g. `--path`), so the port of its clients
@@ -1074,7 +1236,7 @@ bool initClickHouseDB(
     if (native_port.empty())
         native_port = "9000";
 
-    /// The readiness check is `/ping` over HTTP (or HTTPS), the same as in entrypoint.sh. It needs no credentials:
+    /// The readiness check is `/ping` over HTTP (or HTTPS). It needs no credentials:
     /// the user from the environment may be unable to log in, e.g. when a mounted `users.d` sets the password
     /// of `default` and an init script passes that password itself.
     /// A configuration with only the native interface has nothing to ping, so then the check is the answer of
@@ -1083,13 +1245,11 @@ bool initClickHouseDB(
     /// from the configuration file then.
     std::string ping_port = getEffectiveConfigValue(extra_server_args, config_file, "http_port");
     bool ping_secure = false;
-#if USE_SSL
     if (ping_port.empty())
     {
         ping_port = getEffectiveConfigValue(extra_server_args, config_file, "https_port");
         ping_secure = true;
     }
-#endif
     auto parse_port = [](const std::string & port, std::string_view setting, Poco::UInt16 & port_number)
     {
         const char * port_end = port.data() + port.size();
@@ -1134,9 +1294,35 @@ bool initClickHouseDB(
             return !isMultipleConfigKey(key, "listen_host") && !isMultipleConfigKey(key, "interserver_listen_host");
         }, server_args);
     }
-    /// A single `listen_host` from the command line replaces all of them from the configuration files.
-    server_args.emplace_back("--listen_host=127.0.0.1");
-    server_args.emplace_back("--interserver_listen_host=127.0.0.1");
+    /// A `listen_host` from the command line replaces only the entry of the configuration files with the same key
+    /// (`listen_host`, `listen_host[1]`, ...), and the others stay. So every entry of the configuration files is
+    /// replaced, each with its own loopback address (every address of 127.0.0.0/8 is one): the same address twice
+    /// would fail to bind.
+    for (const char * name : {"listen_host", "interserver_listen_host"})
+    {
+        std::vector<std::string> keys;
+        try
+        {
+            keys = getMultipleConfigKeys(config_file, name);
+        }
+        catch (...)
+        {
+            /// Do not start a server whose listeners are not known to be bound to localhost.
+            std::cerr << "docker-init: error: cannot read `" << name << "` from " << config_file << ": "
+                      << DB::getCurrentExceptionMessage(false)
+                      << "; the temporary server of the initialization (init scripts or `CLICKHOUSE_DB`) is not started, "
+                         "because its listeners cannot be restricted to localhost\n";
+            return false;
+        }
+        if (keys.empty())
+            keys.emplace_back(name);
+        size_t address = 0;
+        for (const auto & key : keys)
+        {
+            ++address;
+            server_args.push_back("--" + key + "=127.0.0." + std::to_string(address));
+        }
+    }
     /// The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
     /// no listener for it during the initialization (port 0 disables it), whatever the configuration or the arguments
     /// above request; the final server gets the requested one.
@@ -1213,7 +1399,10 @@ bool initClickHouseDB(
         else
         {
             --tries;
-            sleep(1); // NOLINT(concurrency-mt-unsafe) -- Wait between health-check retries — not a race condition fix.
+            /// Wait between health-check retries (not a race condition fix). It is a single call, so that
+            /// a signal interrupts the wait and the loop notices `g_shutdown_requested` right away.
+            const timespec retry_interval{.tv_sec = 1, .tv_nsec = 0};
+            nanosleep(&retry_interval, nullptr);
         }
     }
 
@@ -1239,7 +1428,7 @@ bool initClickHouseDB(
     };
 
     const bool ok = createClickHouseDatabase(client_base, clickhouse_db)
-                 && runInitScripts(client_base);
+                 && runInitScripts(client_base, clickhouse_user, clickhouse_password);
 
     /// Always stop the temporary server regardless of init result.
     kill(server_pid, SIGTERM);
@@ -1267,7 +1456,7 @@ int mainImpl(int argc, char ** argv)
     /// Our own options come first. The first other argument and everything after it are passed on unchanged:
     /// a command to run with its own arguments (see the passthrough mode below), e.g. `clickhouse-client -h host`
     /// or `clickhouse-local --help`, or the arguments of the server, including the `--` that separates
-    /// the configuration overrides, e.g. `-- --logger.level=warning`, exactly as entrypoint.sh passes "$@".
+    /// the configuration overrides, e.g. `-- --logger.level=warning`.
     for (int i = 1; i < argc; ++i)
     {
         std::string_view arg = argv[i];
@@ -1291,7 +1480,7 @@ int mainImpl(int argc, char ** argv)
     {
         std::cout
             << "Usage: clickhouse docker-init [--keeper] [-- <extra-args>...]\n"
-               "Docker entrypoint for ClickHouse images without a shell.\n"
+               "Docker entrypoint for the ClickHouse server and ClickHouse Keeper images.\n"
                "\nOptions:\n"
                "  --keeper   Start ClickHouse Keeper instead of server\n"
                "  --help     Show this help message\n"
@@ -1320,14 +1509,15 @@ int mainImpl(int argc, char ** argv)
     }
 
     /// --- Passthrough mode ---
-    /// If the first extra argument does not start with '--', treat it as a command to exec
-    /// directly without server startup. This mirrors entrypoint.sh:
-    ///   if [[ "$1" == "--"* ]]; then start server; fi; exec "$@"
+    /// If the first extra argument does not start with '-', treat it as a command to exec
+    /// directly without server startup, as the entrypoints of the docker official images do
+    /// (`docker run <image> bash`). An argument that starts with '-' is an argument of the server,
+    /// a short option (`-L <file>`) as well as a long one.
     ///
     /// For recognized ClickHouse subcommand names (client, local, etc.) resolve the path
     /// via bin_dir so that multi-tool dispatch (by argv[0] basename) works correctly.
     /// For everything else (echo, date, bash, ...) let PATH resolution handle it.
-    if (!extra_args.empty() && !extra_args[0].starts_with("--"))
+    if (!extra_args.empty() && !extra_args[0].starts_with("-"))
     {
         static constexpr std::array clickhouse_tools = {
             "clickhouse-client",
@@ -1356,7 +1546,7 @@ int mainImpl(int argc, char ** argv)
             /// Build the full path to the symlink (e.g. /usr/bin/clickhouse-client).
             /// The symlink points to the clickhouse binary; dispatching is done by argv[0].
             /// Short names like "client" must be resolved to "clickhouse-client" since the
-            /// distroless image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
+            /// image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
             fs::path bin_dir = fs::path(g_clickhouse_binary).parent_path();
             std::string link_name = extra_args[0];
             if (!link_name.starts_with("clickhouse-"))
@@ -1372,7 +1562,8 @@ int mainImpl(int argc, char ** argv)
         execvp(exec_argv[0], exec_argv.data());
         const int exec_errno = errno;
         std::cerr << "docker-init: failed to exec '" << extra_args[0] << "': " << strerror(exec_errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
-        if (exec_errno == ENOENT)
+        /// Only in an image without a shell: in the others the program is simply not there.
+        if (exec_errno == ENOENT && findProgram("sh").empty())
             std::cerr << "docker-init: the image contains only ClickHouse, without a shell or other programs; "
                          "mount the program you need into the container\n";
         return 1;
@@ -1399,7 +1590,11 @@ int mainImpl(int argc, char ** argv)
             /// Default to the `clickhouse` system user if it exists, otherwise fall back to UID 101.
             uid_t default_uid = 101;
             gid_t default_gid = 101;
-            const passwd * pw = getpwnam("clickhouse"); // NOLINT(concurrency-mt-unsafe)
+            passwd pw_storage{};
+            char pw_buffer[4096];
+            passwd * pw = nullptr;
+            if (0 != getpwnam_r("clickhouse", &pw_storage, pw_buffer, sizeof(pw_buffer), &pw))
+                pw = nullptr;
             if (pw)
             {
                 default_uid = pw->pw_uid;
@@ -1491,6 +1686,11 @@ int mainImpl(int argc, char ** argv)
     /// --- Server mode ---
     std::string config_file = getEnv("CLICKHOUSE_CONFIG", "/etc/clickhouse-server/config.xml");
 
+    /// Only this program decides whether the server listens on the wildcard addresses (see `docker_related_config.xml`
+    /// and `manageClickHouseUser`), and the temporary server of the initialization never does.
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6");
+    unsetEnvironmentVariable("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4");
+
     /// The server arguments can select another configuration file, e.g. `-- --config-file=/etc/clickhouse-server/other.xml`:
     /// the server parses its whole command line with `argsToConfig`, where the last `config-file` wins over the one
     /// passed below. Everything here (the paths, the users, the listeners of the temporary server) must be read
@@ -1569,7 +1769,7 @@ int mainImpl(int argc, char ** argv)
                       << password_file << "': " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
             return 1;
         }
-        /// The whole file without the trailing newlines, like `$(cat file)` in entrypoint.sh: reading only the first line
+        /// The whole file without the trailing newlines, like `$(cat file)` in a shell: reading only the first line
         /// would make an empty password of a secret that starts with an empty line.
         clickhouse_password.assign(std::istreambuf_iterator<char>(pf), std::istreambuf_iterator<char>());
         while (!clickhouse_password.empty() && clickhouse_password.back() == '\n')
@@ -1596,7 +1796,8 @@ int mainImpl(int argc, char ** argv)
     std::string access_management = getEnv("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "0");
     bool skip_user_setup = (getEnv("CLICKHOUSE_SKIP_USER_SETUP") == "1");
 
-    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup))
+    bool listen_all = false;
+    if (!manageClickHouseUser(config_file, extra_args, clickhouse_user, clickhouse_password, access_management, skip_user_setup, listen_all))
         return 1;
 
     /// Install signal handlers so `docker stop` during init triggers graceful shutdown.
@@ -1629,8 +1830,15 @@ int mainImpl(int argc, char ** argv)
     signal(SIGINT, SIG_DFL); // NOLINT(cert-err33-c)
 
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
-    if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
+
+    /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.
+    if (listen_all)
+    {
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV6", "::", 1); // NOLINT(concurrency-mt-unsafe)
+        setenv("CLICKHOUSE_DOCKER_LISTEN_HOST_IPV4", "0.0.0.0", 1); // NOLINT(concurrency-mt-unsafe)
+    }
 
     /// Replace this process with clickhouse-server via `clickhouse su`.
     std::vector<std::string> exec_args = {
