@@ -244,26 +244,39 @@ struct BoundNames
         collectLambdaBodyLambdaAliases(ast, callable_aliases, callable);
         callable.merge(callable_aliases);
         aliases.emplace_back();
-        addValueAliases(ast, columns);
+        std::vector<std::pair<String, String>> aliases_of_callable;
+        addValueAliases(ast, columns, aliases_of_callable);
+
+        /// In `f AS g` with the alias `f` of a lambda, `g` is a value only if `f` is also the alias of a value.
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (const auto & [alias, name] : aliases_of_callable)
+                if (hasAlias(name))
+                    changed |= aliases.back().insert(alias).second;
+        }
     }
 
-    void addValueAliases(const ASTPtr & ast, const ColumnsDescription & columns)
+    void addValueAliases(const ASTPtr & ast, const ColumnsDescription & columns, std::vector<std::pair<String, String>> & aliases_of_callable)
     {
         checkStackSize();
 
         if (tryGetLambda(ast))
             return;
 
-        /// In `f AS g` with the alias `f` of a lambda, `g` is not a value.
-        const auto * identifier = ast->as<ASTIdentifier>();
-        const bool is_callable = identifier && callable.contains(identifier->name())
-            && !parameters.contains(identifier->name()) && !columns.has(identifier->name());
-
-        if (auto alias = ast->tryGetAlias(); !alias.empty() && !is_callable)
-            aliases.back().insert(alias);
+        if (auto alias = ast->tryGetAlias(); !alias.empty())
+        {
+            const auto * identifier = ast->as<ASTIdentifier>();
+            if (identifier && callable.contains(identifier->name())
+                && !parameters.contains(identifier->name()) && !columns.has(identifier->name()))
+                aliases_of_callable.emplace_back(alias, identifier->name());
+            else
+                aliases.back().insert(alias);
+        }
 
         for (const auto & child : ast->children)
-            addValueAliases(child, columns);
+            addValueAliases(child, columns, aliases_of_callable);
     }
 
     /// An alias does not bind its name in its own expression.

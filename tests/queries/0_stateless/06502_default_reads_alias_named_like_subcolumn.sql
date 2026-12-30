@@ -212,15 +212,21 @@ ALTER TABLE t_callable
     ADD COLUMN d_outer UInt64 DEFAULT arraySum((x -> x + 1) AS tup, [id]) + tup.p,
     ADD COLUMN d_inner UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + tup.p, [id]),
     ADD COLUMN d_name UInt64 DEFAULT arraySum((x -> x + 1) AS f, [id]) + arraySum(f AS tup, [id]) + tup.p,
-    ADD COLUMN d_both UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]);
-SELECT 'old part', (SELECT d_outer FROM t_callable), (SELECT d_inner FROM t_callable), (SELECT d_name FROM t_callable), (SELECT d_both FROM t_callable);
+    ADD COLUMN d_both UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]),
+    -- `f` and `g` are the names of a lambda and of a value, so `tup` is a value.
+    ADD COLUMN d_value UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS f, [v]) + (tuple(20)::Tuple(p UInt64) AS f).p + (f AS tup).p + tup.p, [id]),
+    ADD COLUMN d_chain UInt64 DEFAULT (tuple(20)::Tuple(p UInt64) AS g).p + arraySum(v -> arraySum((x -> x + 1) AS g, [v]) + (f AS tup).p + (g AS f).p + tup.p, [id]);
+SELECT 'old part', (SELECT d_outer FROM t_callable), (SELECT d_inner FROM t_callable), (SELECT d_name FROM t_callable), (SELECT d_both FROM t_callable),
+    (SELECT d_value FROM t_callable), (SELECT d_chain FROM t_callable);
 INSERT INTO t_callable (id, public, tup) SELECT 2, 11, tuple(777);
-SELECT 'INSERT', d_outer, d_inner, d_name, d_both FROM t_callable WHERE id = 2;
+SELECT 'INSERT', d_outer, d_inner, d_name, d_both, d_value, d_chain FROM t_callable WHERE id = 2;
 SELECT 'SELECT',
     (SELECT arraySum((x -> x + 1) AS tup, [id]) + tup.p FROM t_callable WHERE id = 2),
     (SELECT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + tup.p, [id]) FROM t_callable WHERE id = 2),
     (SELECT arraySum((x -> x + 1) AS f, [id]) + arraySum(f AS tup, [id]) + tup.p FROM t_callable WHERE id = 2),
-    (SELECT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]) FROM t_callable WHERE id = 2);
+    (SELECT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]) FROM t_callable WHERE id = 2),
+    (SELECT arraySum(v -> arraySum((x -> x + 1) AS f, [v]) + (tuple(20)::Tuple(p UInt64) AS f).p + (f AS tup).p + tup.p, [id]) FROM t_callable WHERE id = 2),
+    (SELECT (tuple(20)::Tuple(p UInt64) AS g).p + arraySum(v -> arraySum((x -> x + 1) AS g, [v]) + (f AS tup).p + (g AS f).p + tup.p, [id]) FROM t_callable WHERE id = 2);
 
 SELECT '-- the inputs of an ALIAS are not read for a name that the expression itself binds';
 CREATE TABLE t_bound_reads (id UInt64, tup Tuple(p UInt64, q UInt64), s String, `tup.p` UInt64 ALIAS length(s), twin_p UInt64 ALIAS length(s), `tup.q` UInt64 EPHEMERAL length(s))
