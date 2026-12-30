@@ -304,7 +304,8 @@ std::vector<NATSClient::Message> NATSStreamSource::fetch(size_t batch, std::chro
     const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now());
     const auto expires = std::max<Int64>(remaining.count() - remaining.count() / 10, 1'000'000);
 
-    const String reply_subject = fmt::format("{}.{}", inbox, ++num_pull_requests);
+    ++num_pull_requests;
+    const String reply_subject = fmt::format("{}.{}", inbox, num_pull_requests);
     connection.publish(
         fmt::format("$JS.API.CONSUMER.MSG.NEXT.{}.{}", params.stream_name, consumer_name),
         reply_subject,
