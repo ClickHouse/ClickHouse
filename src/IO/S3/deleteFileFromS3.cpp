@@ -394,34 +394,44 @@ void deleteFilesFromS3(
                     /// Mixed success/error response - some objects were removed, and some were not.
                     ProfileEvents::increment(ProfileEvents::S3DeleteObjectsPartialErrors);
 
+                    UnorderedSetWithMemoryTracking<std::string_view> pending_key_set;
+                    pending_key_set.reserve(pending_indices.size());
+                    pending_key_set.insert_range(pending_key_views());
+
                     /// Keys which either were deleted or already did not exist (when `if_exists = true`).
+                    /// Only maintained when the caller requested `successful_keys`.
                     UnorderedSetWithMemoryTracking<std::string_view> non_existing_keys;
-                    non_existing_keys.reserve(pending_indices.size());
-                    non_existing_keys.insert_range(pending_key_views());
+                    if (successful_keys)
+                        non_existing_keys = pending_key_set;
 
-                    /// Keys which were successfully removed by the current attempt.
-                    UnorderedSetWithMemoryTracking<std::string_view> removed_keys = non_existing_keys;
+                    /// Only maintained for DEBUG logging of keys that succeeded in this partial response.
+                    UnorderedSetWithMemoryTracking<std::string_view> removed_keys;
+                    if (log->is(Poco::Message::PRIO_DEBUG))
+                        removed_keys = pending_key_set;
 
+                    /// Per-key errors recorded solely for `blob_storage_log`.
                     UnorderedMapWithMemoryTracking<String, std::pair<Int32, String>> per_key_errors;
                     std::optional<std::pair<Int32, String>> unmatched_error;
                     bool unmatched_error_is_non_retryable = false;
                     if (blob_storage_log)
                         per_key_errors.reserve(errors.size());
 
+                    /// Retryable failed keys collected solely to build `next_pending_indices`.
                     UnorderedSetWithMemoryTracking<String> retryable_key_set;
                     bool has_unmatched_retryable_key = false;
                     bool has_unmatched_error_key = false;
-                    String not_found_keys;
+                    VectorWithMemoryTracking<std::string_view> not_found_keys;
                     std::exception_ptr non_retryable_error;
                     std::exception_ptr first_retryable_error;
                     size_t non_retryable_count = 0;
 
                     for (const auto & err : errors)
                     {
-                        const String err_key(err.GetKey());
-                        const bool matched_in_chunk = (removed_keys.erase(err_key) > 0)
-                            || retryable_key_set.contains(err_key)
-                            || per_key_errors.contains(err_key);
+                        const std::string_view err_key_view(err.GetKey().data(), err.GetKey().size());
+                        const bool matched_in_chunk = pending_key_set.contains(err_key_view);
+                        if (matched_in_chunk && !removed_keys.empty())
+                            removed_keys.erase(err_key_view);
+
                         auto mapped_error = mapPartialDeleteError(err.GetCode());
                         auto error_type = static_cast<Aws::S3::S3Errors>(mapped_error.GetErrorType());
                         const bool is_ignored_not_found = if_exists && S3::isNotFoundError(error_type);
@@ -436,7 +446,7 @@ void deleteFilesFromS3(
                                 : fmt::format("{}: {}", String(err.GetCode()), String(err.GetMessage()));
                             if (matched_in_chunk)
                             {
-                                per_key_errors.emplace(err_key, std::pair{err_code, std::move(err_msg)});
+                                per_key_errors.emplace(String(err_key_view), std::pair{err_code, std::move(err_msg)});
                             }
                             else if (!is_ignored_not_found && (!unmatched_error || (is_non_retryable && !unmatched_error_is_non_retryable)))
                             {
@@ -447,19 +457,18 @@ void deleteFilesFromS3(
 
                         if (is_ignored_not_found)
                         {
-                            if (!not_found_keys.empty())
-                                not_found_keys += ", ";
-                            not_found_keys += err_key;
+                            not_found_keys.push_back(err_key_view);
                         }
                         else if (is_retryable)
                         {
-                            non_existing_keys.erase(err_key);
+                            if (!non_existing_keys.empty())
+                                non_existing_keys.erase(err_key_view);
                             if (!matched_in_chunk)
                             {
                                 has_unmatched_retryable_key = true;
                                 has_unmatched_error_key = true;
                             }
-                            retryable_key_set.insert(err_key);
+                            retryable_key_set.emplace(err_key_view);
                             if (!first_retryable_error)
                             {
                                 first_retryable_error = std::make_exception_ptr(
@@ -469,7 +478,8 @@ void deleteFilesFromS3(
                         }
                         else
                         {
-                            non_existing_keys.erase(err_key);
+                            if (!non_existing_keys.empty())
+                                non_existing_keys.erase(err_key_view);
                             if (!matched_in_chunk)
                                 has_unmatched_error_key = true;
                             ++non_retryable_count;
@@ -504,7 +514,7 @@ void deleteFilesFromS3(
                     {
                         /// In this case even if absence of key may be ok for us, the log will be polluted with error messages from aws sdk.
                         /// Looks like there is no way to suppress them.
-                        LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", not_found_keys);
+                        LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", fmt::join(not_found_keys, ", "));
                     }
 
                     if (non_retryable_error)
