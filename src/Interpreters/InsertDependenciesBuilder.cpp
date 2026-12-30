@@ -1773,13 +1773,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         const bool check_target = has_sql_security && !view.hasInnerTable();
         check_target_after_lookup = check_target && skip_missing_target;
         if (check_target && !check_target_after_lookup)
-            resolve_context->getAccess()->checkAnyAccessToTable(current.database_name, current.table_name, AccessType::INSERT);
+            resolve_context->getAccess()->checkAnyAccessToColumns(current.database_name, current.table_name, AccessType::INSERT);
     }
 
     auto storage = current == init_table_id ? init_storage : DatabaseCatalog::instance().tryGetTable(current, resolve_context);
     /// Before the target is loaded or asked for its metadata, which can come from another table (e.g. of an `Alias`).
     if (check_target_after_lookup && storage && !storage->as<StorageMaterializedView>())
-        resolve_context->getAccess()->checkAnyAccessToTable(current.database_name, current.table_name, AccessType::INSERT);
+        resolve_context->getAccess()->checkAnyAccessToColumns(current.database_name, current.table_name, AccessType::INSERT);
     if (current != init_table_id)
         storage = resolveStorageProxyLoading(storage);
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;

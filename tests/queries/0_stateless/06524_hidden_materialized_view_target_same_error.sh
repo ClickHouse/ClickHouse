@@ -86,6 +86,19 @@ section "A view without a check on its target"
 start query_result "$reader" "SELECT count() FROM view_none_existing"
 start query_result "$reader" "SELECT count() FROM view_none_dropped"
 
+section "The definer can see the name of the target, but none of its columns"
+finish
+${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON $hidden.* TO $definer"
+for query in \
+    "SELECT x FROM view_%T" \
+    "EXPLAIN QUERY TREE SELECT x FROM view_%T" \
+    "SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)\$') WHERE _table = 'plain'" \
+    "INSERT INTO view_%T SELECT 1" \
+    "INSERT INTO source_%T SELECT 1"
+do
+    start compare_tables "$reader" "$query" existing dropped
+done
+
 section "The definer has a right on the target"
 finish
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT, INSERT ON $hidden.* TO $definer"
@@ -133,7 +146,12 @@ function server_that_does_not_answer()
         CREATE VIEW as_reader_count DEFINER = reader SQL SECURITY DEFINER AS SELECT count() AS c FROM both;
         GRANT SELECT ON default.plain, SELECT ON default.a_view, SELECT ON hidden.t TO trusted;
         GRANT SELECT ON default.plain, SELECT, SHOW COLUMNS ON default.both TO reader;
-        GRANT SELECT ON default.source, SELECT ON default.source_of_nested TO definer;
+        CREATE MATERIALIZED VIEW refreshable REFRESH EVERY 1 YEAR APPEND TO between.view DEFINER = definer SQL SECURITY DEFINER EMPTY AS SELECT x FROM plain;
+        CREATE TABLE buffer (x UInt8) ENGINE = Buffer('between', 'view', 1, 1, 1, 1, 1, 1, 1);
+        CREATE VIEW as_reader_buffer DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM buffer;
+        CREATE VIEW as_reader_view DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM between.view;
+        GRANT SELECT ON default.buffer TO reader;
+        GRANT SELECT ON default.source, SELECT ON default.source_of_nested, SELECT ON default.plain TO definer;
         DROP DATABASE hidden;
         CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
 
@@ -172,6 +190,22 @@ function server_that_does_not_answer()
         SELECT 'plain', x FROM as_reader_select;
         SELECT 'plain', x FROM as_reader_prewhere;
         SELECT 'rows', c FROM as_reader_count;
+
+        SELECT 'The users can see the names, but no columns';
+        GRANT SHOW TABLES ON hidden.*, SHOW TABLES ON between.* TO definer, reader;
+        SELECT x FROM view;
+        SELECT x FROM over_view;
+        SELECT x FROM over_alias;
+        SELECT 'plain', x FROM merge('default', '^(plain|over_view|over_alias)\$') WHERE _table = 'plain';
+        SELECT x FROM as_reader_view;
+        SELECT x FROM as_reader_buffer;
+        EXPLAIN SELECT x FROM as_reader_buffer;
+        INSERT INTO source SELECT 1;
+        INSERT INTO over_view SELECT 1;
+        INSERT INTO source_of_nested SELECT 1;
+        INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
+        SYSTEM REFRESH VIEW refreshable;
+        SYSTEM WAIT VIEW refreshable;
     " 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
     rm -rf "$local_dir"
 }

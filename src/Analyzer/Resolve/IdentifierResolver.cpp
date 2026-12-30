@@ -349,6 +349,17 @@ bool isTableNameVisible(const StorageID & storage_name, const ContextPtr & conte
         || target.rights->isGranted(AccessType::SELECT, target.database_name, target.table_name);
 }
 
+/// Weaker than `hasAccessToTableMetadata` and does not need the metadata.
+bool isAnyColumnVisible(const StorageID & storage_id, const ContextPtr & context)
+{
+    if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
+
+    const auto target = getTableAccessTarget(storage_id, context);
+    return target.rights->isGrantedOnAnyColumn(AccessType::SHOW_COLUMNS, target.database_name, target.table_name)
+        || target.rights->isGrantedOnAnyColumn(AccessType::SELECT, target.database_name, target.table_name);
+}
+
 }
 
 /// Temporary tables of the current session are always accessible.
@@ -521,6 +532,15 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
 
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+
+    /// The metadata can come from another table or server, whose errors are not for this user. The caller denies the table.
+    if (!isAnyColumnVisible(storage_id, context))
+    {
+        const auto own_metadata = storage->IStorage::getInMemoryMetadataPtr(context, false);
+        auto own_snapshot = std::make_shared<StorageSnapshot>(*storage, own_metadata);
+        return std::make_shared<TableNode>(std::move(storage), storage_id, std::move(storage_lock), std::move(own_snapshot));
+    }
+
     storage->updateExternalDynamicMetadataIfExists(context);
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
 

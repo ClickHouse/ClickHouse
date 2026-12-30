@@ -114,10 +114,10 @@ public:
     bool canCreateOrDropOtherTables() const;
 
     /// The lookup in an external database (e.g. `Remote`) can fail with the address of its server. So for a target
-    /// on which the definer has no right, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
+    /// of which the definer can see no column, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
-    /// For a question that does not read the view: a target on which the definer has no right is the same as a missing one.
+    /// For a question that does not read the view: a target of which the definer can see no column is the same as a missing one.
     /// Without `local_context` it is the context of the current query, if any.
     StoragePtr tryGetVisibleTargetTable(ContextPtr local_context = nullptr) const;
     bool isTargetInExternalDatabase() const;
@@ -206,7 +206,7 @@ private:
 
     /// The condition under which `read` checks the right on the target.
     bool isTargetAccessChecked(const ContextPtr & local_context) const;
-    /// The user as whom `read` reads the target has no right on its name.
+    /// The user as whom `read` reads the target can see no column of it.
     bool isTargetHidden(const ContextPtr & local_context) const;
     void checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const;
 

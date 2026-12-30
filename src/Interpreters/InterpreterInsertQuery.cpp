@@ -253,8 +253,14 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
         query.table_id = current_context->resolveStorageIDCheckingAccess(local_table_id, Context::ResolveAll, access_if_hidden);
     }
 
+    auto storage = DatabaseCatalog::instance().getTable(query.table_id, current_context);
+
+    /// The metadata of a view can come from another server, whose errors are not for a user who sees no column of the view.
+    if (access_if_hidden)
+        current_context->getAccess()->checkAnyAccessToColumns(query.table_id.database_name, query.table_id.table_name, access_if_hidden);
+
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
-    return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+    return resolveStorageProxyLoading(storage);
 }
 
 bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(

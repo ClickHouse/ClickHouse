@@ -67,9 +67,12 @@ void IStorage::checkAccessToReadSourcesOf(const StoragePtr & table, const Contex
     if (!table->readsFromOtherTables() && !table->isView())
         return;
 
+    const auto id = table->getStorageID();
+    query_context->getAccess()->checkAnyAccessToColumns(id.database_name, id.table_name);
+
     const auto metadata = table->getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
     IdentifierResolver::checkAccessToTableMetadata(
-        table, table->getStorageID(), std::make_shared<StorageSnapshot>(*table, metadata), query_context);
+        table, id, std::make_shared<StorageSnapshot>(*table, metadata), query_context);
     table->checkAccessToReadSources(query_context);
 }
 

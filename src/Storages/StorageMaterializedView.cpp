@@ -1551,7 +1551,7 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
     }
 
     const auto target_id = getTargetTableId();
-    return !access->isTableVisible(target_id.database_name, target_id.table_name);
+    return !access->isAnyColumnVisible(target_id.database_name, target_id.table_name);
 }
 
 void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const
@@ -1559,7 +1559,7 @@ void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_co
     if (!isTargetAccessChecked(local_context))
         return;
     const auto target_id = getTargetTableId();
-    getContextForTarget(local_context)->getAccess()->checkAnyAccessToTable(target_id.database_name, target_id.table_name, access_if_hidden);
+    getContextForTarget(local_context)->getAccess()->checkAnyAccessToColumns(target_id.database_name, target_id.table_name, access_if_hidden);
 }
 
 void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
@@ -1577,7 +1577,7 @@ void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_
     {
         const auto context = getContextForTarget(local_context);
         const auto target_id = getTargetTableId();
-        context->getAccess()->checkAnyAccessToTable(target_id.database_name, target_id.table_name);
+        context->getAccess()->checkAnyAccessToColumns(target_id.database_name, target_id.table_name);
         if (const auto target = tryGetTargetTable())
             checkAccessToReadSourcesOf(target, context);
     }
