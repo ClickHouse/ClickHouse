@@ -352,9 +352,11 @@ void optimizeTreeSecondPass(
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/false);
 
     /// Before index analysis, so the copied conjuncts take part in it, and before the runtime
-    /// filters, which would hide the source filters
+    /// filters, which would hide the source filters. Without an index analysis of its own a plan copies them only if its
+    /// reads take over the analysis of a plan that copied them.
     bool predicates_were_propagated = false;
-    if (optimization_settings.propagate_predicate_across_join && optimization_settings.query_plan_optimize_primary_key)
+    if (optimization_settings.propagate_predicate_across_join
+        && (optimization_settings.query_plan_optimize_primary_key || optimization_settings.reads_take_single_node_index_analysis))
     {
         traverseQueryPlan(stack, root, NoOp{}, [&](auto & frame_node)
         {
@@ -858,8 +860,13 @@ void optimizeTreeSecondPass(
                 /// fragment, so they are already in this local plan; re-adding them would filter the
                 /// coordinated read twice. Classic PR (this same step, with parallel_replicas_local_plan)
                 /// builds a fresh local plan with no filters yet, so it must still add them.
+                /// Likewise the predicates copied across a `JOIN`: copied again, each copy goes back to the side it came
+                /// from, and that filter no longer hashes as in the single-node plan.
                 if (optimization_settings.enable_parallel_replicas)
+                {
                     local_optimization_settings.enable_join_runtime_filters = false;
+                    local_optimization_settings.propagate_predicate_across_join = false;
+                }
             }
 
             auto local_plan = read_from_local->extractQueryPlan();

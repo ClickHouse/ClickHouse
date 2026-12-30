@@ -358,6 +358,10 @@ struct QueryPlanOptimizationSettings
     std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
+    /// Set only while the probe plan of automatic parallel replicas is optimized. Its reads take over the index analysis
+    /// of the single-node plan when it is adopted, so what makes that analysis, such as the conjuncts copied across a
+    /// `JOIN`, must be in this plan too, or its reads do not apply the conditions of their counterparts.
+    bool reads_take_single_node_index_analysis = false;
 
     bool keep_logical_steps;
 
