@@ -312,12 +312,16 @@ Chunk MergingAggregatedTransform::generate()
     if (next_chunk == chunks.end())
         return {};
 
-    auto info = std::make_shared<AggregatedChunkInfo>();
-    info->bucket_num = next_chunk->bucket_num;
-    info->is_overflows = next_chunk->is_overflows;
-
     Chunk chunk = std::move(next_chunk->chunk);
-    chunk.getChunkInfos().add(std::move(info));
+
+    /// All grouping sets have the same `final` and `overflow_row`.
+    if (grouping_sets.front().params->resultNeedsAggregatedChunkInfo())
+    {
+        auto info = std::make_shared<AggregatedChunkInfo>();
+        info->bucket_num = next_chunk->bucket_num;
+        info->is_overflows = next_chunk->is_overflows;
+        chunk.getChunkInfos().add(std::move(info));
+    }
 
     ++next_chunk;
 

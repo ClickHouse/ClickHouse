@@ -9,11 +9,16 @@ namespace DB
 namespace CompactionStatistics
 {
 
-/** Estimate approximate amount of disk space needed for merge or mutation. With a surplus.
+/** Estimate approximate amount of disk space needed for merge. With a surplus.
   * `current_time` is the moment expired parts are recognized at; 0 means the local clock.
   */
-UInt64 estimateNeededDiskSpace(
+UInt64 estimateNeededDiskSpaceForMerge(
     const MergeTreeDataPartsVector & source_parts, const bool & account_for_deleted = false, time_t current_time = 0);
+
+/** Estimate approximate amount of disk space needed to mutate a part. With a surplus.
+  * A mutation may write back the rows of a part whose TTL has expired, so such a part counts like any other.
+  */
+UInt64 estimateNeededDiskSpaceForMutation(const MergeTreeDataPartPtr & source_part);
 
 /** Estimate approximate amount of disk space needed to be free before schedule such merge.
   */
