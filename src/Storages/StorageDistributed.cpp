@@ -173,6 +173,7 @@ namespace Setting
 {
     extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
+    extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool async_query_sending_for_remote;
@@ -462,8 +463,9 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
             /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
         ExecuteScalarSubqueriesVisitor(udf_scalar_subqueries_data).visit(folded_query);
     }
-    renameCompoundAliases(folded_query, columns, "__sharding_key_compound_alias_");
-    substituteLambdaAliases(folded_query, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+    const auto & settings = context->getSettingsRef();
+    renameCompoundAliases(folded_query, columns, "__sharding_key_compound_alias_", settings[Setting::prefer_column_name_to_alias]);
+    substituteLambdaAliases(folded_query, settings[Setting::max_expanded_ast_elements], columns, settings[Setting::prefer_column_name_to_alias]);
     TreeOptimizer::foldIfWithConstantCondition(folded_query);
     return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }

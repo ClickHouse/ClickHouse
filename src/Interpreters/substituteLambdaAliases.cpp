@@ -293,9 +293,49 @@ void renameCompoundAliasesImpl(
     }
 }
 
+/// Removes the aliases in the bodies of lambdas that have the name of a parameter of the lambda or of an enclosing one.
+void removeAliasesOfLambdaParameterNames(ASTPtr & ast, VectorWithMemoryTracking<String> & lambda_parameters)
+{
+    checkStackSize();
+
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        return;
+
+    if (!lambda_parameters.empty())
+    {
+        const String & alias = ast->tryGetAlias();
+        if (!alias.empty() && std::find(lambda_parameters.begin(), lambda_parameters.end(), alias) != lambda_parameters.end())
+            ast->setAlias({});
+    }
+
+    auto * function = ast->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    bool is_lambda = isASTLambdaFunction(*function);
+    size_t parameters_size = lambda_parameters.size();
+    if (is_lambda)
+    {
+        auto names = getLambdaParameterNames(*function);
+        lambda_parameters.insert(lambda_parameters.end(), names.begin(), names.end());
+    }
+
+    auto & arguments = function->arguments->children;
+    for (size_t i = is_lambda ? 1 : 0; i < arguments.size(); ++i)
+        removeAliasesOfLambdaParameterNames(arguments[i], lambda_parameters);
+
+    if (is_lambda)
+        lambda_parameters.resize(parameters_size);
 }
 
-void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, const String & new_name_prefix)
+bool isColumnName(const NamesAndTypesList & columns, const String & name)
+{
+    return std::ranges::any_of(columns, [&](const NameAndTypePair & column) { return column.name == name; });
+}
+
+}
+
+void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, const String & new_name_prefix, bool prefer_column_name_to_alias)
 {
     VectorWithMemoryTracking<String> compound_aliases;
     UnorderedSetWithMemoryTracking<String> used_names;
@@ -303,7 +343,10 @@ void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, cons
     collectCompoundAliases(ast, compound_aliases, used_names, referenced_names, /*inside_subquery=*/ false);
     /// An alias that nothing refers to keeps its name, which can be seen in the result: it names an element of a tuple
     /// with `enable_named_columns_in_function_tuple`, and a name with a dot does not.
-    std::erase_if(compound_aliases, [&](const String & alias) { return !referenced_names.contains(alias); });
+    std::erase_if(compound_aliases, [&](const String & alias)
+    {
+        return !referenced_names.contains(alias) || (prefer_column_name_to_alias && isColumnName(columns, alias));
+    });
     if (compound_aliases.empty())
         return;
 
@@ -329,7 +372,8 @@ void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, cons
     renameCompoundAliasesImpl(ast, new_names, defining_aliases);
 }
 
-void substituteLambdaAliases(ASTPtr & ast, size_t max_expanded_ast_elements)
+void substituteLambdaAliases(
+    ASTPtr & ast, size_t max_expanded_ast_elements, const NamesAndTypesList & columns, bool prefer_column_name_to_alias)
 {
     LambdaAliases aliases;
     UnorderedSetWithMemoryTracking<String> outer_aliases;
@@ -337,14 +381,20 @@ void substituteLambdaAliases(ASTPtr & ast, size_t max_expanded_ast_elements)
     VectorWithMemoryTracking<String> lambda_parameters;
     collectLambdaAliases(ast, aliases, outer_aliases, collect_lambdas, lambda_parameters);
 
-    std::erase_if(aliases, [&](const auto & alias) { return alias.second.ambiguous || outer_aliases.contains(alias.first); });
-    if (aliases.empty())
-        return;
+    std::erase_if(aliases, [&](const auto & alias)
+    {
+        return alias.second.ambiguous || outer_aliases.contains(alias.first)
+            || (prefer_column_name_to_alias && isColumnName(columns, alias.first));
+    });
+    if (!aliases.empty())
+    {
+        VectorWithMemoryTracking<const IAST *> lambdas;
+        VectorWithMemoryTracking<String> expanding;
+        ExpandedASTBudget budget(max_expanded_ast_elements, *ast, "aliases");
+        substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding, budget);
+    }
 
-    VectorWithMemoryTracking<const IAST *> lambdas;
-    VectorWithMemoryTracking<String> expanding;
-    ExpandedASTBudget budget(max_expanded_ast_elements, *ast, "aliases");
-    substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding, budget);
+    removeAliasesOfLambdaParameterNames(ast, lambda_parameters);
 }
 
 }

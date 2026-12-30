@@ -49,6 +49,7 @@ namespace Setting
 {
     extern const SettingsBool enable_named_columns_in_function_tuple;
     extern const SettingsUInt64 max_expanded_ast_elements;
+    extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -552,8 +553,11 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
     }
     /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them,
     /// and resolved a compound alias (`c.x`) by its full name, while the analysis looks up only its first part.
-    renameCompoundAliases(expression, literals.getNamesAndTypesList(), "__values_compound_alias_");
-    substituteLambdaAliases(expression, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+    const auto & settings = context->getSettingsRef();
+    renameCompoundAliases(
+        expression, literals.getNamesAndTypesList(), "__values_compound_alias_", settings[Setting::prefer_column_name_to_alias]);
+    substituteLambdaAliases(
+        expression, settings[Setting::max_expanded_ast_elements], literals.getNamesAndTypesList(), settings[Setting::prefer_column_name_to_alias]);
     TreeOptimizer::foldIfWithConstantCondition(expression);
 
     /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.
