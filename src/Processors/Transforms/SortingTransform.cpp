@@ -53,7 +53,7 @@ size_t computeReplicatedMaterializedBytes(const ColumnReplicated & replicated)
 {
     const size_t num_rows = replicated.size();
     const IColumn & nested = *replicated.getNestedColumn();
-    if (num_rows == 0 || nested.size() == 0)
+    if (num_rows == 0 || nested.empty())
         return 0;
 
     if (nested.valuesHaveFixedSize())
