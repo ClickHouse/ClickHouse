@@ -382,7 +382,12 @@ public:
         return {hash_data.data(), hash_data.size()};
     }
 
-    size_t allocatedBytes() const { return index ? index->getBufferSizeInBytes() : 0; }
+    size_t allocatedBytes() const
+    {
+        if (!index)
+            return 0;
+        return index->getBufferSizeInBytes() + (saved_hash ? saved_hash->allocatedBytes() : 0);
+    }
 
 private:
     ColumnType * column = nullptr;
