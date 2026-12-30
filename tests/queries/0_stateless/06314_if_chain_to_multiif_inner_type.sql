@@ -1,5 +1,6 @@
+-- Closes: https://github.com/ClickHouse/ClickHouse/issues/139860
 -- Related: https://github.com/ClickHouse/ClickHouse/issues/147981
--- An inner `if` converts its branches to its own type first, so it is flattened only when its type is the result type.
+-- `if` and `multiIf` convert branches in different ways, so an `if` chain is rewritten only when no branch needs a conversion.
 
 SET enable_analyzer = 1;
 
@@ -25,6 +26,24 @@ FROM numbers(3)
 ORDER BY number
 SETTINGS optimize_if_chain_to_multiif = 1, use_variant_as_common_type = 1, allow_suspicious_variant_types = 1;
 
+-- `if` keeps the trailing zero bytes of a `FixedString` branch, `multiIf` removes them.
+SELECT number, hex(if(number = 0, toFixedString('a', 2), if(number = 1, 'b', 'c')))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 1;
+
+-- Every `if` returns `Nullable(Bool)`, but the `UInt8` branch needs a conversion.
+SELECT number, toUInt8(if(number = 0, true, if(number = 1, toNullable(true), toUInt8(200))))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 1, compile_expressions = 0;
+
+-- The branches of the flat `multiIf` have no common type.
+SELECT number, if(number = 0, toDate('2020-01-01'), if(number = 1, toTime64('12:00:00', 6), toDateTime('2020-01-01 00:00:00', 'UTC')))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 1, use_variant_as_common_type = 0;
+
 -- `Bool` and `UInt8` are equal types with different values.
 SELECT number, toUInt8(if(number = 0, true, if(number = 1, toUInt8(200), toNullable(toUInt8(7)))))
 FROM numbers(3)
@@ -47,7 +66,30 @@ FROM numbers(3)
 ORDER BY number
 SETTINGS optimize_if_chain_to_multiif = 0, use_variant_as_common_type = 1, allow_suspicious_variant_types = 1;
 
--- Only the inner `if` with the result type is flattened.
+-- `if` keeps the trailing zero bytes of a `FixedString` branch, `multiIf` removes them.
+SELECT number, hex(if(number = 0, toFixedString('a', 2), if(number = 1, 'b', 'c')))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 0;
+
+-- Every `if` returns `Nullable(Bool)`, but the `UInt8` branch needs a conversion.
+SELECT number, toUInt8(if(number = 0, true, if(number = 1, toNullable(true), toUInt8(200))))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 0, compile_expressions = 0;
+
+-- The branches of the flat `multiIf` have no common type.
+SELECT number, if(number = 0, toDate('2020-01-01'), if(number = 1, toTime64('12:00:00', 6), toDateTime('2020-01-01 00:00:00', 'UTC')))
+FROM numbers(3)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 0, use_variant_as_common_type = 0;
+
+-- `Nullable`, `NULL` and `LowCardinality` do not need a conversion.
+SELECT countIf(explain LIKE '%function_name: multiIf%')
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, NULL, if(number = 1, toNullable('a'), if(number = 2, toLowCardinality('b'), 'c'))) FROM numbers(4))
+SETTINGS optimize_if_chain_to_multiif = 1, optimize_if_transform_strings_to_enum = 0;
+
+-- An inner chain is still rewritten when only the outer `if` needs a conversion.
 SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
-FROM (EXPLAIN QUERY TREE SELECT if(number = 0, 300, if(number = 1, 1, if(number = 2, 400, if(number = 3, 2, 3)))) FROM numbers(5))
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, 300, if(number = 1, 1, if(number = 2, 2, 3))) FROM numbers(4))
 SETTINGS optimize_if_chain_to_multiif = 1;

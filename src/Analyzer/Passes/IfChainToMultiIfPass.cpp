@@ -7,8 +7,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/TimezoneMixin.h>
-#include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -59,24 +58,6 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyIfNodes(const QueryNode & 
     return result;
 }
 
-/// `isSameType` compares names, and the name does not show an implicit time zone. Implicit time zones can differ:
-/// a table column keeps the one it was created with, and an expression takes the current `session_timezone`.
-bool isSameTypeAndTimeZone(const IDataType & lhs, const IDataType & rhs)
-{
-    auto get_time_zones = [](const IDataType & type)
-    {
-        std::vector<const DateLUTImpl *> time_zones;
-        forEachInTypeTree(type, [&](const IDataType & node)
-        {
-            if (const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&node))
-                time_zones.push_back(&time_zone->getTimeZone());
-        });
-        return time_zones;
-    };
-
-    return isSameType(lhs, rhs) && get_time_zones(lhs) == get_time_zones(rhs);
-}
-
 class IfChainToMultiIfPassVisitor : public InDepthQueryTreeVisitorWithContext<IfChainToMultiIfPassVisitor>
 {
 public:
@@ -113,8 +94,6 @@ public:
 
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
 
-        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
-
         while (true)
         {
             /// Check if last `multiIf` argument is `if` function
@@ -124,13 +103,6 @@ public:
 
             /// A `GROUP BY` key is read from the aggregation result, so it is not spliced into the chain.
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
-                break;
-
-            /// The inner `if` converts its branches to its own type first. Without this step the values can differ,
-            /// so the inner `if` is flattened only when its type is the result type. `LowCardinality` does not change
-            /// the values, and only the inner `if` has it when its branches are constant strings.
-            if (!isSameTypeAndTimeZone(
-                    *recursiveRemoveLowCardinality(if_chain_function_node->getResultType()), *recursiveRemoveLowCardinality(result_type)))
                 break;
 
             /// Replace last `multiIf` argument with `if` function arguments
@@ -148,13 +120,25 @@ public:
         if (multi_if_arguments.size() <= 3)
             return;
 
+        /// `if` and `multiIf` convert branches in different ways, and an inner `if` first converts its branches to its own type.
+        /// So the chain is rewritten only if no branch needs a conversion.
+        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
+        const auto value_type = removeLowCardinalityAndNullable(result_type);
+        for (size_t i = 1; i < multi_if_arguments.size(); ++i)
+        {
+            const bool is_condition = i % 2 == 0 && i + 1 != multi_if_arguments.size();
+            const auto type = multi_if_arguments[i]->getResultType();
+            if (!is_condition && !type->onlyNull() && !isSameType(*removeLowCardinalityAndNullable(type), *value_type))
+                return;
+        }
+
         auto multi_if_function = std::make_shared<FunctionNode>("multiIf");
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
         /// Ignore if returned type changed. `equals` is not enough, it ignores time zones.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (!isSameTypeAndTimeZone(*multi_if_function->getResultType(), *result_type))
+        if (!isSameTypeWithTimeZones(*multi_if_function->getResultType(), *result_type))
             return;
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.

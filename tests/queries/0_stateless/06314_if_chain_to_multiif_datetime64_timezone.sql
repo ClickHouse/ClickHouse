@@ -64,17 +64,17 @@ FROM implicit_timezone CROSS JOIN numbers(3)
 ORDER BY number
 SETTINGS optimize_if_chain_to_multiif = 0;
 
--- The chain is rewritten only when every `if` has the same type and time zone.
+-- The chain is rewritten only when no branch needs a conversion.
 SET optimize_if_chain_to_multiif = 1;
 
 SELECT countIf(explain LIKE '%function_name: multiIf%') FROM
 (
-    EXPLAIN QUERY TREE SELECT if(number = 0, ts64, if(number = 1, toDate('2020-01-01'), toDateTime64('2020-01-01 00:00:00', 3)))
-    FROM implicit_timezone CROSS JOIN numbers(3)
+    EXPLAIN QUERY TREE SELECT if(number = 0, toDateTime('2020-01-01 00:00:00'), if(number = 1, toDate('2020-01-01'), toDateTime('2020-01-02 00:00:00')))
+    FROM numbers(3)
 );
 
 SELECT countIf(explain LIKE '%function_name: multiIf%') FROM
 (
-    EXPLAIN QUERY TREE SELECT if(number = 0, toDateTime('2020-01-01 00:00:00'), if(number = 1, toDate('2020-01-01'), toDateTime('2020-01-02 00:00:00')))
+    EXPLAIN QUERY TREE SELECT if(number = 0, toDateTime('2020-01-01 00:00:00'), if(number = 1, toDateTime('2020-01-02 00:00:00'), toDateTime('2020-01-03 00:00:00')))
     FROM numbers(3)
 );
