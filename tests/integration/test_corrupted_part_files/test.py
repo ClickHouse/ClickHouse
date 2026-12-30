@@ -725,16 +725,17 @@ def test_vector_similarity_index_damaged(started_cluster):
         upper = next(offset for offset in upper_lists if count(offset))
         low = levels.index(0)
 
+        def load_error(data):
+            write_index(data)
+            return cold_query_error(node1, search, {"log_comment": "t_vector_damaged"})
+
         def damaged_error(offset, field, *values):
             damaged = bytearray(raw)
             struct.pack_into(field, damaged, offset, *values)
-            write_index(damaged)
-            error = cold_query_error(node1, search, {})
-            assert "INCORRECT_DATA" in error
-            return error
+            return load_error(damaged)
 
         no_count = 2**64 - 1
-        for offset, field, values, error in [
+        for offset, field, values, message in [
             (base + 4, "<I", [size], "neighbor slot exceeds node count"),
             (base, "<I", [0xFFFF], "neighbors count exceeds connectivity"),
             (nodes[0] + 8, "<h", [levels[0] + 1], "node level does not match the levels list"),
@@ -745,13 +746,44 @@ def test_vector_similarity_index_damaged(started_cluster):
             (head + 33, "<Q", [8], "vector size does not match the dimensions"),
             (head + 13, "<B", [0xEE], "unknown metric or scalar kind"),
             (graph + 8, "<2Q", [no_count, no_count], "connectivity exceeds the neighbors count range"),
+            # The size in bytes wraps around to the right one.
+            (head + 33, "<Q", [2**60 + 4], "vector size does not match the dimensions"),
+            (head + 41, "<B", [54], "the multi flag is not a boolean"),
+            (16, "<2I", [2**28, 0], "stored vectors are empty"),
         ]:
-            assert f"Error: File is corrupted: {error}" in damaged_error(offset, field, *values)
+            error = damaged_error(offset, field, *values)
+            assert "INCORRECT_DATA" in error and f"Error: File is corrupted: {message}" in error
+
+        # usearch loads these: hamming over u16, which it cannot convert the reference vector to, and cosine over bf16.
+        for kinds, message in [
+            ((ord("b"), 16), "The scalar kind is not supported"),
+            ((ord("c"), 4), "The metric does not match the index definition"),
+        ]:
+            error = damaged_error(head + 13, "<2B", *kinds)
+            assert "INCORRECT_DATA" in error and message in error
 
         # The key of a node is the number of its row.
         nearest = int(expected.splitlines()[0])
         node = next(node for node in nodes if struct.unpack_from("<Q", raw, node)[0] == nearest)
-        assert f"returned row {size}, but its granule has {rows} rows" in damaged_error(node, "<Q", size)
+        error = damaged_error(node, "<Q", size)
+        assert "INCORRECT_DATA" in error and f"returned row {size}, but its granule has {rows} rows" in error
+
+        # Declared sizes far beyond the end of the file: the rows, the nodes, the neighbor slots of a node.
+        for offset, field, value in [(16, "<I", 2**29), (graph, "<Q", 3 * 2**40), (graph + 16, "<Q", 2**29)]:
+            assert "CANNOT_READ_ALL_DATA" in damaged_error(offset, field, value)
+
+        # No rows, but 512 MiB per vector. The vectors are cut out, and the padding keeps the size of the file.
+        vector_size = 2**29 - 2
+        empty = bytearray(raw[:16] + struct.pack("<2I", 0, vector_size) + raw[head:] + bytes(rows * cols))
+        struct.pack_into("<Q", empty, 24 + 33, vector_size // 2)  # dimensions, 2 bytes each
+        struct.pack_into("<Q", empty, 24 + 64, 0)  # the number of nodes
+        error = load_error(empty)
+        assert "INCORRECT_DATA" in error and "The index has no vectors" in error
+
+        # The declared sizes were not allocated.
+        node1.query("SYSTEM FLUSH LOGS query_log")
+        memory = node1.query("SELECT max(memory_usage) FROM system.query_log WHERE log_comment = 't_vector_damaged'")
+        assert 0 < int(memory) < 100 * 2**20
 
         # Restored: the search works again, so the failures came from the index file, not a broken table.
         bash(node1, f"cp {backup} {index}")

@@ -27,6 +27,7 @@
 #include <base/sleep.h>
 #include <base/unit.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -195,14 +196,36 @@ void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
         }
     };
 
+    /// The metric of the index definition. `load_from_stream` replaces it with the one in the file.
+    const auto expected_metric_kind = metric_kind();
+
+    const char * error = nullptr;
     if (auto result = Base::load_from_stream(callback); !result)
     {
-        const char * error = result.error.release();
+        error = result.error.release();
         if (exception)
             std::rethrow_exception(exception);
-        /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
     }
+    else if (size() == 0)
+    {
+        /// ClickHouse never writes an index without vectors. Its vector size is not backed by any data, but `try_reserve` allocates
+        /// a buffer of that size for every thread.
+        error = "The index has no vectors";
+    }
+    else if (!std::ranges::contains(quantizationToScalarKind | std::views::values, scalar_kind()))
+    {
+        /// USearch loads more scalar kinds than it can convert the reference vector to: for the others the function pointer is null.
+        /// Not compared with the definition: the default was `f32` before 24.9, so the two can differ in a valid index.
+        error = "The scalar kind is not supported";
+    }
+    else if (metric_kind() != expected_metric_kind)
+    {
+        error = "The metric does not match the index definition";
+    }
+
+    /// See the comment in MergeTreeIndexGranuleVectorSimilarity::deserializeBinary why we throw here
+    if (error)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Could not load vector similarity index. Please drop the index and create it again. Error: {}", error);
 
     /// USearch pre-allocates internal data structures for at most N threads. This makes the implicit assumption that the caller (this
     /// class) uses at most this number of threads. The problem here is that there is no such guarantee in ClickHouse because of potential
