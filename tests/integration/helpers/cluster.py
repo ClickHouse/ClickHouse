@@ -7751,6 +7751,17 @@ class ClickHouseInstance:
         if use_distributed_plan:
             write_embedded_config("0_common_enable_distributed_plan.xml", users_d_dir)
 
+        # A server of another version does not have this setting
+        # and does not start with an unknown element in its configuration.
+        if (
+            self.image == "clickhouse/integration-test"
+            and self.tag == DOCKER_BASE_TAG
+            and not self.with_installed_binary
+        ):
+            write_embedded_config(
+                "0_common_read_only_after_init.xml", self.config_d_dir
+            )
+
         if len(self.custom_dictionaries_paths):
             write_embedded_config("0_common_enable_dictionaries.xml", self.config_d_dir)
 

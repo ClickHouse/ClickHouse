@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- To get the stack trace of the writer of a global variable that is expected to be read-only after startup. -->
+    <global_variables_read_only_after_startup>report</global_variables_read_only_after_startup>
+</clickhouse>
