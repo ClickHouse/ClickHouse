@@ -1,3 +1,5 @@
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 set force_primary_key=1;
 
 drop table if exists tab;

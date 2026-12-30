@@ -98,7 +98,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
         if (args.size() == min_num_args)
         {
             /// prometheusQuery( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
             auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
             time_series_storage_id.database_name = qualified_name.database;
             time_series_storage_id.table_name = qualified_name.table;
@@ -106,8 +107,10 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
         else
         {
             /// prometheusQuery( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            time_series_storage_id.database_name = getStringConstArgument(args[argument_index], context, "database_name");
+            ++argument_index;
+            time_series_storage_id.table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
         }
     }
 
@@ -130,7 +133,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
 
     UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
 
-    PrometheusQueryTree promql_query{getStringConstArgument(args[argument_index++], context, "promql_query"), time_scale};
+    PrometheusQueryTree promql_query{getStringConstArgument(args[argument_index], context, "promql_query"), time_scale};
+    ++argument_index;
 
     PrometheusQueryEvaluationMode mode = {};
     DateTime64 start_time;
@@ -140,9 +144,12 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
 
     if (over_range)
     {
-        const auto start_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        const auto end_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        const auto step_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        const auto start_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        const auto end_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        const auto step_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
 
         mode = PrometheusQueryEvaluationMode::QUERY_RANGE;
         start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(start_time_value), time_scale);
@@ -152,7 +159,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     }
     else
     {
-        const auto time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        const auto time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
 
         mode = PrometheusQueryEvaluationMode::QUERY;
         start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(time_value), time_scale);

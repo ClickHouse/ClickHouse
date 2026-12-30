@@ -221,7 +221,7 @@ def test_cluster_selector_resolves_with_constants():
         return node.query(
             "WITH 'solo' AS metric_expr SELECT count() FROM cluster('two_shards_dist', "
             f"timeSeriesSelector('default', 'ts_all', {selector}, "
-            "min_time = 0, max_time = 140, return_columns = 'timestamp_and_value')) "
+            "min_time = 0, max_time = 140, return_columns = 'id_timestamp_value')) "
             "SETTINGS serialize_query_plan = 0"
         )
 

@@ -237,6 +237,7 @@ public:
         [[nodiscard]] bool hasSecondaryIndex(const String & name, StorageMetadataPtr metadata) const;
         [[nodiscard]] bool hasProjection(const String & name) const;
         [[nodiscard]] bool hasBrokenProjection(const String & name) const;
+        [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
 
@@ -284,11 +285,6 @@ private:
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
 
-    /// The members of `Nested` table `table` that the source part stores as arrays, in metadata order, minus `excluded`:
-    /// with `share_nested_offsets`, a member the part does not store reads with their sizes.
-    /// TODO: the P5 helper of https://github.com/ClickHouse/ClickHouse/issues/142052 replaces it.
-    [[nodiscard]] Names getStoredNestedMembers(const String & table, const NameSet & excluded) const;
-
     Source source;
     StorageMetadataPtr metadata_snapshot;
     MutationCommands commands;
@@ -329,6 +325,8 @@ private:
 
         ASTs filters;
         std::unordered_map<String, ASTPtr> column_to_updated;
+        /// `column_to_updated` holds the assignments of `UPDATE` commands, not default expressions.
+        bool has_command_assignments = false;
 
         /// Contains columns that are changed by this stage, columns changed by
         /// the previous stages and also columns needed by the next stages.
