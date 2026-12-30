@@ -23,15 +23,18 @@ INSERT INTO s VALUES ('a -- b'), ('/* ('), ('it''s //'), ('it\'s /*'),
 SELECT x FROM s ORDER BY x;
 
 -- The same in a file: `count()` looks only for the ends of the rows. With a read buffer of 1 byte everything is split between buffers.
+-- The rows with a long number are for the vectorized search.
 INSERT INTO FUNCTION file(currentDatabase() || '_values_comments_inside_row.txt', 'RawBLOB')
 SELECT $doc$('1' /* ( */), ('2' /* ) */), ('3' -- it's )
 ), ('4' # it's )
-), ('a -- b'), ($$http://a$$), ($t$a /* b$t$), (‘http://b’), (('q' AS "a//b")), (('q' AS $alias$name$)), (('q' AS a$$b)), ($$ it's ) $$ /* it's */), (‘it's’)$doc$
+), (1234567890 -- it's )
+), ('5' || 1234567890 || ‘it's’), ('a -- b'), ($$http://a$$), ($t$a /* b$t$), (‘http://b’), (('q' AS "a//b")), (('q' AS $alias$name$)), (('q' AS a$$b)), ($$ it's ) $$ /* it's */), (‘it's’)$doc$
 SETTINGS engine_file_truncate_on_insert = 1;
 
 SET storage_file_read_method = 'pread', use_cache_for_count_from_files = 0, optimize_count_from_files = 1, optimize_trivial_count_query = 1;
-SELECT count() FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String');
-SELECT count() FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String') SETTINGS max_read_buffer_size = 1;
+-- Counting does not need expressions. If the rows were parsed, these settings would make it fail.
+SELECT count() FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String') SETTINGS input_format_values_interpret_expressions = 0, input_format_values_deduce_templates_of_expressions = 0;
+SELECT count() FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String') SETTINGS max_read_buffer_size = 1, input_format_values_interpret_expressions = 0, input_format_values_deduce_templates_of_expressions = 0;
 SELECT groupArray(x) FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String');
 SELECT groupArray(x) FROM file(currentDatabase() || '_values_comments_inside_row.txt', 'Values', 'x String') SETTINGS max_read_buffer_size = 1;
 

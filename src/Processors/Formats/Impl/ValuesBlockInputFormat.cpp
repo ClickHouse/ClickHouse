@@ -13,9 +13,10 @@
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
 #include <base/find_symbols.h>
-#include <base/simd.h>
+#include <base/simd_intrinsics.h>
 #include <Common/ByteSetLookup.h>
 #include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -110,22 +111,31 @@ bool isRowSymbol(const char * pos, const char * end)
 
 NO_INLINE char * findFarRowSymbol(char * pos, char * end)
 {
+    /// The ASCII row symbols except '-' differ in the lower half of the byte: one table lookup gives the only one that a byte can be.
+    static constexpr UInt8x16 symbol_by_lower_half = {'`', 0, '"', '#', '$', 0, 0, '\'', '(', ')', 0, 0, '\\', 0, 0, '/'};
+    static constexpr size_t block_size = sizeof(UInt8x16);
+
     /// `>`, because the byte after the block is read too.
-    for (; end - pos > static_cast<ptrdiff_t>(ByteSetLookup::BLOCK_SIZE); pos += ByteSetLookup::BLOCK_SIZE)
+    for (; end - pos > static_cast<ptrdiff_t>(block_size); pos += block_size)
     {
         UInt8x16 block;
         UInt8x16 next;
-        UInt8x16 is_minus;
-        UInt8x16 before_minus;
+        UInt8x16 is_ascii_symbol;
+        UInt8x16 is_unicode_quote;
+        UInt8x16 is_double_minus;
         SIMD::load(block, pos);
         SIMD::load(next, pos + 1);
-        SIMD::equal(block, UInt8x16{} + static_cast<UInt8>('-'), is_minus);
-        SIMD::equal(next, UInt8x16{} + static_cast<UInt8>('-'), before_minus);
+        SIMD::equal(block, SIMD::shuffleBytes(symbol_by_lower_half, block & 0x8F), is_ascii_symbol);
+        SIMD::equal(block, UInt8x16{} + static_cast<uint8_t>('\xE2'), is_unicode_quote);
+        /// Also true for a few other pairs, such as `m=`.
+        SIMD::equal(UInt8x16(block & next), UInt8x16{} + static_cast<uint8_t>('-'), is_double_minus);
 
-        /// Without a branch for each minus: replace a single one with a zero byte, which is not a symbol.
-        block &= ~is_minus | before_minus;
-        if (const UInt64 mask = row_symbols.matchBlock(reinterpret_cast<const char *>(&block)))
-            return pos + std::countr_zero(mask) / ByteSetLookup::MATCH_STRIDE;
+        for (UInt32 mask = SIMD::bitMask16(is_ascii_symbol | is_unicode_quote | is_double_minus); mask; mask &= mask - 1)
+        {
+            char * symbol = pos + std::countr_zero(mask);
+            if (isRowSymbol(symbol, end))
+                return symbol;
+        }
     }
 
     while (pos != end && !isRowSymbol(pos, end))
@@ -168,7 +178,7 @@ void skipQuoted(ReadBuffer & buf)
 }
 
 /// With `balance`, `closing` may be absent from the row: then brackets are counted, and the search stops at the end of the row.
-void skipToClosing(ReadBuffer & buf, const String & closing, int * balance)
+void skipToClosing(ReadBuffer & buf, std::string_view closing, int * balance)
 {
     bool quoted = false;
     while (!buf.eof() && (!balance || *balance))
@@ -210,7 +220,7 @@ void skipHeredocOrIdentifier(ReadBuffer & buf, bool in_identifier, int & balance
         return;
     }
 
-    String tag = "$";
+    StringWithMemoryTracking tag = "$";
     ++buf.position();
     while (!buf.eof() && isWordCharASCII(*buf.position()))
     {
