@@ -13,7 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/ConvertingActions.h>
@@ -56,7 +56,7 @@ static QueryPlan::Node * findReadingStep(QueryPlan::Node * node)
             // in case of RIGHT JOIN, - reading from right table is parallelized among replicas
             const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
+            if ((join && join->getJoin()->getJoinSpec().kind == JoinKind::Right)
                 || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
                 node = node->children.at(1);
             else
@@ -106,7 +106,7 @@ VectorWithMemoryTracking<QueryPlan::Node *> findReadingSteps(QueryPlan::Node * r
         {
             const JoinStep * join = typeid_cast<JoinStep *>(node->step.get());
             const JoinStepLogical * join_logical = typeid_cast<JoinStepLogical *>(node->step.get());
-            if ((join && join->getJoin()->getTableJoin().kind() == JoinKind::Right)
+            if ((join && join->getJoin()->getJoinSpec().kind == JoinKind::Right)
                 || (join_logical && join_logical->getJoinOperator().kind == JoinKind::Right))
             {
                 if (right_branch_selected)

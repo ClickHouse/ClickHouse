@@ -24,6 +24,7 @@ show_tables="SELECT name, engine, replaceAll(create_table_query, currentDatabase
 ${CLICKHOUSE_CLIENT} -q "$(cat <<EOF
 SET enable_elasticsearch = 1;
 SET ast_fuzzer_any_query = 0;
+SET allow_nondeterministic_engine_arguments = 1; -- For getSetting
 SET log_comment = 'logs';
 
 DROP NAMED COLLECTION IF EXISTS ${NC};
