@@ -26,6 +26,8 @@
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Poco/DOM/Document.h>
+#include <Poco/DOM/Element.h>
+#include <Poco/DOM/Text.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/XML/NamePool.h>
 
@@ -704,30 +706,51 @@ DiskFromAST::CustomDiskNames DiskFromAST::resolveCustomDiskNames(const ASTPtr & 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a disk function");
 
     /// Only the arguments that give the names are resolved, so that the restrictions on the other arguments
-    /// (credentials and so on) are applied once, when the disk is created.
+    /// (credentials and so on) are applied once, when the disk is created. An `include` can supply `name` and `disk`
+    /// as well, so it is resolved too. The configuration is built as `getDiskConfigurationFromASTImpl` builds it, in the
+    /// order of the arguments, because the first occurrence of a key counts. `getDiskConfigurationFromASTImpl` itself is
+    /// not used: given only these arguments, it would treat a disk with an `include` as one that may use the server's
+    /// credentials.
     const auto & function = disk_function_ast->as<const ASTFunction &>();
-    ASTs name_args;
+    Poco::AutoPtr<Poco::XML::Document> xml_document(new Poco::XML::Document());
+    Poco::AutoPtr<Poco::XML::Element> root(xml_document->createElement("disk"));
+    xml_document->appendChild(root);
+    bool has_name_arguments = false;
+    bool has_include = false;
     if (function.arguments)
     {
         for (const auto & argument : function.arguments->children)
         {
             const auto * equals = argument->as<ASTFunction>();
-            if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.empty())
+            if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() < 2)
                 continue;
             const auto * key = equals->arguments->children[0]->as<ASTIdentifier>();
-            if (key && (key->name() == "name" || key->name() == "disk"))
-                name_args.push_back(argument);
+            if (!key || (key->name() != "name" && key->name() != "disk" && key->name() != "include"))
+                continue;
+
+            const auto value = getDiskFunctionArgumentValue(equals->arguments->children[1]);
+            Poco::XML::XMLString value_str(value.data(), value.size());
+            Poco::AutoPtr<Poco::XML::Element> key_element(xml_document->createElement(Poco::XML::toXMLString(key->name())));
+            root->appendChild(key_element);
+            has_name_arguments = true;
+            if (key->name() == "include")
+            {
+                has_include = true;
+                key_element->setAttribute("incl", value_str);
+            }
+            else
+            {
+                Poco::AutoPtr<Poco::XML::Text> value_element(xml_document->createTextNode(value_str));
+                key_element->appendChild(value_element);
+            }
         }
     }
 
     CustomDiskNames result;
     bool has_name = false;
-    if (!name_args.empty())
+    if (has_name_arguments)
     {
-        /// Only `name` and `disk` are taken, so there is no `include` to resolve.
-        auto config = resolveDiskConfiguration(
-            getDiskConfigurationFromASTImpl(name_args, context, /* is_loading_from_existing_metadata */ true),
-            context, /* attach */ true, /* has_include */ false);
+        auto config = resolveDiskConfiguration(xml_document, context, /* attach */ true, has_include);
         has_name = config->has("name");
         if (has_name)
             result.name = config->getString("name");
