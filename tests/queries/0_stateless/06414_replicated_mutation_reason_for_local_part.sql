@@ -18,7 +18,7 @@ SYSTEM STOP REPLICATION QUEUES rmt_local_r1;
 SYSTEM STOP REPLICATION QUEUES rmt_local_r2;
 SET insert_keeper_fault_injection_probability = 0;
 INSERT INTO rmt_local_r1 VALUES (1, 1);
-ALTER TABLE rmt_local_r1 UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE rmt_local_r1 UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
 SYSTEM SYNC REPLICA rmt_local_r1 PULL;
 SYSTEM SYNC REPLICA rmt_local_r2 PULL;
 

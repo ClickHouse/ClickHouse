@@ -19,6 +19,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
 #include <Common/formatReadable.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Storages/MutationCommands.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <base/defines.h>
@@ -3118,7 +3119,7 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
     /// only existing data parts, so it never records a postpone reason for them. Report such parts
     /// explicitly, otherwise the mutation looks like it was never scheduled for no reason.
     /// The index of the queue is built only when some part actually needs such a reason.
-    std::optional<std::unordered_map<String, const LogEntry *>> entries_by_virtual_part;
+    std::optional<UnorderedMapWithMemoryTracking<String, const LogEntry *>> entries_by_virtual_part;
     auto find_producing_entry = [&](const String & part_name) -> const LogEntry *
     {
         if (!entries_by_virtual_part)
@@ -3175,16 +3176,21 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                     if (parts_postpone_reasons_map.contains(part_name))
                         continue;
 
-                    const LogEntry * producing_entry = find_producing_entry(part_name);
-                    if (!producing_entry)
-                        continue;
+                    /// Nothing can produce the part if the queue is empty: avoid checking local parts at all.
+                    if (queue.empty())
+                        break;
 
                     /// The inserting replica can still have a `GET_PART` queued after committing the part.
                     /// Check for a local part or an active covering part as in `StorageReplicatedMergeTree::executeLogEntry`.
+                    /// Do it before looking for the producing entry, so the queue index is not built for existing parts.
                     const auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
                     if (auto parts_lock = storage.readLockParts();
                         storage.getPartIfExistsUnlocked(part_info, {MergeTreeDataPartState::PreActive}, parts_lock)
                         || storage.getActiveContainingPart(part_info, MergeTreeDataPartState::Active, parts_lock))
+                        continue;
+
+                    const LogEntry * producing_entry = find_producing_entry(part_name);
+                    if (!producing_entry)
                         continue;
 
                     String reason = fmt::format("{} {} ({})",

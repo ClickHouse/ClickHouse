@@ -44,7 +44,8 @@ $CLICKHOUSE_CLIENT --query "
     SYSTEM STOP MERGES rmt_virtual_r2;
     INSERT INTO rmt_virtual_r1 VALUES (1, 1);
     INSERT INTO rmt_virtual_r1 VALUES (2, 2);
-    SYSTEM SYNC REPLICA rmt_virtual_r2;
+    -- LIGHTWEIGHT: wait only for the source parts, not for a merge which can be assigned (but not executed) meanwhile.
+    SYSTEM SYNC REPLICA rmt_virtual_r2 LIGHTWEIGHT;
 
     -- The merge is executed by r1, but stays in the queue of r2.
     SYSTEM STOP FETCHES rmt_virtual_r2;
@@ -52,7 +53,7 @@ $CLICKHOUSE_CLIENT --query "
     -- If r1 has already merged the parts in background, do not rewrite the result.
     OPTIMIZE TABLE rmt_virtual_r1 FINAL SETTINGS optimize_skip_merged_partitions = 1, alter_sync = 1;
 
-    ALTER TABLE rmt_virtual_r1 UPDATE num = num + 1 WHERE 1 SETTINGS mutations_sync = 0;
+    ALTER TABLE rmt_virtual_r1 UPDATE num = num + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
 "
 
 reason_pattern='Part is not created yet, waiting for queue entry queue-% (MERGE_PARTS)%'
