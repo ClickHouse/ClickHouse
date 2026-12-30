@@ -3,6 +3,7 @@
 #include <Formats/JSONUtils.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <IO/LimitReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferValidUTF8.h>
@@ -320,10 +321,12 @@ namespace JSONUtils
         return types;
     }
 
-    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t)
+    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t min_chunk_bytes)
     {
-        skipWhitespaceIfAny(buf);
-        return !buf.eof() && *buf.position() != '[';
+        /// The checkpoint retains all skipped whitespace until the factory rewinds the input.
+        LimitReadBuffer prefix(buf, {.read_no_more = min_chunk_bytes});
+        skipWhitespaceIfAny(prefix);
+        return !prefix.eof() && *prefix.position() != '[';
     }
 
     template <typename ReturnType, bool default_column_return_value, typename NestedDeserializeFunc>
