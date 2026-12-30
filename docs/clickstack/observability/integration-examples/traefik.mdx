@@ -48,7 +48,7 @@ Each signal has its own OTLP exporter with an `http` block for the endpoint and 
 <Tabs>
 <Tab title="Configuration file">
 
-Add the following to your install configuration file, for example `/etc/traefik/traefik.yml`:
+Add the following to your install configuration file, for example `/etc/traefik/traefik.yml`. TOML files take the same keys.
 
 ```yaml
 experimental:
@@ -76,6 +76,7 @@ accessLog:
         Authorization: Bearer YOUR_API_KEY
 
 log:
+  level: INFO
   otlp:
     http:
       endpoint: https://YOUR_OTEL_ENDPOINT:4318/v1/logs
@@ -97,9 +98,12 @@ command:
   - --metrics.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
   - --accesslog.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/logs
   - --accesslog.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
+  - --log.level=INFO
   - --log.otlp.http.endpoint=https://YOUR_OTEL_ENDPOINT:4318/v1/logs
   - --log.otlp.http.headers.Authorization=Bearer YOUR_API_KEY
 ```
+
+If you configure Traefik with environment variables, each option's name is in upper case, with underscores and a `TRAEFIK_` prefix. For example, the first two tracing options are `TRAEFIK_TRACING_OTLP_HTTP_ENDPOINT` and `TRAEFIK_TRACING_OTLP_HTTP_HEADERS_AUTHORIZATION`.
 
 </Tab>
 <Tab title="Helm chart">
@@ -157,12 +161,14 @@ Traefik reads its install configuration at startup, so restart Traefik or run `h
 
 OTLP logs and access logs are experimental in Traefik, so the configuration sets `experimental.otlpLogs: true`. Without it, Traefik stops at startup with a configuration error. Both kinds of logs go to the `/v1/logs` endpoint.
 
+- Traefik exports its own logs from `log.level` up. The default level is `ERROR`, at which a healthy Traefik logs next to nothing, so the examples set `INFO`. The Helm chart already defaults to `INFO`.
 - Once OTLP access logs are on, Traefik stops writing access logs to stdout. On Traefik 3.7 or later, set `accessLog.dualOutput: true` to keep both.
+- Before Traefik 3.5, access logs arrive with an empty body. In every release, the details of the request are log attributes, such as `RequestPath`.
 - Before Traefik 3.5.4, OTLP logs also replace Traefik's own log output on stdout.
 
 ## Adjust what Traefik sends {#adjust}
 
-- `tracing.sampleRate` sets the share of requests Traefik traces, from `0.0` to `1.0`. The default is `1.0`, which traces every request.
+- `tracing.sampleRate` sets the share of requests Traefik traces, from `0.0` to `1.0`. The default is `1.0`, which traces every request. Requests that arrive with trace context keep the decision of the service that sent them.
 - Metrics carry entrypoint and service labels. Set `metrics.otlp.addRoutersLabels: true` to break them down by router too.
 - From Traefik 3.3, a router or entrypoint can turn off its access logs, metrics, or tracing with its `observability` options. See [Per-router observability](https://doc.traefik.io/traefik/reference/routing-configuration/http/routing/observability/).
 
@@ -175,5 +181,5 @@ Traefik passes W3C trace context to your services, so spans from instrumented ba
 ## Troubleshooting {#troubleshooting}
 
 - **Traefik doesn't start after the change.** Read the startup error. OTLP logs and access logs fail validation unless `experimental.otlpLogs` is `true`.
-- **No data arrives.** Check that each endpoint is the full HTTPS URL with its `/v1/traces`, `/v1/metrics`, or `/v1/logs` path, and that the header reads `Authorization: Bearer` followed by your API key.
+- **No data arrives.** Check that each endpoint is the full HTTPS URL, that its path matches the signal (`/v1/traces`, `/v1/metrics`, or `/v1/logs`), and that the header reads `Authorization: Bearer` followed by your API key.
 - **A router sends nothing.** Check the router's `observability` options. Traefik also skips routers to internal services, such as `api@internal` for the dashboard, unless you set `addInternals` for that signal.

@@ -197,7 +197,7 @@ std::vector<String> Client::loadWarningMessages()
     ///
     /// The override is unconditional: only changed settings are serialized, so leaving `dialect` alone
     /// when the local value is already `clickhouse` would let the server take the parser from the
-    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PRQL.
+    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PromQL.
     /// Sending the value a user already has is a no-op for setting constraints, so this does not trip a
     /// profile that pins `dialect` as read-only to `clickhouse`.
     Settings probe_settings = settingsWithoutCompatibilityDerived().value_or(client_context->getSettingsRef());
@@ -293,6 +293,20 @@ void Client::initialize(Poco::Util::Application & self)
         if (config().has("connection"))
             connection_name.emplace(config().getString("connection"));
 
+        const auto have_user = config().has("user");
+        const auto have_password_or_ssh_key = config().has("password") || config().has("ssh-key-file");
+
+        /// Top-level `<ssh_key_file/>` and `<ssh_key_passphrase/>` are the configuration file counterparts
+        /// of `--ssh-key-file` and `--ssh-key-passphrase`, like `<user/>` and `<password/>` are for `--user` and `--password`.
+        if (configuration.has("ssh_key_file"))
+        {
+            if (configuration.has("password"))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "<password/> and <ssh_key_file/> cannot be specified at the same time");
+            configuration.setString("ssh-key-file", configuration.getString("ssh_key_file"));
+        }
+        if (configuration.has("ssh_key_passphrase"))
+            configuration.setString("ssh-key-passphrase", configuration.getString("ssh_key_passphrase"));
+
         /// Connection credentials overrides should be set via loaded_config.configuration to have proper order.
         auto overrides = parseConnectionsCredentials(configuration, default_host, connection_name);
         if (overrides.hostname.has_value())
@@ -306,10 +320,30 @@ void Client::initialize(Poco::Util::Application & self)
             else
                 configuration.setBool("no-secure", true);
         }
-        if (overrides.user.has_value())
+        if (overrides.user.has_value() && !have_user)
             configuration.setString("user", overrides.user.value());
+        /// The password and the SSH key are mutually exclusive: the connection credentials replace
+        /// whichever of them is specified at the top level of the configuration file.
         if (overrides.password.has_value())
+        {
+            configuration.remove("ssh-key-file");
             configuration.setString("password", overrides.password.value());
+        }
+        if (overrides.ssh_key_file.has_value())
+        {
+            configuration.remove("password");
+            configuration.setString("ssh-key-file", overrides.ssh_key_file.value());
+        }
+        if (overrides.ssh_key_passphrase.has_value())
+            configuration.setString("ssh-key-passphrase", overrides.ssh_key_passphrase.value());
+
+        /// The password or the SSH key from the command line replaces both of them from the configuration file.
+        /// The passphrase is independent of the key path and can be overridden by `--ssh-key-passphrase`.
+        if (have_password_or_ssh_key)
+        {
+            configuration.remove("password");
+            configuration.remove("ssh-key-file");
+        }
         if (overrides.database.has_value())
             configuration.setString("database", overrides.database.value());
         if (overrides.history_file.has_value())
@@ -328,7 +362,7 @@ void Client::initialize(Poco::Util::Application & self)
 
         config().add(loaded_config.configuration);
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         /// If config file has user/password credentials, don't use auto-detected OAuth login for cloud endpoints
         if (login_was_auto_added &&
             (loaded_config.configuration->has("user") || loaded_config.configuration->has("password")))
@@ -365,7 +399,7 @@ void Client::initialize(Poco::Util::Application & self)
         config().setString("user", env_user);
 
     const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
-    if (env_password && !config().has("password"))
+    if (env_password && !config().has("password") && !config().has("ssh-key-file"))
         config().setString("password", env_password);
 
     if (env_host && !config().has("host"))
@@ -444,7 +478,7 @@ try
         showClientVersion();
     }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (config().getBool("login", false))
     {
         login();
@@ -579,7 +613,7 @@ catch (...)
     return getCurrentExceptionCode();
 }
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 void Client::login()
 {
     /// `hosts_and_ports` is filled from explicit --host arguments only; the default host is added
@@ -661,7 +695,7 @@ void Client::connect()
                 connection_parameters.security
                     = *hosts_and_ports[attempted_address_index].secure ? Protocol::Secure::Enable : Protocol::Secure::Disable;
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
             connection_parameters.jwt_provider = jwt_provider;
 #endif
 
@@ -699,15 +733,7 @@ void Client::connect()
             const bool secure_unspecified = !hosts_and_ports[attempted_address_index].secure.has_value() && !config().has("secure")
                 && !config().has("no-secure") && !isCloudEndpoint(host.toUnderType());
 
-            /// Without TLS support in the build there is nothing to choose between: probing the secure port
-            /// would only replace a working plain connection with `SUPPORT_IS_DISABLED`, which
-            /// `Connection::connect` throws for every secure connection in such a build.
-#if USE_SSL
-            const bool build_supports_tls = true;
-#else
-            const bool build_supports_tls = false;
-#endif
-            const bool detect_transport = port_unspecified && secure_unspecified && build_supports_tls;
+            const bool detect_transport = port_unspecified && secure_unspecified;
 
             if (detect_transport)
             {
@@ -1218,7 +1244,7 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("quota_key", po::value<std::string>(), "A string to differentiate quotas when the user have keyed quotas configured on server")
         ("jwt", po::value<std::string>(), "Use JWT for authentication")
         ("one-time-password", po::value<std::string>(), "Time-based one-time password (TOTP) for two-factor authentication")
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         ("login", po::bool_switch(), "Use OAuth 2.0 device authorization grant to login")
         ("oauth-url", po::value<std::string>(), "OAuth / OIDC issuer base URL (used for endpoint discovery)")
         ("oauth-client-id", po::value<std::string>(), "The client ID for the OAuth 2.0 application")
@@ -1401,7 +1427,7 @@ void Client::processOptions(
         config().setString("jwt", options["jwt"].as<std::string>());
         config().setString("user", "");
     }
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (options["login"].as<bool>())
     {
         if (!options["user"].defaulted())
@@ -1435,6 +1461,9 @@ void Client::processOptions(
     }
     else
         config().setString("openSSL.client.invalidCertificateHandler.name", "RejectCertificateHandler");
+
+    if (config().has("password") && config().has("ssh-key-file"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Options '--password' and '--ssh-key-file' cannot be specified at the same time");
 
     query_fuzzer_runs = options["query-fuzzer-runs"].as<int>();
     buzz_house_options_path = options.contains("buzz-house-config") ? options["buzz-house-config"].as<std::string>() : "";
@@ -1582,7 +1611,7 @@ void Client::readArguments(
 {
     // Default to oauth authentication for ClickHouse Cloud for a hostname argument.
     bool is_hostname_argument = false;
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     if (argc >= 2)
     {
         std::string_view first_arg(argv[1]);
