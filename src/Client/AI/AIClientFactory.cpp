@@ -1,4 +1,5 @@
 #include <Client/AI/AIClientFactory.h>
+#include <Client/ScopedDefaultSIGTSTP.h>
 #include <base/clickhouseGetEnv.h>
 
 #if defined(AI_SDK_HAS_BEDROCK)
@@ -425,6 +426,7 @@ AIClientFactory::CommandResult AIClientFactory::runCommand(const std::string & c
     ShellCommand::Config config(command);
     config.terminate_in_destructor_strategy = ShellCommand::DestructorStrategy(/*terminate_in_destructor_=*/ true, SIGTERM);
 
+    ScopedDefaultSIGTSTP default_sigtstp;
     auto process = ShellCommand::execute(config);
     process->in.close();
 
