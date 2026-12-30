@@ -467,7 +467,10 @@ struct AggregateFunctionFlameGraphData
         }
     }
 
+    using TrackedBytes = UnorderedMapWithMemoryTracking<const AggregateFunctionFlameGraphTree::TreeNode *, UInt64>;
+
     void merge(const AggregateFunctionFlameGraphTree & other_tree,
+               const TrackedBytes & tracked_bytes,
                const VectorWithMemoryTracking<std::string_view> * other_id_to_string, Arena * arena)
     {
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
@@ -488,7 +491,7 @@ struct AggregateFunctionFlameGraphData
                 continue;
             }
 
-            AggregateFunctionFlameGraphTree::TreeNode * current = nodes.back()->child;
+            const auto * current = nodes.back()->child;
             nodes.back() = nodes.back()->next;
 
             UInt64 ptr_value = current->ptr;
@@ -500,8 +503,12 @@ struct AggregateFunctionFlameGraphData
                 nodes.push_back(current->children);
             else
             {
-                if (current->allocated)
-                    add(0, current->allocated, frames.data(), frames.size(), arena);
+                /// Pointer-backed allocations have already been replayed. Only copy the remaining bytes.
+                UInt64 bytes = current->allocated;
+                if (auto it = tracked_bytes.find(current); it != tracked_bytes.end())
+                    bytes = common::subIgnoreOverflow(bytes, it->second);
+                if (bytes)
+                    add(0, bytes, frames.data(), frames.size(), arena);
 
                 frames.pop_back();
             }
@@ -514,6 +521,8 @@ struct AggregateFunctionFlameGraphData
         const auto * other_id_to_string = other.is_string_mode ? &other.id_to_string : nullptr;
 
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
+        /// The source state may be shared by multiple readers. Keep the adjustment local to this merge.
+        TrackedBytes tracked_bytes;
         for (const auto & entry : other.entries)
         {
             for (auto * allocation = entry.value.second.allocation; allocation; allocation = allocation->next)
@@ -531,7 +540,8 @@ struct AggregateFunctionFlameGraphData
 
                 std::reverse(frames.begin(), frames.end());
                 add(entry.value.first, allocation->size, frames.data(), frames.size(), arena);
-                untrack(allocation);
+                auto & bytes = tracked_bytes[allocation->trace];
+                bytes = common::addIgnoreOverflow(bytes, allocation->size);
             }
 
             for (auto * deallocation = entry.value.second.deallocation; deallocation; deallocation = deallocation->next)
@@ -540,7 +550,7 @@ struct AggregateFunctionFlameGraphData
             }
         }
 
-        merge(other.tree, other_id_to_string, arena);
+        merge(other.tree, tracked_bytes, other_id_to_string, arena);
     }
 
     void dumpFlameGraph(
