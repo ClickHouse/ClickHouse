@@ -422,7 +422,11 @@ void ParquetV3BlockInputFormat::initializeIfNeeded()
             if (reader->reader.isPrewhereDeferred() && format_filter_info->prewhere_info)
             {
                 const auto & prewhere_info = *format_filter_info->prewhere_info;
-                deferred_prewhere_actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone());
+                /// Query settings, so that the filter honors e.g. `short_circuit_function_evaluation` as the `Reader` steps do.
+                ExpressionActionsSettings actions_settings;
+                if (auto context = format_filter_info->context.lock())
+                    actions_settings = ExpressionActionsSettings(context);
+                deferred_prewhere_actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone(), actions_settings);
                 deferred_prewhere_column_name = prewhere_info.prewhere_column_name;
 
                 Block transformed_header = prewhere_info.prewhere_actions.updateHeader(getPort().getHeader());
