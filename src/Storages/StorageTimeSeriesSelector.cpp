@@ -38,10 +38,8 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/SelectQueryInfo.h>
-#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -90,11 +88,6 @@ namespace TimeSeriesSetting
 namespace Setting
 {
     extern const SettingsBool time_series_prefer_recent_samples_table;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace
@@ -330,19 +323,6 @@ TableTimeRange getTimeRangeToFilterIDs(
 UInt64 getTagsBucketStepSeconds(const TimeSeriesSettings & settings)
 {
     return settings.hasBucketedTags() ? settings[TimeSeriesSetting::tags_bucket_step_seconds].value : 0;
-}
-
-/// A read task of the tags lookup covers at least 8192 rows, so that small granules don't give a stream per granule.
-UInt64 getMinReadTaskSizeForTagsLookup(const StoragePtr & tags_table)
-{
-    static constexpr UInt64 min_rows_per_task = 8192;
-    const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load);
-    if (!merge_tree)
-        return 1;
-    const UInt64 index_granularity = (*merge_tree->getSettings())[MergeTreeSetting::index_granularity];
-    if ((index_granularity == 0) || (index_granularity >= min_rows_per_task))
-        return 1;
-    return (min_rows_per_task + index_granularity - 1) / index_granularity;
 }
 
 }
@@ -1856,7 +1836,12 @@ void StorageTimeSeriesSelector::readImpl(
     const bool joins_time_ranges_table = time_ranges_table_id && !time_range_to_filter_ids.containsAllTimestamps();
     if ((needs_samples_table || select_tag_names) && !joins_time_ranges_table
         && !context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
-        tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{getMinReadTaskSizeForTagsLookup(tags_table)});
+    {
+        /// Small granules must not give a stream per granule.
+        static constexpr size_t min_rows_per_task = 8192;
+        const UInt64 min_read_task_size = MergeTreeDataSelectExecutor::minReadTaskSizeForRows(tags_table, min_rows_per_task);
+        tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{min_read_task_size});
+    }
 
     /// For 'id_tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
     /// (see convertToReturnColumns).

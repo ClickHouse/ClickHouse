@@ -673,24 +673,32 @@ namespace
     UInt64 getIndexGranularityFromSettings(const TimeSeriesSettings & settings, ViewTarget::Kind inner_table_kind)
     {
         chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples) || (inner_table_kind == ViewTarget::Tags));
-
-        if (inner_table_kind == ViewTarget::Tags)
-        {
-            const auto & setting = settings[TimeSeriesSetting::tags_index_granularity];
-            if (setting.isChanged() || (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES))
-                return setting.value;
-            return 8192;
-        }
-
-        /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
+        const bool is_tags = (inner_table_kind == ViewTarget::Tags);
         const bool is_samples = (inner_table_kind == ViewTarget::Samples);
-        const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
+
+        const auto & setting = is_tags ? settings[TimeSeriesSetting::tags_index_granularity]
+            : is_samples ? settings[TimeSeriesSetting::samples_index_granularity]
+            : settings[TimeSeriesSetting::recent_samples_index_granularity];
+        const UInt64 version = settings[TimeSeriesSetting::version];
+
         if (setting.isChanged())
             return setting.value;
-        if (!settings.hasBucketedSamples())
-            return is_samples ? 32768 : 8192;
-        if (is_samples && (settings[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_LARGER_SAMPLES_GRANULES))
-            return 256;
+
+        if (is_tags)
+        {
+            if (version < TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES)
+                return 8192;
+        }
+        else
+        {
+            /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
+            if (!settings.hasBucketedSamples())
+                return is_samples ? 32768 : 8192;
+
+            if (is_samples && (version < TimeSeriesVersion::MIN_WITH_SMALL_TAGS_GRANULES))
+                return 256;
+        }
+
         return setting.value;
     }
 

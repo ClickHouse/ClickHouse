@@ -156,10 +156,8 @@ namespace TimeSeriesVersion
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
     /// The first version whose inner "tags" table is generated with `index_granularity = 1024` by default (see the version history above).
+    /// It also changes the default `index_granularity` of the inner "samples" table to 720.
     constexpr UInt64 MIN_WITH_SMALL_TAGS_GRANULES = 17;
-
-    /// The first version whose inner "samples" table is generated with `index_granularity = 720` by default (see the version history above).
-    constexpr UInt64 MIN_WITH_LARGER_SAMPLES_GRANULES = 17;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
@@ -184,8 +182,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
-    static_assert(MIN_WITH_SMALL_TAGS_GRANULES <= LATEST);
-    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_LARGER_SAMPLES_GRANULES) && (MIN_WITH_LARGER_SAMPLES_GRANULES <= LATEST));
+    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_SMALL_TAGS_GRANULES) && (MIN_WITH_SMALL_TAGS_GRANULES <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));
