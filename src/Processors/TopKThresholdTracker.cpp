@@ -80,18 +80,19 @@ size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
 /// The rows of all threads count together: a thread that reads the best values passes all its rows while the others drop theirs.
 void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
 {
+    /// Read before this comparison is counted: a thread that stores the end late must not renew rows that others have already skipped.
+    const UInt64 rows_skipped = filter_rows_skipped.load();
     const UInt64 total_dropped = filter_rows_dropped.fetch_add(rows_dropped, std::memory_order_relaxed) + rows_dropped;
-    const UInt64 total_rows = filter_rows_compared.fetch_add(rows, std::memory_order_relaxed) + rows;
+    const UInt64 total_rows = filter_rows_compared.fetch_add(rows) + rows;
     /// The heap gives up at the same ratio, see `TopKAggregationHeapBase::shouldFreeze`.
     if (10 * rows_dropped < rows && 10 * total_dropped < total_rows)
-        filter_rows_to_skip.store(static_cast<Int64>(total_rows), std::memory_order_relaxed);
+        filter_rows_skip_end.store(rows_skipped + total_rows);
 }
 
 bool ITopKThresholdTracker::shouldSkipFilter(size_t rows)
 {
-    const auto needed = static_cast<Int64>(rows);
-    return filter_rows_to_skip.load(std::memory_order_relaxed) >= needed
-        && filter_rows_to_skip.fetch_sub(needed, std::memory_order_relaxed) >= needed;
+    const UInt64 skip_end = filter_rows_skip_end.load();
+    return filter_rows_skipped.load() + rows <= skip_end && filter_rows_skipped.fetch_add(rows) + rows <= skip_end;
 }
 
 template <typename T>

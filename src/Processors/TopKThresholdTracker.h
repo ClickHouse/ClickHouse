@@ -54,7 +54,8 @@ protected:
     std::atomic<bool> shared_by_plan_copies{false};
     std::atomic<UInt64> filter_rows_compared{0};
     std::atomic<UInt64> filter_rows_dropped{0};
-    std::atomic<Int64> filter_rows_to_skip{0};
+    std::atomic<UInt64> filter_rows_skipped{0};
+    std::atomic<UInt64> filter_rows_skip_end{0};
 };
 
 /// Lock-free tracker for types whose values are represented in a `Field` by a plain
