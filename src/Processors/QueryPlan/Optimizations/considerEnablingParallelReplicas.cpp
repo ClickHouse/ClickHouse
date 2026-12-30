@@ -1504,66 +1504,78 @@ void considerEnablingParallelReplicas(
     /// cannot be matched leaves the whole query alone.
     VectorWithMemoryTracking<FragmentToPrice> fragments;
     fragments.reserve(replicas_plan_fragments.size());
-    SetWithMemoryTracking<UInt64> statistics_keys_of_fragments;
-    SetWithMemoryTracking<const QueryPlan::Node *> nodes_of_fragments;
     for (const auto & replicas_plan_fragment : replicas_plan_fragments)
     {
-        auto * const replicas_plan_boundary = replicas_plan_fragment.top_node;
-        LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
-        auto * const single_replica_plan_boundary
-            = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(replicas_plan_boundary), root, nopr_matching_hashes).first;
-        if (!single_replica_plan_boundary)
-        {
-            /// `findCorrespondingNodeInSingleNodePlan` has logged why. Both plans in full, each step tagged with
-            /// its hash: `LOG_IMPL` leaves before it touches its arguments when the level is off, so neither plan
-            /// is walked unless someone asked for this.
-            LOG_TEST(
-                getLogger("AutoParallelReplicas"),
-                "No usable match for hash {}. Plan with parallel replicas:\n{}\nSingle-node plan:\n{}",
-                pr_node_hashes.at(replicas_plan_boundary),
-                explainWithHashes(*plan_with_parallel_replicas, pr_node_hashes),
-                explainWithHashes(query_plan, nopr_matching_hashes));
-            end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
-            return;
-        }
-        const size_t single_replica_plan_boundary_hash = statistics_keys.at(single_replica_plan_boundary);
+        auto & fragment = fragments.emplace_back();
+        fragment.replicas_plan_union = replicas_plan_fragment.union_node;
+        fragment.replicas_plan_boundary = replicas_plan_fragment.top_node;
+        LOG_TRACE(
+            getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", fragment.replicas_plan_boundary->step->getName());
+        fragment.single_replica_plan_boundary
+            = findCorrespondingNodeInSingleNodePlan(pr_node_hashes.at(fragment.replicas_plan_boundary), root, nopr_matching_hashes).first;
+    }
+    const auto unmatched = std::ranges::find_if(fragments, [](const auto & fragment) { return !fragment.single_replica_plan_boundary; });
+    if (unmatched != fragments.end())
+    {
+        /// `findCorrespondingNodeInSingleNodePlan` has logged why. Both plans in full, each step tagged with
+        /// its hash: `LOG_IMPL` leaves before it touches its arguments when the level is off, so neither plan
+        /// is walked unless someone asked for this.
+        LOG_TEST(
+            getLogger("AutoParallelReplicas"),
+            "No usable match for hash {}. Plan with parallel replicas:\n{}\nSingle-node plan:\n{}",
+            pr_node_hashes.at(unmatched->replicas_plan_boundary),
+            explainWithHashes(*plan_with_parallel_replicas, pr_node_hashes),
+            explainWithHashes(query_plan, nopr_matching_hashes));
+        end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
+        return;
+    }
 
-        /// Now we need to identify the reading step that should be instrumented for statistics collection.
-        /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
-        /// `input_bytes` by the replica count, and only the read whose mark ranges the replicas split between
-        /// them earns that division - otherwise the model prices a table nobody splits. Only the replicas plan
-        /// knows which read that is, so walk the two plans together and take the step standing in its place.
-        CoordinatedReads reads;
-        const bool found_coordinated_read = collectCoordinatedReads(*replicas_plan_boundary, *single_replica_plan_boundary, reads);
-        if (!reads.usable)
-        {
-            end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The single-node plan and the replicas plan do not agree about the read coordinated between the "
-                "replicas, or more than one is. Skipping optimization");
-            return;
-        }
-        if (!found_coordinated_read)
-        {
-            end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "No read below the node whose output the replicas ship is coordinated between them, so nothing "
-                "would be parallelized. Skipping optimization");
-            return;
-        }
+    /// Now we need to identify the reading step that should be instrumented for statistics collection.
+    /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
+    /// `input_bytes` by the replica count, and only the read whose mark ranges the replicas split between
+    /// them earns that division - otherwise the model prices a table nobody splits. Only the replicas plan
+    /// knows which read that is, so walk the two plans together and take the step standing in its place.
+    bool found_coordinated_read = true;
+    for (auto & fragment : fragments)
+    {
+        fragment.single_replica_plan_boundary_hash = statistics_keys.at(fragment.single_replica_plan_boundary);
+        found_coordinated_read
+            &= collectCoordinatedReads(*fragment.replicas_plan_boundary, *fragment.single_replica_plan_boundary, fragment.reads);
+        fragment.source_reading_step = fragment.reads.to_instrument;
+    }
+    if (std::ranges::any_of(fragments, [](const auto & fragment) { return !fragment.reads.usable; }))
+    {
+        end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
+        LOG_TRACE(
+            getLogger("AutoParallelReplicas"),
+            "The single-node plan and the replicas plan do not agree about the read coordinated between the "
+            "replicas, or more than one is. Skipping optimization");
+        return;
+    }
+    if (!found_coordinated_read)
+    {
+        end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
+        LOG_TRACE(
+            getLogger("AutoParallelReplicas"),
+            "No read below the node whose output the replicas ship is coordinated between them, so nothing "
+            "would be parallelized. Skipping optimization");
+        return;
+    }
 
-        if (reads.several_lazy_reads)
-            LOG_TRACE(getLogger("AutoParallelReplicas"), "More than one lazy reading step, not collecting their statistics");
+    if (std::ranges::any_of(fragments, [](const auto & fragment) { return fragment.reads.several_lazy_reads; }))
+        LOG_TRACE(getLogger("AutoParallelReplicas"), "More than one lazy reading step, not collecting their statistics");
 
-        /// The statistics of a fragment are stored under the key of its boundary, and the steps below the boundary collect
-        /// them. So two fragments with one key, or matched to parts of this plan that overlap, cannot be priced apart.
-        /// Identical subqueries are matched so: they hash alike, and the first node with the hash is taken for both.
-        bool overlaps_another_fragment = !statistics_keys_of_fragments.insert(single_replica_plan_boundary_hash).second;
+    /// The statistics of a fragment are stored under the key of its boundary, and the steps below the boundary collect
+    /// them. So two fragments with one key, or matched to parts of this plan that overlap, cannot be priced apart.
+    /// Identical subqueries are matched so: they hash alike, and the first node with the hash is taken for both.
+    SetWithMemoryTracking<UInt64> statistics_keys_of_fragments;
+    SetWithMemoryTracking<const QueryPlan::Node *> nodes_of_fragments;
+    for (const auto & fragment : fragments)
+    {
+        bool overlaps_another_fragment = !statistics_keys_of_fragments.insert(fragment.single_replica_plan_boundary_hash).second;
         traverseQueryPlan(
             stack,
-            *single_replica_plan_boundary,
+            *fragment.single_replica_plan_boundary,
             [&](const auto & frame_node) { overlaps_another_fragment |= !nodes_of_fragments.insert(&frame_node).second; });
         if (overlaps_another_fragment)
         {
@@ -1572,18 +1584,10 @@ void considerEnablingParallelReplicas(
                 getLogger("AutoParallelReplicas"),
                 "Two parts of the plan built with parallel replicas match the same part of the single-node plan ({}, hash {}), "
                 "and cannot be priced apart. Skipping optimization",
-                single_replica_plan_boundary->step->getName(),
-                single_replica_plan_boundary_hash);
+                fragment.single_replica_plan_boundary->step->getName(),
+                fragment.single_replica_plan_boundary_hash);
             return;
         }
-
-        auto & fragment = fragments.emplace_back();
-        fragment.single_replica_plan_boundary = single_replica_plan_boundary;
-        fragment.single_replica_plan_boundary_hash = single_replica_plan_boundary_hash;
-        fragment.source_reading_step = reads.to_instrument;
-        fragment.reads = reads;
-        fragment.replicas_plan_union = replicas_plan_fragment.union_node;
-        fragment.replicas_plan_boundary = replicas_plan_boundary;
     }
 
     /// Remember the coordinated read along with the boundary: a later execution that declines at the boundary
@@ -1629,60 +1633,62 @@ static bool decideAtBoundaries(
             getRuntimeDataflowStatisticsCache().setUndecided(undecided_query_key, ProfileEvents::AutoParallelReplicasPlansNotComparable);
     };
 
-    for (auto & fragment : fragments)
+    /// If the matched node is the reading step itself (e.g. a window function over a bare table scan:
+    /// replicas would execute only the reading, everything above is computed on the initiator), we cannot
+    /// estimate the number of bytes replicas would send to the initiator: the reading step records only
+    /// input bytes (see `RuntimeDataflowStatisticsCacheUpdater::recordInputColumns`), while output bytes
+    /// are recorded by the transforms of the steps above it. Proceeding would feed `output_bytes = 0` into
+    /// the cost model, i.e. treat shipping the whole read result over the network as free, and could enable
+    /// parallel replicas for plans that are cheaper to execute locally. Skip the optimization instead.
+    if (std::ranges::any_of(
+            fragments,
+            [](const auto & fragment) { return fragment.single_replica_plan_boundary->step.get() == fragment.source_reading_step; }))
     {
-        /// If the matched node is the reading step itself (e.g. a window function over a bare table scan:
-        /// replicas would execute only the reading, everything above is computed on the initiator), we cannot
-        /// estimate the number of bytes replicas would send to the initiator: the reading step records only
-        /// input bytes (see `RuntimeDataflowStatisticsCacheUpdater::recordInputColumns`), while output bytes
-        /// are recorded by the transforms of the steps above it. Proceeding would feed `output_bytes = 0` into
-        /// the cost model, i.e. treat shipping the whole read result over the network as free, and could enable
-        /// parallel replicas for plans that are cheaper to execute locally. Skip the optimization instead.
-        if (fragment.single_replica_plan_boundary->step.get() == fragment.source_reading_step)
-        {
-            end_undecided();
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The matched node is the reading step itself, cannot estimate the amount of data sent to the initiator. "
-                "Skipping optimization");
-            return false;
-        }
+        end_undecided();
+        LOG_TRACE(
+            getLogger("AutoParallelReplicas"),
+            "The matched node is the reading step itself, cannot estimate the amount of data sent to the initiator. "
+            "Skipping optimization");
+        return false;
+    }
 
+    for (auto & fragment : fragments)
         fragment.analysis = fragment.source_reading_step->getAnalyzedResult()
             ? fragment.source_reading_step->getAnalyzedResult()
             : fragment.source_reading_step->selectRangesToRead();
-        if (!fragment.analysis)
-        {
-            end_undecided();
-            LOG_TRACE(getLogger("AutoParallelReplicas"), "Cannot get index analysis result from MergeTree table. Skipping optimization");
-            return false;
-        }
-        /// A read served from a projection measures the projection's parts, not the table's, and the two
-        /// plans need not agree on using it: `parallel_replicas_support_projection` is honoured only where
-        /// a local plan is available, and the distributed path turns projections off outright (see
-        /// `ClusterProxy::executeQuery`). The statistics key cannot tell the two apart either - a
-        /// projection part belongs to the same storage and produces the same header - so a hash match
-        /// between a projection-backed boundary here and a base-table boundary in the replicas plan would
-        /// price one with the other's measurements, and `selected_rows` stays put so the drift check sees
-        /// nothing. Skip, the way `force_use_projection` is skipped above: projection use is the one thing
-        /// the parallel-replicas plan cannot be relied on to reproduce.
-        if (fragment.analysis->readFromProjection())
-        {
-            end_undecided();
-            LOG_TRACE(getLogger("AutoParallelReplicas"), "The read is served from a projection. Skipping optimization");
-            return false;
-        }
-        if (!fragment.analysis->selected_rows)
-        {
-            end_undecided();
-            LOG_TRACE(getLogger("AutoParallelReplicas"), "Index analysis result doesn't contain selected rows. Skipping optimization");
-            return false;
-        }
+    if (std::ranges::any_of(fragments, [](const auto & fragment) { return !fragment.analysis; }))
+    {
+        end_undecided();
+        LOG_TRACE(getLogger("AutoParallelReplicas"), "Cannot get index analysis result from MergeTree table. Skipping optimization");
+        return false;
+    }
+    /// A read served from a projection measures the projection's parts, not the table's, and the two
+    /// plans need not agree on using it: `parallel_replicas_support_projection` is honoured only where
+    /// a local plan is available, and the distributed path turns projections off outright (see
+    /// `ClusterProxy::executeQuery`). The statistics key cannot tell the two apart either - a
+    /// projection part belongs to the same storage and produces the same header - so a hash match
+    /// between a projection-backed boundary here and a base-table boundary in the replicas plan would
+    /// price one with the other's measurements, and `selected_rows` stays put so the drift check sees
+    /// nothing. Skip, the way `force_use_projection` is skipped above: projection use is the one thing
+    /// the parallel-replicas plan cannot be relied on to reproduce.
+    if (std::ranges::any_of(fragments, [](const auto & fragment) { return fragment.analysis->readFromProjection(); }))
+    {
+        end_undecided();
+        LOG_TRACE(getLogger("AutoParallelReplicas"), "The read is served from a projection. Skipping optimization");
+        return false;
+    }
+    if (std::ranges::any_of(fragments, [](const auto & fragment) { return !fragment.analysis->selected_rows; }))
+    {
+        end_undecided();
+        LOG_TRACE(getLogger("AutoParallelReplicas"), "Index analysis result doesn't contain selected rows. Skipping optimization");
+        return false;
     }
 
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
+    /// The plan is not adopted while a fragment has no statistics to price it by, or has drifted from them: those
+    /// fragments collect, and the next execution decides.
     bool statistics_missing = false;
-    bool table_data_drifted_significantly = false;
+    bool statistics_drifted = false;
     for (auto & fragment : fragments)
     {
         const auto rows_to_read = fragment.analysis->selected_rows;
@@ -1697,18 +1703,12 @@ static bool decideAtBoundaries(
                 * static_cast<double>(optimization_settings.automatic_parallel_replicas_statistics_drift_ratio))
         {
             fragment.collect_statistics = true;
-            table_data_drifted_significantly = true;
+            statistics_drifted = true;
         }
     }
-
-    /// The plan is not adopted while a fragment has no statistics to price it by, or has drifted from them: those
-    /// fragments collect, and the next execution decides.
-    if (statistics_missing || table_data_drifted_significantly)
+    /// Says which fragments collect statistics, and why.
+    auto log_fragments_that_collect = [&]
     {
-        /// Statistics are collected only with the replicas plan; the call with it counts the event.
-        if (!replicas)
-            return true;
-
         for (const auto & fragment : fragments)
         {
             if (!fragment.statistics)
@@ -1727,182 +1727,199 @@ static bool decideAtBoundaries(
                     fragment.analysis->selected_rows);
             }
         }
-        /// One event for the query, whatever the number of its fragments.
-        ProfileEvents::increment(
-            statistics_missing ? ProfileEvents::AutoParallelReplicasNoStatistics : ProfileEvents::AutoParallelReplicasStatisticsDrifted);
-    }
-    else if (optimization_settings.automatic_parallel_replicas_mode != 2)
+    };
+
+    /// One event for the query, whatever the number of its fragments.
+    if (!statistics_missing)
     {
-        /// No counter when mode 2 does not come here. Every
-        /// other way of reaching this point ends in one of the events above, so in modes 0 and 1
-        /// the attempts balance against the outcomes. Mode 2 only ever collects statistics and
-        /// never decides, so it sits outside that accounting by construction, and it is not a
-        /// mode production runs in - a dedicated event for it would only be noise there.
-        const auto max_threads = optimization_settings.max_threads;
-        const auto num_replicas = optimization_settings.max_parallel_replicas;
-        /// What the comparison is made of, over all the fragments.
-        size_t local_plan_cost_estimation = 0;
-        size_t replicas_plan_cost_estimation = 0;
-        size_t input_bytes = 0;
-        size_t duplicated_bytes = 0;
-        /// `automatic_parallel_replicas_min_bytes_per_replica` asks for a read that is worth distributing, so it
-        /// looks at the largest one, as the gate before the replicas plan is built does.
-        size_t largest_input_bytes = 0;
-        bool enough_tasks = true;
-        for (auto & fragment : fragments)
+        bool apply_plan_with_parallel_replicas = optimization_settings.automatic_parallel_replicas_mode != 2;
+        if (statistics_drifted)
         {
-            const auto & stats = *fragment.statistics;
-            /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
-            /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
-            /// coordinator for a task per stream at once. There can be more streams than threads
-            /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
-            /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
-            fragment.streams = std::max<size_t>(fragment.source_reading_step->getNumStreams(), 1);
-            fragment.tasks = fragment.source_reading_step->getTasksForParallelReplicas(
-                fragment.analysis->parts_with_ranges, fragment.streams, num_replicas);
-            fragment.enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                || fragment.tasks >= num_replicas * fragment.streams;
-            /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
-            /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
-            /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
-            /// `LIMIT n`, `LIMIT -n` (the last `n` rows), a `Sorting` carrying a limit and an
-            /// `Aggregating` with the `GROUP BY` top-K heap. Dividing those underestimates the
-            /// parallel-replicas plan by a factor of `num_replicas`.
-            const auto * boundary_step = fragment.single_replica_plan_boundary->step.get();
-            const auto * boundary_sorting_step = typeid_cast<const SortingStep *>(boundary_step);
-            const auto * boundary_aggregating_step = typeid_cast<const AggregatingStep *>(boundary_step);
-            const bool output_is_replicated = typeid_cast<const LimitStep *>(boundary_step)
-                || typeid_cast<const NegativeLimitStep *>(boundary_step)
-                || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
-                || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
-            fragment.output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
-            fragment.local_plan_cost_estimation = stats.input_bytes / max_threads;
-            fragment.replicas_plan_cost_estimation
-                = stats.input_bytes / (max_threads * num_replicas) + stats.output_bytes / fragment.output_replicas_divisor;
+            /// Statistics are recollected only with the replicas plan; the call with it counts the event.
+            if (!replicas)
+                return true;
 
-            /// A fragment that is not worth distributing by itself is distributed with the others all the same, so
-            /// what it loses counts against what they gain.
-            local_plan_cost_estimation += fragment.local_plan_cost_estimation;
-            replicas_plan_cost_estimation += fragment.replicas_plan_cost_estimation;
-            input_bytes += stats.input_bytes;
-            duplicated_bytes += stats.duplicated_bytes;
-            largest_input_bytes = std::max(largest_input_bytes, stats.input_bytes);
-            enough_tasks &= fragment.enough_tasks;
+            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsDrifted);
+            log_fragments_that_collect();
+            apply_plan_with_parallel_replicas = false;
         }
-        /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
-        /// other read of the subtree runs on each replica in full, so the cluster does
-        /// `num_replicas` times that work for no change in wall-clock time - the comparison above
-        /// cannot see it, because the term cancels on both sides. Decline a query that would spend
-        /// more of the cluster on reading than the setting allows, however the time comparison turned
-        /// out. The ratio is deliberately independent of `num_replicas`: it asks what share of the
-        /// reading is duplicated, not how much work that adds up to, so adding replicas does not by
-        /// itself make the query less likely to be distributed.
-        const auto total_read_bytes = input_bytes + duplicated_bytes;
-        const double duplicated_read_ratio
-            = total_read_bytes ? static_cast<double>(duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
-        const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
-        const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
-            && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
-        const bool rejected_by_threshold = replicas_plan_is_cheaper
-            && optimization_settings.automatic_parallel_replicas_min_bytes_per_replica
-            && largest_input_bytes / num_replicas < optimization_settings.automatic_parallel_replicas_min_bytes_per_replica;
-        /// Applying needs the replicas plan; the call with it counts the events.
-        if (replicas_plan_is_cheaper && !rejected_by_duplicated_reads && !rejected_by_threshold && !replicas)
-            return true;
-
-        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasCostModelEvaluated);
-        /// A decline is a decision, so whatever ended without one before is resolved. Adopting the replicas plan
-        /// can still fail below, and forgets only once it succeeds.
-        const bool declined = !replicas_plan_is_cheaper || rejected_by_duplicated_reads || rejected_by_threshold;
-        if (undecided_query_key && declined)
-            stats_cache.forgetUndecided(undecided_query_key);
-        /// Unconditionally, before the decision. Recording it only when the threshold turns a
-        /// query away would show only which queries a lower threshold would let through, never
-        /// what a higher one would cost - and the queries it would start turning away are exactly
-        /// the ones being applied here.
-        ProfileEvents::increment(
-            ProfileEvents::AutoParallelReplicasBytesPerReplica, largest_input_bytes / num_replicas);
-        String hashes_of_fragments;
-        for (const auto & fragment : fragments)
+        else
         {
-            hashes_of_fragments += fmt::format("{}{}", hashes_of_fragments.empty() ? "" : ", ", fragment.single_replica_plan_boundary_hash);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The read has {} tasks for {} streams on each of {} replicas{}",
-                fragment.tasks,
-                fragment.streams,
-                num_replicas,
-                fragment.enough_tasks ? "" : ", fewer than one per stream: not distributing it");
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
-                fragment.statistics->input_bytes,
-                max_threads,
-                fragment.statistics->input_bytes,
-                max_threads * num_replicas,
-                fragment.statistics->output_bytes,
-                fragment.output_replicas_divisor,
-                fragment.local_plan_cost_estimation,
-                fragment.replicas_plan_cost_estimation);
-        }
-        if (fragments.size() > 1)
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The plan distributes {} parts, which are priced together: {} ? {}",
-                fragments.size(),
-                local_plan_cost_estimation,
-                replicas_plan_cost_estimation);
-        if (rejected_by_duplicated_reads)
-        {
-            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByDuplicatedReads);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "Parallel replicas are not used: {}x of the {} bytes read are read by every replica "
-                "({} duplicated against {} coordinated), above the allowed ratio of {}",
-                duplicated_read_ratio,
-                total_read_bytes,
-                duplicated_bytes,
-                input_bytes,
-                optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
-            return false;
+            /// No counter here when mode 2 leaves `apply_plan_with_parallel_replicas` false. Every
+            /// other way of reaching this point ends in one of the events above, so in modes 0 and 1
+            /// the attempts balance against the outcomes. Mode 2 only ever collects statistics and
+            /// never decides, so it sits outside that accounting by construction, and it is not a
+            /// mode production runs in - a dedicated event for it would only be noise there.
         }
 
-        if (replicas_plan_is_cheaper)
+        if (apply_plan_with_parallel_replicas)
         {
-            if (rejected_by_threshold)
+            const auto max_threads = optimization_settings.max_threads;
+            const auto num_replicas = optimization_settings.max_parallel_replicas;
+            /// What the comparison is made of, over all the fragments.
+            size_t local_plan_cost_estimation = 0;
+            size_t replicas_plan_cost_estimation = 0;
+            size_t input_bytes = 0;
+            size_t duplicated_bytes = 0;
+            /// `automatic_parallel_replicas_min_bytes_per_replica` asks for a read that is worth distributing, so it
+            /// looks at the largest one, as the gate before the replicas plan is built does.
+            size_t largest_input_bytes = 0;
+            bool enough_tasks = true;
+            for (auto & fragment : fragments)
             {
-                /// The size is already recorded above, for every query that reaches the cost
-                /// model rather than only the ones turned away here.
-                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByThreshold);
-                LOG_TRACE(
-                    getLogger("AutoParallelReplicas"),
-                    "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
-                    "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
-                    largest_input_bytes,
-                    largest_input_bytes / num_replicas,
-                    optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);
-                return false;
-            }
+                const auto & stats = *fragment.statistics;
+                /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
+                /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
+                /// coordinator for a task per stream at once. There can be more streams than threads
+                /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
+                /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
+                fragment.streams = std::max<size_t>(fragment.source_reading_step->getNumStreams(), 1);
+                fragment.tasks = fragment.source_reading_step->getTasksForParallelReplicas(
+                    fragment.analysis->parts_with_ranges, fragment.streams, num_replicas);
+                fragment.enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
+                    || fragment.tasks >= num_replicas * fragment.streams;
+                /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
+                /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
+                /// bounded top-N per replica instead makes every replica ship the whole `output_bytes`:
+                /// `LIMIT n`, `LIMIT -n` (the last `n` rows), a `Sorting` carrying a limit and an
+                /// `Aggregating` with the `GROUP BY` top-K heap. Dividing those underestimates the
+                /// parallel-replicas plan by a factor of `num_replicas`.
+                const auto * boundary_step = fragment.single_replica_plan_boundary->step.get();
+                const auto * boundary_sorting_step = typeid_cast<const SortingStep *>(boundary_step);
+                const auto * boundary_aggregating_step = typeid_cast<const AggregatingStep *>(boundary_step);
+                const bool output_is_replicated = typeid_cast<const LimitStep *>(boundary_step)
+                    || typeid_cast<const NegativeLimitStep *>(boundary_step)
+                    || (boundary_sorting_step && boundary_sorting_step->getLimit() != 0)
+                    || (boundary_aggregating_step && boundary_aggregating_step->getParams().top_k.has_value());
+                fragment.output_replicas_divisor = output_is_replicated ? 1 : num_replicas;
+                fragment.local_plan_cost_estimation = stats.input_bytes / max_threads;
+                fragment.replicas_plan_cost_estimation
+                    = stats.input_bytes / (max_threads * num_replicas) + stats.output_bytes / fragment.output_replicas_divisor;
 
-            /// Every read of the candidate has to be given its analysis. One that is not would read
-            /// every mark, so the candidate is worse than the plan it replaces; decline rather than run it.
-            if (!transplantAnalysisToAllReads(
-                    *query_plan.getRootNode(),
-                    *replicas->plan->getRootNode(),
-                    *replicas->single_node_table_occurrences,
-                    *replicas->replicas_table_occurrences))
-            {
-                /// `transplantAnalysisToAllReads` has logged which read could not be paired and why.
-                end_undecided();
-                return false;
+                /// A fragment that is not worth distributing by itself is distributed with the others all the same, so
+                /// what it loses counts against what they gain.
+                local_plan_cost_estimation += fragment.local_plan_cost_estimation;
+                replicas_plan_cost_estimation += fragment.replicas_plan_cost_estimation;
+                input_bytes += stats.input_bytes;
+                duplicated_bytes += stats.duplicated_bytes;
+                largest_input_bytes = std::max(largest_input_bytes, stats.input_bytes);
+                enough_tasks &= fragment.enough_tasks;
             }
-            /// The transplant pairs reads by table and occurrence, while the read the decision stands on was found
-            /// by walking down from the node matched by hash. Identical subtrees hash alike, so that node
-            /// can be in another subtree than the one the replicas plan ships, and then the coordinated
-            /// read was given the analysis of another read than the one the decision priced.
+            /// Winning on time is necessary but not sufficient. Only the coordinated read is split; every
+            /// other read of the subtree runs on each replica in full, so the cluster does
+            /// `num_replicas` times that work for no change in wall-clock time - the comparison above
+            /// cannot see it, because the term cancels on both sides. Decline a query that would spend
+            /// more of the cluster on reading than the setting allows, however the time comparison turned
+            /// out. The ratio is deliberately independent of `num_replicas`: it asks what share of the
+            /// reading is duplicated, not how much work that adds up to, so adding replicas does not by
+            /// itself make the query less likely to be distributed.
+            const auto total_read_bytes = input_bytes + duplicated_bytes;
+            const double duplicated_read_ratio
+                = total_read_bytes ? static_cast<double>(duplicated_bytes) / static_cast<double>(total_read_bytes) : 0.0;
+            const bool replicas_plan_is_cheaper = enough_tasks && local_plan_cost_estimation > replicas_plan_cost_estimation;
+            const bool rejected_by_duplicated_reads = replicas_plan_is_cheaper
+                && duplicated_read_ratio > static_cast<double>(optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
+            const bool rejected_by_threshold = replicas_plan_is_cheaper
+                && optimization_settings.automatic_parallel_replicas_min_bytes_per_replica
+                && largest_input_bytes / num_replicas < optimization_settings.automatic_parallel_replicas_min_bytes_per_replica;
+            /// Applying needs the replicas plan; the call with it counts the events.
+            if (replicas_plan_is_cheaper && !rejected_by_duplicated_reads && !rejected_by_threshold && !replicas)
+                return true;
+
+            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasCostModelEvaluated);
+            /// A decline is a decision, so whatever ended without one before is resolved. Adopting the replicas plan
+            /// can still fail below, and forgets only once it succeeds.
+            const bool declined = !replicas_plan_is_cheaper || rejected_by_duplicated_reads || rejected_by_threshold;
+            if (undecided_query_key && declined)
+                stats_cache.forgetUndecided(undecided_query_key);
+            /// Unconditionally, before the decision. Recording it only when the threshold turns a
+            /// query away would show only which queries a lower threshold would let through, never
+            /// what a higher one would cost - and the queries it would start turning away are exactly
+            /// the ones being applied here.
+            ProfileEvents::increment(
+                ProfileEvents::AutoParallelReplicasBytesPerReplica, largest_input_bytes / num_replicas);
+            String hashes_of_fragments;
             for (const auto & fragment : fragments)
             {
-                if (fragment.reads.in_replicas_plan->getAnalyzedResult() != fragment.analysis)
+                hashes_of_fragments
+                    += fmt::format("{}{}", hashes_of_fragments.empty() ? "" : ", ", fragment.single_replica_plan_boundary_hash);
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The read has {} tasks for {} streams on each of {} replicas{}",
+                    fragment.tasks,
+                    fragment.streams,
+                    num_replicas,
+                    fragment.enough_tasks ? "" : ", fewer than one per stream: not distributing it");
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",
+                    fragment.statistics->input_bytes,
+                    max_threads,
+                    fragment.statistics->input_bytes,
+                    max_threads * num_replicas,
+                    fragment.statistics->output_bytes,
+                    fragment.output_replicas_divisor,
+                    fragment.local_plan_cost_estimation,
+                    fragment.replicas_plan_cost_estimation);
+            }
+            if (fragments.size() > 1)
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The plan distributes {} parts, which are priced together: {} ? {}",
+                    fragments.size(),
+                    local_plan_cost_estimation,
+                    replicas_plan_cost_estimation);
+            if (rejected_by_duplicated_reads)
+            {
+                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByDuplicatedReads);
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "Parallel replicas are not used: {}x of the {} bytes read are read by every replica "
+                    "({} duplicated against {} coordinated), above the allowed ratio of {}",
+                    duplicated_read_ratio,
+                    total_read_bytes,
+                    duplicated_bytes,
+                    input_bytes,
+                    optimization_settings.automatic_parallel_replicas_max_duplicated_read_ratio);
+                return false;
+            }
+
+            if (replicas_plan_is_cheaper)
+            {
+                if (rejected_by_threshold)
+                {
+                    /// The size is already recorded above, for every query that reaches the cost
+                    /// model rather than only the ones turned away here.
+                    ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByThreshold);
+                    LOG_TRACE(
+                        getLogger("AutoParallelReplicas"),
+                        "Not enabling parallel replicas reading because the read of {} bytes gives {} per replica, "
+                        "less than the {} required by automatic_parallel_replicas_min_bytes_per_replica",
+                        largest_input_bytes,
+                        largest_input_bytes / num_replicas,
+                        optimization_settings.automatic_parallel_replicas_min_bytes_per_replica);
+                    return false;
+                }
+
+                /// Every read of the candidate has to be given its analysis. One that is not would read
+                /// every mark, so the candidate is worse than the plan it replaces; decline rather than run it.
+                if (!transplantAnalysisToAllReads(
+                        *query_plan.getRootNode(),
+                        *replicas->plan->getRootNode(),
+                        *replicas->single_node_table_occurrences,
+                        *replicas->replicas_table_occurrences))
+                {
+                    /// `transplantAnalysisToAllReads` has logged which read could not be paired and why.
+                    end_undecided();
+                    return false;
+                }
+                /// The transplant pairs reads by table and occurrence, while the read the decision stands on was found
+                /// by walking down from the node matched by hash. Identical subtrees hash alike, so that node
+                /// can be in another subtree than the one the replicas plan ships, and then the coordinated
+                /// read was given the analysis of another read than the one the decision priced.
+                if (std::ranges::any_of(
+                        fragments,
+                        [](const auto & fragment) { return fragment.reads.in_replicas_plan->getAnalyzedResult() != fragment.analysis; }))
                 {
                     end_undecided();
                     LOG_TRACE(
@@ -1911,97 +1928,105 @@ static bool decideAtBoundaries(
                         "was made for. Skipping optimization");
                     return false;
                 }
-            }
-            /// The candidate's reads have their filter actions only now, so the pass that tags a filter
-            /// step for the query condition cache - which runs early in this same optimization and gives
-            /// up when a read has none - saw nothing to tag, and the cache would never be populated by a
-            /// query this optimization rewrote. Re-walk it, as the passes that rebuild filter steps do.
-            if (optimization_settings.use_query_condition_cache)
-            {
-                Stack qcc_stack;
-                qcc_stack.push_back({.node = replicas->plan->getRootNode()});
-                while (!qcc_stack.empty())
+                /// The candidate's reads have their filter actions only now, so the pass that tags a filter
+                /// step for the query condition cache - which runs early in this same optimization and gives
+                /// up when a read has none - saw nothing to tag, and the cache would never be populated by a
+                /// query this optimization rewrote. Re-walk it, as the passes that rebuild filter steps do.
+                if (optimization_settings.use_query_condition_cache)
                 {
-                    updateQueryConditionCache(qcc_stack, optimization_settings);
-
-                    auto & qcc_frame = qcc_stack.back();
-                    if (qcc_frame.next_child < qcc_frame.node->children.size())
+                    Stack qcc_stack;
+                    qcc_stack.push_back({.node = replicas->plan->getRootNode()});
+                    while (!qcc_stack.empty())
                     {
-                        auto * next_node = qcc_frame.node->children[qcc_frame.next_child];
-                        ++qcc_frame.next_child;
-                        qcc_stack.push_back({.node = next_node});
-                        continue;
-                    }
-                    qcc_stack.pop_back();
-                }
-            }
+                        updateQueryConditionCache(qcc_stack, optimization_settings);
 
-            if (!moveSetsFromLocalPlanToReplicasPlan(query_plan, *replicas->plan))
-            {
-                end_undecided();
+                        auto & qcc_frame = qcc_stack.back();
+                        if (qcc_frame.next_child < qcc_frame.node->children.size())
+                        {
+                            auto * next_node = qcc_frame.node->children[qcc_frame.next_child];
+                            ++qcc_frame.next_child;
+                            qcc_stack.push_back({.node = next_node});
+                            continue;
+                        }
+                        qcc_stack.pop_back();
+                    }
+                }
+
+                if (!moveSetsFromLocalPlanToReplicasPlan(query_plan, *replicas->plan))
+                {
+                    end_undecided();
+                    LOG_TRACE(
+                        getLogger("AutoParallelReplicas"),
+                        "A set of the plan with parallel replicas has no counterpart in the single-replica plan. "
+                        "Skipping optimization");
+                    return false;
+                }
+                /// Each fragment has a coordinator of its own, which gets the statistics of that fragment.
+                for (const auto & fragment : fragments)
+                    passStatisticsToCoordinators(
+                        *fragment.replicas_plan_union,
+                        {.key = fragment.single_replica_plan_boundary_hash, .statistics = *fragment.statistics});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
-                    "A set of the plan with parallel replicas has no counterpart in the single-replica plan. "
-                    "Skipping optimization");
+                    "Replacing the plan with the parallel replicas one for hash {}",
+                    hashes_of_fragments);
+                query_plan.replaceNodeWithPlan(query_plan.getRootNode(), std::move(*replicas->plan));
+                /// The one event that says the optimization changed this query. `ParallelReplicasQueryCount`
+                /// does not: building the plan above increments it even when the plan is thrown away. Counted
+                /// after the swap, not before: the swap can throw, and a query that failed on the way there
+                /// did not get the optimization applied to it.
+                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasApplied);
+                if (undecided_query_key)
+                    stats_cache.forgetUndecided(undecided_query_key);
                 return false;
             }
-            /// Each fragment has a coordinator of its own, which gets the statistics of that fragment.
-            for (const auto & fragment : fragments)
-                passStatisticsToCoordinators(
-                    *fragment.replicas_plan_union,
-                    {.key = fragment.single_replica_plan_boundary_hash, .statistics = *fragment.statistics});
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "Replacing the plan with the parallel replicas one for hash {}",
-                hashes_of_fragments);
-            query_plan.replaceNodeWithPlan(query_plan.getRootNode(), std::move(*replicas->plan));
-            /// The one event that says the optimization changed this query. `ParallelReplicasQueryCount`
-            /// does not: building the plan above increments it even when the plan is thrown away. Counted
-            /// after the swap, not before: the swap can throw, and a query that failed on the way there
-            /// did not get the optimization applied to it.
-            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasApplied);
-            if (undecided_query_key)
-                stats_cache.forgetUndecided(undecided_query_key);
-            return false;
+            else if (!replicas)
+            {
+                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByCostModel);
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "Parallel replicas are not used: decided from the statistics of {}, so no plan with parallel replicas was built",
+                    fragments.front().single_replica_plan_boundary->step->getName());
+            }
+            else
+            {
+                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByCostModel);
+                LOG_TRACE(
+                    getLogger("AutoParallelReplicas"),
+                    "The cost model does not favour parallel replicas for hash {}. Not enabling parallel replicas reading",
+                    hashes_of_fragments);
+            }
         }
-        else if (!replicas)
-        {
-            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByCostModel);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "Parallel replicas are not used: decided from the statistics of {}, so no plan with parallel replicas was built",
-                fragments.front().single_replica_plan_boundary->step->getName());
-        }
-        else
-        {
-            ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRejectedByCostModel);
-            LOG_TRACE(
-                getLogger("AutoParallelReplicas"),
-                "The cost model does not favour parallel replicas for hash {}. Not enabling parallel replicas reading",
-                hashes_of_fragments);
-        }
-        return false;
+    }
+    else
+    {
+        /// Statistics are collected only with the replicas plan; the call with it counts the event.
+        if (!replicas)
+            return true;
+        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasNoStatistics);
+        log_fragments_that_collect();
     }
 
-    /// Collect only at a boundary the replicas plan named. The cached one comes from a key that is approximate
-    /// by design, and statistics collected at a wrong node would keep confirming it; going through the replicas
-    /// plan here re-checks the mapping whenever the statistics are refreshed anyway.
-    if (!replicas)
-        return true;
-
     /// The fragments collect each into a block of its own, and the collection succeeds when all of them do.
-    auto collection_outcome = std::make_shared<RuntimeDataflowStatisticsCollectionOutcome>(undecided_query_key);
+    std::shared_ptr<RuntimeDataflowStatisticsCollectionOutcome> collection_outcome;
     for (auto & fragment : fragments)
     {
-        /// A fragment that has statistics keeps them. `automatic_parallel_replicas_mode == 2` enforces statistics
-        /// recollection.
+        /// A fragment that has statistics keeps them. `automatic_parallel_replicas_mode == 2` enforces statistics recollection.
         if (!fragment.collect_statistics && optimization_settings.automatic_parallel_replicas_mode != 2)
             continue;
 
+        /// Collect only at a boundary the replicas plan named. The cached one comes from a key that is approximate
+        /// by design, and statistics collected at a wrong node would keep confirming it; going through the replicas
+        /// plan here re-checks the mapping whenever the statistics are refreshed anyway.
+        if (!replicas)
+            return true;
+
         auto * const single_replica_plan_boundary = fragment.single_replica_plan_boundary;
         auto * const source_reading_step = fragment.source_reading_step;
-        const auto & reads = fragment.reads;
+        const auto * const reads = &fragment.reads;
 
+        if (!collection_outcome)
+            collection_outcome = std::make_shared<RuntimeDataflowStatisticsCollectionOutcome>(undecided_query_key);
         auto statistics_block = std::make_shared<RuntimeDataflowStatisticsBlock>(
             fragment.single_replica_plan_boundary_hash,
             fragment.analysis->selected_rows,
@@ -2033,8 +2058,8 @@ static bool decideAtBoundaries(
         /// `input_bytes`. Without it the statistics describe only the sorting column, while the lazy
         /// read is the larger of the two by far, and the cost model prices the query on a fraction of
         /// what replicas read.
-        if (reads.lazy_to_instrument)
-            reads.lazy_to_instrument->setRuntimeDataflowStatisticsCacheUpdater(updater);
+        if (reads->lazy_to_instrument)
+            reads->lazy_to_instrument->setRuntimeDataflowStatisticsCacheUpdater(updater);
 
         /// An updater for each read: the blocks are counted once by the updater, and two reads of a table load them twice.
         /// The two halves of a lazily materialized read are one read, found by the rows they share, like the coordinated one.
@@ -2043,7 +2068,7 @@ static bool decideAtBoundaries(
         {
             /// The coordinated read and its own lazy half are set up above, and their bytes are `input_bytes`.
             if (read_step == single_replica_plan_boundary->step.get() || read_step == source_reading_step
-                || read_step == reads.lazy_to_instrument)
+                || read_step == reads->lazy_to_instrument)
                 continue;
             if (!read_step->supportsDataflowStatisticsCollection())
                 continue;
