@@ -940,7 +940,10 @@ ColumnPtr FunctionArrayIntersect::executeIntersectWithConstants(const UnpackedAr
                 progress[number] = row_start + arg_num + 1;
                 has_common = true;
                 if (fill_found)
-                    found[found_size++] = number;
+                {
+                    found[found_size] = number;
+                    ++found_size;
+                }
             };
 
             process_elements.template operator()<false>(
