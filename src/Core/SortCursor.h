@@ -180,7 +180,7 @@ struct SortCursorImpl
     }
 
     ColumnRawPtrs all_columns;
-    SortDescription desc;
+    PositionalSortDescription desc;
     size_t sort_columns_size = 0;
     size_t rows = 0;
 
@@ -211,22 +211,21 @@ struct SortCursorImpl
 
     SortCursorImpl() = default;
 
-    SortCursorImpl(const Block & block, const SortDescription & desc_, size_t order_ = 0, IColumnPermutation * perm = nullptr)
+    SortCursorImpl(const Block & block, const PositionalSortDescription & desc_, size_t order_ = 0, IColumnPermutation * perm = nullptr)
         : desc(desc_), sort_columns_size(desc.size()), order(order_), need_collation(desc.size())
     {
         reset(block, perm);
     }
 
     SortCursorImpl(
-        const Block & header,
         const Columns & columns,
         size_t num_rows,
-        const SortDescription & desc_,
+        const PositionalSortDescription & desc_,
         size_t order_ = 0,
         IColumnPermutation * perm = nullptr)
         : desc(desc_), sort_columns_size(desc.size()), order(order_), need_collation(desc.size())
     {
-        reset(columns, header, num_rows, perm);
+        reset(columns, num_rows, perm);
     }
 
     [[nodiscard]] bool empty() const { return rows == 0; }
@@ -235,7 +234,7 @@ struct SortCursorImpl
     void reset(const Block & block, IColumnPermutation * perm = nullptr);
 
     /// Set the cursor to the beginning of the new block.
-    void reset(const Columns & columns, const Block & block, UInt64 num_rows, IColumnPermutation * perm = nullptr);
+    void reset(const Columns & columns, UInt64 num_rows, IColumnPermutation * perm = nullptr);
 
     [[nodiscard]] size_t getRow() const
     {
@@ -680,7 +679,7 @@ template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWit
 /// Mirrors the cursor selection in `SortQueueVariants`: a single-column description without
 /// a collation would get a specialized cursor with a cheap comparator there, so such merges
 /// should keep the heap container even though the cursor type says otherwise.
-inline bool sortDescriptionCompareIsExpensive(const SortDescription & description)
+inline bool sortDescriptionCompareIsExpensive(const PositionalSortDescription & description)
 {
     if (description.size() > 1)
         return true;
@@ -1131,9 +1130,9 @@ class SortQueueVariants
 public:
     SortQueueVariants() = default;
 
-    SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description);
+    SortQueueVariants(const DataTypes & sort_description_types, const PositionalSortDescription & sort_description);
 
-    SortQueueVariants(const Block & header, const SortDescription & sort_description)
+    SortQueueVariants(const Block & header, const PositionalSortDescription & sort_description)
         : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description)
     {
     }
@@ -1165,7 +1164,7 @@ private:
         batch_queue_variants = SortingQueueForCursor<Cursor, SortingQueueStrategy::Batch>();
     }
 
-    static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description);
+    static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const PositionalSortDescription & sort_description);
 
     /// Every queue here is one more instantiation of everything that merges sorted data, which makes the objects of
     /// `MergingSortedAlgorithm` large (see `utils/check-large-objects.sh`). So a single key column of a type whose
@@ -1240,12 +1239,12 @@ private:
 };
 
 template <typename TLeftColumns, typename TRightColumns>
-bool less(const TLeftColumns & lhs, const TRightColumns & rhs, size_t i, size_t j, const SortDescriptionWithPositions & descr)
+bool less(const TLeftColumns & lhs, const TRightColumns & rhs, size_t i, size_t j, const PositionalSortDescription & descr)
 {
     for (const auto & elem : descr)
     {
         size_t ind = elem.column_number;
-        int res = elem.base.direction * lhs[ind]->compareAt(i, j, *rhs[ind], elem.base.nulls_direction);
+        int res = elem.direction * lhs[ind]->compareAt(i, j, *rhs[ind], elem.nulls_direction);
         if (res < 0)
             return true;
         if (res > 0)

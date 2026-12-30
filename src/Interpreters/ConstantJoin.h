@@ -15,7 +15,7 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
 
 /** Implements joins with constant predicates, including `CROSS JOIN` and comma joins.
   * It stores right-side blocks without hash keys and emits cartesian or default rows according to the join kind,
@@ -25,35 +25,36 @@ class TableJoin;
 class ConstantJoin final : public IJoin
 {
 public:
-    ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool any_take_last_row_ = false);
+    /// `predicate_value_` is the value of the constant `JOIN ON`. A cartesian join matches every pair, so it takes `true`.
+    ConstantJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_);
 
     std::string getName() const override { return "ConstantJoin"; }
 
     std::string getAlgorithm() const override { return "CONSTANT"; }
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override { return getConcatenatedResultSources(); }
     bool anyTakeLastRow() const override { return any_take_last_row; }
+    bool getPredicateValue() const { return constant_predicate_value; }
 
     /// Every result class walks the probe block by ascending row index.
     bool preservesLeftBlockOrder() const override { return true; }
 
     bool isCloneSupported() const override
     {
-        return getTotals().empty() && total_rows_to_join == 0;
+        return !getTotals() && total_rows_to_join == 0;
     }
 
     std::shared_ptr<IJoin> clone(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return std::make_shared<ConstantJoin>(table_join_, right_sample_block_, any_take_last_row);
+        return std::make_shared<ConstantJoin>(parameters_, right_sample_block_, constant_predicate_value, any_take_last_row);
     }
 
-    bool addBlockToJoin(const Block & source_block, size_t num_rows, JoinBuildContext context) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
 
-    void checkTypesOfKeys(const Block &) const override {}
-
-    JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     size_t getTotalRowCount() const override { return in_memory_rows; }
     size_t getTotalByteCount() const override;
@@ -62,7 +63,7 @@ public:
 
     bool alwaysReturnsEmptySet() const override;
 
-    IBlocksStreamPtr getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
 private:
     friend class ConstantJoinResultBase;
@@ -92,7 +93,7 @@ private:
         {
             None,
             All,
-            /// The first probe row over all probe streams; implemented by `joinBlock` cutting the probe block.
+            /// The first probe row over all probe streams; implemented by `joinChunk` cutting the probe block.
             FirstRowOnly,
         };
 
@@ -122,7 +123,7 @@ private:
     /// Method is used to snapshot data for EXPLAIN ANALYZE
     void updatePeakAllocatedSizeIfNeeded();
 
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
 
     /// Header of the right columns appended to every output row and the sample that stored right blocks normalize to.
     Block right_sample_block;
@@ -151,7 +152,7 @@ private:
     const bool constant_predicate_value;
     /// How the right side is stored and how output rows are produced; fixed at construction.
     const OutputPlan plan;
-    /// Whether any probe rows have matched; gates the unmatched right rows and the first-left-row cut in `joinBlock`.
+    /// Whether any probe rows have matched; gates the unmatched right rows and the first-left-row cut in `joinChunk`.
     std::atomic_bool has_seen_matching_rows = false;
     std::atomic<UInt64> total_rows_left = 0;
     /// The `join_any_take_last_row` setting; folded into `plan`, kept only for `clone`.
@@ -163,7 +164,7 @@ private:
 
     /// Set under memory pressure; from then on stored blocks are shrunk to fit (see `shrinkStoredBlocksToFit`).
     bool shrink_blocks = false;
-    /// Query memory usage at the first `addBlockToJoin`; the baseline for measuring the join's own consumption.
+    /// Query memory usage at the first `addChunk`; the baseline for measuring the join's own consumption.
     Int64 memory_usage_before_adding_blocks = 0;
 
     LoggerPtr log;

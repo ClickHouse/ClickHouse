@@ -6,6 +6,11 @@
 
 #include <span>
 
+namespace DB
+{
+struct CancellationBudget;
+}
+
 namespace DB::Geo::Detail
 {
 
@@ -37,6 +42,7 @@ void assembleRings(
     std::span<const size_t> traversed_ring_ends,
     size_t staging_begin,
     Scratch & scratch,
-    FlatMultiPolygon & output);
+    FlatMultiPolygon & output,
+    CancellationBudget * cancellation);
 
 }

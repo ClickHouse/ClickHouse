@@ -36,6 +36,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Databases/enableAllExperimentalSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -228,7 +230,8 @@ IMergeTreeReader::IMergeTreeReader(
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
-            size_t current_pos = pos++;
+            size_t current_pos = pos;
+            ++pos;
 
             /// Only full String and Nullable(String) columns are supported.
             if (column.isSubcolumn() || !isString(removeNullable(column.type)))
@@ -478,7 +481,45 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const
+{
+    WriteBufferFromOwnString structure;
+    auto write_column = [&](const auto & column)
+    {
+        writeStringBinary(column.name, structure);
+        writeStringBinary(column.type->getName(), structure);
+    };
+
+    writeVarUInt(input.columns(), structure);
+    std::ranges::for_each(input, write_column);
+    std::ranges::for_each(requested_columns, write_column);
+
+    const String & key = structure.str();
+    auto it = missing_defaults_actions.find(key);
+    if (it != missing_defaults_actions.end())
+        return it->second;
+
+    /// The values are not passed, because constants among them would be folded into the expressions.
+    Block header = input.cloneWithoutColumns();
+    /// The analysis does not accept an empty list of columns. It drops the unused ones, so the expressions do not require the dummy.
+    if (header.empty())
+        addDummyColumnWithRowCount(header, 0);
+
+    auto context_copy = createContextForDefaultExpressions();
+    auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
+
+    ExpressionActionsPtr actions;
+    if (dag)
+    {
+        dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+        actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
+    }
+
+    missing_defaults_actions.emplace(key, actions);
+    return actions;
+}
+
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
 {
     try
     {
@@ -491,6 +532,27 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
+        /// `EPHEMERAL` columns are only among the columns of the table, not among the virtual columns.
+        const auto & combined_columns = storage_snapshot->metadata->getColumns();
+
+        /// A subcolumn with the name of an `EPHEMERAL` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`) is not
+        /// that column. In the default expressions the name means the `EPHEMERAL` column, as on insert, so the subcolumn
+        /// is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
+        auto is_subcolumn_named_as_ephemeral = [&](const NameAndTypePair & column)
+        {
+            if (!column.isSubcolumn())
+                return false;
+            const auto * description = combined_columns.tryGet(column.name);
+            return description && description->default_desc.kind == ColumnDefaultKind::Ephemeral;
+        };
+
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
+        /// column is never read, so a column with its name there is such a subcolumn.
+        /// The block may become empty, the number of rows is passed to the expressions separately.
+        for (const auto & column : combined_columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
+                additional_columns.erase(column.name);
+
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
@@ -498,6 +560,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (res_columns[pos] && is_subcolumn_named_as_ephemeral(*it))
+            {
+                /// Already read, it is returned as is.
+                continue;
+            }
+
             if (res_columns[pos])
             {
                 /// If column is already read, request it as is.
@@ -515,28 +583,19 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             }
         }
 
-        auto context_copy = createContextForDefaultExpressions();
-        auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+        /// The block may have no columns to take the number of rows from, so it is passed separately.
+        if (auto actions = getMissingDefaultsActions(additional_columns, full_requested_columns))
+            actions->execute(additional_columns, num_rows);
 
-        auto dag = DB::evaluateMissingDefaults(
-            additional_columns,
-            full_requested_columns,
-            combined_columns,
-            context_copy);
-
-        if (dag)
-        {
-            dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-            auto actions = std::make_shared<ExpressionActions>(
-                std::move(*dag),
-                ExpressionActionsSettings(context_copy->getSettingsRef()));
-            actions->execute(additional_columns);
-        }
         /// Move columns from block.
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (additional_columns.has(it->name))
+            bool named_as_ephemeral = is_subcolumn_named_as_ephemeral(*it);
+            if (named_as_ephemeral && res_columns[pos])
+                continue;
+
+            if (!named_as_ephemeral && additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;
@@ -578,7 +637,11 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
         return false;
 
     /// We cannot read separate subcolumn with offsets from compact parts.
-    if (!data_part_info_for_read->isWidePart() || !SerializationArray::isTopLevelArraySizesSubcolumn(required_column))
+    if (!data_part_info_for_read->isWidePart())
+        return false;
+
+    /// The columns of a `Nested` share only the sizes of their outer arrays, the subcolumn `size0`.
+    if (required_column.getSubcolumnName() != "size0")
         return false;
 
     auto split = Nested::splitName(name_in_storage);
@@ -587,6 +650,11 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
 
     auto nested_column = part_columns.tryGetColumn(GetColumnsOptions::All, split.first);
     if (!nested_column || !isNested(nested_column->type))
+        return false;
+
+    /// A subcolumn named `size0` can also be something else, such as a `Tuple` element or a path of `JSON` (`n.j.size0` of
+    /// `Nested(j JSON)`): reading the shared sizes for it would return other data.
+    if (!SerializationArray::isTopLevelArraySizesSubcolumn(required_column))
         return false;
 
     /// A column named `size0` takes the name of the shared array sizes. Read under any other name, they would be consumed

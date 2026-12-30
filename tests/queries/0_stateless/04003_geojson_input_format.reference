@@ -8,11 +8,12 @@ Point
 id	Nullable(String)					
 geometry	Geometry					
 properties	Nullable(JSON)					
-1
+GeometryCollection
+0
 MultiPoint
 0
 1
-1
+0
 1
 1
 42

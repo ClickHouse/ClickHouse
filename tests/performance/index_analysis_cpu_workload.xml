@@ -1,0 +1,31 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they do not support `ATTACH PARTITION`, and the test measures the index analysis of `MergeTree`. -->
+    <!-- Index analysis of a few large parts, with CPU slots from a workload. The scheduler grants them asynchronously, so
+         the analysis has to use the slots that arrive while it analyzes its first part. -->
+    <settings>
+        <max_threads>4</max_threads>
+        <max_threads_for_indexes>4</max_threads_for_indexes>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <!-- By default the read pipeline evaluates the skip index, not the index analysis -->
+        <use_skip_indexes_on_data_read>0</use_skip_indexes_on_data_read>
+        <force_data_skipping_indices>idx</force_data_skipping_indices>
+        <workload>perf_index_analysis</workload>
+    </settings>
+
+    <create_query>CREATE RESOURCE perf_index_analysis_cpu (MASTER THREAD, WORKER THREAD)</create_query>
+    <create_query>CREATE WORKLOAD perf_index_analysis</create_query>
+    <create_query>CREATE TABLE index_analysis_cpu_workload (x UInt64, INDEX idx (x) TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>SYSTEM STOP MERGES index_analysis_cpu_workload</fill_query>
+    <fill_query>INSERT INTO index_analysis_cpu_workload SELECT number FROM numbers(5000000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 5000000, min_insert_block_size_rows = 5000000</fill_query>
+    <fill_query>ALTER TABLE index_analysis_cpu_workload ATTACH PARTITION tuple() FROM index_analysis_cpu_workload</fill_query>
+    <fill_query>ALTER TABLE index_analysis_cpu_workload ATTACH PARTITION tuple() FROM index_analysis_cpu_workload</fill_query>
+    <fill_query>SELECT throwIf(count() != 4, 'index_analysis_cpu_workload: expected 4 parts') FROM system.parts WHERE active AND database = currentDatabase() AND table = 'index_analysis_cpu_workload'</fill_query>
+
+    <!-- The index excludes every granule, so the query is its analysis -->
+    <query>SELECT count() FROM index_analysis_cpu_workload WHERE sipHash64(x) = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS index_analysis_cpu_workload</drop_query>
+    <drop_query>DROP WORKLOAD IF EXISTS perf_index_analysis</drop_query>
+    <drop_query>DROP RESOURCE IF EXISTS perf_index_analysis_cpu</drop_query>
+</test>

@@ -21,6 +21,7 @@
 #include <Processors/Formats/Impl/TabSeparatedRowInputFormat.h>
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 
+#include <algorithm>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -318,7 +319,8 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
             do
             {
                 format_reader->skipFieldDelimiter();
-                format_reader->skipField(file_column++);
+                format_reader->skipField(file_column);
+                ++file_column;
             }
             while (!format_reader->checkForEndOfRow());
         }
@@ -486,7 +488,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDeserializeField(cons
 }
 
 template <typename FormatReaderImpl>
-bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out)
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number, bool is_errors_record)
 {
     if (in->eof())
     {
@@ -497,7 +499,9 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
     if (!format_reader->tryParseSuffixWithDiagnosticInfo(out))
         return false;
 
-    if (likely(getRowNum() != 0) && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
+    /// Same as `readRow`: row 1 is preceded by the delimiter only after a header.
+    if (likely(row_number != 1 || with_names || with_types || is_header_detected || is_errors_record)
+        && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
         return false;
 
     if (!format_reader->parseRowStartWithDiagnosticInfo(out))
@@ -541,8 +545,15 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::isGarbageAfterField(size
 template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBuffer(ReadBuffer & in_)
 {
-    format_reader->setReadBuffer(in_);
     IInputFormat::setReadBuffer(in_);
+    format_reader->setReadBuffer(*in);
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMWrapping(ReadBuffer & in_)
+{
+    IInputFormat::setReadBufferWithoutBOMWrapping(in_);
+    format_reader->setReadBuffer(*in);
 }
 
 std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)
@@ -633,8 +644,15 @@ void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracki
 
     const auto & [first_row_values, first_row_types] = *first_row;
 
-    /// The first row contains non String elements, it cannot be a header.
-    if (!checkIfAllTypesAreString(first_row_types))
+    /// A literal empty TSV field can infer String, but using it as a name would drop the column.
+    const auto rule = format_reader->getEscapingRule();
+    const bool has_empty_field = (rule == FormatSettings::EscapingRule::Escaped || rule == FormatSettings::EscapingRule::Raw)
+        && std::ranges::any_of(first_row_values, [](const auto & field) { return field.empty(); });
+    /// With the JSON escaping rule, unquoted values (objects, big integers) can be inferred as String, but they cannot be column names.
+    const bool has_unquoted_json = rule == FormatSettings::EscapingRule::JSON
+        && std::ranges::any_of(first_row_values, [](const String & value) { return !value.starts_with('"'); });
+
+    if (has_empty_field || has_unquoted_json || !checkIfAllTypesAreString(first_row_types))
     {
         buffered_types = first_row_types;
         return;
@@ -738,7 +756,7 @@ VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesF
     for (const auto & field : fields)
     {
         ReadBufferFromString field_buf(field);
-        names.emplace_back(readStringByEscapingRule(field_buf, escaping_rule, format_settings));
+        names.emplace_back(readStringOrFieldByEscapingRule(field_buf, escaping_rule, format_settings));
     }
     return names;
 }
