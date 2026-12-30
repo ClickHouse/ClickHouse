@@ -35,6 +35,8 @@ p	n.b
 1	[]
 p
 1
+p
+1
 Wide: DROP IF EXISTS
 p	x
 1	9
@@ -115,6 +117,8 @@ p	n.c
 1	[]
 p	n.b
 1	[]
+p
+1
 p
 1
 Compact: DROP IF EXISTS

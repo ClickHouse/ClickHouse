@@ -2388,7 +2388,11 @@ void AlterCommands::expandNestedGroups(const StoragePtr & table, ContextPtr cont
 
         if (members.empty())
         {
-            command.applyToColumns(columns, context, /*share_nested_offsets=*/true);
+            /// `prepare` ignores a conditional command by the columns before the ALTER.
+            const bool in_table = metadata->columns.has(command.column_name)
+                || (command.type != AlterCommand::DROP_COLUMN && metadata->columns.hasNested(command.column_name));
+            if (command.type == AlterCommand::ADD_COLUMN ? !(command.if_not_exists && in_table) : (!command.if_exists || in_table))
+                command.applyToColumns(columns, context, /*share_nested_offsets=*/true);
             expanded.push_back(std::move(command));
             continue;
         }
