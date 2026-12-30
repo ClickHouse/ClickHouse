@@ -5132,7 +5132,7 @@ void Server::createServers(
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ false);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 /// The receive timeout is set by the handler of a connection, see `KafkaHandler::run`.
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 KafkaBroker::BrokerSettings kafka_settings;
@@ -5157,9 +5157,8 @@ void Server::createServers(
             port_name = "kafka_port_secure";
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-#if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 /// The receive timeout is set by the handler of a connection, see `KafkaHandler::run`.
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 KafkaBroker::BrokerSettings kafka_settings;
@@ -5175,10 +5174,6 @@ void Server::createServers(
                          socket,
                          makeServerParams(server_settings),
                          connection_filter));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for the Kafka protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
 
