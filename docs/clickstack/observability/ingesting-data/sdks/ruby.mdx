@@ -1,5 +1,4 @@
 ---
-slug: /clickstack/observability/ingesting-data/sdks/ruby
 description: 'Ruby on Rails setup and configuration for ClickHouse Observability and self-managed deployments.'
 title: 'Ruby on Rails'
 doc_type: 'guide'
@@ -10,6 +9,8 @@ sidebarTitle: 'Ruby on Rails'
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
 
 Use the OpenTelemetry Ruby SDK to send traces to ClickHouse Observability.
 
@@ -28,12 +29,15 @@ Configure [OTLP export over HTTP](https://opentelemetry.io/docs/languages/ruby/e
 
 <BetaBadge label="Beta offering" />
 
-Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
+<ManagedTelemetryCredentials />
+
+Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-ruby-app'
 ```
 
 </Tab>
@@ -45,6 +49,7 @@ Use your collector's OTLP HTTP endpoint and ingestion key. Use `http://` instead
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_COLLECTOR_HOST:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-ruby-app'
 ```
 
 </Tab>
@@ -52,6 +57,6 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 
 ## Verify ingestion {#verify-ingestion}
 
-Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and find your application's service name in Traces.
+Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and search Traces for `my-ruby-app` (or the service name you configured).
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Ruby documentation](https://opentelemetry.io/docs/languages/ruby/).
