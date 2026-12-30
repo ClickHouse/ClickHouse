@@ -4,6 +4,7 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
@@ -183,11 +184,15 @@ ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 
 ActionsDAG ProjectionPlanner::buildKeysAndArgumentsActions()
 {
-    QueryTreeNodes expressions{query_tree->as<QueryNode &>().getGroupByNode()};
+    QueryTreeNodes expressions = query_tree->as<QueryNode &>().getGroupBy().getNodes();
     for (const auto & aggregate_function_node : collectAggregateFunctionNodes(query_tree))
-        expressions.push_back(aggregate_function_node->as<FunctionNode &>().getArgumentsNode());
+    {
+        const auto & arguments = aggregate_function_node->as<FunctionNode &>().getArguments().getNodes();
+        expressions.insert(expressions.end(), arguments.begin(), arguments.end());
+    }
 
-    return buildActions(expressions);
+    /// Visit one list so the planner indexes the actions DAG only once.
+    return buildActions({std::make_shared<ListNode>(std::move(expressions))});
 }
 
 ActionsDAG ProjectionPlanner::buildBeforeAggregationActions(ActionsDAG::NodeRawConstPtrs & stored_keys)
