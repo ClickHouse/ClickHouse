@@ -125,12 +125,13 @@ protected:
 
     LoadTaskPtr startup_atomic_database_task TSA_GUARDED_BY(mutex);
 
+    void assertNoUnfinishedExchangeUnlocked() const TSA_REQUIRES(mutex);
+
 private:
     void exchangeMetadataFiles(
         DatabaseAtomic & other_db, const DiskPtr & disk, const String & old_path, const String & new_path, const Strings & record_paths)
         TSA_NO_THREAD_SAFETY_ANALYSIS;
     void finishInterruptedExchanges() const;
-    void assertNoUnfinishedExchangeUnlocked() const TSA_REQUIRES(mutex);
 
     /// Set when an exchange failed and its undo may have left the metadata files half exchanged.
     String unfinished_exchange TSA_GUARDED_BY(mutex);
