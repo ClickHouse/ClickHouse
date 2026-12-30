@@ -1,0 +1,34 @@
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+-- no-replicated-database, no-shared-merge-tree: relies on mutations held on a single replica
+
+-- A change of a type from `Nullable` replaces NULLs by the `DEFAULT` of the column. If the `DEFAULT` reads other columns, it is refused
+-- while a mutation is unfinished, because any mutation or merge that rewrites the part could replace the NULLs too early.
+
+SET mutations_sync = 0;
+
+{% for engine in ["MergeTree", "ReplicatedMergeTree('/clickhouse/tables/{database}/t_modify_default', '1')"] -%}
+{% for min_bytes_for_wide_part in [0, 1000000000] -%}
+
+DROP TABLE IF EXISTS t_modify_default SYNC;
+CREATE TABLE t_modify_default (id UInt64, a Nullable(UInt64), b UInt64, c Nullable(UInt64))
+ENGINE = {{ engine }} ORDER BY id SETTINGS min_bytes_for_wide_part = {{ min_bytes_for_wide_part }};
+INSERT INTO t_modify_default VALUES (1, NULL, 10, NULL), (2, 5, 10, 3);
+
+SYSTEM STOP MERGES t_modify_default;
+ALTER TABLE t_modify_default UPDATE b = 20 WHERE 1;
+ALTER TABLE t_modify_default MODIFY COLUMN a UInt64 DEFAULT b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+-- The type is not changed yet, so nothing is replaced.
+ALTER TABLE t_modify_default MODIFY COLUMN a Nullable(UInt64) DEFAULT b;
+ALTER TABLE t_modify_default MODIFY COLUMN a UInt64 SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+-- A constant does not depend on the order.
+ALTER TABLE t_modify_default MODIFY COLUMN c UInt64 DEFAULT 7 SETTINGS alter_sync = 0;
+ALTER TABLE t_modify_default MODIFY COLUMN c UInt64 DEFAULT b SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+
+SYSTEM START MERGES t_modify_default;
+ALTER TABLE t_modify_default UPDATE b = 0 WHERE 0 SETTINGS mutations_sync = 2;
+ALTER TABLE t_modify_default MODIFY COLUMN a UInt64 SETTINGS alter_sync = 2;
+SELECT id, a, b, c FROM t_modify_default ORDER BY id;
+DROP TABLE t_modify_default SYNC;
+
+{% endfor -%}
+{% endfor -%}

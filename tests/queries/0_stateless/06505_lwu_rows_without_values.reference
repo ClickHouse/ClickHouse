@@ -1,0 +1,68 @@
+v1
+both columns are missing
+1	5	1005
+2	200	1200
+3	300	1300
+4	400	1400
+1	1005
+3	1300
+4	1400
+1	1005
+the dependent column is patched in other rows
+1	5	1005
+2	6	7
+3	6	1006
+4	400	1400
+the default is not evaluated in the rows with values
+1	5
+2	6
+3	33
+4	400
+nulls and values written before the change of the type
+1	10	UInt64
+2	7	UInt64
+3	7	UInt64
+4	40	UInt64
+1	10	5	1005	5
+2	50	6	7	6
+3	7	6	1006	33
+4	40	400	1400	400
+materialized
+1	10	5	1005	5
+2	50	6	7	6
+3	7	6	1006	33
+4	40	400	1400	400
+v2
+both columns are missing
+1	5	1005
+2	200	1200
+3	300	1300
+4	400	1400
+1	1005
+3	1300
+4	1400
+1	1005
+the dependent column is patched in other rows
+1	5	1005
+2	6	7
+3	6	1006
+4	400	1400
+the default is not evaluated in the rows with values
+1	5
+2	6
+3	33
+4	400
+nulls and values written before the change of the type
+1	10	UInt64
+2	7	UInt64
+3	7	UInt64
+4	40	UInt64
+1	10	5	1005	5
+2	50	6	7	6
+3	7	6	1006	33
+4	40	400	1400	400
+materialized
+1	10	5	1005	5
+2	50	6	7	6
+3	7	6	1006	33
+4	40	400	1400	400

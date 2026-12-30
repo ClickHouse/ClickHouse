@@ -21,6 +21,23 @@ NameSet injectRequiredColumns(
     bool with_subcolumns,
     Names & columns);
 
+/// The columns of the table that are read in addition to `columns` to evaluate `DEFAULT` expressions in the part.
+Names getColumnsRequiredForDefaults(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const StorageSnapshotPtr & storage_snapshot,
+    const Names & columns);
+
+/// Whether the column may have NULLs written before `ALTER MODIFY COLUMN` to a type without NULLs. They are replaced by its `DEFAULT`.
+bool mayHaveNullsToFill(
+    const DataTypePtr & type, const DataTypePtr & type_in_part, const AlterConversions * alter_conversions, const String & name_in_storage);
+
+/// The type of the column of the table in the part, or null if it is not stored there or a pending mutation drops it.
+DataTypePtr tryGetStoredColumnType(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversions & alter_conversions,
+    const String & name_in_storage,
+    bool share_nested_offsets);
+
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
 /// Otherwise they are computed by their default expressions from the column data.
 ///

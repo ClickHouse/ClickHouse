@@ -1,0 +1,81 @@
+-- An on-fly mutation sees the patches that are older than the mutation, and the newer patches are applied to its result.
+
+SET enable_lightweight_update = 1, alter_sync = 0, mutations_sync = 0, apply_mutations_on_fly = 1;
+
+{% for version in ['v1', 'v2'] -%}
+
+SELECT '{{ version }}';
+
+DROP TABLE IF EXISTS t_lwu_order SYNC;
+
+CREATE TABLE t_lwu_order (id UInt64, a UInt64, b UInt64, v String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, patch_parts_version = '{{ version }}';
+
+SYSTEM STOP MERGES t_lwu_order;
+INSERT INTO t_lwu_order VALUES (1, 10, 20, 'x'), (2, 11, 21, '7'), (3, 12, 22, 'x'), (4, 13, 23, '8');
+
+SELECT 'the step that reads the deletion mask has no version';
+DELETE FROM t_lwu_order WHERE id = 4 SETTINGS lightweight_delete_mode = 'lightweight_update_force';
+UPDATE t_lwu_order SET b = 30 WHERE id = 1;
+ALTER TABLE t_lwu_order UPDATE a = b + 1 WHERE id != 3;
+UPDATE t_lwu_order SET b = 17 WHERE 1;
+SELECT id, a, b FROM t_lwu_order ORDER BY id;
+SELECT id, a FROM t_lwu_order ORDER BY id;
+
+SELECT 'the default of a missing column is evaluated for the version of each mutation';
+ALTER TABLE t_lwu_order ADD COLUMN d UInt64 DEFAULT b * 2;
+ALTER TABLE t_lwu_order UPDATE a = d WHERE id = 3;
+UPDATE t_lwu_order SET b = 18 WHERE id != 2;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id;
+
+SELECT 'the old values of the column are not read';
+ALTER TABLE t_lwu_order UPDATE d = 28 WHERE 1;
+UPDATE t_lwu_order SET d = 5 WHERE id = 2;
+ALTER TABLE t_lwu_order UPDATE a = d + 1 WHERE id != 1;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id;
+SELECT id, a FROM t_lwu_order ORDER BY id;
+
+SELECT 'materialized';
+SYSTEM START MERGES t_lwu_order;
+ALTER TABLE t_lwu_order DELETE WHERE id = 0 SETTINGS mutations_sync = 2;
+SELECT id, a, b, d FROM t_lwu_order ORDER BY id SETTINGS apply_mutations_on_fly = 0, apply_patch_parts = 0;
+
+SELECT 'overwritten values are not converted';
+SYSTEM STOP MERGES t_lwu_order;
+UPDATE t_lwu_order SET v = 'y' WHERE id = 2;
+ALTER TABLE t_lwu_order UPDATE v = '100' WHERE 1;
+UPDATE t_lwu_order SET v = '200' WHERE id = 3;
+ALTER TABLE t_lwu_order MODIFY COLUMN v UInt64;
+SELECT id, v, toTypeName(v) FROM t_lwu_order ORDER BY id;
+
+DROP TABLE t_lwu_order SYNC;
+
+{% endfor -%}
+
+{% for part_type, min_bytes_for_wide_part in [('wide', 0), ('compact', 1000000000)] -%}
+
+SELECT 'flattened Nested columns, {{ part_type }} part';
+
+CREATE TABLE t_lwu_order (id UInt64, `n.a` Array(UInt64), `n.b` Array(UInt64), `n.c` Array(String), x Array(UInt64), r1 Array(UInt64), r2 Array(UInt64), r3 Array(UInt64))
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = {{ min_bytes_for_wide_part }}, share_nested_offsets = 1;
+
+SYSTEM STOP MERGES t_lwu_order;
+INSERT INTO t_lwu_order VALUES (1, [1], [3], ['7'], [10], [], [], []), (2, [1], [4], ['8'], [10], [], [], []);
+ALTER TABLE t_lwu_order ADD COLUMN d Array(UInt64) DEFAULT `n.a`, ADD COLUMN `n.d` Array(UInt64) DEFAULT x;
+ALTER TABLE t_lwu_order UPDATE r1 = `n.a`, r2 = d, r3 = `n.d` WHERE 1;
+UPDATE t_lwu_order SET `n.a` = [2], x = [20] WHERE id = 1;
+SELECT id, r1 FROM t_lwu_order ORDER BY id;
+SELECT id, r2 FROM t_lwu_order ORDER BY id;
+SELECT id, r3 FROM t_lwu_order ORDER BY id;
+SELECT id, `n.a`, x, r1, r2, r3 FROM t_lwu_order ORDER BY id;
+
+ALTER TABLE t_lwu_order UPDATE `n.b` = [5] WHERE 1;
+UPDATE t_lwu_order SET `n.b` = [6], `n.c` = ['9'] WHERE id = 2;
+ALTER TABLE t_lwu_order MODIFY COLUMN `n.c` Array(UInt64);
+SELECT id, `n.b`, `n.c` FROM t_lwu_order ORDER BY id;
+
+DROP TABLE t_lwu_order SYNC;
+
+{% endfor -%}

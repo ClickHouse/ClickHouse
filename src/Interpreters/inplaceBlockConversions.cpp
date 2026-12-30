@@ -10,6 +10,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -30,6 +31,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Columns/ColumnsCommon.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -42,6 +44,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/castColumn.h>
 #include <Functions/FunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -775,6 +778,50 @@ void performRequiredConversions(Block & block, const NamesAndTypesList & require
     }
 }
 
+void setRowsOfColumn(Block & rows_of_columns, const String & column_name, PaddedPODArray<UInt8> && rows)
+{
+    if (rows_of_columns.has(column_name))
+        rows_of_columns.erase(column_name);
+
+    if (countBytesInFilter(rows) != 0)
+    {
+        auto column = ColumnUInt8::create();
+        column->getData() = std::move(rows);
+        rows_of_columns.insert({std::move(column), make_intrusive<DataTypeUInt8>(), column_name});
+    }
+}
+
+ColumnPtr convertColumnInRows(ColumnWithTypeAndName column, const DataTypePtr & type, PaddedPODArray<UInt8> & rows)
+{
+    if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
+    {
+        auto full_column = removeSpecialRepresentations(column.column->convertToFullColumnIfConst())->convertToFullColumnIfLowCardinality();
+        const auto & nullable_column = assert_cast<const ColumnNullable &>(*full_column);
+
+        if (auto null_map = nullable_column.tryGetNullMapData())
+        {
+            for (size_t i = 0; i < rows.size(); ++i)
+                rows[i] = rows[i] && !(*null_map)[i];
+        }
+
+        column.column = nullable_column.getNestedColumnPtr();
+        column.type = removeNullable(removeLowCardinality(column.type));
+    }
+
+    if (column.type->equals(*type))
+        return column.column;
+
+    /// A value that is not used may be not convertible.
+    const size_t num_rows_to_convert = countBytesInFilter(rows);
+    if (num_rows_to_convert == rows.size())
+        return castColumn(column, type);
+
+    column.column = column.column->filter(rows, num_rows_to_convert);
+    auto result = IColumn::mutate(castColumn(column, type)->convertToFullColumnIfConst());
+    result->expand(rows, /*inverted=*/ false);
+    return result;
+}
+
 static bool needConvertAnyNullToDefault(const Block & header, const NamesAndTypesList & required_columns, const ColumnsDescription & columns)
 {
     for (const auto & required_column : required_columns)
@@ -861,6 +908,80 @@ NameSet getColumnsReadByDefault(
         }
     }
     return result;
+}
+
+ActionsDAG evaluateMissingDefaultsAndFillRows(
+    const Block & header,
+    const NamesAndTypesList & required_columns,
+    const ColumnsDescription & columns,
+    ContextPtr context,
+    const NameToNameMap & rows_to_fill)
+{
+    const auto column_defaults = columns.getDefaults();
+    const auto if_function = FunctionFactory::instance().get("if", context);
+
+    Block available_columns;
+    for (const auto & column : header)
+        if (!rows_to_fill.contains(column.name))
+            available_columns.insert(column);
+
+    ActionsDAG dag(header.getNamesAndTypesList());
+
+    auto add_missing_columns = [&](const NamesAndTypesList & missing_columns)
+    {
+        /// A constant is calculated again, because it is not a constant for the expressions that read it as a column.
+        std::erase_if(dag.getOutputs(), [](const auto * output) { return output->type != ActionsDAG::ActionType::INPUT && output->column; });
+
+        Block block;
+        for (const auto * output : dag.getOutputs())
+            block.insert({nullptr, output->result_type, output->result_name});
+
+        auto expr_list = defaultRequiredExpressions(block, missing_columns, columns, /*null_as_default=*/ false, /*nested_sizes_sources=*/ {});
+        if (auto missing_columns_dag = createExpressionsAnalyzer(block, expr_list, /*save_unneeded_columns=*/ true, context, columns))
+        {
+            dag.mergeInplace(createSubcolumnsExtractionActions(block, missing_columns_dag->getRequiredColumnsNames(), context, &columns));
+            dag.mergeInplace(std::move(*missing_columns_dag));
+        }
+    };
+
+    NameSet filled_columns;
+    std::function<void(const String &)> fill_rows = [&](const String & name)
+    {
+        checkStackSize();
+
+        if (!filled_columns.insert(name).second)
+            return;
+
+        const auto * values = &dag.findInOutputs(name);
+        const ActionsDAG::Node * default_values = nullptr;
+        const auto & type = values->result_type;
+
+        if (column_defaults.contains(name))
+        {
+            auto read_columns = getColumnsReadByDefault(name, columns, column_defaults, available_columns);
+            for (const auto & [other_name, _] : rows_to_fill)
+                if (read_columns.contains(other_name) || read_columns.contains(Nested::extractTableName(other_name)))
+                    fill_rows(other_name);
+
+            dag.removeFromOutputs(name);
+            add_missing_columns({{name, type}});
+            default_values = &dag.findInOutputs(name);
+        }
+        else
+        {
+            default_values = &dag.addColumn(type->createColumnConstWithDefaultValue(0), type, "default_value");
+        }
+
+        const auto & rows = dag.findInOutputs(rows_to_fill.at(name));
+        const auto & filled = dag.addFunction(if_function, {&rows, default_values, values}, /*result_name=*/ {});
+        dag.addOrReplaceInOutputs(dag.addCast(filled, type, name, context));
+    };
+
+    for (const auto & [name, _] : rows_to_fill)
+        fill_rows(name);
+
+    add_missing_columns(required_columns);
+    return dag;
 }
 
 NameToNameMap getNestedSizesSources(

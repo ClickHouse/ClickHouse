@@ -3,6 +3,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -10,6 +11,8 @@ namespace DB
 struct StorageInMemoryMetadata;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
+struct StorageSnapshot;
+using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
 /// Alter conversions which should be applied on-fly for part.
 /// Built from of the most recent mutation commands for part.
@@ -68,6 +71,13 @@ public:
     /// pending drop or rename of an indexed name makes the index unusable until it is materialized.
     [[nodiscard]] NameSet getColumnsInvalidatingIndexes() const;
     [[nodiscard]] const NameSet & getColumnsUpdatedInPatches() const { return columns_updated_in_patches; }
+
+    /// Whether a patch part has the column in a type other than `type_in_part`, which is null if the part does not store it.
+    /// Then the value of a row comes from the part, from a patch or from the `DEFAULT` of the column, and only the whole
+    /// column tells which one (a subcolumn does not show a NULL written before `ALTER MODIFY COLUMN` to a type without NULLs).
+    [[nodiscard]] bool isPatchedInAnotherType(const String & column_name, const DataTypePtr & type_in_part) const;
+    /// Whether a value of the column in a patch part may be NULL.
+    [[nodiscard]] bool isNullableInPatches(const String & column_name) const;
     /// Columns an index over cannot read correctly regardless of how its granules were typed, as opposed
     /// to a value-preserving type change (ALTER MODIFY COLUMN): ALTER UPDATE, patches, a pending drop
     /// (the reader returns defaults) or a pending rename (the name now reads another column). The
@@ -77,6 +87,8 @@ public:
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
+    /// Whether `getMutationSteps` may return steps.
+    [[nodiscard]] bool mayHaveMutationSteps() const { return hasMutations() || (modified_column && hasPatches()); }
     [[nodiscard]] bool hasLightweightDelete() const;
     /// True if a pending ALTER DELETE filters out rows on read without touching any column.
     /// Such a delete is not reflected in all_updated_columns or _row_exists, so callers that
@@ -86,10 +98,11 @@ public:
 
     /// Returns prewhere expression steps to apply
     /// mutations that affect columns from @read_columns.
+    /// A pending ALTER MODIFY COLUMN is one of the steps if the values that it writes depend on its place among the updates.
     [[nodiscard]] PrewhereExprSteps getMutationSteps(
         const IMergeTreeDataPartInfoForReader & part_info,
         const NamesAndTypesList & read_columns,
-        const StorageMetadataPtr & metadata_snapshot,
+        const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context) const;
 
     [[nodiscard]] PatchPartsForReader getAllPatches() const { return patch_parts; }
@@ -107,9 +120,17 @@ private:
     };
 
     [[nodiscard]] MutationChainForRead buildMutationChainForRead(
+        const IMergeTreeDataPartInfoForReader & part_info,
         const NamesAndTypesList & read_columns,
-        const StorageMetadataPtr & metadata_snapshot,
+        const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context) const;
+
+    /// ALTER MODIFY COLUMN replaces the NULLs that the new type cannot hold by the `DEFAULT` as of the version of the ALTER.
+    /// Returns the columns that the `DEFAULT` reads if they may be updated on the fly before or after that, otherwise an empty set.
+    [[nodiscard]] NameSet getUpdatedInputsOfModifiedColumn(
+        const IMergeTreeDataPartInfoForReader & part_info,
+        const MutationChainForRead & chain,
+        const StorageSnapshotPtr & storage_snapshot) const;
 
     /// Returns a chain of actions that can be
     /// applied to block to execute mutation commands
@@ -144,13 +165,18 @@ private:
     /// All mutations commands that should be applied.
     MutationCommands mutation_commands;
 
-    /// The version of first ALTER MODIFY COLUMN command.
-    std::optional<UInt64> version_of_alter_mutation;
-
     /// The number of ALTER MODIFY COLUMN commands.
     /// Applying on-fly mutations is not supported
     /// in presence of more than one of such commands.
     size_t number_of_alter_mutations = 0;
+
+    /// The column of the pending ALTER MODIFY COLUMN. It cannot be renamed or dropped until the mutation is finished.
+    struct ModifiedColumn
+    {
+        String name;
+        std::optional<UInt64> mutation_version;
+    };
+    std::optional<ModifiedColumn> modified_column;
 
     /// Names of columns which are updated by mutation commands.
     /// Used to check dependencies for ALTERs, lightweight deletes and MATERIALIZED columns
@@ -164,6 +190,9 @@ private:
 
     /// Non virtual columns stored in patches.
     NameSet columns_updated_in_patches;
+
+    /// The different types of these columns in patches.
+    UnorderedMapWithMemoryTracking<String, DataTypes> types_in_patches;
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;

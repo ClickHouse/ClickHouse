@@ -1,0 +1,260 @@
+-- Reads of columns with a pending `ALTER MODIFY COLUMN`, an on-fly mutation or a missing `DEFAULT`, with and without patches.
+
+SET enable_lightweight_update = 1, alter_sync = 0, mutations_sync = 0, alter_update_mode = 'heavy';
+
+{% for version in ['v1', 'v2'] -%}
+{% set settings = "enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0, patch_parts_version = '" ~ version ~ "'" -%}
+
+SELECT '{{ version }}';
+DROP TABLE IF EXISTS t_lwu_pending SYNC;
+
+SELECT 'an input that is missing in the part is patched';
+CREATE TABLE t_lwu_pending (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending SELECT number, number FROM numbers(3);
+ALTER TABLE t_lwu_pending ADD COLUMN y UInt64 DEFAULT 5, ADD COLUMN a UInt64 DEFAULT y + 1, ADD COLUMN b UInt64 DEFAULT x + 1;
+UPDATE t_lwu_pending SET y = 100, x = 100 WHERE id = 1;
+SELECT id, x, y, a, b FROM t_lwu_pending ORDER BY id;
+UPDATE t_lwu_pending SET a = 0 WHERE id = 2;
+ALTER TABLE t_lwu_pending MATERIALIZE COLUMN a SETTINGS mutations_sync = 2;
+SELECT id, y, a FROM t_lwu_pending ORDER BY id SETTINGS apply_patch_parts = 0;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'an old patch with NULL and with a value that is overwritten';
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2), (3);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending ADD COLUMN c Nullable(String) DEFAULT '[7]';
+UPDATE t_lwu_pending SET c = 'invalid' WHERE id = 1;
+UPDATE t_lwu_pending SET c = '[5,6]' WHERE id = 1;
+UPDATE t_lwu_pending SET c = NULL WHERE id = 2;
+ALTER TABLE t_lwu_pending MODIFY COLUMN c String DEFAULT '[8]';
+SELECT id, c FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending ADD COLUMN c String DEFAULT '[7]';
+UPDATE t_lwu_pending SET c = 'invalid' WHERE id = 1;
+UPDATE t_lwu_pending SET c = '[5,6]' WHERE id = 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN c Array(UInt8) DEFAULT [7];
+SELECT id, c FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'the part and the patch store different types';
+CREATE TABLE t_lwu_pending (id UInt64, a LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1, '1'), (2, '2');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a Nullable(String);
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_pending' SYNC FORMAT Null;
+UPDATE t_lwu_pending SET a = '42' WHERE id = 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a Nullable(UInt64);
+SELECT id, a FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'an update between an on-fly mutation and a change of the type';
+CREATE TABLE t_lwu_pending (id UInt64, v Int64, w Int64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending SELECT number, 0, 0 FROM numbers(4);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE w = 1 WHERE id = 1;
+UPDATE t_lwu_pending SET v = 10 WHERE id IN (1, 2);
+ALTER TABLE t_lwu_pending MODIFY COLUMN v String;
+SELECT id, v, w FROM t_lwu_pending ORDER BY id SETTINGS apply_mutations_on_fly = 1;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'an overwritten value of the part or of an older patch in another type is not converted';
+CREATE TABLE t_lwu_pending (id UInt64, v LowCardinality(String)) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1, 'bad'), (2, 'bad'), (3, '3');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN v String;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_pending' SYNC FORMAT Null;
+UPDATE t_lwu_pending SET v = '42' WHERE id = 1;
+UPDATE t_lwu_pending SET v = 'bad' WHERE id = 2;
+ALTER TABLE t_lwu_pending MODIFY COLUMN v Nullable(String);
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lwu_pending' SYNC FORMAT Null;
+UPDATE t_lwu_pending SET v = '43' WHERE id = 2;
+ALTER TABLE t_lwu_pending MODIFY COLUMN v UInt64 DEFAULT 0;
+SELECT id, v FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'columns of the table are named as the internal ones';
+CREATE TABLE t_lwu_pending (id UInt64, __rows_to_fill_a UInt8, __rows_to_fill_a_ String) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1, 1, 'x'), (2, 0, 'y');
+ALTER TABLE t_lwu_pending ADD COLUMN a UInt64 DEFAULT __rows_to_fill_a + 7;
+UPDATE t_lwu_pending SET a = 42 WHERE id = 1;
+SELECT * FROM t_lwu_pending ORDER BY id;
+INSERT INTO t_lwu_pending (id, a, __rows_to_fill_a) VALUES (3, 43, 1);
+SELECT * FROM t_lwu_pending WHERE id = 3;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'aliases in the defaults are named as the internal column and function';
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2);
+ALTER TABLE t_lwu_pending
+    ADD COLUMN a UInt64 DEFAULT (7 AS __rows_to_fill_a),
+    ADD COLUMN b UInt64 DEFAULT length(arrayMap(((x, y, z) -> y) AS if, [1], [2], [3])),
+    ADD COLUMN c UInt64 DEFAULT 5,
+    ADD COLUMN d UInt64 DEFAULT (0 AS __rows_to_fill_c) + 1;
+UPDATE t_lwu_pending SET a = 42, b = 43, c = 44 WHERE id = 1;
+SELECT id, a FROM t_lwu_pending ORDER BY id;
+SELECT id, b FROM t_lwu_pending ORDER BY id;
+SELECT id, c, d FROM t_lwu_pending ORDER BY id;
+ALTER TABLE t_lwu_pending MATERIALIZE COLUMN a SETTINGS mutations_sync = 2;
+ALTER TABLE t_lwu_pending MATERIALIZE COLUMN b SETTINGS mutations_sync = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id SETTINGS apply_patch_parts = 0;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'a default reads a subcolumn of a missing column that is patched';
+CREATE TABLE t_lwu_pending (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1), (2);
+ALTER TABLE t_lwu_pending ADD COLUMN t Tuple(x UInt64, y String) DEFAULT (id, 'z'), ADD COLUMN s UInt64 DEFAULT t.x + 1, ADD COLUMN r UInt64 DEFAULT t.x + s;
+UPDATE t_lwu_pending SET t = (5, 'a') WHERE id = 1;
+UPDATE t_lwu_pending SET s = 100 WHERE id = 2;
+SELECT s FROM t_lwu_pending ORDER BY id;
+SELECT id, t, s, r FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'the default that replaces NULL is evaluated from the values at the time of the change of the type';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(UInt64), b UInt64) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1, NULL, 10), (2, 5, 10), (3, NULL, 10), (4, 7, 10);
+ALTER TABLE t_lwu_pending ADD COLUMN c UInt64 DEFAULT a + b;
+SYSTEM STOP MERGES t_lwu_pending;
+UPDATE t_lwu_pending SET b = 20 WHERE id = 3;
+UPDATE t_lwu_pending SET a = NULL WHERE id = 4;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+UPDATE t_lwu_pending SET b = 30 WHERE id IN (1, 3, 4);
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+SELECT id, a FROM t_lwu_pending ORDER BY id;
+SELECT id, c FROM t_lwu_pending ORDER BY id;
+SELECT id FROM t_lwu_pending WHERE a = 10 ORDER BY id;
+SYSTEM START MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE c = 0 WHERE 0 SETTINGS mutations_sync = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'a subcolumn of the changed column';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(String), b String) ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }};
+INSERT INTO t_lwu_pending VALUES (1, NULL, 'xy'), (2, 'abc', 'xy');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a String DEFAULT b;
+UPDATE t_lwu_pending SET b = 'updated' WHERE 1;
+SELECT id, a.size FROM t_lwu_pending ORDER BY id;
+SELECT id, a, a.size, b FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+{% endfor -%}
+
+SELECT 'the default that replaces NULL reads another column';
+CREATE TABLE t_lwu_pending (id UInt64, s Nullable(String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_lwu_pending VALUES (0, NULL), (1, 'a');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN s String DEFAULT concat('d', toString(id));
+SELECT s FROM t_lwu_pending ORDER BY s;
+SELECT id FROM t_lwu_pending WHERE s = 'd0';
+DROP TABLE t_lwu_pending SYNC;
+
+SET apply_mutations_on_fly = 1;
+
+SELECT 'a default reads a column updated on the fly';
+CREATE TABLE t_lwu_pending (id UInt64, tup Tuple(a String)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, ('abc'));
+ALTER TABLE t_lwu_pending ADD COLUMN a UInt32 DEFAULT 0, ADD COLUMN z UInt32 DEFAULT a + 1, ADD COLUMN x UInt64;
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE a = 5 WHERE 1;
+SELECT z FROM t_lwu_pending;
+SELECT a, z FROM t_lwu_pending;
+
+SELECT 'a step reads no columns';
+SELECT a FROM t_lwu_pending;
+
+SELECT 'a subcolumn is read by a mutation and by the query';
+ALTER TABLE t_lwu_pending UPDATE x = length(tup.a) WHERE 1;
+SELECT id, x, tup.a FROM t_lwu_pending;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'overwritten values of a column with a dotted name are not converted';
+CREATE TABLE t_lwu_pending (id UInt64, `n.a` String) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, 'bad');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE `n.a` = toString(['a', 'b']) WHERE 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN `n.a` Array(String);
+SELECT `n.a` FROM t_lwu_pending;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'overwritten values are not converted if the update reads a missing column';
+CREATE TABLE t_lwu_pending (id UInt64, v String, w String) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, 'bad', '5');
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending ADD COLUMN d UInt64 DEFAULT toUInt64(w), ADD COLUMN e UInt64 DEFAULT throwIf(id = 1);
+ALTER TABLE t_lwu_pending UPDATE v = toString(d + 100), e = 1 WHERE 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN v UInt64;
+SELECT v, d FROM t_lwu_pending;
+SELECT v, d, e, w FROM t_lwu_pending;
+SELECT v FROM t_lwu_pending;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'the default that replaces NULL does not depend on the later on-fly mutations';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(UInt64), b UInt64) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, NULL, 10), (2, 5, 10);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+ALTER TABLE t_lwu_pending UPDATE b = a + 100 WHERE 1;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+SELECT a FROM t_lwu_pending ORDER BY id;
+SELECT b FROM t_lwu_pending ORDER BY id;
+SYSTEM START MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE b = 0 WHERE 0 SETTINGS mutations_sync = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'updates of both kinds around the change of the type';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(UInt64), b UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_pending VALUES (1, NULL, 10), (2, 5, 10), (3, NULL, 10);
+SYSTEM STOP MERGES t_lwu_pending;
+UPDATE t_lwu_pending SET b = 20 WHERE id = 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+UPDATE t_lwu_pending SET b = 30 WHERE id = 1;
+ALTER TABLE t_lwu_pending UPDATE b = b + 100 WHERE id IN (1, 3);
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+SELECT a FROM t_lwu_pending ORDER BY id;
+SYSTEM START MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending UPDATE b = 0 WHERE 0 SETTINGS mutations_sync = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'overwritten values of the changed column are not converted';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(String), b UInt64) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, 'bad', 10), (2, NULL, 10);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+ALTER TABLE t_lwu_pending UPDATE a = b + 1 WHERE 1;
+ALTER TABLE t_lwu_pending UPDATE b = 20 WHERE 1;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'different columns are filled in different blocks, and a column has the name of an internal one';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(UInt64), a_ Nullable(UInt64), __rows_to_fill_a UInt8)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO t_lwu_pending VALUES (1, NULL, 101, 0), (2, 102, NULL, 0), (3, NULL, NULL, 0);
+SYSTEM STOP MERGES t_lwu_pending;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT 7, MODIFY COLUMN a_ UInt64 DEFAULT 8;
+SELECT * FROM t_lwu_pending ORDER BY id SETTINGS max_threads = 1, max_block_size = 1;
+DROP TABLE t_lwu_pending SYNC;
+
+SELECT 'values of the changed column that later lightweight updates replace are not converted';
+CREATE TABLE t_lwu_pending (id UInt64, a Nullable(String), b UInt64, c UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO t_lwu_pending VALUES (1, 'bad', 10, 0), (2, NULL, 10, 0), (3, 'bad', 10, 0), (4, '5', 10, 0);
+SYSTEM STOP MERGES t_lwu_pending;
+UPDATE t_lwu_pending SET a = 'bad too' WHERE id = 1;
+ALTER TABLE t_lwu_pending MODIFY COLUMN a UInt64 DEFAULT b;
+UPDATE t_lwu_pending SET a = 100 WHERE id IN (1, 3);
+UPDATE t_lwu_pending SET b = 20 WHERE id = 2;
+SELECT id, a, b FROM t_lwu_pending ORDER BY id;
+ALTER TABLE t_lwu_pending UPDATE c = a WHERE 1;
+UPDATE t_lwu_pending SET a = 6 WHERE id IN (3, 4);
+SELECT id, a, b, c FROM t_lwu_pending ORDER BY id;
+SELECT a FROM t_lwu_pending ORDER BY id;
+SELECT id FROM t_lwu_pending WHERE a = 6 ORDER BY id;
+DROP TABLE t_lwu_pending SYNC;

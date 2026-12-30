@@ -92,8 +92,6 @@ struct PatchPartInfoBase
     Names source_parts;
     /// Data version of source part to which this patch is applied.
     Int64 source_data_version = 0;
-    /// If true convert columns from patch to current data types in table metadata.
-    bool perform_alter_conversions = true;
     /// Effective sorting key for applying the patch without the trailing `_block_number`, `_block_offset` columns.
     std::shared_ptr<const KeyDescription> sorting_key;
     /// Rows with equal values of `sorting_key` are sorted by `(_block_number, _block_offset)`.

@@ -4,6 +4,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
+#include <Common/PODArray_fwd.h>
 #include <Storages/ColumnDefault.h>
 
 #include <functional>
@@ -13,6 +14,7 @@ namespace DB
 {
 
 class Block;
+struct ColumnWithTypeAndName;
 class NamesAndTypesList;
 struct NameAndTypePair;
 class ColumnsDescription;
@@ -37,6 +39,10 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default = false);
 
+/// A set of rows for each of several columns is a separate block with `UInt8` columns of the same names.
+/// Replaces the rows of the column in such a block. A column without rows is not stored.
+void setRowsOfColumn(Block & rows_of_columns, const String & column_name, PaddedPODArray<UInt8> && rows);
+
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
 /// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
@@ -49,6 +55,17 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool save_unneeded_columns = true,
     bool null_as_default = false,
     const NameToNameMap & nested_sizes_sources = {});
+
+/// The same for a header where the columns in `rows_to_fill` have only some of the values. Their defaults replace the
+/// others, which are set in the `UInt8` column of the header with the mapped name.
+/// Such a default is analyzed on its own, as if the column was missing, and only its result is combined with the values:
+/// in a common expression, an alias inside the default could hide the column with the rows or the function `if`.
+ActionsDAG evaluateMissingDefaultsAndFillRows(
+    const Block & header,
+    const NamesAndTypesList & required_columns,
+    const ColumnsDescription & columns,
+    ContextPtr context,
+    const NameToNameMap & rows_to_fill);
 
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
@@ -68,6 +85,10 @@ void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnsDescription & columns, bool forbid_default_defaults = false);
+
+/// Converts to @type the values of @column in the rows set in @rows, the other rows of the result are unspecified.
+/// A row with a NULL that @type cannot hold has no value to convert, it is reset in @rows.
+ColumnPtr convertColumnInRows(ColumnWithTypeAndName column, const DataTypePtr & type, PaddedPODArray<UInt8> & rows);
 
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with

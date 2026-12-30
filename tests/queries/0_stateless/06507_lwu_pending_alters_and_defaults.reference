@@ -1,0 +1,194 @@
+v1
+an input that is missing in the part is patched
+0	0	5	6	1
+1	100	100	101	101
+2	2	5	6	3
+0	5	6
+1	100	101
+2	5	0
+an old patch with NULL and with a value that is overwritten
+1	[5,6]
+2	[8]
+3	[8]
+1	[5,6]
+2	[7]
+the part and the patch store different types
+1	42
+2	2
+an update between an on-fly mutation and a change of the type
+0	0	0
+1	10	1
+2	10	0
+3	0	0
+an overwritten value of the part or of an older patch in another type is not converted
+1	42
+2	43
+3	3
+columns of the table are named as the internal ones
+1	1	x	42
+2	0	y	7
+3	1		43
+aliases in the defaults are named as the internal column and function
+1	42
+2	7
+1	43
+2	1
+1	44	1
+2	5	1
+1	42	43
+2	7	1
+a default reads a subcolumn of a missing column that is patched
+6
+100
+1	(5,'a')	6	11
+2	(2,'z')	100	102
+the default that replaces NULL is evaluated from the values at the time of the change of the type
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+1	10
+2	5
+3	20
+4	10
+1	40
+2	15
+3	50
+4	40
+1
+4
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+a subcolumn of the changed column
+1	2
+2	3
+1	xy	2	updated
+2	abc	3	updated
+v2
+an input that is missing in the part is patched
+0	0	5	6	1
+1	100	100	101	101
+2	2	5	6	3
+0	5	6
+1	100	101
+2	5	0
+an old patch with NULL and with a value that is overwritten
+1	[5,6]
+2	[8]
+3	[8]
+1	[5,6]
+2	[7]
+the part and the patch store different types
+1	42
+2	2
+an update between an on-fly mutation and a change of the type
+0	0	0
+1	10	1
+2	10	0
+3	0	0
+an overwritten value of the part or of an older patch in another type is not converted
+1	42
+2	43
+3	3
+columns of the table are named as the internal ones
+1	1	x	42
+2	0	y	7
+3	1		43
+aliases in the defaults are named as the internal column and function
+1	42
+2	7
+1	43
+2	1
+1	44	1
+2	5	1
+1	42	43
+2	7	1
+a default reads a subcolumn of a missing column that is patched
+6
+100
+1	(5,'a')	6	11
+2	(2,'z')	100	102
+the default that replaces NULL is evaluated from the values at the time of the change of the type
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+1	10
+2	5
+3	20
+4	10
+1	40
+2	15
+3	50
+4	40
+1
+4
+1	10	30
+2	5	10
+3	20	30
+4	10	30
+a subcolumn of the changed column
+1	2
+2	3
+1	xy	2	updated
+2	abc	3	updated
+the default that replaces NULL reads another column
+a
+d0
+0
+a default reads a column updated on the fly
+6
+5	6
+a step reads no columns
+5
+a subcolumn is read by a mutation and by the query
+1	3	abc
+overwritten values of a column with a dotted name are not converted
+['a','b']
+overwritten values are not converted if the update reads a missing column
+105	5
+105	5	1	5
+105
+the default that replaces NULL does not depend on the later on-fly mutations
+1	10	110
+2	5	105
+10
+5
+110
+105
+1	10	110
+2	5	105
+updates of both kinds around the change of the type
+1	20	130
+2	5	10
+3	10	110
+20
+5
+10
+1	20	130
+2	5	10
+3	10	110
+overwritten values of the changed column are not converted
+1	11	20
+2	11	20
+different columns are filled in different blocks, and a column has the name of an internal one
+1	7	101	0
+2	102	8	0
+3	7	8	0
+values of the changed column that later lightweight updates replace are not converted
+1	100	10
+2	10	20
+3	100	10
+4	5	10
+1	100	10	100
+2	10	20	10
+3	6	10	100
+4	6	10	5
+100
+10
+6
+6
+3
+4

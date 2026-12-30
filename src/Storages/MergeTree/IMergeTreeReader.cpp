@@ -27,6 +27,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
@@ -460,6 +461,30 @@ bool IMergeTreeReader::mayEvaluateMissingDefaults() const
     return *may_evaluate_missing_defaults;
 }
 
+NameSet IMergeTreeReader::getColumnsReadByDefaults(const NameSet & columns_to_skip, bool are_columns_read) const
+{
+    const auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+    const auto defaults = combined_columns.getDefaults();
+    const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+
+    NameSet result;
+    for (const auto & column : getColumnsOfTable())
+    {
+        const auto & name = column.getNameInStorage();
+        if (columns_to_skip.contains(name) || !defaults.contains(name))
+            continue;
+
+        const auto & type = column.getTypeInStorage();
+        auto type_in_part = type;
+        if (!are_columns_read)
+            type_in_part = alter_conversions ? tryGetStoredColumnType(*data_part_info_for_read, *alter_conversions, name, share_nested) : nullptr;
+
+        if (!type_in_part || mayHaveNullsToFill(type, type_in_part, alter_conversions.get(), name))
+            result.merge(getColumnsReadByDefault(name, combined_columns, defaults, /*available_columns=*/ {}));
+    }
+    return result;
+}
+
 ContextPtr IMergeTreeReader::createContextForDefaultExpressions() const
 {
     auto context_copy = Context::createCopy(data_part_info_for_read->getContext());
@@ -481,7 +506,8 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const
+ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(
+    const Block & input, const NameToNameMap & rows_to_fill, const NamesAndTypesList & requested_columns) const
 {
     WriteBufferFromOwnString structure;
     auto write_column = [&](const auto & column)
@@ -492,7 +518,15 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
 
     writeVarUInt(input.columns(), structure);
     std::ranges::for_each(input, write_column);
+    writeVarUInt(requested_columns.size(), structure);
     std::ranges::for_each(requested_columns, write_column);
+
+    /// The name of a column with the rows does not identify the column that it fills, see `evaluateMissingDefaults`.
+    for (const auto & [column_name, rows_name] : rows_to_fill)
+    {
+        writeStringBinary(column_name, structure);
+        writeStringBinary(rows_name, structure);
+    }
 
     const String & key = structure.str();
     auto it = missing_defaults_actions.find(key);
@@ -506,20 +540,55 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
         addDummyColumnWithRowCount(header, 0);
 
     auto context_copy = createContextForDefaultExpressions();
-    auto dag = DB::evaluateMissingDefaults(header, requested_columns, buildCombinedColumnsForDefaultExpressions(), context_copy);
+    const auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+    auto dag = rows_to_fill.empty()
+        ? DB::evaluateMissingDefaults(header, requested_columns, combined_columns, context_copy)
+        : DB::evaluateMissingDefaultsAndFillRows(header, requested_columns, combined_columns, context_copy, rows_to_fill);
 
     ExpressionActionsPtr actions;
     if (dag)
     {
+        /// An intermediate column that is not requested would be computed for all rows if it was returned.
+        std::erase_if(dag->getOutputs(), [&](const auto * output)
+        {
+            return output->type != ActionsDAG::ActionType::INPUT && !requested_columns.contains(output->result_name);
+        });
+        dag->removeUnusedActions(/*allow_remove_inputs=*/ false);
         dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-        actions = std::make_shared<ExpressionActions>(std::move(*dag), ExpressionActionsSettings(context_copy->getSettingsRef()));
+
+        /// The expression of a partially filled column must not be executed in the rows that have a value.
+        ExpressionActionsSettings actions_settings(context_copy->getSettingsRef());
+        actions_settings.short_circuit_function_evaluation = ShortCircuitFunctionEvaluation::ENABLE;
+        actions = std::make_shared<ExpressionActions>(std::move(*dag), actions_settings);
     }
 
     missing_defaults_actions.emplace(key, actions);
     return actions;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
+void IMergeTreeReader::evaluateMissingDefaults(
+    Block & block, const Block & rows_to_fill, const NamesAndTypesList & requested_columns, size_t num_rows) const
+{
+    /// The expressions may read any column of the table, so the columns with the rows must not have their names.
+    const auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+    NameToNameMap rows_to_fill_names;
+    for (const auto & rows : rows_to_fill)
+    {
+        String name = "__rows_to_fill_" + rows.name;
+        while (block.has(name) || storage_snapshot->tryGetColumn(options, name))
+            name += "_";
+
+        block.insert({rows.column, rows.type, name});
+        rows_to_fill_names.emplace(rows.name, name);
+    }
+
+    /// The block may have no columns to take the number of rows from, so it is passed separately.
+    if (auto actions = getMissingDefaultsActions(block, rows_to_fill_names, requested_columns))
+        actions->execute(block, num_rows);
+}
+
+void IMergeTreeReader::evaluateMissingDefaults(
+    Block additional_columns, const Block & rows_to_fill, Columns & res_columns, size_t num_rows) const
 {
     try
     {
@@ -583,9 +652,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             }
         }
 
-        /// The block may have no columns to take the number of rows from, so it is passed separately.
-        if (auto actions = getMissingDefaultsActions(additional_columns, full_requested_columns))
-            actions->execute(additional_columns, num_rows);
+        evaluateMissingDefaults(additional_columns, rows_to_fill, full_requested_columns, num_rows);
 
         /// Move columns from block.
         it = original_requested_columns.begin();
@@ -605,9 +672,6 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
             if (it->isSubcolumn())
             {
-                /// The parent may still be in its pre-`ALTER MODIFY` type here (an earlier on-fly step
-                /// is not converted by performRequiredConversions); tryGetSubcolumnFromBlock casts it
-                /// to the storage type before extracting.
                 res_columns[pos] = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it);
                 if (!res_columns[pos])
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Subcolumn {} of type {} cannot be extracted from a column in memory",
@@ -1229,7 +1293,22 @@ bool IMergeTreeReader::isColumnNotCacheable(const NameAndTypePair & column)
     return isDistinctPathsSubcolumn(column);
 }
 
-void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
+DataTypes IMergeTreeReader::getTypesBeforeConversions() const
+{
+    DataTypes types;
+    types.reserve(columns_to_read.size());
+    for (const auto & column : getColumns())
+        types.push_back(isColumnDroppedByPendingMutation(types.size()) ? column.type : columns_to_read[types.size()].type);
+    return types;
+}
+
+bool IMergeTreeReader::isPatchedInAnotherType(const String & name_in_storage) const
+{
+    return alter_conversions && alter_conversions->isPatchedInAnotherType(
+        name_in_storage, tryGetStoredColumnType(*data_part_info_for_read, *alter_conversions, name_in_storage, (*storage_settings)[MergeTreeSetting::share_nested_offsets]));
+}
+
+void IMergeTreeReader::performRequiredConversions(Columns & res_columns, const Block & overwritten_rows, Block & rows_to_fill) const
 {
     try
     {
@@ -1267,9 +1346,39 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
             if (isColumnDroppedByPendingMutation(pos))
                 continue;
 
+            /// A column missing in the part has only the values from patches, which are already in the requested type.
+            if (rows_to_fill.has(name_and_type->name))
+                continue;
+
             const auto & column_in_part = columns_to_read[pos];
             if (column_in_part.type->equals(*name_and_type->type))
                 continue;
+
+            /// The `DEFAULT` may read other columns, which are not ready yet.
+            const bool has_nulls_to_fill = isNullableOrLowCardinalityNullable(column_in_part.type)
+                && !isNullableOrLowCardinalityNullable(name_and_type->type) && storage_snapshot->getDefault(name_and_type->name);
+
+            const auto * overwritten = overwritten_rows.findByName(name_and_type->name);
+            if (has_nulls_to_fill || overwritten)
+            {
+                IColumn::Filter rows(res_columns[pos]->size(), 1);
+                if (overwritten)
+                {
+                    const auto & overwritten_data = assert_cast<const ColumnUInt8 &>(*overwritten->column).getData();
+                    for (size_t row = 0; row < rows.size(); ++row)
+                        rows[row] = !overwritten_data[row];
+                }
+
+                IColumn::Filter rows_with_values(rows.begin(), rows.end());
+                res_columns[pos] = convertColumnInRows(
+                    {res_columns[pos], column_in_part.type, name_and_type->name}, name_and_type->type, rows_with_values);
+
+                for (size_t row = 0; row < rows.size(); ++row)
+                    rows[row] = rows[row] && !rows_with_values[row];
+                setRowsOfColumn(rows_to_fill, name_and_type->name, std::move(rows));
+                continue;
+            }
+
             copy_block.insert({res_columns[pos], column_in_part.type, name_and_type->name});
         }
 

@@ -87,16 +87,34 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
+    void evaluateMissingDefaults(Block additional_columns, const Block & rows_to_fill, Columns & res_columns, size_t num_rows) const;
+    /// Adds to the block the missing `requested_columns`, and fills `rows_to_fill` of the others, see `setRowsOfColumn`.
+    void evaluateMissingDefaults(
+        Block & block, const Block & rows_to_fill, const NamesAndTypesList & requested_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
 
+    /// The columns read by the `DEFAULT` expressions that may be evaluated for the columns of the reader, except `columns_to_skip`.
+    /// If `are_columns_read` is set, the expressions are needed only for NULLs that patches write later.
+    [[nodiscard]] NameSet getColumnsReadByDefaults(const NameSet & columns_to_skip, bool are_columns_read) const;
+
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
-    void performRequiredConversions(Columns & res_columns) const;
+    /// The values in `overwritten_rows` are not needed and may be not convertible, so they are skipped.
+    /// The rows with NULLs that have to be replaced by the `DEFAULT` of the column are added to `rows_to_fill`.
+    void performRequiredConversions(Columns & res_columns, const Block & overwritten_rows, Block & rows_to_fill) const;
+
+    /// The types of the result columns before `performRequiredConversions`.
+    [[nodiscard]] DataTypes getTypesBeforeConversions() const;
+
+    /// Whether the column of the table has to be read as a whole, and its subcolumns taken from it: see `isPatchedInAnotherType`.
+    [[nodiscard]] bool isPatchedInAnotherType(const String & name_in_storage) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
+    /// The same columns in the same order, but the name in storage of a flattened `Nested` column is its own name (`n.a`)
+    /// for all types of parts, while `getColumns` has it as a subcolumn of `n` for wide parts.
+    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumnsOfTable() const { return original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
@@ -176,8 +194,10 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
+    /// See `DB::evaluateMissingDefaultsAndFillRows` for `rows_to_fill`.
     /// They are analyzed once for all blocks of the same structure.
-    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
+    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(
+        const Block & input, const NameToNameMap & rows_to_fill, const NamesAndTypesList & requested_columns) const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
     /// Throws if a column of that Nested takes the name of the offsets.
@@ -250,9 +270,9 @@ protected:
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
 
-    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
-    /// There are two if patch parts are applied by sorting key columns missing in the part: these columns
-    /// are computed first, and then are in the block for which the other missing columns are computed.
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns, and by the columns to fill.
+    /// There are several if blocks have different columns to fill, or if patch parts are applied by sorting key columns
+    /// missing in the part: these columns are computed first, and then are in the block for the other missing columns.
     mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
 
     /// Column, serialization and level (of nesting) of column

@@ -1395,6 +1395,7 @@ public:
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
 
     /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
+    /// A `DEFAULT` that replaces NULLs after a change of the type must not read columns while any mutation is unfinished.
     void checkAlterDoesntReorderInProgressMutationReads(
         const AlterCommands & commands,
         const std::map<std::string, MutationCommands> & unfinished_mutations,

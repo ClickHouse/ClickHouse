@@ -759,8 +759,6 @@ bool tryBuildPrewhereSteps(
                 /// the throwing condition is not evaluated on the rows this step rejects.
                 .need_filter = (next < condition_groups.size() && condition_groups[next].needs_filtered_input)
                     || (force_short_circuit_execution && !next_step_can_see_rejected_rows),
-                .perform_alter_conversions = true,
-                .columns_overwritten_by_chain = {},
                 .mutation_version = std::nullopt,
                 .is_query_prewhere = step_is_query_prewhere,
                 /// A split step that is not entirely a user predicate carries a synthesized dynamic filter: the

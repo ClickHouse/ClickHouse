@@ -1,0 +1,76 @@
+v1
+the step that reads the deletion mask has no version
+1	31	17
+2	22	17
+3	12	17
+1	31
+2	22
+3	12
+the default of a missing column is evaluated for the version of each mutation
+1	31	18	36
+2	22	17	34
+3	34	18	36
+the old values of the column are not read
+1	31	18	28
+2	6	17	5
+3	29	18	28
+1	31
+2	6
+3	29
+materialized
+1	31	18	28
+2	6	17	5
+3	29	18	28
+overwritten values are not converted
+1	100	UInt64
+2	100	UInt64
+3	200	UInt64
+v2
+the step that reads the deletion mask has no version
+1	31	17
+2	22	17
+3	12	17
+1	31
+2	22
+3	12
+the default of a missing column is evaluated for the version of each mutation
+1	31	18	36
+2	22	17	34
+3	34	18	36
+the old values of the column are not read
+1	31	18	28
+2	6	17	5
+3	29	18	28
+1	31
+2	6
+3	29
+materialized
+1	31	18	28
+2	6	17	5
+3	29	18	28
+overwritten values are not converted
+1	100	UInt64
+2	100	UInt64
+3	200	UInt64
+flattened Nested columns, wide part
+1	[1]
+2	[1]
+1	[1]
+2	[1]
+1	[10]
+2	[10]
+1	[2]	[20]	[1]	[1]	[10]
+2	[1]	[10]	[1]	[1]	[10]
+1	[5]	[7]
+2	[6]	[9]
+flattened Nested columns, compact part
+1	[1]
+2	[1]
+1	[1]
+2	[1]
+1	[10]
+2	[10]
+1	[2]	[20]	[1]	[1]	[10]
+2	[1]	[10]	[1]	[1]	[10]
+1	[5]	[7]
+2	[6]	[9]

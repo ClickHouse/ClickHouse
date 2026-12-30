@@ -1,6 +1,8 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
 
@@ -9,26 +11,39 @@ namespace DB
 
 using RangeReaders = std::vector<MergeTreeRangeReader>;
 
-struct ColumnForPatch
+/// A column of the block that a patch part updates.
+struct ColumnToPatch
 {
-    enum class Order
-    {
-        /// Apply patch before converting the column to actual type.
-        BeforeConversions,
-        /// Apply patch after converting the column to actual type.
-        AfterConversions,
-        /// Apply patch after evaluating missing defaults for the column.
-        AfterEvaluatingDefaults,
-    };
-
-    ColumnForPatch(const String & column_name_, Order order_) : column_name(column_name_), order(order_) {}
-
-    String column_name;
-    Order order;
+    String name;
+    DataTypePtr type_in_patch;
+    /// The column of the patch with the new values: another column if the patch lacks the subcolumn `name`.
+    String source_name;
 };
 
-using ColumnsForPatch = std::vector<ColumnForPatch>;
-using ColumnsForPatches = std::vector<ColumnsForPatch>;
+using ColumnsToPatch = VectorWithMemoryTracking<ColumnToPatch>;
+/// The patches that are not applied to the block yet: the columns to update for each patch reader.
+using PendingPatches = VectorWithMemoryTracking<ColumnsToPatch>;
+
+/// The values that patches wrote to a column in another type than the block has it, and the rows where they are the latest.
+struct PatchedColumn
+{
+    ColumnWithTypeAndName column;
+    IColumn::Filter rows;
+};
+
+using PatchedColumns = VectorWithMemoryTracking<PatchedColumn>;
+
+/// How the steps of the chain use the columns (by names in storage), starting from some reader.
+struct ColumnsUsage
+{
+    /// An on-fly mutation overwrites these columns before anything reads them.
+    NameSet overwritten;
+    /// The data versions as of which the columns are read or overwritten next. The other columns are needed with all patches.
+    UnorderedMapWithMemoryTracking<String, UInt64> versions;
+
+    void addRead(const String & name, std::optional<UInt64> version);
+    void addOverwrite(const String & name, std::optional<UInt64> version);
+};
 
 /// Cached for the same reason as `getMergeTreeRangeReaderLogger`: a readers chain is built for every
 /// read task, and `getLogger` would take a process-global mutex each time.
@@ -64,17 +79,20 @@ private:
     void executeActionsBeforePrewhere(
         ReadResult & result,
         Columns & read_columns,
-        MergeTreeRangeReader & range_reader,
+        size_t reader_index,
         const Block & previous_header,
-        const NameSet & previous_step_columns,
         size_t num_read_rows) const;
 
-    /// Evaluates default expressions for columns that are absent in part.
+    /// Evaluates default expressions for columns that are absent in part, and for `rows_to_fill` of the other columns.
     void evaluateMissingDefaults(
-        MergeTreeRangeReader & range_reader,
+        const MergeTreeRangeReader & range_reader,
         const ReadResult & result,
         const Block & previous_header,
+        const Block & rows_to_fill,
         Columns & columns) const;
+
+    /// Whether the later readers may need the columns that the step of the reader projects out.
+    [[nodiscard]] bool keepsProjectedColumns(size_t reader_index) const;
 
     void executePrewhereActions(
         MergeTreeRangeReader & reader,
@@ -92,17 +110,34 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns, const NameSet & previous_step_columns) const;
 
-    void applyPatches(
-        const Block & result_header,
-        Columns & result_columns,
-        Block & versions_block,
-        std::optional<UInt64> min_version,
-        std::optional<UInt64> max_version,
-        const ColumnsForPatches & columns_for_patches,
-        const std::set<ColumnForPatch::Order> & suitable_orders,
-        const Block & additional_columns) const;
+    /// The patches that bring the columns of the block to the versions of their next usage. If the columns were already used
+    /// by a previous step, they have the patches up to the versions of `previous_usage`, otherwise it is null.
+    [[nodiscard]] PendingPatches getPendingPatches(
+        const Block & block, const ColumnsUsage * previous_usage, const ColumnsUsage & usage) const;
+
+    /// Applies the pending patches to the columns that the block has in the same type as the patch.
+    void applyPatchesInPlace(
+        Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version, PendingPatches & pending_patches) const;
+
+    /// Applies all pending patches. The values written in other types than the block has are returned: only the latest value
+    /// of a row may be converted, so `mergePatchedColumns` adds them to the block after the columns of the part are converted.
+    /// The updated rows are removed from `rows_to_fill`, which have to be filled from the `DEFAULT` of the column.
+    [[nodiscard]] PatchedColumns applyPatches(
+        Block & block, Block & versions_block, const Block & key_columns, UInt64 source_data_version,
+        size_t num_rows, PendingPatches & pending_patches, Block & rows_to_fill) const;
+
+    /// Adds the columns that patches update and the part does not have. All their rows are added to `rows_to_fill`.
+    /// Returns their positions.
+    static VectorWithMemoryTracking<size_t> addMissingColumnsToPatch(
+        Block & block, const PendingPatches & pending_patches, size_t num_rows, Block & rows_to_fill);
+
+    /// The rows of each column whose values in the block are replaced by `patched_columns`, see `setRowsOfColumn`.
+    static Block getOverwrittenRows(const PatchedColumns & patched_columns);
+
+    /// Converts the values to the types of the block. A NULL written before `ALTER MODIFY COLUMN` to a type without NULLs
+    /// is not a value of the column, so its row is added to `rows_to_fill`.
+    static void mergePatchedColumns(Block & block, const PatchedColumns & patched_columns, Block & rows_to_fill);
 
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
@@ -118,19 +153,13 @@ private:
     /// Only the steps before it keep the columns they project out.
     size_t last_reader_evaluating_defaults = 0;
 
-    /// Storage names of overwritten columns that an on-fly MUTATION step genuinely consumes
-    /// as a function input before any step overwrites them. They must still be converted to
-    /// the post-`MODIFY` metadata type, otherwise the consuming action sees a type/storage
-    /// mismatch. The keep-old fallback of an `UPDATE` (`if(cond, expr, col)`'s third argument)
-    /// counts as a genuine consume too; it is ignored ONLY when `cond` is a compile-time
-    /// constant-true, because then `FunctionIf` never reads the on-disk `col`. A real same-step
-    /// read such as `UPDATE col = f(col)` always forces conversion. Columns whose sole reference
-    /// is a constant-true fallback stay skipped; query PREWHERE steps are excluded (they convert
-    /// at their own turn).
-    /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
-    NameSet columns_consumed_by_chain_actions;
+    /// For every reader, see `collectColumnsUsage`.
+    VectorWithMemoryTracking<ColumnsUsage> columns_usage;
 
     NameSet columns_computed_by_mutation_steps;
+
+    /// Data version of the part, the same for all patches.
+    UInt64 source_data_version = 0;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user

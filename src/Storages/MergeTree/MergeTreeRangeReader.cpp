@@ -1958,7 +1958,8 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
             prewhere_info->actions->execute(block);
             actions_failed = false;
 
-            if (!dummy_column.empty())
+            /// The actions may have projected it out already.
+            if (!dummy_column.empty() && block.has(dummy_column))
                 block.erase(dummy_column);
         }
 

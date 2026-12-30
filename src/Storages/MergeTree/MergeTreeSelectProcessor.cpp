@@ -472,7 +472,6 @@ static void addIndexReadSteps(PrewhereExprSteps & steps, const IndexReadTasks & 
             auto index_read_step = std::make_shared<PrewhereExprStep>();
             index_read_step->type = PrewhereExprStep::None;
             index_read_step->actions = std::make_shared<ExpressionActions>(ActionsDAG(columns), actions_settings);
-            index_read_step->perform_alter_conversions = true;
             result.push_back(std::move(index_read_step));
         }
 
@@ -503,8 +502,6 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
             .filter_column_name = row_level_filter->column_name,
             .remove_filter_column = row_level_filter->do_remove_column,
             .need_filter = true,
-            .perform_alter_conversions = true,
-            .columns_overwritten_by_chain = {},
             .mutation_version = std::nullopt,
         };
 
@@ -524,8 +521,6 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
             .filter_column_name = prewhere_info->prewhere_column_name,
             .remove_filter_column = prewhere_info->remove_prewhere_column,
             .need_filter = prewhere_info->need_filter,
-            .perform_alter_conversions = true,
-            .columns_overwritten_by_chain = {},
             .mutation_version = std::nullopt,
             /// A single fused step cannot separate the user predicate from a synthesized dynamic filter, so it
             /// is counted only when it is entirely a user query predicate. A step that carries a dynamic filter
