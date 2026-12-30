@@ -1140,6 +1140,9 @@ struct ORCRowGroupFilterColumn
     size_t key_column;
     UInt64 orc_column_id;
     ORC::TypeKind kind;
+    /// An Iceberg `time` (`isIcebergTimeLong`): the `long` microseconds are read as `Time64(6)`,
+    /// so its bounds must be `Time64(6)` values rather than integers.
+    bool is_iceberg_time;
     /// What the reader returns for NULL when it is not NULL (`input_format_null_as_default`).
     std::optional<Field> null_value;
     VectorWithMemoryTracking<UInt64> ancestors;
@@ -1228,6 +1231,11 @@ static Range getRangeFromORCStatistics(
     auto bounds = getORCStatisticsBounds(stats, column.kind, timestamps_comparable);
     if (!bounds)
         return Range::createWholeUniverse();
+    if (column.is_iceberg_time)
+    {
+        bounds->first = DecimalField<Time64>(Time64(bounds->first.safeGet<Int64>()), 6);
+        bounds->second = DecimalField<Time64>(Time64(bounds->second.safeGet<Int64>()), 6);
+    }
     Range range(std::move(bounds->first), true, std::move(bounds->second), true);
     if (*stats.has_null)
     {
@@ -1293,7 +1301,13 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
             default_column->insertDefault();
             null_value = (*default_column)[0];
         }
-        columns.push_back({key_column, orc_type->getColumnId(), kind, std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
+        columns.push_back(
+            {key_column,
+             orc_type->getColumnId(),
+             kind,
+             isIcebergTimeLong(*orc_type),
+             std::move(null_value),
+             getORCAncestorColumnIds(schema, *orc_type)});
     }
     if (columns.empty())
         return {};
