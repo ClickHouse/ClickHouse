@@ -737,6 +737,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.table_cells += table_cells;
     shared.table_arena_bytes += table_arena_bytes;
     shared.records += adaptive.total_staged_records + adaptive.spilled_groups;
+    shared.record_key_range.merge(adaptive.record_key_range);
     shared.record_bytes += adaptive.total_staged_record_bytes + adaptive.spilled_group_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, adaptive.top_k_floor);
     shared.top_k_avg.merge(adaptive.top_k_avg);

@@ -91,9 +91,10 @@ template <typename Method>
 class Aggregator::TableGroupsWriter
 {
 public:
-    TableGroupsWriter(const Aggregator & aggregator_, AggregatedDataVariants & table_, const AdaptiveAggregationProducer & producer)
+    TableGroupsWriter(const Aggregator & aggregator_, AggregatedDataVariants & table_, AdaptiveAggregationProducer & producer)
         : aggregator(aggregator_)
         , table(table_)
+        , key_range(producer.record_key_range)
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
         , format(aggregator.spilledGroupRecordFormat<Method>())
@@ -169,6 +170,8 @@ private:
         chassert(layout.partitionOf(hash) >= first_partition && layout.partitionOf(hash) < first_partition + blocks.size());
         Group & group = batch[batch_size];
         group.key = key;
+        if constexpr (supports_adaptive_range<Method>)
+            key_range.add(key);
         group.hash = hash;
         prefetch(format.keyString(group.key));
         if constexpr (MapAggregationMethod<Method>)
@@ -351,6 +354,7 @@ private:
 
     const Aggregator & aggregator;
     AggregatedDataVariants & table;
+    AdaptiveKeyRange & key_range;
     const AdaptivePartitionLayout layout;
 
     /// The producers often write their tables at the same time. Each starts at a bucket of its own so they

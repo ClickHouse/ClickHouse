@@ -17,7 +17,11 @@ namespace DB
 /// to 2^20 cells. Since the partitions nest in the buckets, every bucket-level contract of the merge holds unchanged.
 class AdaptivePartitionLayout
 {
+    static constexpr size_t max_sub_bits = 3;
+
 public:
+    static constexpr size_t max_partitions = ADAPTIVE_AGGREGATION_NUM_BUCKETS << max_sub_bits;
+
     /// The partitions of a bucket follow the number of producers, which is also the number of merge tasks. The merge
     /// tasks share the last-level cache, so the more of them there are, the more units a large bucket needs for each
     /// unit's table to stay in a task's share; every partition, though, costs the producers' appends and the merge's

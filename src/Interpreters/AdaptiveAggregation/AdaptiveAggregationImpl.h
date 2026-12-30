@@ -1,13 +1,18 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <concepts>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
+#include <base/crc32c.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Columns/IColumn.h>
 #include <Common/AlignedBuffer.h>
@@ -205,6 +210,34 @@ constexpr size_t adaptive_thaw_min_state_bytes_per_key = 75;
 constexpr size_t adaptive_thaw_min_pruned_bin_divisor = 8;
 constexpr size_t adaptive_thaw_pruned_share_inverse = 2;
 
+/// The range index needs the CRC32C partition and the bounds of every staged and spilled key.
+/// A method can store a `UInt32` key in a `UInt64` cell. Both widths hash the zero-extended key.
+template <typename Method>
+constexpr bool supports_adaptive_range = CRC32C_HASH
+    && (std::same_as<AdaptiveRecordKey<Method>, UInt32> || std::same_as<AdaptiveRecordKey<Method>, UInt64>)
+    && std::is_base_of_v<HashCRC32<typename AdaptiveBucketTable<Method>::key_type>, AdaptiveBucketTable<Method>>;
+
+/// The bounds of the stored unsigned keys, including packed keys. A separate NULL has no slot.
+struct AdaptiveKeyRange
+{
+    UInt64 min = std::numeric_limits<UInt64>::max();
+    UInt64 max = 0;
+
+    [[nodiscard]] bool empty() const { return min > max; }
+
+    void add(UInt64 key)
+    {
+        min = std::min(min, key);
+        max = std::max(max, key);
+    }
+
+    void merge(const AdaptiveKeyRange & other)
+    {
+        min = std::min(min, other.min);
+        max = std::max(max, other.max);
+    }
+};
+
 struct AdaptiveAggregationSession
 {
     AdaptiveAggregationSession(
@@ -309,6 +342,7 @@ struct AdaptiveAggregationSession
     size_t table_arena_bytes = 0;
     size_t records = 0;
     size_t record_bytes = 0;
+    AdaptiveKeyRange record_key_range;
 
     /// A rank that K groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the floors of the producers' tables, those
@@ -342,6 +376,8 @@ struct AdaptiveMergeTask
     /// or -1 before its first.
     Int32 previous_bucket = -1;
 
+    /// The last unfiltered unit estimates how many distinct keys a partition contributes.
+    std::optional<size_t> groups_per_partition;
 
     PaddedPODArray<AggregateDataPtr> places;
     PaddedPODArray<AggregateDataPtr *> source_slots;
@@ -639,6 +675,7 @@ struct AdaptiveAggregationProducer
     /// `Aggregator::adaptiveMergeBucketsPerClaim`).
     size_t total_staged_records = 0;
     size_t total_staged_record_bytes = 0;
+    AdaptiveKeyRange record_key_range;
 
     /// The groups the producer wrote to disk and their bytes (see `Aggregator::spillAdaptiveTable`).
     size_t spilled_groups = 0;

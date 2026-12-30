@@ -39,6 +39,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/MergeTable.h>
 #include <Interpreters/AdaptiveAggregation/TopK/TopKCandidates.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
@@ -76,6 +77,7 @@
 
 namespace ProfileEvents
 {
+    extern const Event AdaptiveAggregationMergeUnits;
     extern const Event ExternalAggregationCompressedBytes;
     extern const Event ExternalAggregationUncompressedBytes;
     extern const Event ExternalAggregationWritePart;
@@ -356,104 +358,113 @@ NO_INLINE size_t findRunOfKnownKeys(
 namespace DB
 {
 
-size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result, ssize_t bucket) const
+template <typename Table>
+size_t Aggregator::estimateSizeOfCompressedTable(Table & table, StateSampling sampling) const
 {
-    auto estimate_size_of_compressed_state = [&](auto & table)
+    if (!params.aggregates_size)
+        return 0;
+
+    auto serialize_state = [&](size_t j, AggregateDataPtr place, WriteBuffer & buf)
     {
-        auto serialize_state = [&](size_t j, AggregateDataPtr place, WriteBuffer & buf)
-        {
-            is_simple_count ? writeVarUInt(getInlineCountState(place), buf)
-                            : aggregate_functions[j]->serialize(place + offsets_of_aggregate_states[j], buf);
-        };
-
-        auto compressed_payload = [](const NullWriteBuffer & wb, const CompressedWriteBuffer & wbuf)
-        {
-            const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
-            return wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
-        };
-
-        bool has_null_key = false;
-        if constexpr (requires { table.hasNullKeyData(); })
-            has_null_key = table.hasNullKeyData();
-
-        auto price_in_full = [&](size_t j, size_t max_bytes) -> std::optional<std::pair<size_t, size_t>>
-        {
-            MemoryWriteBuffer serialized(max_bytes);
-            try
-            {
-                /// The state of the `NULL` key is stored outside the table, and `forEachMapped` does not visit it.
-                if constexpr (requires { table.getNullKeyData(); })
-                    if (has_null_key)
-                        serialize_state(j, table.getNullKeyData(), serialized);
-                table.forEachMapped([&](AggregateDataPtr place) { serialize_state(j, place, serialized); });
-            }
-            catch (const WriteBuffer::CurrentBufferExhausted &)
-            {
-                serialized.cancel();
-                return {};
-            }
-            const size_t bytes = serialized.count();
-            NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb);
-            copyData(*serialized.tryGetReadBuffer(), wbuf);
-            wbuf.finalize();
-            return std::pair<size_t, size_t>{compressed_payload(wb, wbuf), bytes};
-        };
-
-        static constexpr size_t max_states_priced_in_full = 1000;
-        size_t res = 0;
-        size_t full_pricing_budget = DBMS_DEFAULT_BUFFER_SIZE;
-        for (size_t j = 0; j < params.aggregates_size; ++j)
-        {
-            /// We only interested in the size of compressed state, not the serialized representation itself.
-            NullWriteBuffer wb;
-            CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
-
-            /// In single-level case (bucket == -1) we need to choose smaller sampling periods, because we have only one hash table.
-            /// In two-level case we sample across 256 buckets, so we can use a larger period.
-            /// The single-level period is not capped, so that the samples span the whole table: fixed hash maps
-            /// (`UInt8` and `UInt16` keys) are iterated in key order, and a prefix of them is biased
-            /// whenever the size of the state correlates with the key.
-            const auto period = bucket == -1 ? std::max<size_t>(table.size() / 100, 1) : 100;
-
-            size_t it = 0;
-            table.forEachMapped(
-                [&](AggregateDataPtr place)
-                {
-                    chassert(place);
-                    if (it % period == 0)
-                        serialize_state(j, place, wbuf);
-                    ++it;
-                    /// A hundred samples should be enough to get a good estimate.
-                    return it < 100 * period;
-                });
-
-            wbuf.finalize();
-            /// `wb.count()` also carries the per-frame checksum and header, which the scaling below would
-            /// multiply by the sampling period - on a hundred cheap states (a `count` state is a varint)
-            /// that fixed cost outweighs the states themselves. The replicas write their states into full
-            /// blocks, where it is amortized away, so charge only the compressed payload.
-            const size_t samples = (it + period - 1) / period;
-            size_t size = it ? static_cast<size_t>(table.size() * compressed_payload(wb, wbuf) / samples) : 0;
-
-            /// The samples can miss the few large states of a small table, so such a table is priced in full if it fits the budget.
-            const size_t sampled_bytes = it ? table.size() * wbuf.count() / samples : 0;
-            if (bucket == -1 && (table.size() > 100 || has_null_key) && table.size() <= max_states_priced_in_full
-                && full_pricing_budget > 0 && sampled_bytes <= full_pricing_budget)
-            {
-                if (auto all = price_in_full(j, full_pricing_budget))
-                {
-                    size = all->first;
-                    full_pricing_budget -= all->second;
-                }
-                else
-                    full_pricing_budget = 0;
-            }
-            res += size;
-        }
-        return res;
+        is_simple_count ? writeVarUInt(getInlineCountState(place), buf)
+                        : aggregate_functions[j]->serialize(place + offsets_of_aggregate_states[j], buf);
     };
 
+    auto compressed_payload = [](const NullWriteBuffer & wb, const CompressedWriteBuffer & wbuf)
+    {
+        const size_t frame_overhead = wbuf.getFlushCount() * (sizeof(CityHash_v1_0_2::uint128) + COMPRESSED_BLOCK_HEADER_SIZE);
+        return wb.count() > frame_overhead ? wb.count() - frame_overhead : 0;
+    };
+
+    bool has_null_key = false;
+    if constexpr (requires { table.hasNullKeyData(); })
+        has_null_key = table.hasNullKeyData();
+
+    auto price_in_full = [&](size_t j, size_t max_bytes) -> std::optional<std::pair<size_t, size_t>>
+    {
+        MemoryWriteBuffer serialized(max_bytes);
+        try
+        {
+            /// The state of the `NULL` key is stored outside the table, and `forEachMapped` does not visit it.
+            if constexpr (requires { table.getNullKeyData(); })
+                if (has_null_key)
+                    serialize_state(j, table.getNullKeyData(), serialized);
+            table.forEachMapped([&](AggregateDataPtr place) { serialize_state(j, place, serialized); });
+        }
+        catch (const WriteBuffer::CurrentBufferExhausted &)
+        {
+            serialized.cancel();
+            return {};
+        }
+        const size_t bytes = serialized.count();
+        NullWriteBuffer wb;
+        CompressedWriteBuffer wbuf(wb);
+        copyData(*serialized.tryGetReadBuffer(), wbuf);
+        wbuf.finalize();
+        return std::pair<size_t, size_t>{compressed_payload(wb, wbuf), bytes};
+    };
+
+    /// Each bucket contributes a sample, so price at most one state in a hundred per bucket.
+    /// Fixed hash maps visit keys in order and range tables visit successive ranges of keys.
+    /// Spread their samples across the table because state size can correlate with the key.
+    const size_t groups = table.size();
+    size_t period = 100;
+    if (sampling == StateSampling::WholeTable)
+        period = std::max<size_t>(groups / 100, 1);
+    else if (sampling == StateSampling::Range)
+        period = std::max<size_t>(groups / 100, period);
+    static constexpr size_t max_states_priced_in_full = 1000;
+    size_t res = 0;
+    size_t full_pricing_budget = DBMS_DEFAULT_BUFFER_SIZE;
+    for (size_t j = 0; j < params.aggregates_size; ++j)
+    {
+        /// Estimate the compressed size without retaining the serialized states.
+        NullWriteBuffer wb;
+        CompressedWriteBuffer wbuf(wb, /*codec_=*/ nullptr, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true);
+
+        size_t it = 0;
+        table.forEachMapped(
+            [&](AggregateDataPtr place)
+            {
+                chassert(place);
+                if (it % period == 0)
+                    serialize_state(j, place, wbuf);
+                ++it;
+
+                /// A hundred samples should be enough to get a good estimate.
+                return it < 100 * period;
+            });
+
+        wbuf.finalize();
+
+        /// `wb.count()` also carries the per-frame checksum and header, which the scaling below would
+        /// multiply by the sampling period - on a hundred cheap states (a `count` state is a varint)
+        /// that fixed cost outweighs the states themselves. The replicas write their states into full
+        /// blocks, where it is amortized away, so charge only the compressed payload.
+        const size_t samples = (it + period - 1) / period;
+        size_t size = it ? groups * compressed_payload(wb, wbuf) / samples : 0;
+
+        /// Sampling can miss the few large states of a small table, so price it in full if it fits the budget.
+        const size_t sampled_bytes = it ? groups * wbuf.count() / samples : 0;
+        if (sampling == StateSampling::WholeTable && (groups > 100 || has_null_key) && groups <= max_states_priced_in_full
+            && full_pricing_budget > 0 && sampled_bytes <= full_pricing_budget)
+        {
+            if (auto all = price_in_full(j, full_pricing_budget))
+            {
+                size = all->first;
+                full_pricing_budget -= all->second;
+            }
+            else
+                full_pricing_budget = 0;
+        }
+        res += size;
+    }
+    return res;
+}
+
+size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result, ssize_t bucket) const
+{
+    const auto sampling = bucket == -1 ? StateSampling::WholeTable : StateSampling::Bucket;
     if (result.type == AggregatedDataVariants::Type::EMPTY)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty data passed to Aggregator::applyToAllStates");
@@ -481,7 +492,7 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
 #define M(NAME) \
     else if (result.type == AggregatedDataVariants::Type::NAME) \
     { \
-        return estimate_size_of_compressed_state(result.NAME->data); \
+        return estimateSizeOfCompressedTable(result.NAME->data, sampling); \
     }
 
     APPLY_FOR_VARIANTS_SINGLE_LEVEL(M)
@@ -491,9 +502,9 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
     else if (result.type == AggregatedDataVariants::Type::NAME) \
     { \
         if (bucket >= 0) \
-            return estimate_size_of_compressed_state(result.NAME->data.impls[bucket]); \
+            return estimateSizeOfCompressedTable(result.NAME->data.impls[bucket], sampling); \
         else \
-            return estimate_size_of_compressed_state(result.NAME->data); \
+            return estimateSizeOfCompressedTable(result.NAME->data, sampling); \
     }
 
     APPLY_FOR_VARIANTS_TWO_LEVEL(M)
@@ -3889,10 +3900,11 @@ static void finishConvertedTable(Table & data, bool keep_table_buffer)
         data.clearAndShrink();
 }
 
-template <typename Method>
+template <typename Method, typename Table>
 Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     AggregatedDataVariants & data_variants,
     Method & method,
+    Table & data,
     Arena * arena,
     bool final,
     Int32 bucket,
@@ -3902,8 +3914,9 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
     std::optional<UInt64> top_k_threshold,
     size_t max_rows_per_chunk) const
 {
+    const size_t groups = data.size();
     if (merged_group_count)
-        *merged_group_count = method.data.impls[bucket].size();
+        *merged_group_count = groups;
 
     /// The adaptive merge holds the drained and merged states of the unit being converted in the
     /// arena of the bucket's slot, outside `aggregates_pools` (see `adaptive_merge_bucket_arenas`);
@@ -3924,7 +3937,6 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         /// The adaptive threshold applies to buckets of any size. Without it, `avg` and sums
         /// compare finalized results and follow the same size limits as other result types.
         chassert(!top_k_threshold || params.bucket_top_k.hasRank());
-        const size_t groups = method.data.impls[bucket].size();
         if (final && groups && (top_k_threshold || params.selectsBestGroups(groups))
             && !dense_top_k_ties.load(std::memory_order_relaxed))
         {
@@ -3935,12 +3947,12 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
                 if (!top_k_threshold)
                     top_k_threshold = params.bucket_top_k.getHavingRank();
                 selected = convertOneBucketToChunkTopK(
-                    method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
+                    method, data, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
             }
 
             /// Selection by result cannot supply statistics for the groups it discards.
             else if (!untruncated_keys)
-                selected = convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
+                selected = convertOneBucketToChunkResultTopK(method, data, arena, *pools_for_output, bucket, keep_table_buffer);
 
             if (selected)
             {
@@ -3955,11 +3967,11 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
 
     auto result = convertToBlockImpl(
         method,
-        method.data.impls[bucket],
+        data,
         arena,
         *pools_for_output,
         final,
-        method.data.impls[bucket].size(),
+        groups,
         /*return_single_block=*/max_rows_per_chunk == 0,
         max_rows_per_chunk,
         allow_having_prefilter,
@@ -3971,6 +3983,81 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
 }
 
 template <typename Method>
+Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
+    AggregatedDataVariants & dest,
+    AdaptiveMergeTable<Method> & tables,
+    const AdaptiveAggregationSession & session,
+    bool final,
+    Int32 bucket,
+    size_t rows_per_chunk,
+    bool may_output_null_key,
+    const RuntimeDataflowStatisticsCacheUpdaterPtr & updater) const
+{
+    /// A top-K or a `HAVING` filter can remove keys from the output. The statistics need the bytes of
+    /// all keys and a sample for a chunk that kept none. Both statistics and top-K use one chunk per unit.
+    /// The threshold discards groups that fail `HAVING` or already have K groups ahead.
+    UntruncatedAggregationKeys untruncated_keys;
+    auto * threshold = session.top_k_threshold.get();
+    auto chunks = tables.visit([&](auto & table)
+    {
+        if (updater)
+        {
+            const auto sampling = tables.usesRange() ? StateSampling::Range : StateSampling::Bucket;
+            updater->recordAggregationStateSizes([&] { return estimateSizeOfCompressedTable(table, sampling); });
+        }
+        return convertOneBucketToChunks(
+            dest,
+            getDataVariant<Method>(dest),
+            table,
+            dest.adaptive_merge_bucket_arenas[bucket].get(),
+            final,
+            bucket,
+            updater ? &untruncated_keys : nullptr,
+            /*merged_group_count=*/nullptr,
+            /*keep_table_buffer=*/!tables.usesRange(),
+            threshold ? std::optional(threshold->current()) : std::nullopt,
+            /*max_rows_per_chunk=*/threshold || updater ? 0 : rows_per_chunk);
+    });
+
+    if (updater)
+    {
+        const auto & chunk = chunks.front().chunk;
+        if (untruncated_keys.bytes)
+            updater->recordAggregationKeySizes(chunk, keys_positions, key_types, untruncated_keys.bytes, untruncated_keys.sample_columns);
+        else
+            updater->recordAggregationKeySizes(chunk, keys_positions, key_types);
+    }
+
+    /// Each group belongs to one unit, so its rank is exact. A kept NULL group comes first
+    /// (see `convertOneBucketToChunkTopKImpl`). Replace any rank offered for it before the merge
+    /// so that the threshold counts the group only once.
+    if (threshold && !dense_top_k_ties.load(std::memory_order_relaxed))
+    {
+        const auto & chunk = chunks.front().chunk;
+        PaddedPODArray<UInt64> rank_keys;
+        auto ranks = params.bucket_top_k.ranks(*chunk.getColumns()[params.keys_size + params.bucket_top_k.getAggregateIndex()], rank_keys);
+        if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
+            && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
+            ranks = ranks.subspan(1);
+
+        /// Offering a subset only makes the threshold looser. Bound the work under its lock when
+        /// many groups tie, including when a small unit left all of them to the final sort.
+        threshold->offer(ranks.first(std::min(ranks.size(), params.bucket_top_k.getLimit())));
+    }
+
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMergeUnits);
+    return chunks;
+}
+
+#define M(NAME) \
+    template Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit( \
+        AggregatedDataVariants &, AdaptiveMergeTable<decltype(AggregatedDataVariants::NAME)::element_type> &, \
+        const AdaptiveAggregationSession &, \
+        bool, Int32, size_t, bool, const RuntimeDataflowStatisticsCacheUpdaterPtr &) const;
+APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+#undef M
+
+template <typename Method>
 Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     AggregatedDataVariants & data_variants,
     Method & method,
@@ -3978,13 +4065,11 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     bool final,
     Int32 bucket,
     UntruncatedAggregationKeys * untruncated_keys,
-    size_t * merged_group_count,
-    bool keep_table_buffer,
-    std::optional<UInt64> top_k_threshold) const
+    size_t * merged_group_count) const
 {
     auto chunks = convertOneBucketToChunks(
-        data_variants, method, arena, final, bucket, untruncated_keys, merged_group_count, keep_table_buffer, top_k_threshold,
-        /*max_rows_per_chunk=*/0);
+        data_variants, method, method.data.impls[bucket], arena, final, bucket, untruncated_keys, merged_group_count,
+        /*keep_table_buffer=*/false, /*top_k_threshold=*/std::nullopt, /*max_rows_per_chunk=*/0);
     chassert(chunks.size() == 1);
     return std::move(chunks.front());
 }
@@ -4003,10 +4088,11 @@ static void discardRemainingGroups(Table & table, AggregateDataPtr * null_key_pl
         discard(null_key_place);
 }
 
-template <typename Method>
+template <typename Method, typename Table>
 requires MapAggregationMethod<Method>
 std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopK(
     Method & method,
+    Table & data,
     Arena * arena,
     Arenas & pools_for_output,
     Int32 bucket,
@@ -4016,15 +4102,16 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
 {
     if (bucketTopKRankNeedsFinalization())
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
-            method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
+            method, data, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(
-        method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
+        method, data, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
 }
 
-template <bool finalized_rank, typename Method>
+template <bool finalized_rank, typename Method, typename Table>
 requires MapAggregationMethod<Method>
 std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopKImpl(
     Method & method,
+    Table & data,
     Arena * arena,
     Arenas & pools_for_output,
     Int32 bucket,
@@ -4032,7 +4119,6 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    auto & data = method.data.impls[bucket];
     chassert(params.bucket_top_k.getAggregateIndex() < params.aggregates_size);
 
     /// A single pass reads the inline count, the count state or the finalized result of the
@@ -4046,7 +4132,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
     /// The key is stored as whatever the cells hand out (the packed-string cell, for one,
     /// unpacks to a view), so the candidate insertion below takes it exactly like the ordinary
     /// conversion's per-cell callback does.
-    using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
+    using TableKey = std::decay_t<decltype(std::declval<const typename Table::cell_type &>().getKey())>;
     struct Candidate
     {
         UInt64 value;
@@ -4094,7 +4180,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
     const auto & selection = params.bucket_top_k;
     const size_t limit = selection.getLimit();
     const bool keep_ties = selection.keepsTies();
-    TopKCandidates<Candidate> candidates(limit, std::min(data.size(), selection.candidateLimit(data.size())), keep_ties);
+    const size_t groups = data.size();
+    TopKCandidates<Candidate> candidates(limit, std::min(groups, selection.candidateLimit(groups)), keep_ties);
     const auto reject = [&](const Candidate & candidate)
     {
         if constexpr (finalized_rank)
@@ -4242,7 +4329,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
 
     if (candidates.overflowed())
     {
-        recordDenseTopKTies(data.size());
+        recordDenseTopKTies(groups);
         return std::nullopt;
     }
 
@@ -4306,18 +4393,17 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTo
     return AggregatedChunk{std::move(chunk), bucket};
 }
 
-template <typename Method>
+template <typename Method, typename Table>
 requires MapAggregationMethod<Method>
 std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkResultTopK(
-    Method & method, Arena * arena, Arenas & pools_for_output, Int32 bucket, bool keep_table_buffer) const
+    Method & method, Table & data, Arena * arena, Arenas & pools_for_output, Int32 bucket, bool keep_table_buffer) const
 {
-    auto & data = method.data.impls[bucket];
     const auto & selection = params.bucket_top_k;
     const size_t rank_index = selection.getAggregateIndex();
     const size_t limit = selection.getLimit();
     chassert(rank_index < params.aggregates_size && limit > 0);
 
-    using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
+    using TableKey = std::decay_t<decltype(std::declval<const typename Table::cell_type &>().getKey())>;
     struct Candidate
     {
         TableKey key{};
@@ -4342,7 +4428,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkRe
     const int direction = selection.getDirection();
     const int nulls_direction = selection.getNullsDirection();
     const bool keep_ties = selection.keepsTies();
-    const size_t max_keep = selection.candidateLimit(data.size());
+    const size_t groups = data.size();
+    const size_t max_keep = selection.candidateLimit(groups);
     bool overflow = false;
     size_t compact_at = 2 * limit;
 
@@ -4467,7 +4554,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkRe
 
     if (overflow)
     {
-        recordDenseTopKTies(data.size());
+        recordDenseTopKTies(groups);
         return std::nullopt;
     }
 
@@ -4648,44 +4735,24 @@ void Aggregator::mergeSingleLevelDataImplFixedMap(
         mergeDeferredLargeStates(deferred, arena, is_cancelled, /*destroy_sources=*/ true);
 }
 
-Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
+Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     AggregatedDataVariants & variants,
     Arena * arena,
     bool final,
     Int32 bucket,
-    UntruncatedAggregationKeys * untruncated_keys,
-    bool keep_table_buffer,
-    std::optional<UInt64> top_k_threshold,
-    size_t max_rows_per_chunk) const
+    UntruncatedAggregationKeys * untruncated_keys) const
 {
     const auto method = variants.type;
 
     if (false) {} // NOLINT
 #define M(NAME) \
     else if (method == AggregatedDataVariants::Type::NAME) \
-        return convertOneBucketToChunks( \
-            variants, *variants.NAME, arena, final, bucket, untruncated_keys, /*merged_group_count=*/nullptr, keep_table_buffer, \
-            top_k_threshold, max_rows_per_chunk); \
+        return convertOneBucketToChunk(variants, *variants.NAME, arena, final, bucket, untruncated_keys, /*merged_group_count=*/nullptr);
 
     APPLY_FOR_VARIANTS_TWO_LEVEL(M)
 #undef M
 
     throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
-}
-
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
-    AggregatedDataVariants & variants,
-    Arena * arena,
-    bool final,
-    Int32 bucket,
-    UntruncatedAggregationKeys * untruncated_keys,
-    bool keep_table_buffer,
-    std::optional<UInt64> top_k_threshold) const
-{
-    auto chunks = convertOneBucketToChunks(
-        variants, arena, final, bucket, untruncated_keys, keep_table_buffer, top_k_threshold, /*max_rows_per_chunk=*/0);
-    chassert(chunks.size() == 1);
-    return std::move(chunks.front());
 }
 
 ListWithMemoryTracking<TemporaryBlockStreamHolder> Aggregator::detachTemporaryData()
@@ -5314,7 +5381,7 @@ Aggregator::convertToBlockImpl(
     UntruncatedAggregationKeys *,
     bool keep_table_buffer) const
 {
-    if (data.empty())
+    if (!rows)
     {
         auto && out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, aggregates_pools, final, rows);
         Chunks result;
@@ -5322,7 +5389,8 @@ Aggregator::convertToBlockImpl(
         return result;
     }
 
-    Chunks res = convertToBlockImplKeysOnly(method, data, aggregates_pools, final, return_single_block, max_rows_per_block);
+    const size_t max_block_size = convertedBlockSize(rows, params.max_block_size, max_rows_per_block, return_single_block);
+    Chunks res = convertToBlockImplKeysOnly(method, data, aggregates_pools, final, return_single_block, max_block_size);
 
     /// In order to release memory early.
     finishConvertedTable(data, keep_table_buffer);
@@ -5346,19 +5414,18 @@ Aggregator::convertToBlockImpl(
     UntruncatedAggregationKeys * untruncated_keys,
     bool keep_table_buffer) const
 {
-    if (data.empty())
+    if (!rows)
     {
         auto && out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, aggregates_pools, final, rows);
         Chunks result;
         result.emplace_back(finalizeChunk(params, std::move(out_cols), final));
         return result;
     }
+    const size_t max_block_size = convertedBlockSize(rows, params.max_block_size, max_rows_per_block, return_single_block);
     Chunks res;
 
     if (is_simple_count)
     {
-        const size_t max_block_size = convertedBlockSize(data.size(), params.max_block_size, max_rows_per_block, return_single_block);
-
         std::optional<OutputBlockColumns> out_cols;
         std::optional<Sizes> shuffled_key_sizes;
         Chunks chunks;
@@ -5371,7 +5438,7 @@ Aggregator::convertToBlockImpl(
         if (!final)
         {
             states = reinterpret_cast<AggregateFunctionCountData *>(
-                arena->alignedAlloc(sizeof(AggregateFunctionCountData) * (data.size() + 1), alignof(AggregateFunctionCountData)));
+                arena->alignedAlloc(sizeof(AggregateFunctionCountData) * (rows + 1), alignof(AggregateFunctionCountData)));
         }
 
         auto init_out_cols = [&]()
@@ -5514,11 +5581,11 @@ Aggregator::convertToBlockImpl(
         use_compiled_functions = compiled_aggregate_functions_holder != nullptr && !Method::low_cardinality_optimization;
 #endif
         res = convertToBlockImplFinal<Method>(
-            method, data, arena, aggregates_pools, use_compiled_functions, return_single_block, max_rows_per_block, allow_having_prefilter, untruncated_keys);
+            method, data, arena, aggregates_pools, use_compiled_functions, return_single_block, max_block_size, allow_having_prefilter, untruncated_keys);
     }
     else
     {
-        res = convertToBlockImplNotFinal(method, data, aggregates_pools, rows, return_single_block, max_rows_per_block);
+        res = convertToBlockImplNotFinal(method, data, aggregates_pools, return_single_block, max_block_size);
     }
 
     /// In order to release memory early.
@@ -5695,10 +5762,8 @@ Chunk Aggregator::insertResultsIntoColumns(
 template <typename Method, typename Table>
 requires SetAggregationMethod<Method>
 Chunks Aggregator::convertToBlockImplKeysOnly(
-    Method & method, Table & data, Arenas & aggregates_pools, bool final, bool return_single_block, size_t max_rows_per_block) const
+    Method & method, Table & data, Arenas & aggregates_pools, bool final, bool return_single_block, size_t max_block_size) const
 {
-    const size_t max_block_size = convertedBlockSize(data.size(), params.max_block_size, max_rows_per_block, return_single_block);
-
     std::optional<OutputBlockColumns> out_cols;
     std::optional<Sizes> shuffled_key_sizes;
     size_t rows_in_current_block = 0;
@@ -5762,11 +5827,10 @@ Chunks Aggregator::convertToBlockImplFinal(
     Arenas & aggregates_pools,
     bool use_compiled_functions,
     bool return_single_block,
-    size_t max_rows_per_block,
+    size_t max_block_size,
     bool allow_having_prefilter,
     UntruncatedAggregationKeys * untruncated_keys) const
 {
-    const size_t max_block_size = convertedBlockSize(data.size(), params.max_block_size, max_rows_per_block, return_single_block);
     const bool final = true;
 
     std::optional<OutputBlockColumns> out_cols;
@@ -5911,9 +5975,8 @@ Chunks Aggregator::convertToBlockImplFinal(
 
 template <typename Method, typename Table>
 Chunks NO_INLINE
-Aggregator::convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, size_t, bool return_single_block, size_t max_rows_per_block) const
+Aggregator::convertToBlockImplNotFinal(Method & method, Table & data, Arenas & aggregates_pools, bool return_single_block, size_t max_block_size) const
 {
-    const size_t max_block_size = convertedBlockSize(data.size(), params.max_block_size, max_rows_per_block, return_single_block);
     const bool final = false;
     Chunks res_chunks;
 
@@ -8080,37 +8143,6 @@ std::vector<Aggregator::AggregatedChunk> Aggregator::convertBlockToTwoLevel(cons
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
 
     return split_chunks;
-}
-
-
-template <typename Method, typename Table>
-void NO_INLINE Aggregator::destroyImpl(Table & table) const
-{
-    table.forEachMapped([&](AggregateDataPtr & data)
-    {
-        /** If an exception (usually a lack of memory, the MemoryTracker throws) arose
-          *  after inserting the key into a hash table, but before creating all states of aggregate functions,
-          *  then data will be equal nullptr.
-          */
-        if (nullptr == data)
-            return;
-
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            aggregate_functions[i]->destroy(data + offsets_of_aggregate_states[i]);
-
-        data = nullptr;
-    });
-
-    if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
-    {
-        if (table.getNullKeyData() != nullptr)
-        {
-            for (size_t i = 0; i < params.aggregates_size; ++i)
-                aggregate_functions[i]->destroy(table.getNullKeyData() + offsets_of_aggregate_states[i]);
-
-            table.getNullKeyData() = nullptr;
-        }
-    }
 }
 
 

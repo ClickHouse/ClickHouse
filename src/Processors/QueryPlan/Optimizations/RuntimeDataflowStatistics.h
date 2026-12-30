@@ -14,6 +14,8 @@
 #include <Common/ProfileEvents.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <absl/functional/function_ref.h>
+
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -212,6 +214,7 @@ public:
     void recordOutputChunk(const Chunk & chunk, const Block & header);
 
     void recordAggregationStateSizes(AggregatedDataVariants & variant, ssize_t bucket);
+    void recordAggregationStateSizes(absl::FunctionRef<size_t()> estimate_compressed_bytes);
 
     void recordAggregationKeySizes(const Chunk & chunk, const ColumnNumbers & keys_positions, const DataTypes & key_types);
 
