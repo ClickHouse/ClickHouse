@@ -245,7 +245,7 @@ private:
     };
 
     /// The version a part's own writes have -- its `creation_csn` -- or nothing while that csn is
-    /// not yet a committed one at or below `snapshot_csn`.
+    /// not yet a committed one. A commit above `snapshot_csn` may also give nothing.
     static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder, CSN snapshot_csn);
 
     /// The csn of every version <= `snapshot_csn`, oldest first. A version is a delta, so the read

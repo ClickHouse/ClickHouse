@@ -53,7 +53,8 @@ $CLICKHOUSE_CLIENT -q "
 tx 1 "BEGIN TRANSACTION"
 tx 1 "INSERT INTO t_snapshot_csn SETTINGS async_insert = 0 VALUES (1)"
 tx 1 "ALTER TABLE t_snapshot_csn DROP PARTITION 0"
-$CLICKHOUSE_CLIENT -q "BEGIN TRANSACTION; INSERT INTO t_snapshot_csn SETTINGS async_insert = 0 VALUES (2); COMMIT"
+$CLICKHOUSE_CLIENT --wait_changes_become_visible_after_commit_mode wait_visible -q "BEGIN TRANSACTION;
+    INSERT INTO t_snapshot_csn SETTINGS async_insert = 0 VALUES (2); COMMIT"
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP_ROLLBACK"
 tx_async 1 "ROLLBACK"
 # A read of a UNIQUE KEY table, such as the metrics thread's, rolls back too and stops there: wait for this one.

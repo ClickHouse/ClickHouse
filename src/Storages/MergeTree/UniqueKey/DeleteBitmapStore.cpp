@@ -335,7 +335,9 @@ DeleteBitmapStore::resolveOwnVersion(const DataPartPtr & holder, CSN snapshot_cs
     /// The stored csn is set only once the transaction is finalized, while the part is visible from the
     /// moment the transaction log knows its csn, so resolve it the way part visibility does.
     const VersionInfo info = holder->version->getInfo();
-    const CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid, snapshot_csn);
+    const CSN csn = info.creation_csn != Tx::UnknownCSN
+        ? info.creation_csn
+        : TransactionManager::getCSNWithSnapshot(info.creation_tid, snapshot_csn);
     if (!isSettledCSN(csn))
         return {};
     return Version{csn, holder, /*carried=*/false};

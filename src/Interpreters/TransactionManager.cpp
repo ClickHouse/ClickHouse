@@ -1171,7 +1171,7 @@ CSN TransactionManager::getCSN(const TransactionID & tid, bool memory_only)
     return instance().getCSNImpl(tid, memory_only);
 }
 
-CSN TransactionManager::getCSN(const TransactionID & tid, CSN snapshot_version)
+CSN TransactionManager::getCSNWithSnapshot(const TransactionID & tid, CSN snapshot_version)
 {
     if (tid.isNonTransactional())
         return Tx::NonTransactionalCSN;
