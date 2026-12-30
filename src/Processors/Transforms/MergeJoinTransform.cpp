@@ -1860,7 +1860,6 @@ size_t MultiwayMergeJoinAlgorithm::alignedUniqueRun(size_t limit) const
         }
     }
 
-    /// The key at `row` rows after the current one.
     auto key_data = [](const FullMergeJoinCursor & cursor, size_t k, size_t row)
     {
         return cursor.sort_columns[k]->getRawData().data() + (cursor.getRow() + row) * cursor.sort_columns[k]->sizeOfValueIfFixed();
@@ -1882,8 +1881,7 @@ size_t MultiwayMergeJoinAlgorithm::alignedUniqueRun(size_t limit) const
     if (limit > 1 && !differs_from_previous(1))
         return 1;
 
-    /// One input can be aligned to the end of the block while another one ends the run after a few rows, so all inputs
-    /// are compared in windows, and the next, larger window is compared only when the whole previous one matches.
+    /// One input can match to the end of the block while another ends the run early: windows keep the work linear in the run.
     static constexpr size_t first_window = 64;
     size_t run = 1;
     for (size_t window = first_window; run < limit; window *= 2)
