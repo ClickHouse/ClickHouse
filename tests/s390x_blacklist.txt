@@ -118,6 +118,9 @@
 03547_reinterpret_to_array
 04256_reinterpret_array_lowcardinality
 
+    `TimeSeriesDefaultIDCalculator` is used on little-endian only; the test checks that it is used.
+06524_timeseries_default_id_calculation
+
     The result has the order of a hash table, which depends on the byte order.
 02947_merge_tree_index_table_2
 02947_merge_tree_index_table_4
