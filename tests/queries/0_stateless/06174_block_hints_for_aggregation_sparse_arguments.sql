@@ -3,6 +3,11 @@
 -- the values that are not defaults before the defaults, so a block with a sparse argument is aggregated without the runs
 -- and without the packed keys: `groupArray` of a sparse column must stay aligned with `groupArray` of a full column.
 
+-- A block with the rows of a single key is aggregated into one state at once even without the block hints, which is
+-- a separate issue: https://github.com/ClickHouse/ClickHouse/issues/123817. The blocks follow the granules here,
+-- so that each block has many keys (a randomized `max_block_size` can leave a tail block of a single key).
+SET max_block_size = 8192;
+
 DROP TABLE IF EXISTS t_sparse_runs;
 CREATE TABLE t_sparse_runs (a UInt64, k UInt32, wide UInt64, v UInt64, w UInt64)
 ENGINE = MergeTree ORDER BY a SETTINGS ratio_of_defaults_for_sparse_serialization = 0.0, index_granularity = 8192;
