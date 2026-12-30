@@ -5,6 +5,7 @@
 -- id generators: a custom generator can give two different rows the same id, then both of them are written.
 
 SET allow_experimental_time_series_table = 1;
+SET deduplicate_insert = 'disable'; -- a replicated inner table would skip a tags row written again
 
 DROP TABLE IF EXISTS ts_uuid, ts_tuple, ts_job_tag, ts_job_column, ts_metric_name, ts_v12_uuid, ts_v12_job_tag, ts_tuple64, ts_tuple64lc, ts_uint128, ts_fixed16, ts_lc_uuid, ts_v15_tuple;
 
