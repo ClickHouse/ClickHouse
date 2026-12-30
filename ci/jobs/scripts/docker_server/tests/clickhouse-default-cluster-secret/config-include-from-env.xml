@@ -1,0 +1,13 @@
+<clickhouse>
+  <!-- A main configuration file: there is no other definition of the clusters. -->
+  <tcp_port>9000</tcp_port>
+  <path>/var/lib/clickhouse/</path>
+  <user_directories>
+    <users_xml>
+      <path>users.xml</path>
+    </users_xml>
+  </user_directories>
+  <remote_servers>
+    <include from_env="CLUSTERS"/>
+  </remote_servers>
+</clickhouse>

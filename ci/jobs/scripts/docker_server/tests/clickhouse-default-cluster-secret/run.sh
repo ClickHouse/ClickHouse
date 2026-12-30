@@ -1,8 +1,8 @@
 #!/bin/bash
 # The stock `default` cluster connects to its replica as `default` without a password. With CLICKHOUSE_PASSWORD
 # or a CLICKHOUSE_USER other than `default` the entrypoint replaces that user, so it gives the cluster a random secret
-# instead, also when the configuration is persisted. A cluster with its own credentials, with other shards or in a
-# configuration with an include file is left as configured.
+# instead, also when the configuration is persisted. A cluster with its own credentials, with other shards, with attributes
+# or from an include is left as configured.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -96,12 +96,20 @@ start "-v $dir/two-shards.xml:/etc/clickhouse-server/config.d/two-shards.xml:ro 
 [ -z "$(clusterSecret)" ]
 stop
 
-# The clusters come from an include, which a secret merged into them would replace.
+# A secret merged into these clusters would replace or duplicate them: they come from an include file or from an
+# environment variable, or the `default` cluster has an attribute.
 password=p
-start "-v $dir/clusters.xml:/etc/clickhouse-server/config.d/clusters.xml:ro -e CLICKHOUSE_PASSWORD=$password"
-[ "$(docker exec "$cid" clickhouse-client --user "$user" --password "$password" --query "SELECT arraySort(groupArray((cluster, host_name))) FROM system.clusters")" = "[('default','localhost'),('production','192.0.2.1')]" ]
-[ -z "$(clusterSecret)" ]
-stop
+replica() { echo "<shard><replica><host>$1</host><port>9000</port></replica></shard>"; }
+for docker_args in \
+  "-v $dir/clusters.xml:/etc/clickhouse-server/config.d/clusters.xml:ro" \
+  "-v $dir/config-include-from-env.xml:/etc/clickhouse-server/config.xml:ro -e CLUSTERS=<default>$(replica localhost)</default><production>$(replica 192.0.2.1)</production>" \
+  "-v $dir/cluster-attribute.xml:/etc/clickhouse-server/config.d/cluster-attribute.xml:ro"
+do
+  start "$docker_args -e CLICKHOUSE_PASSWORD=$password"
+  [ "$(docker exec "$cid" clickhouse-client --user "$user" --password "$password" --query "SELECT arraySort(groupArray((cluster, host_name))) FROM system.clusters")" = "[('default','localhost'),('production','192.0.2.1')]" ]
+  [ -z "$(clusterSecret)" ]
+  stop
+done
 
 # A user other than `default` without a password.
 user=u

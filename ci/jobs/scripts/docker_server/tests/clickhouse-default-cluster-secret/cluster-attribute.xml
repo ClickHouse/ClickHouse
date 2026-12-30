@@ -1,0 +1,22 @@
+<clickhouse>
+  <!-- Elements with different attributes are not merged: this `default` is another element than the stock one. -->
+  <remote_servers>
+    <default remove="remove"/>
+    <default hide_in_preprocessed="true">
+      <shard>
+        <replica>
+          <host>localhost</host>
+          <port>9000</port>
+        </replica>
+      </shard>
+    </default>
+    <production>
+      <shard>
+        <replica>
+          <host>192.0.2.1</host>
+          <port>9000</port>
+        </replica>
+      </shard>
+    </production>
+  </remote_servers>
+</clickhouse>

@@ -25,11 +25,13 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <Poco/AutoPtr.h>
+#include <Poco/DOM/DOMParser.h>
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>
 #include <Poco/Exception.h>
@@ -733,6 +735,24 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     return users_files.empty() ? std::string{} : users_files.front();
 }
 
+/// Whether the elements on `path` under `element`, and everything below the last of them, have no attributes and no `<include>`.
+/// A file of `config.d` is merged before the substitutions, and only into elements with the same attributes, so it can
+/// extend only such elements.
+bool isWrittenLiterally(const Poco::XML::Element & element, std::span<const char * const> path)
+{
+    if (element.hasAttributes()) /// Every `<include>` has one.
+        return false;
+    for (const Poco::XML::Node * child = element.firstChild(); child; child = child->nextSibling())
+    {
+        if (child->nodeType() != Poco::XML::Node::ELEMENT_NODE)
+            continue;
+        if ((path.empty() || child->nodeName() == path.front() || child->nodeName() == "include")
+            && !isWrittenLiterally(*static_cast<const Poco::XML::Element *>(child), path.empty() ? path : path.subspan(1)))
+            return false;
+    }
+    return true;
+}
+
 /// The stock `default` cluster connects to its replica as `default` without a password, which the user setup replaces.
 /// If its only replica is this server, give the cluster a random secret in `default_cluster_xml`, unless configured otherwise.
 /// The server reads clusters from the configuration files only, and listens on the `tcp_port` of the arguments.
@@ -749,14 +769,6 @@ void refreshDefaultCluster(
 
     DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
     auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
-    if (loaded.has_zk_includes
-        && hasZooKeeperIncludeAffecting(
-            *loaded.preprocessed_xml->documentElement(), /* is_root = */ true, /* in_selector = */ false, {"remote_servers"}))
-    {
-        std::cerr << "docker-init: the configuration takes elements from ZooKeeper, leaving the 'default' cluster as is\n";
-        return;
-    }
-
     const auto & config = *loaded.configuration;
     /// Only the stock shape. The server takes every key starting with `shard`/`node` as a shard and every key
     /// starting with `replica` as a replica, so the names are checked as a whole.
@@ -778,12 +790,18 @@ void refreshDefaultCluster(
         || port != getEffectiveConfigValue(extra_args, config_file, "tcp_port"))
         return;
 
-    /// `incl` is substituted after `config.d` is merged, and an element loses it when a file of `config.d` gives it a child:
-    /// the secret would replace the included clusters, or stop their updates.
-    if (config.has("include_from"))
+    Poco::XML::DOMParser dom_parser;
+    auto files = DB::ConfigProcessor::getConfigMergeFiles(config_file);
+    files.push_back(config_file);
+    for (const auto & file : files)
     {
-        std::cerr << "docker-init: the configuration has a file with substitutions, leaving the 'default' cluster as is\n";
-        return;
+        if (!DB::ConfigProcessor::isBlankFile(file)
+            && !isWrittenLiterally(
+                *DB::ConfigProcessor::parseConfig(file, dom_parser)->documentElement(), std::array{"remote_servers", "default"}))
+        {
+            std::cerr << "docker-init: attributes or includes in " << file << " define the 'default' cluster, leaving it as is\n";
+            return;
+        }
     }
 
     const fs::path dir = fs::path(default_cluster_xml).parent_path();
