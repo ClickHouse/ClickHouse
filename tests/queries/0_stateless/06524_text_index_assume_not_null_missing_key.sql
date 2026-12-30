@@ -21,10 +21,14 @@ ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
 CREATE TABLE tab_enum (id UInt64, m Map(String, Nullable(Enum8('a' = 1, 'b' = 2))), INDEX idx mapKeys(m) TYPE text(tokenizer = 'array'))
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets';
 
+CREATE TABLE tab_lc (id UInt64, m Map(String, LowCardinality(Nullable(String))), INDEX idx mapKeys(m) TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets';
+
 INSERT INTO tab_map VALUES (1, {'k': 5}), (2, {'other': 1}), (3, {'other': 2});
 INSERT INTO tab_map_buckets VALUES (1, {'k': 5}), (2, {'other': 1}), (3, {'other': 2});
 INSERT INTO tab_json VALUES (1, '{"a": 5}'), (2, '{"b": 1}'), (3, '{"b": 2}');
 INSERT INTO tab_enum VALUES (1, {'k': 'b'}), (2, {'other': 'a'}), (3, {'other': 'b'});
+INSERT INTO tab_lc VALUES (1, {'k': 'x'}), (2, {'other': 'y'}), (3, {'other': 'z'});
 
 SELECT 'a function of the missing value';
 SELECT arraySort(groupArray(id)) FROM tab_map WHERE assumeNotNull(m['k'] + 1) = 1 SETTINGS use_skip_indexes = 0;
@@ -46,8 +50,10 @@ SELECT arraySort(groupArray(id)) FROM tab_map WHERE assumeNotNull(m['k']) = 5 SE
 SELECT arraySort(groupArray(id)) FROM tab_map_buckets WHERE assumeNotNull(m['k']) = 5 SETTINGS force_data_skipping_indices = 'idx';
 SELECT arraySort(groupArray(id)) FROM tab_json WHERE assumeNotNull(j.a.:Int64) = 5 SETTINGS force_data_skipping_indices = 'idx';
 SELECT arraySort(groupArray(id)) FROM tab_enum WHERE assumeNotNull(m['k']) = 'b' SETTINGS force_data_skipping_indices = 'idx', optimize_functions_to_subcolumns = 0;
+SELECT arraySort(groupArray(id)) FROM tab_lc WHERE assumeNotNull(m['k']) = 'x' SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab_map;
 DROP TABLE tab_map_buckets;
 DROP TABLE tab_json;
 DROP TABLE tab_enum;
+DROP TABLE tab_lc;

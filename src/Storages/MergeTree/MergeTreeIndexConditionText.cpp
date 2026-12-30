@@ -2322,8 +2322,11 @@ static bool readsValueComputedUnderNull(const ActionsDAG & subdag)
     {
         if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "arrayElement")
             return node.children.front()->type == ActionsDAG::ActionType::INPUT;
-        /// The default of an `Enum` type is its first value, the default of the column is 0.
-        return node.type == ActionsDAG::ActionType::INPUT && removeNullable(node.result_type)->isDefaultInsertTrivial();
+        /// The lookup of a `LowCardinality` map value is read under a `_CAST`. The default of an `Enum` type is its first value,
+        /// the default of the column is 0.
+        const auto * column = unwrapLosslessConversion(&node, /*allow_drop_nullable=*/ false);
+        return column->type == ActionsDAG::ActionType::INPUT
+            && removeLowCardinalityAndNullable(column->result_type)->isDefaultInsertTrivial();
     };
 
     return std::ranges::any_of(subdag.getNodes(), [&](const ActionsDAG::Node & node)
