@@ -1,0 +1,44 @@
+-- `map[key]` with a constant key over a replicated `Map` (e.g. after `ARRAY JOIN`) is computed once per value and not once per row.
+
+-- Otherwise the expression is computed before the `ARRAY JOIN`.
+SET query_plan_lift_up_array_join = 0;
+
+-- 200000 copies of the value take 20 GB.
+SELECT count(), sum(length(m['k']))
+FROM (SELECT map('k', repeat('x', 100000 + number)) AS m FROM numbers(1))
+ARRAY JOIN range(200000) AS i
+SETTINGS enable_lazy_columns_replication = 1, max_memory_usage = '1G', max_block_size = 65409;
+
+DROP TABLE IF EXISTS maps;
+CREATE TABLE maps
+(
+    id UInt32,
+    key String,
+    m Map(String, String),
+    low_cardinality Map(LowCardinality(String), LowCardinality(String)),
+    nullable Map(String, Nullable(Int64)),
+    arrays Map(UInt8, Array(String))
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO maps VALUES
+    (1, 'a', {'a': 'a1', 'b': 'b1'}, {'a': 'a1', 'b': 'b1'}, {'a': 1, 'b': NULL}, {1: ['x', 'y']}),
+    (2, 'b', {'b': 'b2'}, {'b': 'b2'}, {'b': 2}, {2: ['z']}),
+    (3, 'a', {}, {}, {}, {});
+
+{% for lazy in [0, 1] -%}
+SELECT 'enable_lazy_columns_replication = {{ lazy }}';
+
+SELECT id, i, m['a'], m['missing'], m[NULL], m[CAST('b', 'Nullable(String)')], m[key], arrayElementOrNull(m, 'a'), arrayElementOrNull(m, 'missing')
+FROM maps ARRAY JOIN [1, 2] AS i ORDER BY id, i
+SETTINGS enable_lazy_columns_replication = {{ lazy }};
+
+SELECT id, i, low_cardinality['a'], low_cardinality['missing'], low_cardinality[toLowCardinality('b')], low_cardinality[key], arrayElementOrNull(low_cardinality, 'a')
+FROM maps ARRAY JOIN [1, 2] AS i ORDER BY id, i
+SETTINGS enable_lazy_columns_replication = {{ lazy }};
+
+SELECT id, i, nullable['a'], nullable['b'], nullable[key], arrayElementOrNull(nullable, 'b'), arrays[1], arrays[2], arrays[id]
+FROM maps ARRAY JOIN [1, 2] AS i ORDER BY id, i
+SETTINGS enable_lazy_columns_replication = {{ lazy }};
+{% endfor %}
+DROP TABLE maps;

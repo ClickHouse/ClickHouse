@@ -128,7 +128,14 @@ Pipe StorageValues::read(
         block.insert(res_block.getColumnOrSubcolumnByName(name));
 
     Chunk chunk(block.getColumns(), block.rows());
-    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(block.cloneEmpty()), std::move(chunk)));
+
+    /// The columns of the chunk can be replicated. The header must not have replicated columns,
+    /// because it is compared with the headers of other parts of the query.
+    auto header = block.cloneEmpty();
+    for (auto & column : header)
+        column.column = column.column->convertToFullColumnIfReplicated();
+
+    return Pipe(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(header)), std::move(chunk)));
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const

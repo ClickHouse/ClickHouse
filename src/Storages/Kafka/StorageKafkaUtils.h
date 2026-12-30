@@ -1,7 +1,9 @@
 #pragma once
 
 #include <chrono>
+#include <Columns/IColumn_fwd.h>
 #include <Common/Logger_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
@@ -22,6 +24,11 @@ namespace Util
 
 namespace DB
 {
+
+namespace Kafka
+{
+struct RecordHeader;
+}
 
 class VirtualColumnsDescription;
 class RemoteHostFilter;
@@ -85,6 +92,13 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
 bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
+
+/// Empty columns for `createVirtuals`. The headers can be large and a message can have many rows,
+/// so `_headers.name` and `_headers.value` store them once per message.
+MutableColumns createVirtualColumns(const Block & virtual_header);
+
+/// Adds the headers of one message to these columns, for all of its rows. `rows` must not be zero.
+void insertHeaders(const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns);
 
 /// Given the full write header and the Kafka virtual column mapping setting, splits columns into
 /// those that should appear in the produced message payload and their positions in the original

@@ -1,6 +1,7 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
+#include <Columns/ColumnReplicated.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -25,6 +26,7 @@
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/Kafka/Clients/Types.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
@@ -1246,6 +1248,39 @@ VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_m
     }
 
     return desc;
+}
+
+/// The positions of `_headers.name` and `_headers.value` in `createVirtuals`.
+static constexpr size_t HEADERS_NAME_POSITION = 6;
+static constexpr size_t HEADERS_VALUE_POSITION = 7;
+
+MutableColumns createVirtualColumns(const Block & virtual_header)
+{
+    auto virtual_columns = virtual_header.cloneEmptyColumns();
+    for (const size_t position : {HEADERS_NAME_POSITION, HEADERS_VALUE_POSITION})
+        virtual_columns[position] = ColumnReplicated::create(std::move(virtual_columns[position]));
+    return virtual_columns;
+}
+
+void insertHeaders(const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns)
+{
+    Array names;
+    Array values;
+    names.reserve(headers.size());
+    values.reserve(headers.size());
+    for (const auto & header : headers)
+    {
+        names.emplace_back(std::string_view(header.key));
+        values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
+    }
+
+    const auto type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    for (const auto & [position, array] : {std::pair(HEADERS_NAME_POSITION, &names), std::pair(HEADERS_VALUE_POSITION, &values)})
+    {
+        auto value = type->createColumn();
+        value->insert(*array);
+        virtual_columns[position]->insertManyFrom(*value, 0, rows);
+    }
 }
 
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write)

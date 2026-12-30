@@ -100,7 +100,7 @@ Chunk KafkaSource::generateImpl()
     // now it's one-time usage InputStream
     // one block of the needed size (or with desired flush timeout) is formed in one internal iteration
     // otherwise external iteration will reuse that and logic will became even more fuzzy
-    MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
+    MutableColumns virtual_columns = StorageKafkaUtils::createVirtualColumns(virtual_header);
 
     EmptyReadBuffer empty_buf;
     auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
@@ -237,21 +237,9 @@ Chunk KafkaSource::generateImpl()
             auto offset = consumer->currentOffset();
             auto partition = consumer->currentPartition();
             const auto timestamp_ms = consumer->currentTimestampMs();
-            const auto & header_list = consumer->currentHeaderList();
 
-            Array headers_names;
-            Array headers_values;
-
-            if (!header_list.empty())
-            {
-                headers_names.reserve(header_list.size());
-                headers_values.reserve(header_list.size());
-                for (const auto & header : header_list)
-                {
-                    headers_names.emplace_back(std::string_view(header.key));
-                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
-                }
-            }
+            if (new_rows)
+                StorageKafkaUtils::insertHeaders(consumer->currentHeaderList(), new_rows, virtual_columns);
 
             for (size_t i = 0; i < new_rows; ++i)
             {
@@ -269,8 +257,6 @@ Chunk KafkaSource::generateImpl()
                     virtual_columns[4]->insertDefault();
                     virtual_columns[5]->insertDefault();
                 }
-                virtual_columns[6]->insert(headers_names);
-                virtual_columns[7]->insert(headers_values);
                 virtual_columns[8]->insert(table_name);
                 if (handle_error_mode == StreamingHandleErrorMode::STREAM)
                 {

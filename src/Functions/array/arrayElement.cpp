@@ -3731,10 +3731,13 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
     const auto * col_array = typeid_cast<const ColumnArray *>(replicated_array->getNestedColumn().get());
 
     /// Fall back to materialization for the shapes the fast path does not cover:
-    /// Replicated over Map, and LowCardinality elements (their handling is layered above this function
-    bool fast_path_supported = col_array
-        && !typeid_cast<const ColumnLowCardinality *>(&col_array->getData())
-        && !typeid_cast<const ColumnMap *>(&col_array->getData());
+    /// Replicated over Map with a non-constant key, and LowCardinality elements (their handling is layered above this function).
+    bool is_map_with_constant_key
+        = isColumnConst(*args[1].column) && typeid_cast<const ColumnMap *>(replicated_array->getNestedColumn().get());
+    bool fast_path_supported = is_map_with_constant_key
+        || (col_array
+            && !typeid_cast<const ColumnLowCardinality *>(&col_array->getData())
+            && !typeid_cast<const ColumnMap *>(&col_array->getData()));
     if (!fast_path_supported)
     {
         args[0].column = args[0].column->convertToFullColumnIfReplicated();
