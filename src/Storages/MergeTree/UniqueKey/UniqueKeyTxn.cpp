@@ -12,6 +12,7 @@
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -28,6 +29,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char unique_key_insert_pause_before_partition_guard[];
+}
+
 namespace ErrorCodes
 {
     extern const int ABORTED;
@@ -39,14 +45,13 @@ namespace ErrorCodes
 class PartitionWriteGuard
 {
 public:
-    explicit PartitionWriteGuard(std::mutex & mutex)
-        : guard(mutex), measure(ProfileEvents::UniqueKeyMutexHoldMicroseconds)
+    explicit PartitionWriteGuard(std::unique_lock<std::mutex> lock)
+        : guard(std::move(lock)), measure(ProfileEvents::UniqueKeyMutexHoldMicroseconds)
     {
     }
 
 private:
-    /// Declared before `measure`, so its stopwatch starts once the lock is in hand -- this times the
-    /// hold, not the wait. Reordering these two silently changes what the counter means.
+    /// Taken over already locked, so `measure` times the hold, not the wait.
     std::unique_lock<std::mutex> guard;
     ProfileEventTimeIncrement<Time::Microseconds> measure;
 };
@@ -86,7 +91,7 @@ UniqueKeyTxnManager::UniqueKeyTxnManager(const MergeTreeData & data_, DeleteBitm
     chassert(delete_bitmap_store, "UniqueKeyTxnManager requires a non-null delete bitmap store");
 }
 
-std::mutex & UniqueKeyTxnManager::partitionLock(const String & partition_id)
+PartitionLock & UniqueKeyTxnManager::partitionLock(const String & partition_id)
 {
     std::lock_guard registry_lock(partition_locks_mutex);
     return partition_locks[partition_id];
@@ -124,7 +129,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
     const String partition_id = commit.partitionId();
 
     /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
-    /// probes the partition only after.
+    /// stages only after.
     std::optional<PartitionWriteGuard> write_guard;
 
     try
@@ -133,7 +138,15 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
             kind, partition_id, txn->tid);
-        write_guard.emplace(partitionLock(partition_id));
+        PartitionLock & partition_lock = partitionLock(partition_id);
+        if (commit.optimizeRepeatedPrepare())
+            write_guard.emplace(partition_lock.lock([&]
+            {
+                commit.prepare();
+                FailPointInjection::pauseFailPoint(FailPoints::unique_key_insert_pause_before_partition_guard);
+            }));
+        else
+            write_guard.emplace(partition_lock.lock());
 
         /// Before staging, it needs to see the latest state.
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
@@ -170,8 +183,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
         /// Commit point
         csn = TransactionManager::instance().commitTransaction(txn, /*throw_on_unknown_status=*/false);
 
-        /// Still inside the guard: a writer that probed this partition now would find this part live beside the
-        /// row it replaced, with the kill that hides that row not yet visible.
+        /// Still inside the guard: without it the next writer is refused, as this part has no csn yet.
         if (csn == Tx::CommittingCSN)
         {
             LOG_DEBUG(log, "UNIQUE KEY {} (partition {}): lost the commit reply, waiting for tid {} to resolve",

@@ -14,10 +14,12 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnSet.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Core/ProtocolDefines.h>
@@ -180,7 +182,7 @@ RuntimeFilterEvaluationState::RuntimeFilterEvaluationState(RuntimeFilterConfig c
 {
 }
 
-void RuntimeFilterEvaluationState::updateStats(UInt64 rows_checked, UInt64 rows_passed) const
+void RuntimeFilterEvaluationState::updateStats(UInt64 rows_checked, UInt64 rows_passed, UInt64 values_looked_up) const
 {
     stats->blocks_processed++;
     stats->rows_checked += rows_checked;
@@ -190,9 +192,12 @@ void RuntimeFilterEvaluationState::updateStats(UInt64 rows_checked, UInt64 rows_
     ProfileEvents::increment(ProfileEvents::RuntimeFilterRowsChecked, rows_checked);
     ProfileEvents::increment(ProfileEvents::RuntimeFilterRowsPassed, rows_passed);
 
-    /// Skip the configured number of blocks if too few rows got filtered out.
-    const double rows_passed_threshold = config.pass_ratio_threshold_for_disabling * static_cast<double>(rows_checked);
-    if (static_cast<double>(rows_passed) > rows_passed_threshold)
+    /// Skip the configured number of blocks if too few rows got filtered out per lookup.
+    /// With a lookup per row, this compares the ratio of passed rows to checked rows with the threshold.
+    const Int64 rows_without_a_lookup = static_cast<Int64>(rows_checked) - static_cast<Int64>(values_looked_up);
+    const double rows_passed_with_a_lookup = static_cast<double>(static_cast<Int64>(rows_passed) - rows_without_a_lookup);
+    const double rows_passed_threshold = config.pass_ratio_threshold_for_disabling * static_cast<double>(values_looked_up);
+    if (rows_passed_with_a_lookup > rows_passed_threshold)
         skip_budget.replenish(rows_checked, config.blocks_to_skip_before_reenabling);
 }
 
@@ -1133,19 +1138,15 @@ RuntimeFilterDescription AdaptiveSetRuntimeFilter::describe() const
         filter);
 }
 
+/// `values` is a `UInt8` mask or a constant.
 static size_t countPassedStats(ColumnPtr values)
 {
-    if (const auto * column_bool = typeid_cast<const ColumnUInt8 *>(values.get()))
-    {
-        return countBytesInFilter(column_bool->getData());
-    }
-    else if (const auto * column_const = typeid_cast<const ColumnConst *>(values.get()))
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(values.get()))
     {
         const bool all_true = column_const->getValue<UInt8>();
         return all_true ? values->size() : 0;
     }
-    /// If for some reason value column type is unexpected then just assume that all rows passed
-    return values->size();
+    return countBytesInFilter(assert_cast<const ColumnUInt8 &>(*values).getData());
 }
 
 ColumnPtr AdaptiveSetRuntimeFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
@@ -1550,6 +1551,116 @@ void RuntimeFilter::finishInsert()
     data.build_state.finishInserts();
 }
 
+namespace
+{
+
+/// The result of a lookup: the mask over the rows and its statistics.
+struct RowsMask
+{
+    ColumnPtr mask;
+    size_t rows_passed = 0;
+    size_t values_looked_up = 0;
+};
+
+RowsMask constantRowsMask(bool passed, size_t rows, size_t values_looked_up)
+{
+    ColumnPtr mask = DataTypeUInt8().createColumnConst(rows, passed);
+    return {mask, passed ? rows : 0, values_looked_up};
+}
+
+/// A filter returns a `UInt8` mask over the rows, or a constant.
+void checkRowsMask(const IColumn & mask, size_t rows)
+{
+    const IColumn * data = &mask;
+    if (const auto * mask_const = typeid_cast<const ColumnConst *>(data))
+        data = &mask_const->getDataColumn();
+
+    if (!typeid_cast<const ColumnUInt8 *>(data) || mask.size() != rows)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter returned the mask {} for {} rows", mask.dumpStructure(), rows);
+}
+
+/// Expands a mask over the values that a column stores to a mask over its rows.
+template <typename Expand>
+RowsMask expandRowsMask(const RowsMask & values_mask, size_t rows, Expand && expand)
+{
+    if (const auto * mask_const = typeid_cast<const ColumnConst *>(values_mask.mask.get()))
+        return constantRowsMask(mask_const->getBool(0), rows, values_mask.values_looked_up);
+
+    auto mask = expand(values_mask.mask);
+    const size_t rows_passed = countPassedStats(mask);
+    return {std::move(mask), rows_passed, values_mask.values_looked_up};
+}
+
+/// Looks up a constant, `LowCardinality`, sparse or replicated column by the values that it stores, like the default
+/// implementations of `IFunction` do, but counts the rows. `probe` looks up a full column.
+template <typename Probe>
+RowsMask findRows(const ColumnWithTypeAndName & values, Probe && probe)
+{
+    const auto & column = values.column;
+    const size_t rows = column->size();
+
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
+    {
+        const auto & value_column = column_const->getDataColumnPtr();
+        const auto value_mask = findRows({value_column, values.type, values.name}, probe);
+        return constantRowsMask(value_mask.rows_passed != 0, rows, value_mask.values_looked_up);
+    }
+
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
+    {
+        auto nested_type = removeLowCardinality(values.type);
+
+        /// A shared or filtered dictionary can have more values than the block has rows.
+        if (column_low_cardinality->getDictionary().size() > rows)
+        {
+            auto full_column = column_low_cardinality->convertToFullColumn();
+            return findRows({full_column, nested_type, values.name}, probe);
+        }
+
+        const auto & dictionary_column = column_low_cardinality->getDictionary().getNestedColumn();
+        const auto dictionary_mask = findRows({dictionary_column, nested_type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask) { return mask->index(column_low_cardinality->getIndexes(), 0); };
+        return expandRowsMask(dictionary_mask, rows, expand);
+    }
+
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
+    {
+        /// The first value is the default.
+        const auto & values_column = column_sparse->getValuesPtr();
+        const auto values_mask = findRows({values_column, values.type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask)
+        {
+            auto default_mask = createColumnConst(mask, 0);
+            return mask->createWithOffsets(column_sparse->getOffsetsData(), *default_mask, rows, /*shift=*/1);
+        };
+        return expandRowsMask(values_mask, rows, expand);
+    }
+
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    {
+        const auto & nested_column = column_replicated->getNestedColumn();
+
+        /// The nested column can have more rows than the block as well.
+        if (nested_column->size() > rows)
+        {
+            auto full_column = column_replicated->convertToFullColumnIfReplicated();
+            return findRows({full_column, values.type, values.name}, probe);
+        }
+
+        const auto nested_mask = findRows({nested_column, values.type, values.name}, probe);
+        auto expand = [&](const ColumnPtr & mask) { return mask->index(*column_replicated->getIndexesColumn(), 0); };
+        return expandRowsMask(nested_mask, rows, expand);
+    }
+
+    /// The elements of a `Tuple` key can be `LowCardinality` or sparse.
+    auto full_column = recursiveRemoveSparse(column);
+    full_column = recursiveRemoveLowCardinality(full_column);
+    auto full_type = recursiveRemoveLowCardinality(values.type);
+    return probe(ColumnWithTypeAndName(full_column, full_type, values.name));
+}
+
+}
+
 ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
 {
     SharedLockGuard lock(mutex);
@@ -1559,10 +1670,23 @@ ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
     if (evaluation_state.shouldSkip(rows_in_block))
         return DataTypeUInt8().createColumnConst(rows_in_block, true);
 
-    std::optional<size_t> rows_passed;
-    auto result = std::visit([&](const auto & filter) -> ColumnPtr { return filter.find(values, rows_passed); }, data.filter);
-    evaluation_state.updateStats(rows_in_block, rows_passed ? *rows_passed : countPassedStats(result));
-    return result;
+    auto find_rows = [&](const auto & filter)
+    {
+        auto probe = [&](const ColumnWithTypeAndName & full_values)
+        {
+            const size_t full_rows = full_values.column->size();
+            std::optional<size_t> full_rows_passed;
+            ColumnPtr full_mask = filter.find(full_values, full_rows_passed);
+            checkRowsMask(*full_mask, full_rows);
+            if (!full_rows_passed)
+                full_rows_passed = countPassedStats(full_mask);
+            return RowsMask{std::move(full_mask), *full_rows_passed, full_rows};
+        };
+        return findRows(values, probe);
+    };
+    auto [mask, rows_passed, values_looked_up] = std::visit(find_rows, data.filter);
+    evaluation_state.updateStats(rows_in_block, rows_passed, values_looked_up);
+    return mask;
 }
 
 void RuntimeFilter::merge(const RuntimeFilter & source)
