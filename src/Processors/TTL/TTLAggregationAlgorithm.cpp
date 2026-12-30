@@ -437,7 +437,7 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
     for (const auto & [expression, inputs, outputs] : argument_expressions)
     {
         Block arguments;
-        for (const auto & [input, position] : std::views::zip(expression->getRequiredColumnsWithTypes(), inputs))
+        for (auto && [input, position] : std::views::zip(expression->getRequiredColumnsWithTypes(), inputs))
             arguments.insert({aggregate_chunk[position], input.type, input.name});
         /// An argument may have no inputs, e.g. `sum(1)`, so the number of rows is passed explicitly.
         size_t num_rows = length;
