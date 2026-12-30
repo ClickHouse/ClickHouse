@@ -1445,6 +1445,10 @@ TableStatisticsNdv TableSnapshot::getColumnsNdv() const
     if (!statistics || statistics->snapshot_version != state->snapshot_version)
         return {};
 
+    for (const auto & column : statistics->columns)
+    {
+        std::cerr << "Column: " << column.first << ", NDV: " << column.second.ndv << std::endl;
+    }
     return std::move(*statistics);
 }
 

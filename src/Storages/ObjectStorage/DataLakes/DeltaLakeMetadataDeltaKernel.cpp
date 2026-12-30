@@ -1201,6 +1201,7 @@ std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
         return estimate;
 
     const UInt64 rows = *estimate.rows;
+    std::cerr << "ROWS " << rows << std::endl;
     const auto statistics = snapshot->getColumnsNdv();
 
     ConditionSelectivityEstimatorBuilder builder(context);
@@ -1211,9 +1212,9 @@ std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
         const auto it = statistics.columns.find(column_name);
         if (!column || it == statistics.columns.end())
             continue;
-        
-        builder.addStatistics(name, ColumnStatistics::createBasicFromSummary(column->type, rows, {}, {}, std::nullopt));
-        builder.setCardinality(name, std::clamp<UInt64>(it->second.ndv, 1, rows));
+
+        builder.addStatistics(column_name, ColumnStatistics::createBasicFromSummary(column->type, rows, {}, {}, std::nullopt));
+        builder.setCardinality(column_name, std::clamp<UInt64>(it->second.ndv, 1, rows));
     }
 
     estimate.estimator = builder.getEstimator();
