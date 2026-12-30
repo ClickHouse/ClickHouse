@@ -5141,7 +5141,17 @@ void ClientBase::initAIAgent()
 
         /// Show the query the agent wants to run before asking, as if the user typed it.
         echoQueryForAI(query);
-        return ask("Run this query? [Y/n] ", *std_in, *std_out, /*default_yes=*/ true);
+        if (ai_run_queries_without_asking)
+            return true;
+
+        const auto answer = askOneOf("Run this query? [Y/n/yolo] ", {"y", "n", "yolo"}, *std_in, *std_out);
+        if (answer == "yolo")
+        {
+            ai_run_queries_without_asking = true;
+            writeString("The AI agent will run queries without asking until the session ends.\n", *std_out);
+            std_out->next();
+        }
+        return answer && *answer != "n";
     };
     hooks.check_query = [this](const String & query) { return checkAIQuery(query); };
     hooks.session_restrictions = [this] { return aiSessionRestrictions(); };
@@ -5465,8 +5475,9 @@ bool ClientBase::processAIChat(const String & text_)
                          "\n"
                          "The AI agent sees your recent queries with their results and errors, can explore\n"
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
-                         "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
-                         "keeps its context between questions; type `? clear` to start over.\n"
+                         "and 10 GiB limit) and asks for confirmation before anything else. Answer `yolo` to let it\n"
+                         "run every query, writes and DDL included, without asking until the session ends.\n"
+                         "The conversation keeps its context between questions; type `? clear` to start over.\n"
                          "\n"
                          "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n" << flush;
@@ -5476,7 +5487,8 @@ bool ClientBase::processAIChat(const String & text_)
         if (const UInt64 readonly = aiSessionReadonly(); readonly == 1)
             output_stream << "Your session is read-only (readonly = 1): the read-only tool cannot enforce its\n"
                              "execution-time and memory limits, so the agent asks for your confirmation even for\n"
-                             "read-only queries. Writes, DDL and setting changes are refused instead of being confirmed.\n"
+                             "read-only queries, unless you answered `yolo`. Writes, DDL and setting changes are refused\n"
+                             "instead of being confirmed.\n"
                              "\n" << flush;
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
@@ -6411,10 +6423,18 @@ bool ClientBase::aiQueryLogMarkerAllowed()
 
 String ClientBase::aiSessionRestrictions()
 {
-    const UInt64 readonly = aiSessionReadonly();
-    if (readonly == 0)
-        return {};
-    return readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+    String restrictions;
+    if (const UInt64 readonly = aiSessionReadonly(); readonly != 0)
+        restrictions = readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+
+    if (ai_run_queries_without_asking)
+    {
+        if (!restrictions.empty())
+            restrictions += "\n\n";
+        restrictions += AIPrompts::SESSION_RUNS_WITHOUT_ASKING_NOTE;
+    }
+
+    return restrictions;
 }
 
 void ClientBase::checkFunctionsForAIReadOnlyTool(const Strings & functions)
@@ -6960,6 +6980,7 @@ void ClientBase::resetServerSessionCaches()
         ai_query_context->dropEntriesOfPreviousSession(/*keep_open_entry=*/ ai_query_context_entry_is_running);
     if (ai_agent)
         ai_agent_reset_pending = true;
+    ai_run_queries_without_asking = false;
 #endif
 }
 

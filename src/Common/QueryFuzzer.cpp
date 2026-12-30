@@ -521,6 +521,7 @@ static const Strings & inputOnlyFormats()
         "Freeform",
         "JSONAsObject",
         "JSONAsString",
+        "MCAPMetadata",
         "MySQLDump",
         "One",
         "ParquetMetadata",

@@ -102,7 +102,7 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// which an `arrayJoin` can expand into several unsorted rows.
     if (!window_description.full_sort_description.empty())
         SortingStep::fullSortStreams(
-            pipeline, sort_settings, window_description.full_sort_description, /*limit_=*/0,
+            pipeline, sort_settings, bindSortDescription(window_description.full_sort_description, pipeline.getHeader()), /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
     pipeline.addSimpleTransform(
