@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <base/types.h>
 #include <memory>
 
@@ -31,8 +29,6 @@ constexpr size_t PKWARE_HEADER_SIZE = 12;
 /// which detects a wrong password with the probability of 255/256.
 std::unique_ptr<ReadBuffer> createPKWAREDecryptingReadBuffer(std::unique_ptr<ReadBuffer> in, const String & password, UInt8 check_byte);
 
-#if USE_SSL
-
 /** The AES encryption of WinZip (AE-1 and AE-2), https://www.winzip.com/en/support/aes-encryption/
   *
   * The data of an entry is: a salt, a password verifier of 2 bytes, the data encrypted with AES in the CTR mode,
@@ -61,8 +57,6 @@ std::unique_ptr<ReadBuffer> createAESDecryptingReadBuffer(
 
 /// Writes the salt and the password verifier right away, and the authentication code on finalization.
 std::unique_ptr<WriteBuffer> createAESEncryptingWriteBuffer(std::unique_ptr<WriteBuffer> out, UInt8 strength, const String & password);
-
-#endif
 
 }
 

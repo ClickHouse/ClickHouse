@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
@@ -34,6 +36,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 /// Visitors consist of functions with unified interface 'void visit(Cast & x, ASTPtr & y)', there x is y, successfully cast to Cast.
 /// Both types and function could have const specifiers. The second argument is used by visitor to replaces AST node (y) if needed.
@@ -137,12 +144,16 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
+    /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
+    void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
+
 private:
 
     ContextPtr context;
 
     const String database_name;
     std::set<String> external_tables;
+    bool reject_temporary_table_refresh_dependencies = true;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -485,6 +496,9 @@ private:
         auto qualified_identifier = make_intrusive<ASTTableIdentifier>(database_name, identifier.name());
         if (!identifier.alias.empty())
             qualified_identifier->setAlias(identifier.alias);
+        /// Qualifying only adds the database, so an explicit `UUID '...'` clause still applies.
+        qualified_identifier->uuid = identifier.uuid;
+        qualified_identifier->has_uuid = identifier.has_uuid;
         ast = qualified_identifier;
     }
 
@@ -564,9 +578,21 @@ private:
 
     void visit(ASTRefreshStrategy & refresh, ASTPtr &) const
     {
-        if (refresh.dependencies)
-            for (auto & table : refresh.dependencies->children)
-                tryVisit<ASTTableIdentifier>(table);
+        if (!refresh.dependencies)
+            return;
+
+        for (auto & table : refresh.dependencies->children)
+        {
+            /// The refresh task resolves the dependencies against the database of the view, and a temporary table
+            /// goes away with the session.
+            const auto * identifier = table->as<ASTTableIdentifier>();
+            if (reject_temporary_table_refresh_dependencies && identifier && !identifier->compound()
+                && external_tables.contains(identifier->shortName()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A refreshable materialized view cannot depend on the temporary table {}", backQuoteIfNeed(identifier->shortName()));
+
+            tryVisit<ASTTableIdentifier>(table);
+        }
     }
 
     void visitChildren(IAST & ast) const
@@ -624,6 +650,12 @@ private:
 
     void visitDDL(ASTPtr & /* parent */, ASTSystemQuery & query, ASTPtr &) const
     {
+        /// The `tables` of `FLUSH LOGS` are names of system logs.
+        if (query.type == ASTSystemQuery::Type::FLUSH_ASYNC_INSERT_QUEUE && !only_replace_current_database_function)
+            for (auto & table : query.tables)
+                if (table.first.empty())
+                    table.first = database_name;
+
         if (!query.table || query.database || only_replace_current_database_function)
             return;
 

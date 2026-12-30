@@ -1,6 +1,6 @@
 #include <config.h>
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 #include <Client/JWTProvider.h>
 #include <Client/OAuthDeviceFlow.h>
 #include <Common/Exception.h>
@@ -13,6 +13,7 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/HTTPCommon.h>
@@ -56,7 +57,7 @@ namespace ErrorCodes
 namespace
 {
 #if defined(OS_DARWIN) || defined(OS_LINUX)
-void closeFD([[maybe_unused]] int fd)
+void closeFD(int fd)
 {
     [[maybe_unused]] int err = close(fd);
 }
@@ -82,8 +83,8 @@ void JWTProvider::storeAccessTokenFromResponse(const Poco::JSON::Object::Ptr & t
 
 JWTProvider::JWTProvider(
     JWTProviderOptions options,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
     : oauth_url(normalizeOAuthIssuerURL(std::move(options.auth_url)))
     , oauth_client_id(std::move(options.client_id))
     , oauth_client_secret(std::move(options.client_secret))
@@ -276,7 +277,7 @@ void JWTProvider::deviceCodeLogin()
         = Poco::Timestamp().epochTime() + device_code_object->getValue<int>("expires_in");
 
     output_stream << formatDeviceLoginInstructions(
-        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI());
+        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI()) << flush;
 
     const std::string open_url = browserVerificationURL(verification_uri_complete, verification_uri);
     if (!verification_uri_complete.empty())
@@ -300,7 +301,7 @@ void JWTProvider::deviceCodeLogin()
         }
 
         error_stream << "Warning: token polling failed (" << failure_message << "); retrying in "
-                     << interval_seconds << "s\n";
+                     << interval_seconds << "s\n" << flush;
     };
 
     while (Poco::Timestamp().epochTime() < expires_at_ts)
@@ -465,7 +466,7 @@ std::unique_ptr<Poco::Net::HTTPSClientSession> JWTProvider::createHTTPSession(co
         Poco::Net::Context::Ptr context = Poco::Net::SSLManager::instance().defaultClientContext();
         return std::make_unique<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), context);
     }
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Built without SSL, ClickHouse cannot use JWT authentication without SSL support.");
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "JWT authentication supports only https endpoints, got the scheme '{}'", uri.getScheme());
 }
 
 void JWTProvider::tryOpenURLInBrowser(const std::string & url)
@@ -498,7 +499,7 @@ void JWTProvider::tryOpenURLInBrowser(const std::string & url)
 #endif
 }
 
-void JWTProvider::tryPrintQRCode(const std::string & url, std::ostream & out)
+void JWTProvider::tryPrintQRCode(const std::string & url, WriteBuffer & out)
 {
     if (url.empty())
         return;
@@ -533,17 +534,19 @@ void JWTProvider::tryPrintQRCode(const std::string & url, std::ostream & out)
         return;
     }
 
-    out << "\nQR code for the shortcut URL (scan with another device):\n";
+    /// Flushed here: the code is read from another process, which is a wait.
+    out << "\nQR code for the shortcut URL (scan with another device):\n" << flush;
     char buffer[4096];
     ssize_t n = 0;
     while ((n = read(pipefd[0], buffer, sizeof(buffer))) > 0)
-        out.write(buffer, static_cast<std::streamsize>(n));
+        out.write(buffer, static_cast<size_t>(n));
+    out << flush;
     closeFD(pipefd[0]);
 
     int wait_status = 0;
     waitpid(pid, &wait_status, 0);
     if (WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0)
-        out << "\n";
+        out << "\n" << flush;
 #else
     (void)url;
     (void)out;
@@ -575,8 +578,8 @@ bool JWTProviderOptions::empty() const
 std::unique_ptr<JWTProvider> createJwtProvider(
     JWTProviderOptions options,
     const std::string & host,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
 {
     /// Explicit OAuth options mean that the user authenticates against their own IdP, so the generic
     /// device flow is used even for ClickHouse Cloud hosts (for example, a Cloud service with JWT
