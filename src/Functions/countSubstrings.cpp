@@ -13,6 +13,12 @@ struct NameCountSubstrings
     static constexpr auto name = "countSubstrings";
 };
 
+struct NameKQLCountOf
+{
+    static constexpr auto name = "__kqlCountOf";
+};
+
+using FunctionKQLCountOf = FunctionsStringSearch<CountSubstringsImpl<NameKQLCountOf, PositionCaseSensitiveASCII, true>>;
 using FunctionCountSubstrings = FunctionsStringSearch<CountSubstringsImpl<NameCountSubstrings, PositionCaseSensitiveASCII>>;
 
 }
@@ -54,5 +60,12 @@ REGISTER_FUNCTION(CountSubstrings)
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionCountSubstrings>(documentation, FunctionFactory::Case::Insensitive);
+
+    factory.registerFunction<FunctionKQLCountOf>(FunctionDocumentation{
+        .description = "Counts overlapping literal matches for KQL countof().",
+        .examples = {{"Overlapping matches", "SELECT __kqlCountOf('aaaa', 'aa')", "3"}},
+        .introduced_in = {27, 1},
+        .category = FunctionDocumentation::Category::Internal
+    });
 }
 }

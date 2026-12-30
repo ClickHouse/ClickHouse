@@ -18,10 +18,10 @@ namespace ErrorCodes
 
 /// Implementation of the countSubstrings() using helpers for position()
 ///
-/// NOTE: Intersecting substrings in haystack accounted only once, i.e.:
+/// NOTE: By default matches do not overlap. KQL countof counts every matching start position.
 ///
 ///     countSubstrings('aaaa', 'aa') == 2
-template <typename Name, typename Impl>
+template <typename Name, typename Impl, bool allow_overlap = false>
 struct CountSubstringsImpl
 {
     static constexpr bool use_default_implementation_for_constants = true;
@@ -109,8 +109,7 @@ struct CountSubstringsImpl
             {
                 ++res[i];
 
-                /// Intersecting substrings in haystack accounted only once
-                pos = match_end;
+                pos = allow_overlap ? pos + 1 : match_end;
             }
             else
             {
@@ -194,7 +193,7 @@ struct CountSubstringsImpl
                     const UInt8 * match_end = searcher.matchEnd(pos, end);
                     chassert(match_end);
                     ++res[i];
-                    beg = match_end;
+                    beg = allow_overlap ? pos + 1 : match_end;
                 }
             }
 
@@ -229,7 +228,7 @@ struct CountSubstringsImpl
             const UInt8 * match_end = searcher.matchEnd(pos, end);
             chassert(match_end);
             ++count;
-            beg = match_end;
+            beg = allow_overlap ? pos + 1 : match_end;
         }
         return count;
     }
