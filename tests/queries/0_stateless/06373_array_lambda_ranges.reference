@@ -22,76 +22,46 @@
 22 replicated by ARRAY JOIN	[1,0,3,0]
 22 replicated by ARRAY JOIN	[2,0,6,0]
 23 constant array in a nested lambda	[\'27\',\'28\',\'29\',\'30\']
-24 arrays that fit	8
-25 arrays that do not fit	8
-26 LowCardinality capture	[1,0,3,0]
-27 LowCardinality in a captured array	[0,0,0,0]
-28 LowCardinality elements	[1,0,3,0]
-29 String result	[\'0\',\'0\',\'2\',\'7\']
-30 stateful function	[1,0,3,0]
-31 function with side effects	[1,0,3,0]
-32 only empty arrays	[]
-01 arrayMap, lazy replication 0	in ranges
-01 arrayMap, lazy replication 1	in ranges
-02 arrayFilter, lazy replication 0	in ranges
-02 arrayFilter, lazy replication 1	in ranges
-03 arrayExists, lazy replication 0	in ranges
-03 arrayExists, lazy replication 1	in ranges
-04 arraySort, lazy replication 0	in ranges
-04 arraySort, lazy replication 1	in ranges
-05 fixed parameter, lazy replication 0	in ranges
-05 fixed parameter, lazy replication 1	in ranges
-06 several arrays, lazy replication 0	in ranges
-06 several arrays, lazy replication 1	in ranges
-07 array of tuples, lazy replication 0	in ranges
-07 array of tuples, lazy replication 1	in ranges
-08 mapFilter, lazy replication 0	in ranges
-08 mapFilter, lazy replication 1	in ranges
-09 Nullable, lazy replication 0	in ranges
-09 Nullable, lazy replication 1	in ranges
-10 Nullable condition, lazy replication 0	in ranges
-10 Nullable condition, lazy replication 1	in ranges
-11 NULL, lazy replication 0	in ranges
-11 NULL, lazy replication 1	in ranges
-12 NULL condition, lazy replication 0	in ranges
-12 NULL condition, lazy replication 1	in ranges
-13 the same value in some ranges, lazy replication 0	in ranges
-13 the same value in some ranges, lazy replication 1	in ranges
-14 LowCardinality, lazy replication 0	in ranges
-14 LowCardinality, lazy replication 1	in ranges
-15 LowCardinality in a tuple, lazy replication 0	in ranges
-15 LowCardinality in a tuple, lazy replication 1	in ranges
-16 Variant, lazy replication 0	in ranges
-16 Variant, lazy replication 1	in ranges
-17 lazily executed arguments, lazy replication 0	in ranges
-17 lazily executed arguments, lazy replication 1	in ranges
-18 lazily executed function, lazy replication 0	in ranges
-18 lazily executed function, lazy replication 1	in ranges
-19 captured by two functions, lazy replication 0	in ranges
-19 captured by two functions, lazy replication 1	in ranges
-20 captured by a nested lambda, lazy replication 0	in ranges
-20 captured by a nested lambda, lazy replication 1	in ranges
-21 captured by two nested lambdas, lazy replication 0	in ranges
-21 captured by two nested lambdas, lazy replication 1	in ranges
-22 replicated by ARRAY JOIN, lazy replication 0	in ranges
-22 replicated by ARRAY JOIN, lazy replication 1	in ranges
-23 constant array in a nested lambda, lazy replication 0	in ranges
-23 constant array in a nested lambda, lazy replication 1	in ranges
-24 arrays that fit, lazy replication 0	in ranges
-24 arrays that fit, lazy replication 1	in ranges
-25 arrays that do not fit, lazy replication 0	in ranges
-25 arrays that do not fit, lazy replication 1	in ranges
-26 LowCardinality capture, lazy replication 0	at once
-26 LowCardinality capture, lazy replication 1	at once
-27 LowCardinality in a captured array, lazy replication 0	at once
-27 LowCardinality in a captured array, lazy replication 1	at once
-28 LowCardinality elements, lazy replication 0	in ranges
-28 LowCardinality elements, lazy replication 1	in ranges
-29 String result, lazy replication 0	at once
-29 String result, lazy replication 1	at once
-30 stateful function, lazy replication 0	at once
-30 stateful function, lazy replication 1	at once
-31 function with side effects, lazy replication 0	at once
-31 function with side effects, lazy replication 1	at once
-32 only empty arrays, lazy replication 0	at once
-32 only empty arrays, lazy replication 1	at once
+24 one large array	10
+25 arrays that fit	8
+26 arrays that do not fit	8
+27 LowCardinality capture	[1,0,3,0]
+28 LowCardinality in a captured array	[0,0,0,0]
+29 LowCardinality elements	[1,0,3,0]
+30 String result	[\'0\',\'0\',\'2\',\'7\']
+31 stateful function	[1,0,3,0]
+32 function with side effects	[1,0,3,0]
+33 only empty arrays	[]
+01 arrayMap	in ranges
+02 arrayFilter	in ranges
+03 arrayExists	in ranges
+04 arraySort	in ranges
+05 fixed parameter	in ranges
+06 several arrays	in ranges
+07 array of tuples	in ranges
+08 mapFilter	in ranges
+09 Nullable	in ranges
+10 Nullable condition	in ranges
+11 NULL	in ranges
+12 NULL condition	in ranges
+13 the same value in some ranges	in ranges
+14 LowCardinality	in ranges
+15 LowCardinality in a tuple	in ranges
+16 Variant	in ranges
+17 lazily executed arguments	in ranges
+18 lazily executed function	in ranges
+19 captured by two functions	in ranges
+20 captured by a nested lambda	in ranges
+21 captured by two nested lambdas	in ranges
+22 replicated by ARRAY JOIN	in ranges
+23 constant array in a nested lambda	in ranges
+24 one large array	in ranges
+25 arrays that fit	in ranges
+26 arrays that do not fit	in ranges
+27 LowCardinality capture	at once
+28 LowCardinality in a captured array	at once
+29 LowCardinality elements	in ranges
+30 String result	at once
+31 stateful function	at once
+32 function with side effects	at once
+33 only empty arrays	at once

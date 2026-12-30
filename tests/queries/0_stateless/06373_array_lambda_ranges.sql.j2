@@ -1,9 +1,10 @@
--- A lambda that copies wide captured columns for every array element is evaluated in ranges of rows: at most 1 MiB or 16384 elements in a
--- range, if the copies take at least 16 MiB in the block. Every result is compared with the one over small blocks, which are never split.
--- `w` has 1000 bytes and the arrays have about 23000 elements in total, so a range has about 1000 elements. There are empty arrays at the
--- start and at the end, and the array of the row 1000 is above the limit.
--- The number of executed functions tells whether the lambda was evaluated in ranges: a query that evaluates it at once runs a few of
--- them, and otherwise there are about 20 ranges or more.
+-- A lambda that copies wide captured columns for every array element is evaluated in ranges of elements: at most 16384 elements or the size
+-- of the L2 cache (512 KiB to 2 MiB) in a range, if the copies take at least 16 MiB in the block and lazy replication is enabled. Every
+-- result is compared with the one over small blocks, which are never split.
+-- `w` has 1000 bytes and the arrays have about 23000 elements in total, so a range has about 500 to 2000 elements. There are empty arrays
+-- at the start and at the end, and the array of the row 1000 has 1500 elements.
+-- The number of executed functions tells whether the lambda was evaluated in ranges: there are at least 10 ranges, and without lazy
+-- replication the lambda is evaluated at once.
 
 SET max_threads = 1, max_block_size = 65536, allow_suspicious_low_cardinality_types = 1, allow_suspicious_variant_types = 1,
     allow_deprecated_error_prone_window_functions = 1;
@@ -19,9 +20,12 @@ FROM numbers(2000);
 -- 8000 rows, an array of about 700 constant bytes in the inner lambda, only constants are captured by the outer one.
 CREATE VIEW many_rows AS SELECT number AS k, [toString(k), toString(k + 1), toString(k + 2), toString(k + 3)] AS s FROM numbers(8000);
 
--- 4 arrays `fit` have exactly 16384 elements, which is the limit for a range with narrow captured data, and 4 arrays `above` have more.
+-- 4 arrays `fit` have exactly 16384 elements, which is the limit for a range with narrow captured data, so with a large
+-- enough L2 cache these ranges end where an array ends. The ranges of `above` end inside of the arrays.
 CREATE VIEW long_arrays AS
 SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(4096) AS fit, range(4097) AS above FROM numbers(100);
+
+CREATE VIEW one_array AS SELECT number + 27 AS k, repeat(leftPad(toString(k), 4, '0'), 250) AS w, range(30000) AS n FROM numbers(1);
 
 {% set position = "position(w, toString(x))" -%}
 {% set cases = [
@@ -50,6 +54,7 @@ SELECT number AS k, repeat(leftPad(toString(number), 4, '0'), 10) AS w, range(40
     ("replicated by ARRAY JOIN", "data ARRAY JOIN [1, 2] AS j", "arrayMap(x -> " ~ position ~ " * j, n)"),
     ("constant array in a nested lambda", "many_rows",
         "arrayFilter(x -> arrayExists(y -> position(y, left(x, 1)) > 0, arrayMap(i -> repeat(toString(i + 2), 80), range(8))), s)"),
+    ("one large array", "one_array", "arrayCount(x -> " ~ position ~ " > 0, n)"),
     ("arrays that fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, fit)"),
     ("arrays that do not fit", "long_arrays", "arrayCount(x -> " ~ position ~ " > 0, above)"),
     ("LowCardinality capture", "data", "arrayMap(x -> position(toLowCardinality(w), toString(x)), n)"),
@@ -86,12 +91,16 @@ FORMAT Null; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 {% endfor -%}
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, if(ProfileEvents['FunctionExecute'] > 50, 'in ranges', 'at once')
+SELECT
+    extract(log_comment, '^(.*), lazy') AS name,
+    if(maxIf(ProfileEvents['FunctionExecute'], log_comment LIKE '%1') >= maxIf(ProfileEvents['FunctionExecute'], log_comment LIKE '%0') + 9,
+        'in ranges', 'at once')
 FROM system.query_log
 WHERE current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish' AND log_comment LIKE '%, lazy replication _'
-ORDER BY log_comment;
+GROUP BY name ORDER BY name;
 
 DROP TABLE results;
 DROP VIEW data;
 DROP VIEW many_rows;
 DROP VIEW long_arrays;
+DROP VIEW one_array;

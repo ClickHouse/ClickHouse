@@ -3,6 +3,8 @@
 #include <Columns/ColumnReplicated.h>
 #include <Functions/FunctionsMiscellaneous.h>
 
+#include <base/getL2CacheSize.h>
+
 #include <algorithm>
 
 
@@ -14,11 +16,15 @@ namespace
 
 /// The limits were measured on EPYC 9R14, which has 1 MiB of L2 per core.
 
-/// The query of issue 56036 is the fastest with ranges of 16384 to 65536 elements, and smaller ranges slow down lambdas over numbers.
+/// Nested lambdas that search every element in several captured strings are the fastest with ranges of 16384 to 65536 elements, and
+/// smaller ranges slow down lambdas over numbers.
 constexpr size_t MAX_ELEMENTS_IN_RANGE = 16384;
 
-/// About the L2 of one core. 32 threads took 0.75 s with ranges of 1 MiB and 0.90 s with ranges of 4 MiB.
-constexpr double MAX_BYTES_IN_RANGE = 1024 * 1024;
+/// The data of a range has to fit into the L2 of one core. Between these limits the time depends little on the size of the range, while
+/// some lambdas were 35% slower with 256 KiB, which is also what `getL2CacheSize` returns if it does not know the size, and 11% slower
+/// with 4 MiB.
+constexpr size_t MIN_BYTES_LIMIT_OF_RANGE = 512 * 1024;
+constexpr size_t MAX_BYTES_LIMIT_OF_RANGE = 2 * 1024 * 1024;
 
 /// Blocks with 5 to 11 MiB of expanded data got about 15% slower in ranges.
 constexpr double MIN_EXPANDED_BYTES = 16 * 1024 * 1024;
@@ -104,8 +110,8 @@ bool hasDictionary(const IColumn & column)
     return result;
 }
 
-/// Ranges cost a copy of the array elements and of the result, and they pay off when the captured data copied for every element does not
-/// fit into the cache for the whole block. Returns `elements` if they would not pay off.
+/// Ranges cost a copy of the array elements, of the result and of the captured rows they use, and they pay off when the captured data
+/// copied for every element does not fit into the cache for the whole block. Returns `elements` if they would not pay off.
 size_t getMaxElementsInRange(const ColumnFunction & lambda, const ColumnsWithTypeAndName & arrays, size_t elements)
 {
     const auto is_large = [&](double bytes_per_element) { return bytes_per_element * static_cast<double>(elements) >= MIN_EXPANDED_BYTES; };
@@ -121,6 +127,11 @@ size_t getMaxElementsInRange(const ColumnFunction & lambda, const ColumnsWithTyp
     /// The size of the result must be known in advance, because it can be as large as the expanded data.
     const auto * expression = typeid_cast<const FunctionExpression *>(lambda.getFunction().get());
     if (!expression || !expression->getResultType()->haveMaximumSizeOfValue())
+        return elements;
+
+    /// Without lazy replication the captured columns are copied for all elements before the ranges are cut. The lambda column does not
+    /// tell it if all captured columns are constant.
+    if (!expression->getSettings().enable_lazy_columns_replication)
         return elements;
 
     const auto & names = expression->getCapture().captured_names;
@@ -146,29 +157,8 @@ size_t getMaxElementsInRange(const ColumnFunction & lambda, const ColumnsWithTyp
     if (!is_large(expanded) || expanded < MIN_EXPANDED_TO_COPIED_RATIO * copied)
         return elements;
 
-    return std::clamp<size_t>(static_cast<size_t>(MAX_BYTES_IN_RANGE / (expanded + copied)), 1, MAX_ELEMENTS_IN_RANGE);
-}
-
-/// The end of the longest range of rows from `begin` with at most `max_elements` elements. An array above the limit gets a range of
-/// its own. A range is never without elements, so there must be elements left after `begin`.
-size_t findRangeEnd(IColumn::OffsetsView offsets, size_t begin, size_t max_elements)
-{
-    const size_t first_element = offsets[static_cast<ssize_t>(begin) - 1];
-    const auto * end = std::upper_bound(offsets.begin() + begin, offsets.end(), first_element + max_elements);
-
-    /// The first array that is not empty is above the limit. The empty arrays after it are in its range too.
-    if (*(end - 1) == first_element)
-        end = std::upper_bound(end, offsets.end(), *end);
-    return end - offsets.begin();
-}
-
-ColumnWithTypeAndName reduceOnElements(
-    const ColumnFunction & lambda, IColumn::OffsetsView offsets, const ColumnsWithTypeAndName & arrays, bool dry_run)
-{
-    auto replicated = IColumn::mutate(lambda.replicate(offsets));
-    auto & replicated_lambda = assert_cast<ColumnFunction &>(*replicated);
-    replicated_lambda.appendArguments(arrays);
-    return replicated_lambda.reduce(dry_run);
+    const size_t max_bytes = std::clamp(getL2CacheSize(), MIN_BYTES_LIMIT_OF_RANGE, MAX_BYTES_LIMIT_OF_RANGE);
+    return std::clamp<size_t>(static_cast<size_t>(static_cast<double>(max_bytes) / (expanded + copied)), 1, MAX_ELEMENTS_IN_RANGE);
 }
 
 }
@@ -176,43 +166,29 @@ ColumnWithTypeAndName reduceOnElements(
 ColumnWithTypeAndName reduceLambdaOnArrays(
     const ColumnFunction & lambda, IColumn::OffsetsView offsets, const ColumnsWithTypeAndName & arrays, bool dry_run)
 {
-    const size_t rows = offsets.size();
-    if (rows <= 1)
-        return reduceOnElements(lambda, offsets, arrays, dry_run);
+    /// Not `IColumn::mutate`: it would copy the data of all captured columns.
+    auto replicated = lambda.replicate(offsets)->assumeMutable();
+    auto & replicated_lambda = assert_cast<ColumnFunction &>(*replicated);
+    replicated_lambda.appendArguments(arrays);
 
-    const size_t elements = offsets.back();
+    const size_t elements = replicated_lambda.size();
     const size_t max_elements = getMaxElementsInRange(lambda, arrays, elements);
 
-    /// A lambda with a stateful or non-deterministic function gives a result that depends on which rows are evaluated together,
+    /// A lambda with a stateful or non-deterministic function gives a result that depends on which elements are evaluated together,
     /// and a function with observable side effects, like `sleep`, would run once per range instead of once per block.
     auto can_be_evaluated_in_ranges = [](const IFunctionBase & function)
     { return !function.isStateful() && function.isDeterministicInScopeOfQuery() && !function.hasObservableSideEffects(); };
 
-    if (max_elements >= elements || findRangeEnd(offsets, 0, max_elements) == rows
-        || !allColumnFunctions(lambda, can_be_evaluated_in_ranges))
-        return reduceOnElements(lambda, offsets, arrays, dry_run);
+    if (max_elements >= elements || !allColumnFunctions(lambda, can_be_evaluated_in_ranges))
+        return replicated_lambda.reduce(dry_run);
 
     MutableColumnPtr result;
     ColumnWithTypeAndName range_result;
-    IColumn::Offsets range_offsets;
-    ColumnsWithTypeAndName range_arrays = arrays;
 
-    for (size_t begin = 0, end = 0; begin < rows; begin = end)
+    for (size_t begin = 0; begin < elements; begin += max_elements)
     {
-        end = findRangeEnd(offsets, begin, max_elements);
-
-        const size_t first_element = offsets[static_cast<ssize_t>(begin) - 1];
-        range_offsets.resize(end - begin);
-        for (size_t i = begin; i < end; ++i)
-            range_offsets[i - begin] = offsets[i] - first_element;
-
-        for (size_t i = 0; i < arrays.size(); ++i)
-            range_arrays[i].column = arrays[i].column->cut(first_element, range_offsets.back());
-
-        /// Cut before `replicate`: with lazy replication, the functions of only captured columns run on all their rows, so with the whole
-        /// columns every range would repeat that for the whole block.
-        auto range_lambda = lambda.cut(begin, end - begin);
-        range_result = reduceOnElements(assert_cast<const ColumnFunction &>(*range_lambda), range_offsets, range_arrays, dry_run);
+        const auto range = replicated_lambda.cut(begin, std::min(max_elements, elements - begin));
+        range_result = assert_cast<const ColumnFunction &>(*range).reduce(dry_run);
 
         /// The result can be constant or sparse in one range and not in another one.
         range_result.column = range_result.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();

@@ -42,7 +42,7 @@ namespace ErrorCodes
 }
 
 /// Evaluates the lambda on every element of the arrays, with the captured columns replicated by the sizes of the arrays (`offsets`).
-/// If the replicated columns would be much larger than the CPU cache, the lambda is evaluated in ranges of whole rows.
+/// The lambda can be evaluated in several ranges of elements instead of on all of them at once.
 /// The column of the result is not `LowCardinality` if the lambda was evaluated in ranges, whatever its type is.
 ColumnWithTypeAndName reduceLambdaOnArrays(
     const ColumnFunction & lambda, IColumn::OffsetsView offsets, const ColumnsWithTypeAndName & arrays, bool dry_run);
