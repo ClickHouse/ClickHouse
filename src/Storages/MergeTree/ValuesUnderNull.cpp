@@ -68,9 +68,9 @@ bool hasSparseNullable(const IDataType & type, const SerializationInfo & info)
 
 }
 
-NamesAndTypesList getColumnsReadUnderNull(const ActionsDAG & dag, const ColumnsDescription & columns)
+Names getColumnsReadUnderNull(const ActionsDAG & dag, const ColumnsDescription & columns)
 {
-    NamesAndTypesList result;
+    Names result;
     for (const auto * output : dag.getOutputs())
     {
         if (!QueryPlanOptimizations::nodeReadsUnspecifiedValueUnderNull(output))
@@ -78,21 +78,21 @@ NamesAndTypesList getColumnsReadUnderNull(const ActionsDAG & dag, const ColumnsD
 
         for (const auto * input : getInputs(output))
         {
-            if (result.contains(input->result_name))
-                continue;
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, input->result_name))
-                result.push_back(std::move(*column));
+            auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, input->result_name);
+            if (column && !std::ranges::contains(result, column->getNameInStorage()))
+                result.push_back(column->getNameInStorage());
         }
     }
     return result;
 }
 
-bool hasSparseNullable(const SerializationInfoByName & infos, const NamesAndTypesList & columns)
+bool hasSparseNullable(const SerializationInfoByName & infos, const NamesAndTypesList & part_columns, const Names & columns)
 {
-    return std::ranges::any_of(columns, [&](const NameAndTypePair & column)
+    return std::ranges::any_of(columns, [&](const String & name)
     {
-        auto info = infos.tryGet(column.getNameInStorage());
-        return info && hasSparseNullable(*column.getTypeInStorage(), *info);
+        auto info = infos.tryGet(name);
+        auto part_column = part_columns.tryGetByName(name);
+        return info && part_column && hasSparseNullable(*part_column->type, *info);
     });
 }
 

@@ -27,6 +27,52 @@ SELECT 'bloom_filter', count() FROM t_index WHERE assumeNotNull(k) = 0 SETTINGS 
 SELECT 'tuple element', count() FROM t_index WHERE assumeNotNull(t.a) = 0;
 DROP TABLE t_index;
 
+SELECT '-- an element was added to the Tuple after the part was written';
+SET allow_metadata_only_named_tuple_alter = 1;
+CREATE TABLE t_tuple_end (n UInt64, t Tuple(a Nullable(UInt64), b UInt64), INDEX i assumeNotNull(t.a) TYPE minmax)
+ENGINE = MergeTree ORDER BY n
+SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0.5;
+INSERT INTO t_tuple_end SELECT number, (number, number + 1) FROM numbers(100);
+ALTER TABLE t_tuple_end MODIFY COLUMN t Tuple(a Nullable(UInt64), b UInt64, c UInt64);
+SELECT 'mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_tuple_end';
+SELECT 'at the end', count() FROM t_tuple_end WHERE assumeNotNull(t.a) = 55;
+SELECT 'at the end', trimLeft(explain)
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_tuple_end WHERE assumeNotNull(t.a) = 55 SETTINGS enable_parallel_replicas = 0)
+WHERE explain ILIKE '%Granules: 1/%';
+DROP TABLE t_tuple_end;
+
+-- `t.a` is sparse and `t.b` is not.
+CREATE TABLE t_tuple_begin (n UInt64, t Tuple(a Nullable(UInt64), b UInt64), INDEX i assumeNotNull(t.a) TYPE minmax)
+ENGINE = MergeTree ORDER BY n
+SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0.5;
+INSERT INTO t_tuple_begin SELECT number, (nullIf(toUInt64(7), toUInt64(7)), number + 1) FROM numbers(100);
+ALTER TABLE t_tuple_begin MODIFY COLUMN t Tuple(c UInt64, a Nullable(UInt64), b UInt64);
+SELECT 'mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_tuple_begin';
+SELECT 'at the beginning', count() FROM t_tuple_begin WHERE assumeNotNull(t.a) = 0;
+DROP TABLE t_tuple_begin;
+
+SET allow_metadata_only_named_tuple_alter = 0;
+CREATE TABLE t_tuple_mutation
+(
+    n UInt64,
+    t Tuple(a Nullable(UInt64), b UInt64),
+    INDEX i_minmax assumeNotNull(t.a) TYPE minmax,
+    INDEX i_set assumeNotNull(t.a) TYPE set(0)
+)
+ENGINE = MergeTree ORDER BY n
+SETTINGS index_granularity = 10, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = '10Gi', skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'basic', ratio_of_defaults_for_sparse_serialization = 0.9;
+INSERT INTO t_tuple_mutation SELECT number, (number, number + 1) FROM numbers(100);
+ALTER TABLE t_tuple_mutation MODIFY COLUMN t Tuple(a Nullable(UInt64), b UInt64, c UInt64) SETTINGS alter_sync = 2, mutations_sync = 2;
+SELECT 'with a mutation', count() FROM t_tuple_mutation WHERE assumeNotNull(t.a) = 55;
+SELECT 'with a mutation', trimLeft(explain)
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_tuple_mutation WHERE assumeNotNull(t.a) = 55
+    SETTINGS enable_parallel_replicas = 0, ignore_data_skipping_indices = 'i_set')
+WHERE explain ILIKE '%Granules: 1/%';
+DROP TABLE t_tuple_mutation;
+
 SELECT '-- the index is used if the sparse columns are not Nullable or are not read under NULL';
 CREATE TABLE t_index_used (n UInt64, k Nullable(UInt64), f UInt64, g Nullable(UInt64), INDEX i (assumeNotNull(k) + f, g) TYPE minmax)
 ENGINE = MergeTree ORDER BY n

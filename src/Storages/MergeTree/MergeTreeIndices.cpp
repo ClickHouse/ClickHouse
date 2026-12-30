@@ -463,7 +463,7 @@ MergeTreeIndexFormat getDeserializedFormatImpl(
         return {0 /*unknown*/, {}};
 
     /// The part does not store the values under NULL that the granules may have been calculated from.
-    if (hasSparseNullable(part.getSerializationInfos(), skip_index.columns_read_under_null))
+    if (hasSparseNullable(part.getSerializationInfos(), part.getColumns(), skip_index.columns_read_under_null))
         return {0 /*unknown*/, {}};
 
     return format;
@@ -475,7 +475,7 @@ IMergeTreeIndex::IMergeTreeIndex(StorageMetadataPtr metadata_snapshot_, const In
     : metadata_snapshot(std::move(metadata_snapshot_))
     , index(index_)
     , columns_read_under_null(
-          index.expression ? getColumnsReadUnderNull(index.expression->getActionsDAG(), metadata_snapshot->getColumns()) : NamesAndTypesList{})
+          index.expression ? getColumnsReadUnderNull(index.expression->getActionsDAG(), metadata_snapshot->getColumns()) : Names{})
 {
 }
 

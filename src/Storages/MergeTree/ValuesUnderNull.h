@@ -18,11 +18,12 @@ struct KeyDescription;
 /// `assumeNotNull` returns the value stored under a NULL. A part can lose that value: a sparse `Nullable` column does not
 /// store it, and reads give the type default there. The partition value and the skip indexes were calculated before the loss.
 
-/// The columns needed for the outputs of `dag` that read such a value.
-NamesAndTypesList getColumnsReadUnderNull(const ActionsDAG & dag, const ColumnsDescription & columns);
+/// The names in storage of the columns needed for the outputs of `dag` that read such a value.
+Names getColumnsReadUnderNull(const ActionsDAG & dag, const ColumnsDescription & columns);
 
-/// Whether a `Nullable` in one of `columns` is stored sparse.
-bool hasSparseNullable(const SerializationInfoByName & infos, const NamesAndTypesList & columns);
+/// Whether a `Nullable` in one of `columns` is stored sparse in the part.
+/// The types must be those of the part: a `Tuple` in the table can have other elements than `infos`.
+bool hasSparseNullable(const SerializationInfoByName & infos, const NamesAndTypesList & part_columns, const Names & columns);
 
 /// The partition key of the rows whose values under NULL are lost.
 class PartitionKeyOfNullRows

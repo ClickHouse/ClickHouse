@@ -3,6 +3,14 @@ set	100
 minmax	100
 bloom_filter	100
 tuple element	100
+-- an element was added to the Tuple after the part was written
+mutations	0
+at the end	1
+at the end	Granules: 1/10
+mutations	0
+at the beginning	100
+with a mutation	1
+with a mutation	Granules: 1/10
 -- the index is used if the sparse columns are not Nullable or are not read under NULL
 f	Sparse
 g	Sparse
