@@ -1946,18 +1946,18 @@ void MergeTreeReaderWide::readData(
     /// The substreams of the column resolved in `addStreams`; a path not found there (a dynamic subcolumn) is
     /// resolved once and added, see `resolveAndAddSubstream`.
     auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
-    const auto resolve = [&](const ISerialization::SubstreamPath & substream_path) -> const ResolvedSubstream &
+    const auto resolve = [&](const ISerialization::SubstreamPath & substream_path, ResolvedSubstream & computed) -> const ResolvedSubstream &
     {
         if (resolved_substreams)
             return resolveAndAddSubstream(*resolved_substreams, name_and_type, substream_path);
 
-        ResolvedSubstream computed;
         return resolveSubstream(nullptr, name_and_type, substream_path, computed);
     };
 
     deserialize_settings.getter = [&](const ISerialization::SubstreamPath & substream_path)
     {
-        const auto & resolved = resolve(substream_path);
+        ResolvedSubstream computed;
+        const auto & resolved = resolve(substream_path, computed);
         const auto & stream_name = resolved.stream_name;
         bool positioned_by_prefetch = stream_name && streams.isPositionedByPrefetch(getStreamKey(substream_path, *stream_name));
         bool seek_to_mark = !positioned_by_prefetch && !continue_reading && !read_without_marks;
@@ -1967,7 +1967,8 @@ void MergeTreeReaderWide::readData(
 
     deserialize_settings.seek_stream_to_mark_callback = [&](const ISerialization::SubstreamPath & substream_path, const MarkInCompressedFile & mark)
     {
-        const auto & stream_name = resolve(substream_path).stream_name;
+        ResolvedSubstream computed;
+        const auto & stream_name = resolve(substream_path, computed).stream_name;
         if (!stream_name)
             return;
 
@@ -2002,7 +2003,8 @@ void MergeTreeReaderWide::readData(
         if (read_without_marks)
             return;
 
-        const auto & stream_name = resolve(substream_path).stream_name;
+        ResolvedSubstream computed;
+        const auto & stream_name = resolve(substream_path, computed).stream_name;
         if (!stream_name)
             return;
 
@@ -2019,14 +2021,16 @@ void MergeTreeReaderWide::readData(
     deserialize_settings.get_avg_value_size_hint_callback
         = [&](const ISerialization::SubstreamPath & substream_path) -> double
     {
-        const double * hint = avgValueSizeHintSlot(substream_path, resolve(substream_path));
+        ResolvedSubstream computed;
+        const double * hint = avgValueSizeHintSlot(substream_path, resolve(substream_path, computed));
         return hint ? *hint : 0.0;
     };
 
     deserialize_settings.update_avg_value_size_hint_callback
         = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
     {
-        if (double * hint = avgValueSizeHintSlot(substream_path, resolve(substream_path)))
+        ResolvedSubstream computed;
+        if (double * hint = avgValueSizeHintSlot(substream_path, resolve(substream_path, computed)))
             IDataType::updateAvgValueSizeHint(column_, *hint);
     };
 
