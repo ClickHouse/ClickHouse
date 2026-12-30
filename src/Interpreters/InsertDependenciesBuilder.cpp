@@ -2143,8 +2143,13 @@ void InsertDependenciesBuilder::computeQuorumStreamRequirements()
                 ++replicated_writers;
                 if (!target_storage || storageHidesQuorumWriteTarget(target_storage))
                     any_hidden_writer = true;
-                else if (++replicated_writers_per_target[getVisibleQuorumWriteTargetKey(target_storage)] >= 2)
-                    converging_replicated_writers = true;
+                else
+                {
+                    auto & writers_to_target = replicated_writers_per_target[getVisibleQuorumWriteTargetKey(target_storage)];
+                    ++writers_to_target;
+                    if (writers_to_target >= 2)
+                        converging_replicated_writers = true;
+                }
             }
         }
 
