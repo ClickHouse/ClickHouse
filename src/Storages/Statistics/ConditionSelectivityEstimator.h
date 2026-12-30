@@ -89,8 +89,20 @@ public:
         /// the same column still merge with the earlier ones. `finalize` applies it at the end.
         /// Only meaningful under `FUNCTION_AND`: `P(a OR unknown)` is not `P(a) * f`.
         Selectivity absorbed_and_selectivity{1.0, 0.0};
+        /// Whether a condition that cannot be analyzed is among the conjuncts of this element. Such conditions are
+        /// guesses, and several guesses say no more than one: together they get `default_unknown_cond_factor` once,
+        /// not once per condition, or a few of them make a large table look smaller than a small one. So the factor
+        /// is kept out of `selectivity` and `absorbed_and_selectivity` while the element can still be a conjunct of
+        /// a larger conjunction, and `foldedSelectivity` applies it. Only meaningful under `FUNCTION_AND`.
+        bool has_unknown_conjunct = false;
 
-        [[nodiscard]] bool hasAbsorbed() const { return absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0; }
+        [[nodiscard]] bool hasAbsorbed() const
+        {
+            return has_unknown_conjunct || absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0;
+        }
+
+        /// The selectivity of a finalized element, with the factor of its unknown conjuncts.
+        [[nodiscard]] Selectivity foldedSelectivity() const;
 
         /// Carries no ranges and no null checks, so it contributes a bare number and nothing a merge
         /// could represent: an unknown atom, a `LIKE` estimated by a default, or a clause already
@@ -189,7 +201,10 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
+    /// The estimator, or nullptr if no statistics were added.
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// The estimator also when no statistics were added: it knows the rows and estimates every condition by a default factor.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimatorWithoutColumnStatistics() const { return estimator; }
 
 private:
     bool has_data = false;

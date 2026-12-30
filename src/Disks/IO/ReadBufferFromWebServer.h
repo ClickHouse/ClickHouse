@@ -29,8 +29,7 @@ public:
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
         HTTPHeaderEntries headers_ = {},
-        String expected_etag_ = {},
-        bool follow_redirects_ = true);
+        String expected_etag_ = {});
 
     explicit ReadBufferFromWebServer(
         std::vector<String> urls_,
@@ -40,8 +39,7 @@ public:
         bool use_external_buffer_ = false,
         size_t read_until_position = 0,
         HTTPHeaderEntries headers_ = {},
-        String expected_etag_ = {},
-        bool follow_redirects_ = true);
+        String expected_etag_ = {});
 
     bool nextImpl() override;
 
@@ -85,8 +83,6 @@ private:
     HTTPHeaderEntries headers;
     /// If not empty, every response must carry this `ETag` (see `BuilderRWBufferFromHTTP::withExpectedETag`).
     String expected_etag;
-    /// Otherwise a redirect fails the read, whatever `max_http_get_redirects` is.
-    bool follow_redirects;
 
     bool use_external_buffer;
     bool has_pending_first_read_result = false;

@@ -82,7 +82,7 @@ TEST(ProxyCredentials, UserInfoIsNotDecodedByPocoURI)
 namespace
 {
 
-/// Exposes the protected `proxyAuthenticate` hook that `sendRequestHeaders` calls for every request
+/// Exposes the protected `proxyAuthenticate` hook that `sendRequest` calls for every request
 /// sent through a proxy.
 class TestHTTPSClientSession : public Poco::Net::HTTPSClientSession
 {

@@ -12,7 +12,6 @@
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <IO/HTTPCommon.h>
-#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <utility>
@@ -39,8 +38,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 distributed_plan_worker_query_lease_ms;
-    extern const SettingsBool use_query_condition_cache;
-    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
@@ -63,7 +60,7 @@ UInt64 getQueryLeaseMs(const ContextPtr & context)
 }
 
 RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
-    String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
+    String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_, UInt64 formats_version,
     ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
     : unique_query_id(toString(unique_query_id_))
     , initial_query_id(std::move(initial_query_id_))
@@ -73,7 +70,8 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
     , query_lease_ms(getQueryLeaseMs(context))
-    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(unique_query_id, worker_addresses.size(), query_lease_ms, formats_version, context, cancellation, std::move(stage_wakeup_),
+        logger)
     /// One sender per worker, so all workers get their batches at the same time. No free threads: the batches usually go out at
     /// the start, and an idle sender would hold a global pool thread until the query ends.
     , task_senders(CurrentMetrics::DistributedPlanTaskDispatchThreads, CurrentMetrics::DistributedPlanTaskDispatchThreadsActive,
@@ -82,7 +80,8 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
 {
     workers.reserve(worker_addresses.size());
     for (const auto & address : worker_addresses)
-        workers.push_back(std::make_unique<Worker>(makeStatelessWorkerEndpointUri(address.host, address.stateless_worker_port, context)));
+        workers.push_back(std::make_unique<Worker>(
+            makeStatelessWorkerEndpointUri(address.host, address.stateless_worker_port, formats_version, context)));
 }
 
 void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
@@ -219,18 +218,14 @@ void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
 {
     TaskCollectors collectors;
     collectors.logs = running_tasks.receivesWorkerLogs();
-    const auto & settings = context->getSettingsRef();
-    collectors.query_condition_cache = settings[Setting::use_query_condition_cache] && settings[Setting::allow_experimental_analyzer];
     while (auto batch = takeNextBatch(worker))
     {
         const auto token = openOnWorker(worker);
-        if (!token || !running_tasks.beginSend())
+        if (!token || running_tasks.cancelStarted())
         {
             stopSending(worker);
             return;
         }
-        /// Ends after `markStarted` below, so the teardown waits for the tasks without a gap.
-        SCOPE_EXIT(running_tasks.endSend());
         size_t task_count = 0;
         for (const auto & batch_stage : batch->stages)
             task_count += batch_stage.tasks.size();

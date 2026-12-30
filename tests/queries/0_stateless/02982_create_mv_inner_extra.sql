@@ -29,7 +29,7 @@ CREATE MATERIALIZED VIEW mv_no_indexes
     INDEX idx key TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = Null
-AS SELECT * FROM data; -- { serverError BAD_ARGUMENTS }
+AS SELECT * FROM data;
 
 CREATE MATERIALIZED VIEW mv_projections
 (

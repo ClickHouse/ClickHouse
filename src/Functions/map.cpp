@@ -3,7 +3,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
@@ -327,27 +326,6 @@ public:
 
 class FunctionMapUpdate final : public IFunction
 {
-    /// Whether `insertRangeFrom` of `column` is a plain copy, faster than `insertFrom` of each row of a short range.
-    [[nodiscard]] static bool hasPlainInsertRangeFrom(const IColumn & column)
-    {
-        if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
-            return hasPlainInsertRangeFrom(nullable->getNestedColumn());
-        return column.isFixedAndContiguous() || typeid_cast<const ColumnString *>(&column) != nullptr;
-    }
-
-    ALWAYS_INLINE static void insertRows(IColumn & result, const IColumn & source, bool insert_ranges, size_t from, size_t to)
-    {
-        if (insert_ranges)
-        {
-            result.insertRangeFrom(source, from, to - from);
-        }
-        else
-        {
-            for (size_t i = from; i < to; ++i)
-                result.insertFrom(source, i);
-        }
-    }
-
 public:
     static constexpr auto name = "mapUpdate";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionMapUpdate>(); }
@@ -399,9 +377,6 @@ public:
         auto result_keys = keys_data_left.cloneEmpty();
         auto result_values = values_data_left.cloneEmpty();
 
-        const bool insert_key_ranges = hasPlainInsertRangeFrom(keys_data_left);
-        const bool insert_value_ranges = hasPlainInsertRangeFrom(values_data_left);
-
         size_t size_to_reserve = keys_data_left.size();
 
         result_keys->reserve(size_to_reserve);
@@ -428,35 +403,17 @@ public:
             size_t right_from = is_right_const ? 0 : offsets_right[static_cast<ssize_t>(row_idx) - 1];
             size_t right_to = is_right_const ? offsets_right[0] : offsets_right[row_idx];
 
-            auto insert_left_range = [&, insert_key_ranges, insert_value_ranges](size_t from, size_t to) ALWAYS_INLINE
-            {
-                if (to - from == 1)
-                {
-                    result_keys->insertFrom(keys_data_left, from);
-                    result_values->insertFrom(values_data_left, from);
-                }
-                else
-                {
-                    insertRows(*result_keys, keys_data_left, insert_key_ranges, from, to);
-                    insertRows(*result_values, values_data_left, insert_value_ranges, from, to);
-                }
-                current_offset += to - from;
-            };
-
             auto execute_row = [&](const auto & set)
             {
-                size_t range_begin = left_from;
                 for (size_t i = left_from; i < left_to; ++i)
                 {
-                    if (set.find(keys_data_left.getDataAt(i)))
+                    if (!set.find(keys_data_left.getDataAt(i)))
                     {
-                        if (i > range_begin)
-                            insert_left_range(range_begin, i);
-                        range_begin = i + 1;
+                        result_keys->insertFrom(keys_data_left, i);
+                        result_values->insertFrom(values_data_left, i);
+                        ++current_offset;
                     }
                 }
-                if (left_to > range_begin)
-                    insert_left_range(range_begin, left_to);
             };
 
             if (is_right_const)
@@ -754,7 +711,7 @@ tokenizer answers this function from the index.
         {"Key and value of different entries", "SELECT mapContainsKeyValue(map('k1', 'v1', 'k2', 'v2'), 'k1', 'v2')", "0"},
         {"Repeated key", "SELECT mapContainsKeyValue(map('k', 'v1', 'k', 'v2'), 'k', 'v2'), map('k', 'v1', 'k', 'v2')['k'] = 'v2'", "1\t0"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in_mapContainsKeyValue = {26, 10};
+    FunctionDocumentation::IntroducedIn introduced_in_mapContainsKeyValue = {26, 9};
     FunctionDocumentation::Category category_mapContainsKeyValue = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapContainsKeyValue = {description_mapContainsKeyValue, syntax_mapContainsKeyValue, arguments_mapContainsKeyValue, {}, returned_value_mapContainsKeyValue, examples_mapContainsKeyValue, introduced_in_mapContainsKeyValue, category_mapContainsKeyValue};
     factory.registerFunction<FunctionMapContainsKeyValue>(documentation_mapContainsKeyValue);

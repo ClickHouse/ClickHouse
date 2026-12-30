@@ -14,7 +14,6 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
-#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <base/scope_guard.h>
@@ -322,29 +321,23 @@ std::string generateCSR(const std::vector<std::string> domain_names, EVP_PKEY * 
 
 String getOpenSSLErrors()
 {
+    /// Not `ERR_print_errors_cb`: it starts each line with the thread id, which is the address of the thread.
     String res;
-    ERR_print_errors_cb([](const char * str, size_t len, void * ctx)
+    const char * data = nullptr;
+    int flags = 0;
+    while (auto code = ERR_get_error_all(nullptr, nullptr, nullptr, &data, &flags))
     {
-        String & out = *reinterpret_cast<String*>(ctx);
-        if (!out.empty())
-            out += ", ";
-        out.append(str, len);
-        return 1;
-    }, &res);
-    return res;
-}
-
-TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
-{
-    if (!ssl || !SSL_is_init_finished(ssl))
-        return {};
-
-    TLSConnectionParameters res;
-    res.version = SSL_get_version(ssl);
-    if (const SSL_CIPHER * cipher = SSL_get_current_cipher(ssl))
-        res.cipher = SSL_CIPHER_get_name(cipher);
-    if (const char * group = SSL_get0_group_name(ssl))
-        res.group = group;
+        char buf[256];
+        ERR_error_string_n(code, buf, sizeof(buf));
+        if (!res.empty())
+            res += ", ";
+        res += buf;
+        if ((flags & ERR_TXT_STRING) && data && *data)
+        {
+            res += ':';
+            res += data;
+        }
+    }
     return res;
 }
 

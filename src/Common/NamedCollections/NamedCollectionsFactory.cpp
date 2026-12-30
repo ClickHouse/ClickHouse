@@ -340,7 +340,7 @@ bool NamedCollectionFactory::loadIfNot(std::lock_guard<std::mutex> & lock)
     auto context = Context::getGlobalContextInstance();
     metadata_storage = NamedCollectionsMetadataStorage::create(context);
 
-    loadFromConfig(context->getConfigRefSlow(), lock);
+    loadFromConfig(context->getConfigRef(), lock);
     loadFromSQL(lock);
 
     if (metadata_storage->isReplicated())

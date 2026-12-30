@@ -243,7 +243,14 @@ void InterpreterDescribeQuery::fillColumnsFromTable(const ASTTableExpression & t
 {
     auto query_context = getContext();
     auto resolve_type = temporary ? Context::ResolveExternal : Context::ResolveAll;
-    auto table_id = query_context->resolveStorageID(table_expression.database_and_table_name, resolve_type);
+
+    /// The table can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
+    /// The UUID of a temporary table is not a secret (it is in the internal name of the table),
+    /// so a temporary table of another session must not be found this way.
+    StorageID written_table_id(table_expression.database_and_table_name);
+    DatabaseCatalog::assertNotTemporaryDatabase(written_table_id.database_name);
+
+    auto table_id = query_context->resolveStorageID(written_table_id, resolve_type);
     query_context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
 
     auto table = DatabaseCatalog::instance().getTable(table_id, query_context);

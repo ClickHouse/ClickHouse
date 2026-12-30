@@ -340,7 +340,6 @@ const std::unordered_set<std::string_view> excluded_functions = {
     "timeSeriesFromGrid",
     "timeSeriesRange",
     "timeSeriesSliceSortedArray",
-    "timeSeriesDownsampleSortedArray",
     "getMacro",
     "currentProfiles",
     "defaultProfiles",
@@ -1273,13 +1272,12 @@ struct FunctionsStressTestThread
             return;
 
         /// Boolean settings to randomize.
-        static constexpr std::array<std::string_view, 16> bool_settings = {{
+        static constexpr std::array<std::string_view, 15> bool_settings = {{
             "decimal_check_overflow",
             "enable_extended_results_for_datetime_functions",
             "allow_nonconst_timezone_arguments",
             "use_legacy_to_time",
             "function_locate_has_mysql_compatible_argument_order",
-            "function_concat_appends_elements_to_arrays_and_tuples",
             "allow_simdjson",
             "splitby_max_substrings_includes_remaining_string",
             "least_greatest_legacy_null_behavior",
@@ -2413,7 +2411,7 @@ TEST(FunctionsStress, stress)
 
     /// Set up console logging so that LOG_ERROR output is visible in the test log.
     /// Without this, the root logger has a nullptr channel and all messages are silently discarded.
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("information");
 

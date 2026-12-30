@@ -26,10 +26,6 @@ The backup destination can be any valid backup [destination](/concepts/features/
 - `database_name_inside_backup` — Name of the database inside the backup.
 - `backup_destination` — Backup destination.
 
-## Settings {#settings}
-
-- `backup_metadata_sha256` — The SHA-256 of the metadata file (`.backup`) of the backup and of each of its base backups, in lowercase hex, the backup first, separated by commas. It is set by the server when the database is created, from the backups it opened with the rights of the user who creates the database, and is shown by `SHOW CREATE DATABASE`. The database later opens only these backups: if its destination holds other ones, for example because a named collection in the destination was changed, the backup was created again at the same path or its metadata file was written over, attaching the database fails with `BACKUP_METADATA_MISMATCH`, and at server startup the database is loaded without tables. Create the database again to read the new backups. If the setting is given in `CREATE DATABASE`, it must match the backups the destination holds. A database created by a server without this setting has none and opens whatever its destination holds.
-
 ## Usage example {#usage-example}
 
 Let's make an example with a `Disk` backup destination. Let's first setup backups disk in `storage.xml`:

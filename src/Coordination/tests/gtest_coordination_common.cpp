@@ -46,9 +46,10 @@ LogEntryPtr getLogEntry(const std::string & s, size_t term)
     return nuraft::cs_new<nuraft::log_entry>(term, bufwriter.getBuffer());
 }
 
-void waitDurableLogs(DB::KeeperLogStore & log_store)
+void waitDurableLogs(nuraft::log_store & log_store)
 {
-    log_store.waitAllLogsDurable();
+    while (log_store.last_durable_index() != log_store.next_slot() - 1)
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
 }
 
 void assertFileDeleted(std::string path)

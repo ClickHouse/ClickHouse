@@ -803,6 +803,19 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
     return part && part->hasBrokenProjection(name);
 }
 
+bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    if (!part || !part->hasStaleProjection(projection, table_columns))
+        return false;
+
+    /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
+    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    {
+        return part->tryGetColumn(name)
+            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    });
+}
+
 bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) const
 {
     return part && part->hasUnloadedProjection(name);
@@ -1705,7 +1718,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 continue;
             }
             const auto & projection = projections_desc.get(command.projection_name);
-            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
+            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name)
+                || source.shouldRebuildStaleProjection(projection, columns_desc))
             {
                 for (const auto & column : projection.required_columns)
                     dependencies.emplace(column, ColumnDependency::PROJECTION);
@@ -1859,9 +1873,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                 /// Check if the type of this column is changed and there are projections that have this column in the primary key or indices
                 /// that depend on it. We should rebuild such projections and indices
                 DataTypePtr old_type;
-                /// The column is looked up with the identity that the table gives it: a column `a.size0` that the part
-                /// does not hold is not the sizes of an `Array` column `a`, and its type is the one recorded below.
-                if (const auto column = merge_tree_data_part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns()))
+                if (const auto column = merge_tree_data_part->tryGetColumn(command.column_name))
                     old_type = column->type;
                 else
                 {

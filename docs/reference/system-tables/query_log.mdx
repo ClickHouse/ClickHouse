@@ -84,7 +84,7 @@ It is safe to truncate or drop this table at any time.
 - `result_bytes` ([UInt64](/reference/data-types/int-uint)) — RAM volume in bytes used to store a query result.
 - `memory_usage` ([UInt64](/reference/data-types/int-uint)) — Memory consumption by the query.
 - `current_database` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Name of the current database.
-- `query` ([String](/reference/data-types/string)) — Query string. The secrets of the query, such as passwords and the credentials in the arguments of table functions and table engines, are replaced with `[HIDDEN]`. In a query with a syntax error this is best effort and must not be relied on.
+- `query` ([String](/reference/data-types/string)) — Query string.
 - `formatted_query` ([String](/reference/data-types/string)) — Formatted query string.
 - `normalized_query_hash` ([UInt64](/reference/data-types/int-uint)) — A numeric hash value, such as it is identical for queries differ only by values of literals.
 - `query_kind` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Type of the query.
@@ -164,7 +164,6 @@ It is safe to truncate or drop this table at any time.
 - `asynchronous_read_counters` ([Map(LowCardinality(String), UInt64)](/reference/data-types/map)) — Metrics for asynchronous reading.
 - `is_internal` ([UInt8](/reference/data-types/int-uint)) — Indicates whether it is an auxiliary query executed internally.
 - `query_plan` (`JSON`) — The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan.
-- `stateless_worker_cluster` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`.
 
 **Aliases:**
 

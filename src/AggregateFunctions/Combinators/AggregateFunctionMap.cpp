@@ -212,7 +212,7 @@ public:
         return types.back();
     }
 
-    ALWAYS_INLINE void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
+    void addSingleKey(AggregateDataPtr __restrict place, const IColumn & key_column, const IColumn ** value_column, size_t position, Arena * arena) const
     {
         const typename Data::SearchType key = keyAt(key_column, position);
 
@@ -244,7 +244,7 @@ public:
     }
 
     /// Reads one key out of a key column in the representation `merged_maps` is keyed by.
-    ALWAYS_INLINE typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
+    typename Data::SearchType keyAt(const IColumn & key_column, size_t row) const
     {
         if constexpr (std::is_same_v<KeyType, String>)
         {
@@ -292,43 +292,6 @@ public:
                 addSingleKey(place, key_column, nested_columns, offset + i, arena);
             }
 
-        }
-    }
-
-    void addBatchSinglePlace( /// NOLINT
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr __restrict place,
-        const IColumn ** columns,
-        Arena * arena,
-        ssize_t if_argument_pos = -1) const override
-    {
-        if constexpr (Plain)
-        {
-            Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-        }
-        else
-        {
-            const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
-            const auto & map_nested_tuple = map_column.getNestedData();
-            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
-
-            const auto & key_column = map_nested_tuple.getColumn(0);
-            const IColumn * nested_columns[1] = {&map_nested_tuple.getColumn(1)};
-
-            const UInt8 * flags = nullptr;
-            if (if_argument_pos >= 0)
-                flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
-
-            for (size_t row = row_begin; row < row_end; ++row)
-            {
-                if (flags && !flags[row])
-                    continue;
-
-                const size_t end = map_array_offsets[row];
-                for (size_t i = row == 0 ? 0 : map_array_offsets[row - 1]; i < end; ++i)
-                    addSingleKey(place, key_column, nested_columns, i, arena);
-            }
         }
     }
 

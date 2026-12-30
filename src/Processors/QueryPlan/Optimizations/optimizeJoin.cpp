@@ -94,7 +94,6 @@ struct RuntimeHashStatisticsContext
     /// whatever was originally stamped into `cache_keys` during the pre-reorder walk.
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
     StatsCollectingParams params;
-    bool runtime_filters_enabled = false;
 
     RuntimeHashStatisticsContext(const QueryPlanOptimizationSettings & optimization_settings, const QueryPlan::Node & root_node)
         : params{
@@ -102,7 +101,6 @@ struct RuntimeHashStatisticsContext
             /*enable=*/ optimization_settings.collect_hash_table_stats_during_joins,
             optimization_settings.max_entries_for_hash_table_stats,
             optimization_settings.max_size_to_preallocate_for_joins}
-        , runtime_filters_enabled(optimization_settings.enable_join_runtime_filters)
     {
         if (optimization_settings.collect_hash_table_stats_during_joins)
         {
@@ -127,23 +125,12 @@ struct RuntimeHashStatisticsContext
         return 0;
     }
 
-    /// Runtime filters of other joins reduce a build, so a query without them reads and writes its own entries.
-    [[nodiscard]] UInt64 getStatisticsKey(UInt64 cache_key) const
-    {
-        if (!cache_key || runtime_filters_enabled)
-            return cache_key;
-        SipHash hash;
-        hash.update(cache_key);
-        hash.update(std::string_view("without join runtime filters"));
-        return hash.get64();
-    }
-
     std::optional<size_t> getCachedHint(const QueryPlan::Node * node)
     {
         if (auto cache_key = getCachedKey(node))
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
-            if (auto hint = hash_table_stats.getSizeHint(params.setKey(getStatisticsKey(cache_key))))
+            if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
                 return hint->source_rows;
         }
         return {};
@@ -211,7 +198,7 @@ struct RuntimeHashStatisticsContext
             condition.getNode()->updateHash(output_hash);
         }
 
-        return {getStatisticsKey(right_key), raw_new ? output_hash.get64() : 0};
+        return {right_key, raw_new ? output_hash.get64() : 0};
     }
 };
 
@@ -694,7 +681,7 @@ static size_t addChildQueryGraph(
         stats = getRandomizedStats(seed, graph.relation_stats.size(), stats.table_name, *node->step->getOutputHeader());
 
     LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
-        stats.source == RowEstimateSource::HashTableCache ? " (from cache)" : "",
+        num_rows_from_cache.has_value() ? " (from cache)" : "",
         node->step->getName(), dumpRelationStatsForLogs(stats));
     graph.relation_stats.push_back(stats);
     return 1;
@@ -1128,6 +1115,26 @@ static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & r
     return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
+/// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
+static bool coversSortingKey(const QueryPlan::Node & node, const NameSet & columns)
+{
+    const QueryPlan::Node * reading_node = nullptr;
+    NameSet read_columns;
+    for (String name : columns)
+    {
+        const auto * current = findColumnThroughRenames(node, name);
+        if (!current || !typeid_cast<const ReadFromMergeTree *>(current->step.get()))
+            continue;
+        reading_node = current;
+        read_columns.insert(name);
+    }
+    if (!reading_node)
+        return false;
+    const auto & sorting_key = typeid_cast<const ReadFromMergeTree &>(*reading_node->step).getStorageMetadata()->getSortingKey();
+    return !sorting_key.column_names.empty()
+        && std::ranges::all_of(sorting_key.column_names, [&](const auto & name) { return read_columns.contains(name); });
+}
+
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
 static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
     const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const VectorWithMemoryTracking<NameSet> & candidates)
@@ -1241,6 +1248,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             query_graph.prepared_storage_relations.set(i);
     }
 
+    query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
+    {
+        return relation < inputs.size() && coversSortingKey(*inputs[relation], columns);
+    };
+
     /// The joins of this graph may become sort-merge joins unless their own `join_algorithm` is explicit without it.
     if (const auto & context = *query_graph_builder.context; context.optimization_settings.query_plan_join_order_use_interesting_orders)
     {
@@ -1259,10 +1271,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     Strings relations_without_statistics;
     Strings relations_estimated_from_data_lake_metadata;
     VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_without_statistics(query_graph.relation_stats.size());
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
         leaf_imprecise[i] = rel.imprecise_estimate;
+        leaf_without_statistics[i] = isMissingStatisticsSource(rel.source);
 
         relation_infos[BitSet().set(i)] = RelationEstimateInfo{
             .name = rel.table_name.empty() ? fmt::format("R{}", i) : rel.table_name,
@@ -1653,9 +1667,15 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
+            bool estimated_without_statistics = false;
             for (size_t i = 0; i < leaf_imprecise.size(); ++i)
+            {
                 if (entry->relations.test(i))
+                {
                     imprecise_estimate |= leaf_imprecise[i];
+                    estimated_without_statistics |= leaf_without_statistics[i];
+                }
+            }
 
             join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
             relation_infos[entry->relations] = RelationEstimateInfo{
@@ -1669,6 +1689,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             join_step->setOptimized(
                 entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
                 estimate_assumes_unique_key);
+            join_step->setEstimatedWithoutStatistics(estimated_without_statistics);
 
             auto & new_node = nodes.emplace_back();
 

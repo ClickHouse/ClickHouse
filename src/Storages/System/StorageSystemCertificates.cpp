@@ -178,7 +178,7 @@ void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_c
         return ssl_context->getCAPaths();
     };
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
 
     try
     {

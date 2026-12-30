@@ -7,7 +7,6 @@
 #include <cstring>
 #include <bit>
 
-#include <base/simd.h>
 
 namespace DB
 {

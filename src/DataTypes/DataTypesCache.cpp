@@ -187,10 +187,6 @@ void DataTypesCache::clearIfQueryContextChanged()
 
 const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & type_name, const DataTypePtr * known_type)
 {
-    if (auto it = cache.find(type_name); it != cache.end() && !it->second.depends_on_session_time_zone && !query_context.expired()
-        && CurrentThread::isQueryContext(query_context))
-        return it->second;
-
     clearIfQueryContextChanged();
 
     auto it = cache.find(type_name);
@@ -202,8 +198,7 @@ const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & t
         cache.clear();
 
     auto type = known_type ? *known_type : DataTypeFactory::instance().get(type_name);
-    const bool depends_on_session_time_zone = type->getName().contains("DateTime");
-    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization()), depends_on_session_time_zone}).first;
+    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization())}).first;
     return it->second;
 }
 

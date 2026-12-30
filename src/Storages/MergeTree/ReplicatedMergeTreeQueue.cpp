@@ -860,17 +860,17 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     if (pull_log_blocker.isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Log pulling is cancelled");
 
-    auto log_pointer_future = zookeeper->asyncGet(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
+    String index_str = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
+    UInt64 index = 0;
 
     /// The version of "/log" is modified when new entries to merge/mutate/drop appear.
     Coordination::Stat stat;
+    zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "log"), &stat);
+
     Strings log_entries = zookeeper->getChildrenWatch(
         zkutil::joinZooKeeperPath(zookeeper_path, "log"),
-        &stat,
+        nullptr,
         Coordination::WatchCallbackPtrOrEventPtr{watch_callback, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeLog});
-
-    String index_str = log_pointer_future.get().data;
-    UInt64 index = 0;
 
     /// We update mutations after we have loaded the list of log entries, but before we insert them
     /// in the queue.

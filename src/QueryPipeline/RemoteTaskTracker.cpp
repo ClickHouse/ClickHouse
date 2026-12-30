@@ -2,8 +2,6 @@
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/Cache/QueryConditionCache.h>
-#include <Core/Settings.h>
 #include <Interpreters/ProcessList.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
@@ -38,12 +36,6 @@ namespace ProfileEvents
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool use_query_condition_cache;
-    extern const SettingsBool allow_experimental_analyzer;
-}
-
 namespace ErrorCodes
 {
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
@@ -55,10 +47,11 @@ namespace FailPoints
     extern const char distributed_plan_cancel_query_lost[];
 }
 
-RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
-    DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
+RemoteTaskTracker::RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, UInt64 formats_version_,
+    ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
     : unique_query_id(std::move(unique_query_id_))
     , query_lease_ms(query_lease_ms_)
+    , formats_version(formats_version_)
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
@@ -108,24 +101,6 @@ void RemoteTaskTracker::markStarted(const String & task_name)
     if (it == registered_tasks.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Task {} is started without being registered", task_name);
     it->second.started = true;
-}
-
-bool RemoteTaskTracker::beginSend()
-{
-    std::lock_guard g(lock);
-    if (cancel_started)
-        return false;
-    ++sends_in_flight;
-    return true;
-}
-
-void RemoteTaskTracker::endSend()
-{
-    {
-        std::lock_guard g(lock);
-        --sends_in_flight;
-    }
-    state_changed.notify_all();
 }
 
 std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token)
@@ -256,27 +231,21 @@ void RemoteTaskTracker::cancel()
         std::unique_lock g(lock);
         state_changed.wait_for(g, std::chrono::milliseconds(TEARDOWN_WAIT_MS), [&]() TSA_NO_THREAD_SAFETY_ANALYSIS
         {
-            return sends_in_flight == 0
-                && std::none_of(registered_tasks.begin(), registered_tasks.end(), [&](const auto & task) { return is_unfinished(task.second); });
+            return std::none_of(registered_tasks.begin(), registered_tasks.end(), [&](const auto & task) { return is_unfinished(task.second); });
         });
     }
     VectorWithMemoryTracking<RunningTaskInfo> unfinished;
-    size_t unanswered_sends = 0;
     {
         std::lock_guard g(lock);
         for (const auto & [_, task] : registered_tasks)
             if (is_unfinished(task))
                 unfinished.push_back(task.info);
-        unanswered_sends = sends_in_flight;
         polls_stopped = true;
     }
     state_changed.notify_all();
     for (const auto & task : unfinished)
         LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; the worker drops it when it ends",
             task.task_id, task.endpoint_uri);
-    if (unanswered_sends != 0)
-        LOG_TRACE(logger, "{} `start_tasks` requests of query {} got no reply before the end of the teardown; the workers refuse "
-            "their tasks or drop them when they end", unanswered_sends, unique_query_id);
 
     for (const auto & [endpoint_uri, token] : worker_tokens)
     {
@@ -405,7 +374,8 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanTaskStatusRequests);
-            reply = getTaskStatuses(endpoint_uri, unique_query_id, token, wait_ms, wait_ms + POLL_REPLY_MARGIN_MS, acknowledged, context);
+            reply = getTaskStatuses(
+                endpoint_uri, unique_query_id, token, wait_ms, wait_ms + POLL_REPLY_MARGIN_MS, acknowledged, formats_version, context);
         }
         catch (...)
         {
@@ -480,44 +450,8 @@ bool RemoteTaskTracker::applyTaskUpdate(const String & unique_task_id, Distribut
     }
     state_changed.notify_all();
     if (finished)
-    {
-        mergeQueryConditionCacheEntries(task, update);
         setTaskFinished(registered.stage_name);
-    }
     return true;
-}
-
-/// Writes are monotonic, so entries from many workers merge without coordination. Only while the query itself uses the
-/// cache, so a cache it would not consult never takes entries.
-void RemoteTaskTracker::mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
-{
-    if (!task_status.query_condition_cache_entries || task_status.query_condition_cache_entries->empty())
-        return;
-
-    const auto & settings = context->getSettingsRef();
-    if (!settings[Setting::use_query_condition_cache] || !settings[Setting::allow_experimental_analyzer])
-        return;
-
-    auto query_condition_cache = context->getQueryConditionCache();
-    if (!query_condition_cache)
-        return;
-
-    /// An entry keeps one bit per mark. One larger than the whole cache could never be kept, and `write`
-    /// would allocate it before evicting it, so `marks_count` from the wire must not size an allocation.
-    const size_t max_marks_count = query_condition_cache->maxSizeInBytes() * 8;
-    size_t merged = 0;
-    for (const auto & entry : *task_status.query_condition_cache_entries)
-    {
-        if (entry.marks_count > max_marks_count)
-            continue;
-        query_condition_cache->write(
-            entry.table_id, entry.part_name, entry.condition_hash, entry.condition,
-            entry.unmatched_marks, entry.marks_count, entry.has_final_mark);
-        ++merged;
-    }
-
-    LOG_TRACE(logger, "Merged {} of {} query condition cache entries ({} bytes) from task {}",
-        merged, task_status.query_condition_cache_entries->size(), task_status.query_condition_cache_payload_bytes, task.task_id);
 }
 
 bool RemoteTaskTracker::isTerminalTaskStatus(const String & status)

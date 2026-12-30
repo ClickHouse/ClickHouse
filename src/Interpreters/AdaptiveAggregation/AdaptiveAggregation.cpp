@@ -19,7 +19,6 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationThaws;
     extern const Event AdaptiveAggregationStagedRecords;
     extern const Event AdaptiveAggregationStagedBytes;
-    extern const Event AdaptiveAggregationStagedRecordBytes;
     extern const Event AdaptiveAggregationSpills;
     extern const Event AdaptiveAggregationSpilledRecords;
     extern const Event AdaptiveAggregationSpilledBytes;
@@ -202,8 +201,6 @@ void Aggregator::accountStagedBatch(
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecords, records);
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedBytes, staged.key_bytes - replaced_bytes.key_bytes);
-    /// A record that replaces an earlier one may be shorter than it, so the bytes are counted as written.
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecordBytes, staged.record_bytes);
 }
 
 AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers) const
@@ -413,9 +410,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     if (count_bins)
         bins = AdaptiveTopKPruning::finalizeProducerCounts(std::move(*count_bins));
 
-    /// The tails point into the records that the producer hands over, and no tail may roll a record back
-    /// once the appending finishes.
-    adaptive.tails.reset();
     if (froze)
         adaptive.partitions->finishAppending();
 
@@ -620,9 +614,8 @@ void AdaptiveAggregationSession::endHandedOverSpills()
 
 void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const
 {
-    /// The tails point into the records that the spill writes out and releases.
-    adaptive.tails.reset();
     spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
+    adaptive.tails.reset();
 }
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const

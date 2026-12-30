@@ -1,5 +1,4 @@
 #include <base/sanitizer_defs.h>
-#include <base/simd.h>
 #include <Common/VectorQuantizer.h>
 
 #include <Common/Exception.h>
@@ -118,7 +117,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
     HadamardTransform::HmMasks<float> hm;
     if (kron_m)
         HadamardTransform::buildHmMasks<float>(hm, kron_m);
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Neon;
 #elif defined(__AVX2__)
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Avx2;
@@ -132,7 +131,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
 
         if (kron_m)
         {
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
             if (is_optimized)
                 HadamardTransform::kroneckerNeon(work, kron_blocks, kron_m, hm);
             else
@@ -148,7 +147,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
         }
         else
         {
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
             if (is_optimized)
                 HadamardTransform::fwhtNeon(work, working_dim);
             else
@@ -280,7 +279,7 @@ float raBitQNumeratorFromCounts(const RaBitQQuery & q, UInt64 pc, UInt64 weighte
     return 2.0f * sum_set - q.q_total; /// sum_i s_i * q_i
 }
 
-#if CH_SIMD_ARM || USE_X86_64_MULTITARGET_CODE
+#if defined(__aarch64__) || USE_X86_64_MULTITARGET_CODE
 /// `RABITQ_TAIL_MASK + 32 - w + n` is w bytes: w - n zeros, then n bytes 0xFF that keep the last n bytes of a w-byte step.
 alignas(64) constexpr UInt8 RABITQ_TAIL_MASK[64] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -296,16 +295,16 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
     const UInt8 * planes = q.planes.data();
     Words pc_lanes = {};
     Words plane_lanes[RABITQ_QUERY_BITS] = {};
-    auto count_step = [&](size_t pos, const Words & keep) ALWAYS_INLINE
+    auto count_step = [&](size_t pos, Words keep) ALWAYS_INLINE
     {
         Words code_words;
-        SIMD::load(code_words, code + pos);
+        std::memcpy(&code_words, code + pos, sizeof(code_words));
         code_words &= keep;
         pc_lanes += __builtin_elementwise_popcount(code_words);
         for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
         {
             Words plane_words;
-            SIMD::load(plane_words, planes + static_cast<size_t>(j) * code_bytes + pos);
+            std::memcpy(&plane_words, planes + static_cast<size_t>(j) * code_bytes + pos, sizeof(plane_words));
             plane_lanes[j] += __builtin_elementwise_popcount(code_words & plane_words);
         }
     };
@@ -316,7 +315,7 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
     {
         /// The last `sizeof(Words)` bytes, with the bytes already counted masked out: cheaper than scalar loops for the rest.
         Words keep;
-        SIMD::load(keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Words) + rest);
+        std::memcpy(&keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Words) + rest, sizeof(keep));
         count_step(code_bytes - sizeof(Words), keep);
     }
     Words weighted_lanes = plane_lanes[0];
@@ -330,7 +329,7 @@ ALWAYS_INLINE float raBitQNumeratorVector(const RaBitQQuery & q, const char * co
 /// AVX-512 VPOPCNTDQ counts the bits of each 32-bit lane of a 32-byte word with one instruction.
 X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE float raBitQNumeratorIcelake(const RaBitQQuery & q, const char * code)
 {
-    return raBitQNumeratorVector<UInt32x8>(q, code);
+    return raBitQNumeratorVector<UInt32 __attribute__((ext_vector_type(8)))>(q, code);
 }
 #endif
 
@@ -338,10 +337,10 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE float raBitQNumeratorIcelake(const Ra
 /// points at `q.code_bytes` packed sign bits (no trailing factor is read here).
 float raBitQNumerator(const RaBitQQuery & q, const char * code)
 {
-#if CH_SIMD_ARM
+#if defined(__aarch64__)
     /// AArch64 has no scalar popcount instruction, so count 16 bytes at a time in vector registers.
     if (q.code_bytes >= 16)
-        return raBitQNumeratorVector<UInt32x4>(q, code);
+        return raBitQNumeratorVector<UInt32 __attribute__((ext_vector_type(4)))>(q, code);
 #elif USE_X86_64_MULTITARGET_CODE
     if (q.code_bytes >= 32 && isArchSupported(TargetArch::x86_64_icelake))
         return raBitQNumeratorIcelake(q, code);
@@ -381,29 +380,29 @@ float raBitQNumerator(const RaBitQQuery & q, const char * code)
 template <size_t R>
 void raBitQCountsOfRows(const RaBitQQuery & q, const char * code, size_t stride, UInt64 * pc, UInt64 * weighted)
 {
-    using Bytes = UInt8x16;
-    using Lanes = UInt32x4;
+    using Bytes = uint8_t __attribute__((ext_vector_type(16)));
+    using Lanes = UInt32 __attribute__((ext_vector_type(4)));
     /// The only intrinsic: the vector builtins reach UDOT only with the weight 1 (the popcount of 32-bit lanes).
-    auto weighted_dot = [](const Lanes & acc, const Bytes & counts, uint8_t weight) ALWAYS_INLINE
+    auto weighted_dot = [](Lanes acc, Bytes counts, uint8_t weight) ALWAYS_INLINE
     {
-        return __builtin_bit_cast(Lanes, vdotq_u32(
-            __builtin_bit_cast(uint32x4_t, acc), __builtin_bit_cast(uint8x16_t, counts), __builtin_bit_cast(uint8x16_t, Bytes{} + weight)));
+        return std::bit_cast<Lanes>(vdotq_u32(
+            std::bit_cast<uint32x4_t>(acc), std::bit_cast<uint8x16_t>(counts), std::bit_cast<uint8x16_t>(Bytes(weight))));
     };
     const size_t code_bytes = q.code_bytes;
     const UInt8 * planes = q.planes.data();
     Lanes pc_lanes[R] = {};
     Lanes weighted_lanes[R] = {};
-    auto count_step = [&](size_t pos, const Bytes & keep) ALWAYS_INLINE
+    auto count_step = [&](size_t pos, Bytes keep) ALWAYS_INLINE
     {
         Bytes plane_words[RABITQ_QUERY_BITS];
         for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
-            SIMD::load(plane_words[j], planes + static_cast<size_t>(j) * code_bytes + pos);
+            std::memcpy(&plane_words[j], planes + static_cast<size_t>(j) * code_bytes + pos, sizeof(Bytes));
         for (size_t r = 0; r < R; ++r)
         {
             Bytes code_words;
-            SIMD::load(code_words, code + r * stride + pos);
+            std::memcpy(&code_words, code + r * stride + pos, sizeof(code_words));
             code_words &= keep;
-            pc_lanes[r] += __builtin_elementwise_popcount(__builtin_bit_cast(Lanes, code_words));
+            pc_lanes[r] += __builtin_elementwise_popcount(std::bit_cast<Lanes>(code_words));
             for (int j = 0; j < RABITQ_QUERY_BITS; ++j)
                 weighted_lanes[r] = weighted_dot(
                     weighted_lanes[r], __builtin_elementwise_popcount(code_words & plane_words[j]), static_cast<uint8_t>(1u << j));
@@ -415,7 +414,7 @@ void raBitQCountsOfRows(const RaBitQQuery & q, const char * code, size_t stride,
     if (const size_t rest = code_bytes - full_bytes)
     {
         Bytes keep;
-        SIMD::load(keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Bytes) + rest);
+        std::memcpy(&keep, RABITQ_TAIL_MASK + sizeof(RABITQ_TAIL_MASK) / 2 - sizeof(Bytes) + rest, sizeof(keep));
         count_step(code_bytes - sizeof(Bytes), keep);
     }
     for (size_t r = 0; r < R; ++r)

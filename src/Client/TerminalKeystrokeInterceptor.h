@@ -4,13 +4,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <ostream>
 #include <thread>
 #include <unordered_map>
 
 namespace DB
 {
-
-class WriteBuffer;
 
 /// The terminal settings this interceptor replaced, to be put back when it stops. What they are
 /// differs by platform - a `termios` on POSIX, a console mode word on Windows - and neither
@@ -23,8 +22,7 @@ class TerminalKeystrokeInterceptor
     using CallbackMap = std::unordered_map<char, Callback>;
 
 public:
-    /// `error_stream_` is written by the thread that owns the interceptor, not by the one that reads the keys.
-    TerminalKeystrokeInterceptor(int fd_, WriteBuffer & error_stream_);
+    explicit TerminalKeystrokeInterceptor(int fd_, std::ostream & error_stream_);
     ~TerminalKeystrokeInterceptor();
     void registerCallback(char key, Callback cb);
 
@@ -36,7 +34,7 @@ private:
     void runImpl(const CallbackMap &) const;
 
     const int fd;
-    WriteBuffer & error_stream;
+    std::ostream & error_stream;
 
     std::mutex mutex;
 

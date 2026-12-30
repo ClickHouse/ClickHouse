@@ -65,9 +65,6 @@ bool StreamSettings::operator==(const StreamSettings & rhs) const
     if (unordered != rhs.unordered)
         return false;
 
-    if (tail != rhs.tail)
-        return false;
-
     /// Compare cursors
     {
         if ((cursor == nullptr) != (rhs.cursor == nullptr))

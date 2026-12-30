@@ -24,35 +24,13 @@ AI functions are not available in ClickHouse Cloud services at the moment. Stay 
 The input text is sent to the model and can steer its output (prompt injection). Text from external, unverified, or unsanitized sources may contain instructions that make the model return attacker-controlled content, ignore the requested format, or emit malicious payloads. Treat AI function output as untrusted: validate or sanitize it before using it in downstream steps such as building SQL, shell commands, further queries, or access-control decisions.
 </Warning>
 
-All AI functions share a common infrastructure that provides:
+All functions are sharing a common infrastructure that provides:
 
 - **Quota enforcement**: Per-query limits on tokens ([`ai_function_max_input_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) and API calls ([`ai_function_max_api_calls_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 - **Retry with backoff**: Transient failures are retried ([`ai_function_max_retries`](/reference/settings/session-settings/ai-function#ai_function_max_retries)) with exponential backoff ([`ai_function_retry_initial_delay_ms`](/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 - **Concurrent requests**: Requests are issued from a server-wide thread pool, several at a time (controlled by [`ai_function_max_concurrent_requests_per_thread`](/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 - **Whitespace trimming**: `aiClassify`, `aiExtract` and `aiFilter` request structured output and strip leading and trailing whitespace from the model reply, so a reply like `\n\nbug` becomes `bug`.
 - **Result cache**: A request that the server already sent reuses the response received for it instead of being sent again (see [AI call result cache](#ai-call-result-cache)).
-
-## Background operations {#background-operations}
-
-AI functions are executed only in queries run by a user. In background operations they throw an exception: merges and mutations are retried, and a `Buffer` flush discards the buffered rows. `DEFAULT` and `MATERIALIZED` columns are evaluated by the insert, so AI functions may be used in them. Do not:
-
-- Use AI functions in mutations (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) or in the keys, TTL, skip indexes and projections of a table. These are rejected.
-- Insert through a `Buffer` table into a table with an AI function in a `MATERIALIZED` column, in a `DEFAULT` column that the `Buffer` table does not have, or in a materialized view. The inserted rows are lost.
-- Add parts that lack a column with an AI function in its `DEFAULT` or `MATERIALIZED` expression: `ALTER TABLE ... ADD COLUMN`, also when the expression calls the AI function through an `ALIAS` or `EPHEMERAL` column, and `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`.
-
-To fill a column of existing rows, use a lightweight [`UPDATE`](/reference/statements/update), which is executed by the query and writes only the updated column:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-For a table that does not meet the [lightweight update requirements](/reference/statements/update#lightweight-update-requirements), use `INSERT ... SELECT`, for example one partition at a time:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
-```
 
 ## Configuration {#configuration}
 
@@ -94,6 +72,22 @@ The setting [`allow_ai_functions`](/reference/settings/session-settings/allow#al
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
 ```
 
+AI functions are executed only in queries run by a user. They are rejected in mutations (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) and in the keys, TTL, skip indexes and projections of a table, which are executed in the background, and `Buffer` flushes throw an exception when they evaluate an AI function. `DEFAULT` and `MATERIALIZED` columns are evaluated by the insert; when such a column is added with `ALTER TABLE`, the existing parts compute it in the background, where AI functions are not executed.
+
+To fill a column of existing rows, use a lightweight [`UPDATE`](/reference/statements/update), which is executed by the query and writes only the updated column:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+For a table that does not meet the [lightweight update requirements](/reference/statements/update#lightweight-update-requirements), use `INSERT ... SELECT`, for example one partition at a time:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
+
 ### Named collection parameters {#named-collection-parameters}
 
 | Parameter | Type | Default | Description |
@@ -104,40 +98,11 @@ CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restri
 | `api_key` | String | — | Authentication key for the provider. Optional: when omitted, the auth header is not sent, which allows targeting OpenAI-compatible servers that do not require authentication. |
 | `max_tokens` | UInt64 | `1024` | Maximum number of output tokens per API call. |
 | `api_version` | String | — | API version string. Used by Anthropic (`'2023-06-01'`). |
-| `headers.<label>.name` | String | — | Custom HTTP header name. Use a distinct label for each header. |
-| `headers.<label>.value` | String | — | Value of the corresponding custom HTTP header. |
 | `allow_insecure_endpoint` | Bool | `0` | Allows a plaintext `http://` `endpoint` on a remote host. See [Transport security](#transport-security). |
 
 <Note>
 Any OpenAI-compatible API (e.g. vLLM, Ollama, LiteLLM) can be used by setting `provider = 'openai'` and pointing the `endpoint` to your service.
 </Note>
-
-### Custom HTTP headers {#custom-http-headers}
-
-For a gateway that authenticates with a custom header (e.g. `x-api-key`) instead of Bearer authentication,
-omit `api_key` and supply the header in the named collection. Custom headers are
-sent with both text and embedding requests:
-
-```sql
-CREATE NAMED COLLECTION ai_gateway AS
-    provider = 'openai',
-    endpoint = 'https://gateway.example/v1/chat/completions',
-    model = 'gateway-model',
-    `headers.api_key.name` = 'x-api-key',
-    `headers.api_key.value` = 'gateway-key',
-    `headers.tenant.name` = 'X-Tenant',
-    `headers.tenant.value` = 'analytics-team';
-
-SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
-
-ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
-```
-
-The same `headers` subtree can be set in a server-configured named collection.
-Header names are case-insensitive. Custom headers cannot duplicate another
-custom header or a provider-generated authentication or API-version header.
-All headers are validated by the server's `http_forbid_headers` policy, including
-the checks for invalid header names and CR/LF in values.
 
 ### Selecting credentials {#selecting-credentials}
 

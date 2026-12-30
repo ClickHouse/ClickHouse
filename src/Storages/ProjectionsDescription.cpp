@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
+#include <Common/FailPoint.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -57,6 +58,11 @@
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char projection_calculation_ignore_lightweight_delete_mask[];
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_PROJECTION;
@@ -78,28 +84,6 @@ extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_number_column;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_offset_column;
 
-}
-
-bool ProjectionDescription::providesColumn(const String & column_name, const ColumnsDescription & table_columns) const
-{
-    bool stored = false;
-    if (table_columns.hasPhysical(column_name))
-    {
-        stored = sample_block.findByName(column_name) != nullptr;
-    }
-    else if (auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-             column_in_table && column_in_table->isSubcolumn())
-    {
-        /// A subcolumn of a table column is provided only by the same column of the projection, which stores
-        /// the column itself in place of its subcolumns (see `fillProjectionDescriptionByQuery`).
-        const auto * column_in_projection = sample_block.findByName(column_in_table->getNameInStorage());
-        stored = column_in_projection && column_in_projection->type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
-    }
-    else
-    {
-        stored = sample_block.findColumnOrSubcolumnByName(column_name).has_value();
-    }
-    return stored || metadata->virtuals.has(column_name);
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
@@ -611,7 +595,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         result.sample_block.erase("_part_offset");
         result.sample_block.insert(std::move(new_column));
         result.with_parent_part_offset = true;
-        std::erase_if(result.required_columns, [](const String & s) { return s.contains("_part_offset"); });
+        std::erase(result.required_columns, "_part_offset");
     }
 
     /// Track whether projection stores _block_number/_block_offset from the parent table.
@@ -625,9 +609,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Projections cannot contain constant columns: {}", column_with_type_name.name);
 
         /// Subcolumns can be used in projection only when the original column is used.
-        /// A table column named like a subcolumn of another column (e.g. `a.size0` next to an `Array` column `a`)
-        /// shadows that subcolumn, so it is stored in the projection as a column of its own.
-        if (!columns.has(column_with_type_name.name) && columns.hasSubcolumn(GetColumnsOptions::All, column_with_type_name.name))
+        if (columns.hasSubcolumn(GetColumnsOptions::All, column_with_type_name.name))
         {
             auto subcolumn = columns.getColumnOrSubcolumn(GetColumnsOptions::All, column_with_type_name.name);
             if (!result.sample_block.has(subcolumn.getNameInStorage()))
@@ -824,7 +806,10 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
-    if (block.has(RowExistsColumn::name))
+    bool apply_deleted_mask = block.has(RowExistsColumn::name);
+    /// Calculates the projection from all rows, as older versions did in some cases, so that tests can create such projection parts.
+    fiu_do_on(FailPoints::projection_calculation_ignore_lightweight_delete_mask, { apply_deleted_mask = false; });
+    if (apply_deleted_mask)
     {
         FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
         const size_t existing_rows = row_exists_filter.countBytesInFilter();
@@ -845,12 +830,7 @@ Block ProjectionDescription::calculateByQuery(
         {
             String source_column_name
                 = with_parent_part_offset && column.name == "_parent_part_offset" ? String("_part_offset") : column.name;
-            /// A subcolumn (required by the key of the projection) is taken from the column that the table gives
-            /// the name, as the columns of the projection resolve it: `a.x.y` is the element `y` of a `Tuple`
-            /// column `a.x`, not the path `x.y` of a `JSON` column `a`.
-            auto source_column = source_block.has(source_column_name)
-                ? source_block.getByName(source_column_name)
-                : metadata->getColumns().getSubcolumnFromBlock(source_block, source_column_name);
+            auto source_column = source_block.getColumnOrSubcolumnByName(source_column_name);
             source_column.name = column.name;
             projection_block.insert(std::move(source_column));
         }

@@ -611,9 +611,9 @@ public:
 #endif
 
 private:
-    static void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc)
+    void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc) const
     {
-        AggregateFunctionAvg::data(place).numerator += inc;
+        this->data(place).numerator += inc;
     }
 };
 }

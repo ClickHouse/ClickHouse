@@ -68,8 +68,6 @@ public:
         /// Mapping (variant name) -> (global discriminator).
         /// It's used during variant extension.
         UnorderedMapWithMemoryTracking<String, UInt8> variant_name_to_discriminator;
-        /// Global discriminator of the shared variant to not look it up by name every time.
-        ColumnVariant::Discriminator shared_variant_discriminator = ColumnVariant::NULL_DISCRIMINATOR;
     };
 
 private:
@@ -196,12 +194,6 @@ public:
     void insertDefault() override
     {
         variant_column_ptr->insertDefault();
-    }
-
-    /// Insert a default value (NULL) if the column has exactly `expected_size` rows.
-    void ALWAYS_INLINE insertDefaultIfSizeIs(size_t expected_size)
-    {
-        variant_column_ptr->insertDefaultIfSizeIs(expected_size);
     }
 
     void insertManyDefaults(size_t length) override
@@ -507,7 +499,7 @@ public:
 
     ColumnVariant::Discriminator getSharedVariantDiscriminator() const
     {
-        return variant_info.shared_variant_discriminator;
+        return variant_info.variant_name_to_discriminator.at(getSharedVariantTypeName());
     }
 
     ColumnString & getSharedVariant()

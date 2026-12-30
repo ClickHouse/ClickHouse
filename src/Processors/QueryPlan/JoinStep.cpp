@@ -180,9 +180,6 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         use_sharding = num_streams == pipelines[0]->getNumStreams();
     }
 
-    if (left_pipeline_order != LeftPipelineOrder::KeepOrder)
-        join->allowLeftRowsReordering();
-
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
 
     if (!use_sharding)

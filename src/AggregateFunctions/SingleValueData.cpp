@@ -3,7 +3,6 @@
 #include <Columns/ColumnString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/Arena.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
@@ -301,15 +300,50 @@ bool SingleValueDataFixed<T>::setIfGreater(const SingleValueDataFixed<T> & to, A
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena *)
+bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena * arena)
 {
-    return setIfSmaller(assert_cast<const ColVecType &>(column).getData()[row_num]);
+    if constexpr (is_floating_point<T>)
+    {
+        /// Same IEEE 754 trick as setIfSmaller(const T &) — see comment there.
+        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
+        if (!has_value || (!isNaN(candidate) && !(value <= candidate)))
+        {
+            has_value = true;
+            value = candidate;
+            return true;
+        }
+        return false;
+    }
+
+    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] < value)
+    {
+        set(column, row_num, arena);
+        return true;
+    }
+    return false;
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena *)
+bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena * arena)
 {
-    return setIfGreater(assert_cast<const ColVecType &>(column).getData()[row_num]);
+    if constexpr (is_floating_point<T>)
+    {
+        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
+        if (!has_value || (!isNaN(candidate) && !(value >= candidate)))
+        {
+            has_value = true;
+            value = candidate;
+            return true;
+        }
+        return false;
+    }
+
+    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] > value)
+    {
+        set(column, row_num, arena);
+        return true;
+    }
+    return false;
 }
 
 template <typename T>

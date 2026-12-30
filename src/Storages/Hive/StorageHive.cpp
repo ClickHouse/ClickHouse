@@ -245,7 +245,7 @@ public:
                         if (thread_pool_read)
                         {
                             auto buf = std::make_unique<ReadBufferFromHDFS>(
-                                createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()),
+                                createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
                                 hdfs_namenode_url,
                                 current_path,
                                 getContext()->getReadSettings(),
@@ -257,7 +257,7 @@ public:
                         }
 
                         return std::make_unique<ReadBufferFromHDFS>(
-                            createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()),
+                            createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef()),
                             hdfs_namenode_url,
                             current_path,
                             getContext()->getReadSettings());
@@ -880,7 +880,7 @@ void StorageHive::read(
 {
     lazyInitialize();
 
-    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, context_->getGlobalContext()->getConfigRefSlow());
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, context_->getGlobalContext()->getConfigRef());
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
 
@@ -1090,7 +1090,7 @@ StorageHive::totalRowsImpl(const Settings & settings, const ActionsDAG * filter_
 
     auto hive_metastore_client = HiveMetastoreClientFactory::instance().getOrCreate(hive_metastore_url);
     auto hive_table_metadata = hive_metastore_client->getTableMetadata(hive_database, hive_table);
-    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRefSlow());
+    HDFS::ClientPtr hdfs_client = createHDFSClient(hdfs_namenode_url, getContext()->getGlobalContext()->getConfigRef());
     HiveFilesWithSkipSplits hive_files = collectHiveFiles(settings[Setting::max_threads], filter_actions_dag, hive_table_metadata, hdfs_client, context_, prune_level);
 
     UInt64 total_rows = 0;

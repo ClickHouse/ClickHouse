@@ -1234,8 +1234,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
+            auto part_column = part.data_part->tryGetColumn(column_name);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
@@ -1601,9 +1600,7 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             /// drops the deleted candidates in the same way. A pending `ALTER DELETE` is applied regardless.
             const bool has_deleted_rows = (params.query_hides_lightweight_deleted_rows
                     && (part.hasLightweightDelete() || alter_conversions->hasLightweightDelete()))
-                || alter_conversions->hasDeleteMutation()
-                /// TODO(unique-key): check the part's delete bitmap, not the table.
-                || metadata_snapshot->hasUniqueKey();
+                || alter_conversions->hasDeleteMutation();
             if (index->isVectorSimilarityIndex() && has_deleted_rows)
             {
                 return std::unexpected(PreformattedMessage::create(
@@ -1621,8 +1618,10 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         PartialDisjunctionResult partial_eval_results;
         if (rpn_template_for_part)
-            partial_eval_results.resize(
-                part.getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+            partial_eval_results.init(
+                /*first_mark=*/ 0,
+                part.getIndexGranularity().getMarksCountWithoutFinal(),
+                rpn_template_for_part->getRPN().size());
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
@@ -1793,10 +1792,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     /// Perform top-K optimization during index analysis itself? Not with sampling: its filter runs after the read and
     /// can discard every row of the granules selected here.
-    bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
+    const bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
         && !top_k_filter_info->where_clause && !result.sampling.use_sampling;
-    /// TODO(unique-key): support top-k filtering by skip index.
-    perform_top_k_optimization &= !metadata_snapshot->hasUniqueKey();
     const bool top_k_handle_ties = perform_top_k_optimization && (top_k_filter_info->num_sort_columns > 1 || skip_indexes.skip_index_for_top_k_filtering->index.granularity > 1);
 
     size_t num_threads = std::min<size_t>(num_streams, parts_with_ranges.size());
@@ -2176,9 +2173,9 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     /// any change to the running set (a different ignore list, an index dropped/added/redefined, skip
     /// indexes off) changes the key, and a query that did not run an index never reads a verdict
     /// produced by it. Each index contributes a stable identity: its name, its granularity, and the
-    /// tree hash of its definition AST (type, expression, arguments). name and granularity are also
-    /// folded in separately, so that the key stays correct regardless of what the tree hash covers:
-    /// otherwise two indexes with the same expression and type but a different name or
+    /// tree hash of its definition AST (type, expression, arguments). name and granularity are plain
+    /// members of ASTIndexDeclaration and are not part of its tree hash, so they are folded in
+    /// separately; otherwise two indexes with the same expression and type but a different name or
     /// granularity would share a key (the partially-materialized case: a verdict produced while one
     /// index ran could be served to a query running only the other). The name is length-prefixed so
     /// distinct (name, granularity) pairs cannot collide by concatenation. Index names are unique
@@ -3578,9 +3575,11 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
-    LoggerPtr log)
+    LoggerPtr log,
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
-    if (!index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
+    /// A reader kept between calls is only created for an index whose file the part has.
+    if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
         LOG_DEBUG(log, "File for index {} does not exist ({}.*). Skipping it.", backQuote(index_helper->index.name),
             (fs::path(part_info->getDataPartStorage()->getFullPath()) / index_helper->getFileName()).string());
@@ -3619,15 +3618,23 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         index_ranges.push_back(index_range);
     }
 
-    MergeTreeIndexReader reader(
-        index_helper, part_info,
-        index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
-        index_ranges,
-        mark_cache,
-        uncompressed_cache,
-        vector_similarity_index_cache,
-        reader_settings,
-        /*interruptible_marks_read=*/ true);
+    /// A kept reader is created over the granules of the first call, as a reader of one call would be: the size of what it
+    /// reads chooses the buffers, e.g. direct I/O for a large read. Later calls extend how far it reads.
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    auto & reader_ptr = kept_reader ? *kept_reader : own_reader;
+    if (!reader_ptr)
+        reader_ptr = std::make_unique<MergeTreeIndexReader>(
+            index_helper, part_info,
+            index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
+            index_ranges,
+            mark_cache,
+            uncompressed_cache,
+            vector_similarity_index_cache,
+            reader_settings,
+            /*interruptible_marks_read=*/ true);
+    else
+        reader_ptr->adjustRightMark(getLastMark(index_ranges));
+    MergeTreeIndexReader & reader = *reader_ptr;
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
@@ -3649,16 +3656,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (is_unknown || position >= rpn_size)
                     return;
 
-                const auto bit_index = (range_begin * rpn_size) + position;
-                if (bit_index >= partial_disjunction_result.size())
+                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
+                if (bit_index >= partial_disjunction_result.bits.size())
                 {
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.size(), range_begin, position);
+                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
                 }
 
-                partial_disjunction_result[bit_index] = element_result;
+                partial_disjunction_result.bits[bit_index] = element_result;
             };
         }
         return nullptr;
@@ -3667,8 +3674,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
-        reader.read(0, condition.get(), granule, &ranges, index_read_task);
+        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
@@ -3807,9 +3813,13 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     {
         /// Some granules can cover two or more ranges,
         /// this variable is stored to avoid reading the same granule twice.
-        MergeTreeIndexGranulePtr granule = nullptr;
+        /// A kept reader lends its granule object, so that each call does not create one. A vector similarity granule
+        /// can be owned by its cache, so it is never reused.
+        MergeTreeIndexGranulePtr own_granule;
+        MergeTreeIndexGranulePtr & granule = kept_reader && !index_helper->isVectorSimilarityIndex()
+            ? reader.getReusableGranule() : own_granule;
+        bool granule_read = false;
         size_t last_index_mark = 0;
-        const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3820,12 +3830,13 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (query_status)
                     query_status->throwIfKilled();
 
-                if (index_mark != index_range.begin || !granule || last_index_mark != index_range.begin)
+                if (index_mark != index_range.begin || !granule_read || last_index_mark != index_range.begin)
                 {
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+                    granule_read = true;
                 }
 
-                if (is_vector_similarity_index)
+                if (index_helper->isVectorSimilarityIndex())
                 {
                     auto vector_search_results = condition->calculateApproximateNearestNeighbors(granule);
 
@@ -4071,10 +4082,9 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
 {
     MarkRanges res;
 
-    auto rpn_template_for_eval_result_string = rpn_template_for_eval_result.toString();
-
-    LOG_DEBUG(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
-              part_info.getPartName(), rpn_template_for_eval_result_string);
+    /// A task that evaluates the indexes itself merges its results too, so this runs once per task.
+    LOG_TEST(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
+              part_info.getPartName(), rpn_template_for_eval_result.toString());
 
     const auto & index_granularity_info = part_info.getIndexGranularityInfo();
     const size_t min_marks_for_seek = roundRowsOrBytesToMarks(
@@ -4084,14 +4094,19 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                 index_granularity_info.index_granularity_bytes);
 
     /// Evaluate the RPN over all the ranges.
-    auto rpn = rpn_template_for_eval_result.getRPN();
+    const auto & rpn = rpn_template_for_eval_result.getRPN();
 
     /// One bit per element of the RPN template per mark, see `filterPartsByPrimaryKeyAndSkipIndexes`.
-    const size_t marks_count = part_info.getIndexGranularity().getMarksCountWithoutFinal();
-    if (partial_eval_results.size() != marks_count * rpn.size())
+    if (partial_eval_results.bits.size() != partial_eval_results.marks_count * rpn.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Partial disjunction results have {} bits, expected {} marks * {} RPN elements, RPN = {}",
-            partial_eval_results.size(), marks_count, rpn.size(), rpn_template_for_eval_result_string);
+            partial_eval_results.bits.size(), partial_eval_results.marks_count, rpn.size(), rpn_template_for_eval_result.toString());
+    for (const auto & range : ranges)
+        if (range.begin < partial_eval_results.first_mark || range.end > partial_eval_results.first_mark + partial_eval_results.marks_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Range [{}, {}) is out of the marks [{}, {}) of partial disjunction results, RPN = {}",
+                range.begin, range.end, partial_eval_results.first_mark,
+                partial_eval_results.first_mark + partial_eval_results.marks_count, rpn_template_for_eval_result.toString());
 
     std::vector<bool> rpn_stack;
     for (auto range : ranges)
@@ -4104,7 +4119,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
             {
                 if (element.function == KeyCondition::RPNElement::FUNCTION_UNKNOWN)
                 {
-                    rpn_stack.emplace_back(partial_eval_results[(range_begin * rpn.size()) + position]);
+                    rpn_stack.emplace_back(partial_eval_results.bits[partial_eval_results.bitIndex(range_begin, rpn.size(), position)]);
                 }
                 else if (element.function == KeyCondition::RPNElement::FUNCTION_NOT)
                 {
@@ -4137,13 +4152,13 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                     rpn_stack.emplace_back(false);
                 }
                 else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result_string);
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result.toString());
 
                 position++;
             }
 
             if (rpn_stack.size() != 1)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result_string);
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result.toString());
 
             if (rpn_stack[0])
             {

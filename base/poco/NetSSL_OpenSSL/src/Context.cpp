@@ -711,7 +711,6 @@ std::vector<std::string> Context::defaultCAProbeLocations()
 
 void Context::createSSLContext()
 {
-	int minTLSVersion = TLS1_2_VERSION;
 	if (SSLManager::isFIPSEnabled())
 	{
 		_pSSLContext = SSL_CTX_new(TLS_method());
@@ -729,11 +728,9 @@ void Context::createSSLContext()
 #if defined(SSL_OP_NO_TLSv1) && !defined(OPENSSL_NO_TLS1)
 		case TLSV1_CLIENT_USE:
 			_pSSLContext = SSL_CTX_new(TLS_client_method());
-			minTLSVersion = TLS1_VERSION;
 			break;
 		case TLSV1_SERVER_USE:
 			_pSSLContext = SSL_CTX_new(TLS_server_method());
-			minTLSVersion = TLS1_VERSION;
 			break;
 #endif
 #if defined(SSL_OP_NO_TLSv1_1) && !defined(OPENSSL_NO_TLS1)
@@ -743,11 +740,9 @@ void Context::createSSLContext()
  */
         case TLSV1_1_CLIENT_USE:
             _pSSLContext = SSL_CTX_new(TLS_client_method());
-            minTLSVersion = TLS1_1_VERSION;
             break;
         case TLSV1_1_SERVER_USE:
             _pSSLContext = SSL_CTX_new(TLS_server_method());
-            minTLSVersion = TLS1_1_VERSION;
             break;
 #endif
 #if defined(SSL_OP_NO_TLSv1_2) && !defined(OPENSSL_NO_TLS1)
@@ -766,16 +761,6 @@ void Context::createSSLContext()
 	{
 		unsigned long err = ERR_get_error();
 		throw SSLException("Cannot create SSL_CTX object", ERR_error_string(err, 0));
-	}
-
-	/// Only raises the minimum: one set by the OpenSSL configuration (`OPENSSL_CONF`) may be stricter.
-	if (SSL_CTX_get_min_proto_version(_pSSLContext) < minTLSVersion
-		&& !SSL_CTX_set_min_proto_version(_pSSLContext, minTLSVersion))
-	{
-		SSL_CTX_free(_pSSLContext);
-		_pSSLContext = nullptr;
-		unsigned long err = ERR_get_error();
-		throw SSLException("Cannot set minimum supported version on SSL_CTX object", ERR_error_string(err, 0));
 	}
 
 	SSL_CTX_set_default_passwd_cb(_pSSLContext, &SSLManager::privateKeyPassphraseCallback);

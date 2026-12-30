@@ -61,7 +61,7 @@ class ReadBufferFromS3Test : public ::testing::Test
 public:
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }

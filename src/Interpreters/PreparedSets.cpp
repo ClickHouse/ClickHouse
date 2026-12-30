@@ -424,6 +424,28 @@ std::unique_ptr<QueryPlan> FutureSetFromSubquery::build(
     return plan;
 }
 
+bool FutureSetFromSubquery::keepQueryPlanForShipping()
+{
+    std::lock_guard lock(inplace_build_mutex);
+    if (source_for_shipping)
+        return true;
+    if (!source)
+        return false;
+
+    try
+    {
+        source_for_shipping = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(source->getRootNode(), *source));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+        LOG_TRACE(getLogger("FutureSetFromSubquery"), "Cannot copy the plan of the set for shipping: {}", e.message());
+        return false;
+    }
+    return true;
+}
+
 void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context)
 {
     if (set_and_key->set->isCreated())
@@ -602,7 +624,8 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     }
 
     /// Run the cloned subquery as a distributed plan; `source` itself stays untouched. The
-    /// destructive fallback below converts `source` before it consumes it.
+    /// fallback below runs locally: a plan that cannot be cloned (e.g. it reads from an
+    /// already-created `Pipe`) cannot be serialized for a worker either.
     if (plan && context->getSettingsRef()[Setting::make_distributed_plan])
         convertSetSourceForDistributedPlan(*plan, context);
 
@@ -670,10 +693,6 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         /// `CreatingSetStep` to the canonical `set_and_key` (as this code always did). On a silent failure
         /// `source` is gone, so the deferred build cannot rebuild — exactly the previous behavior; the set
         /// is never reused with partial rows, because the deferred build throws "Not-ready Set" instead.
-        ///
-        /// Without the conversion the initiator alone would read all the data of the subquery.
-        if (settings[Setting::make_distributed_plan])
-            convertSetSourceForDistributedPlan(*source, context);
         plan = build(network_transfer_limits, prepared_sets_cache, /*recoverable_build=*/false);
         if (!plan)
             return nullptr;

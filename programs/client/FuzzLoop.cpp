@@ -27,6 +27,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
+#include <Parsers/ParserOptimizeQuery.h>
 
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 
@@ -224,12 +225,11 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
     //             LowCardinality or Nullable.
     //             Also there are other kinds of create queries such as CREATE
     //             DICTIONARY, we could fuzz them as well.
-    // - DROP   -- No point in this (by the same reasons). TRUNCATE is fuzzed a few times.
+    // - DROP   -- No point in this (by the same reasons).
     // - SET    -- The time to fuzz the settings has not yet come
     //             (see comments in Client/QueryFuzzer.cpp)
     size_t this_query_runs = query_fuzzer_runs;
-    /// The steps after the first run the query unfuzzed
-    bool repeat_unfuzzed = false;
+    ASTs queries_for_fuzzed_tables;
 
     if (orig_ast->as<ASTSetQuery>())
     {
@@ -242,22 +242,21 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         else
             this_query_runs = 1;
     }
-    else if (orig_ast->as<ASTInsertQuery>())
-    {
-        /// Sometimes insert the same data twice, as a client retry does, to exercise insert deduplication
-        repeat_unfuzzed = fuzzer.shouldRetryInsert();
-        this_query_runs = repeat_unfuzzed ? 2 : 1;
-    }
-    else if (orig_ast->as<ASTOptimizeQuery>())
+    else if (const auto * /*insert*/ _ = orig_ast->as<ASTInsertQuery>())
     {
         this_query_runs = 1;
+        queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables<ASTInsertQuery, ParserInsertQuery>(full_query);
+    }
+    else if (const auto * /*optimize*/ _ = orig_ast->as<ASTOptimizeQuery>())
+    {
+        this_query_runs = 1;
+        queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables<ASTOptimizeQuery, ParserOptimizeQuery>(full_query);
     }
     else if (const auto * drop = orig_ast->as<ASTDropQuery>())
     {
-        /// TRUNCATE gets the small budget of CREATE: a fuzzed run can turn it into DROP or DETACH
-        this_query_runs = drop->kind == ASTDropQuery::Truncate ? std::max(create_query_fuzzer_runs, 1) : 1;
+        this_query_runs = 1;
+        queries_for_fuzzed_tables = fuzzer.getDropQueriesForFuzzedTables(*drop);
     }
-    const ASTs queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables(*orig_ast, full_query);
 
     String query_to_execute;
     ASTPtr fuzz_base = orig_ast;
@@ -289,7 +288,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
 
             ast_to_process = fuzz_base->clone();
             // Run the original query as well.
-            if (fuzz_step > 0 && !repeat_unfuzzed)
+            if (fuzz_step > 0)
             {
                 fuzzer.fuzzMain(ast_to_process);
 
@@ -304,7 +303,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
 
             /// The fuzzer runs the text it formats, so the secrets stay in it.
             query_to_execute = ast_to_process->formatWithSecretsOneLine();
-            if (fuzz_step > 0 && !repeat_unfuzzed && query_to_execute == base_before_fuzz)
+            if (fuzz_step > 0 && query_to_execute == base_before_fuzz)
             {
                 fmt::print(stderr, "Got boring AST\n");
                 continue;

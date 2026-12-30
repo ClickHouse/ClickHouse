@@ -33,6 +33,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -91,6 +92,10 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
             return std::unexpected("parallel replicas are enabled without projection support");
     }
 
+    // Currently projection don't support settings which implicitly modify aggregate functions.
+    if (query_settings[Setting::aggregate_functions_null_for_empty])
+        return std::unexpected("setting aggregate_functions_null_for_empty is enabled");
+
     auto mutations_snapshot = reading->getMutationsSnapshot();
 
     /// Don't use projections if have mutations to apply
@@ -103,11 +108,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("setting apply_deleted_mask is disabled and the table has lightweight-deleted rows");
 
     return {};
-}
-
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
-{
-    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
 void rejectProjections(
@@ -409,7 +409,7 @@ static bool projectionPartHasRequiredColumns(
     for (const auto & name : required_column_names)
     {
         /// (1) Stored by the projection part.
-        if (projection_part.tryGetColumnForTable(name, parent_table_columns))
+        if (projection_part.tryGetColumn(name))
             continue;
 
         /// (2) Virtual column, provided by the reading step.
@@ -418,7 +418,7 @@ static bool projectionPartHasRequiredColumns(
 
         /// (3) Drift: the parent part still stores the column, or it is not a stored table column,
         /// so the projection part is stale for it and must not be read.
-        if (parent_part.tryGetColumnForTable(name, parent_table_columns)
+        if (parent_part.tryGetColumn(name)
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
@@ -569,7 +569,7 @@ bool analyzeProjectionCandidate(
 
     /// Under `force_primary_key` a scan must be restricted by the primary key of whatever is read.
     /// Only check after filterPartsByProjection to still utilize parts pruning
-    if (context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful)
+    if (context->forcesPrimaryKey() && !projection_result_ptr->pk_condition_useful)
         return false;
 
     candidate.selected_parts = projection_result_ptr->selected_parts;
@@ -709,7 +709,7 @@ void filterPartsAndCollectProjectionCandidates(
     /// otherwise let a full-scan projection read in. Part-level pruning below stays: it only removes
     /// parent parts whose ranges are proven empty and reads nothing from the projection.
     bool projection_index_allowed
-        = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
+        = !context->forcesPrimaryKey() || projection_result_ptr->pk_condition_useful;
 
     auto & desc = reading.getProjectionIndexReadDescription();
     bool in_use = false;

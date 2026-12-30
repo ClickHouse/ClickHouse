@@ -357,13 +357,13 @@ public:
 
     /// Writes the raw filter state (exact values or bloom filter bits, and the key range) so that a
     /// partial filter can be sent to another server and merged there. Captures the state: further
-    /// inserts and merges throw.
-    void serialize(WriteBuffer & out);
+    /// inserts and merges throw. Exact values are written as a `Native` block at `native_revision`.
+    void serialize(WriteBuffer & out, UInt64 native_revision);
 
     /// Reads the state written by `serialize`. Throws if the bloom parameters in the data differ from
     /// `geometry_`.
-    static AdaptiveSetRuntimeFilter
-    deserialize(ReadBuffer & in, const DataTypePtr & filter_column_target_type_, const RuntimeFilterGeometry & geometry_);
+    static AdaptiveSetRuntimeFilter deserialize(
+        ReadBuffer & in, const DataTypePtr & filter_column_target_type_, const RuntimeFilterGeometry & geometry_, UInt64 native_revision);
 
 private:
     using ExactFilter = ExactSetRuntimeFilter<false>;
@@ -582,7 +582,6 @@ struct RuntimeFilterIndexAnalysisDescriptor
 
     String filter_id;
 
-    [[nodiscard]] const ActionsDAG & getKey() const { return *key; }
     [[nodiscard]] const ActionsDAG::Node & getKeyNode() const { return *key->getOutputs().front(); }
     /// The columns of the read that the key is computed from.
     [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getKeyInputs() const { return key->getInputs(); }

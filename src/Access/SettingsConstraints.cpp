@@ -150,9 +150,7 @@ void SettingsConstraints::set(const String & full_name, const Field & min_value,
         for (const auto & allowed_value : disallowed_values)
             constraint.disallowed_values.emplace_back(settingCastValueUtil(resolved_name, allowed_value));
     }
-    /// As in `merge`, without `settings_constraints_replace_previous` a `READONLY` constraint cannot be made writable again.
-    if (writability == SettingConstraintWritability::CONST || access_control->doesSettingsConstraintsReplacePrevious())
-        constraint.writability = writability;
+    constraint.writability = writability;
 }
 
 void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const

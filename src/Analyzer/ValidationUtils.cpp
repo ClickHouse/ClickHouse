@@ -14,7 +14,6 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -127,7 +126,14 @@ public:
         : group_by_keys_nodes(group_by_keys_nodes_)
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
         , query_node(query_node_)
-    {}
+    {
+        for (const auto & key : group_by_keys_nodes)
+        {
+            group_by_keys_node_types |= nodeTypeMask(*key);
+            if (const auto * function_key = key->as<FunctionNode>())
+                group_by_keys_function_names.insert(function_key->getFunctionName());
+        }
+    }
 
     void visitImpl(const QueryTreeNodePtr & node)
     {
@@ -215,6 +221,9 @@ private:
             if (function_node->isAggregationCall())
                 return true;
 
+        if (!canBeEqualToGroupByKey(*node))
+            return false;
+
         for (const auto & group_by_key_node : group_by_keys_nodes)
         {
             if (compareGroupByKeys(node, group_by_key_node))
@@ -224,7 +233,25 @@ private:
         return false;
     }
 
+    static UInt32 nodeTypeMask(const IQueryTreeNode & node)
+    {
+        return UInt32(1) << static_cast<UInt32>(node.getNodeType());
+    }
+
+    /// The lookup compares the node with every key, and it is asked for every node of an expression.
+    /// Equal nodes have the same type, and equal functions have the same name, so most nodes need no comparison.
+    [[nodiscard]] bool canBeEqualToGroupByKey(const IQueryTreeNode & node) const
+    {
+        if (!(group_by_keys_node_types & nodeTypeMask(node)))
+            return false;
+
+        const auto * function_node = node.as<FunctionNode>();
+        return !function_node || group_by_keys_function_names.contains(function_node->getFunctionName());
+    }
+
     const QueryTreeNodes & group_by_keys_nodes;
+    UInt32 group_by_keys_node_types = 0;
+    NameSet group_by_keys_function_names;
     const QueryTreeNodes & original_group_by_keys_nodes;
     const QueryTreeNodePtr & query_node;
 };
@@ -534,28 +561,6 @@ void validateTreeSize(const QueryTreeNodePtr & node,
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Query tree is too big. Maximum: {}",
             max_size);
-}
-
-void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
-{
-    size_t traversal_size = 0;
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{node.get()};
-
-    /// A node that several nodes refer to is counted for every reference. So the loop makes at most max_size + 1 steps.
-    while (!nodes_to_process.empty())
-    {
-        const auto * node_to_process = nodes_to_process.back();
-        nodes_to_process.pop_back();
-
-        if (++traversal_size > max_size)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Query tree is too big. Maximum: {}",
-                max_size);
-
-        for (const auto & child : node_to_process->getChildren())
-            if (child)
-                nodes_to_process.push_back(child.get());
-    }
 }
 
 void validateSubqueryDepth(const QueryTreeNodePtr &node, size_t initial_subquery_depth, size_t max_subquery_depth)

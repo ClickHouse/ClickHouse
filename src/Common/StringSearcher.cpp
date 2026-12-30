@@ -4,8 +4,6 @@
 
 #include <array>
 
-#include <base/simd.h>
-
 namespace DB
 {
 
@@ -72,7 +70,7 @@ bool initFirstCharacter(
 /// Shared: build cache byte arrays from needle with case folding.
 /// Returns true if force_fallback should be set (case expansion mismatch).
 /// Only used by the Default cache searcher (AVX2 on x86, NEON on ARM).
-#if defined(__AVX2__) || CH_SIMD_ARM
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
 bool buildCacheBytes(
     const uint8_t * needle,
     const uint8_t * needle_end,
@@ -219,7 +217,6 @@ namespace TargetSpecific::Default
 UTF8CaseInsensitiveSearcherImpl::UTF8CaseInsensitiveSearcherImpl(const UInt8 * needle_, size_t needle_size_)
     : needle(reinterpret_cast<const uint8_t *>(needle_))
     , needle_size(needle_size_)
-    , needle_code_points(std::max<size_t>(1, UTF8::countCodePoints(needle_, needle_size_)))
 {
     if (needle_size == 0)
         return;
@@ -228,7 +225,7 @@ UTF8CaseInsensitiveSearcherImpl::UTF8CaseInsensitiveSearcherImpl(const UInt8 * n
     if (force_fallback)
         return;
 
-#if defined(__AVX2__) || CH_SIMD_ARM
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     patl = vecSet1(l);
     patu = vecSet1(u);
 
@@ -258,7 +255,7 @@ bool UTF8CaseInsensitiveSearcherImpl::compare(const UInt8 * /*haystack*/, const 
     if (needle == needle_end)
         return true;
 
-#if defined(__AVX2__) || CH_SIMD_ARM
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr size_t N = sizeof(Vec);
 
     if (likely(!force_fallback) && pos + N <= haystack_end)
@@ -310,30 +307,13 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
     if (needle_size == 0)
         return haystack;
 
-    /// The last start with `needle_code_points` code points after it. Valid UTF-8 has them within 4 bytes each of the end.
-    const UInt8 * last_start = haystack_end;
-    const UInt8 * const lookback_end = haystack_end - std::min<size_t>(haystack_end - haystack, 4 * needle_code_points);
-    for (size_t missing = needle_code_points; missing > 0;)
-    {
-        if (static_cast<size_t>(last_start - lookback_end) < missing)
-        {
-            if (lookback_end == haystack)
-                return haystack_end;
-            /// Not valid UTF-8 near the end: no match starts at `lookback_end` or later.
-            last_start = lookback_end - 1;
-            break;
-        }
-        last_start -= missing;
-        missing -= UTF8::countCodePoints(last_start, missing);
-    }
-
-#if defined(__AVX2__) || CH_SIMD_ARM
+#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     constexpr size_t N = sizeof(Vec);
 
     if (unlikely(force_fallback))
         goto scalar;
 
-    while (haystack <= last_start)
+    while (haystack < haystack_end)
     {
         /// The first load scans N bytes for first-char matches; the second loads N bytes
         /// from the match position (at most N-1 bytes ahead). Check 2*N upfront to cover both.
@@ -358,8 +338,6 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
 
             const auto offset = __builtin_ctz(mask);
             haystack += offset;
-            if (haystack > last_start)
-                return haystack_end;
 
             {
                 const auto v_haystack_offset = vecLoad(haystack);
@@ -379,6 +357,9 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
             }
         }
 
+        if (haystack == haystack_end)
+            return haystack_end;
+
         if (*haystack == l || *haystack == u)
         {
             const auto * haystack_pos = haystack + first_needle_symbol_is_ascii;
@@ -395,7 +376,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
 
 scalar:
 #endif
-    while (haystack <= last_start)
+    while (haystack < haystack_end)
     {
         if (*haystack == l || *haystack == u)
         {

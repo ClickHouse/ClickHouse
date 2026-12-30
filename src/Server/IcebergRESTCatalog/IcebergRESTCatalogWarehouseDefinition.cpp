@@ -65,22 +65,10 @@ String IcebergRESTCatalogWarehouseCredential::getSessionName() const
 IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fromJSON(const Poco::JSON::Object & json)
 {
     const auto type = getRequiredString(json, "type");
-    IcebergRESTCatalogWarehouseCredential credential;
-    if (type == TYPE_SERVER)
-    {
-        /// Identity comes from environment of server, so a field here would be silently unused.
-        for (const auto & [key, value] : json)
-        {
-            if (key != "type")
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential type '{}' has no fields, got '{}'", TYPE_SERVER, key);
-        }
-        credential.type = Type::Server;
-        return credential;
-    }
     if (type != TYPE_AWS_ROLE)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}, {}", type, TYPE_AWS_ROLE, TYPE_SERVER);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}", type, TYPE_AWS_ROLE);
 
+    IcebergRESTCatalogWarehouseCredential credential;
     credential.role_arn = getRequiredString(json, "role_arn");
     credential.external_id = getOptionalString(json, "external_id");
     credential.role_session_name = getOptionalString(json, "role_session_name");
@@ -90,11 +78,6 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
 Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_secrets) const
 {
     Poco::JSON::Object::Ptr json = new Poco::JSON::Object;
-    if (type == Type::Server)
-    {
-        json->set("type", TYPE_SERVER);
-        return json;
-    }
     json->set("type", TYPE_AWS_ROLE);
     json->set("role_arn", role_arn);
     if (!external_id.empty())
@@ -107,27 +90,15 @@ Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_
 IcebergRESTCatalogWarehouseDefinition IcebergRESTCatalogWarehouseDefinition::fromJSON(const Poco::JSON::Object & json)
 {
     IcebergRESTCatalogWarehouseDefinition definition;
-    definition.base_location = getRequiredString(json, "base_location");
+    definition.base_location = stripTrailingSlashes(getRequiredString(json, "base_location"));
+    if (!definition.base_location.starts_with("s3://"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' must be an s3:// URI");
 
     const auto credential = json.getObject("credential");
     if (!credential)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'credential' must be an object");
     definition.credential = IcebergRESTCatalogWarehouseCredential::fromJSON(*credential);
-
-    definition.validate();
     return definition;
-}
-
-void IcebergRESTCatalogWarehouseDefinition::validate()
-{
-    if (base_location.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' is required");
-    base_location = stripTrailingSlashes(base_location);
-    if (!base_location.starts_with("s3://"))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' must be an s3:// URI");
-
-    if (!credential.usesServerIdentity() && credential.role_arn.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'role_arn' is required");
 }
 
 Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseDefinition::toJSON(const String & name) const

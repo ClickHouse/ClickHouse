@@ -31,19 +31,6 @@ A value of `0` means unlimited.
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />The maximum read speed in bytes per second for all backups on server. Zero means unlimited.
 
-## max_bcrypt_workfactor {#max_bcrypt_workfactor}
-
-The maximum work factor of bcrypt hashes accepted by `CREATE USER` and `ALTER USER`, both for a hash given with `bcrypt_hash` and for a hash computed from `bcrypt_password` with [`bcrypt_workfactor`](/reference/settings/server-settings/settings/other#bcrypt_workfactor).
-Checking a password costs `2^workfactor` iterations, so this bounds the cost of every authentication attempt for the user. A statement that exceeds it fails with `BAD_ARGUMENTS`.
-Users that are already stored, and users defined in `users.xml`, are not checked.
-The value must be between 4 and 31.
-
-- **Default:** `16`
-
-```xml
-<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
-```
-
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -64,7 +51,7 @@ A change of this setting needs a server restart.
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Max server connections. Since version 26.12, the calls of the gRPC server are served by the same threads, so they count against this limit too.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Max server connections.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 
@@ -93,20 +80,6 @@ Default: `10485760` (10 MiB).
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Maximum total number of threads to use for decoding Iceberg data manifest files. The setting is deprecated and has no effect: Iceberg manifest files are read on the IO thread pool.
-
-## max_index_analysis_thread_pool_free_size {#max_index_analysis_thread_pool_free_size}
-
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
-If the number of **idle** threads in the index analysis Thread pool exceeds `max_index_analysis_thread_pool_free_size`, ClickHouse will release resources occupied by idling threads and decrease the pool size. Threads can be created again if necessary.
-
-## max_index_analysis_thread_pool_size {#max_index_analysis_thread_pool_size}
-
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
-ClickHouse uses threads from the index analysis Thread pool to analyze the indexes of MergeTree parts in parallel on stateless workers. `max_index_analysis_thread_pool_size` limits the maximum number of threads in the pool, shared by all queries.
-
-<Note>
-A value of `0` means twice the number of CPU cores.
-</Note>
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 

@@ -1,5 +1,0 @@
-defined_opcodes:
-ORA-01033
-(ORACLE_ERROR)
-unknown_opcode:
-(UNEXPECTED_PACKET_FROM_SERVER)

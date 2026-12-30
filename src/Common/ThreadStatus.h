@@ -161,6 +161,11 @@ public:
     static ThreadGroupPtr createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group);
     static ThreadGroupPtr createForExplainAnalyze(ThreadGroupPtr parent_thread_group);
 
+    /// For work that a query does with another query context, whose settings the threads of the group read (for example, the
+    /// context of a background operation whose result the query calculates again). The memory and the counters are accounted to
+    /// the query of `parent_thread_group`.
+    static ThreadGroupPtr createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
+
     /// For work a query only triggers but that outlives it (e.g. loading a dictionary): memory is accounted in the
     /// server total, in every thread of the group, unlike `MemoryTrackerBlockerInThread`.
     static ThreadGroupPtr createWithoutQueryMemoryTracker(ThreadGroupPtr parent);
@@ -336,8 +341,6 @@ public:
     std::string_view getQueryId() const;
 
     ContextPtr tryGetQueryContext() const;
-    /// Whether the query context of the thread and `context` have the same owner. Locks neither.
-    [[nodiscard]] bool isQueryContext(const ContextWeakPtr & context) const;
     ContextPtr getGlobalContext() const;
 
     /// Attaches slave thread to existing thread group

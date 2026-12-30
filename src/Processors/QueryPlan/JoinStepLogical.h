@@ -164,6 +164,9 @@ public:
     [[nodiscard]] std::optional<double> getEstimatedSelectivity() const { return estimated_selectivity; }
     [[nodiscard]] bool hasImpreciseEstimate() const { return imprecise_estimate; }
     [[nodiscard]] bool estimateAssumesUniqueKey() const { return estimate_assumes_unique_key; }
+    /// Whether an input table of this join, or of a join flattened into it, has no column statistics.
+    [[nodiscard]] bool isEstimatedWithoutStatistics() const { return estimated_without_statistics; }
+    void setEstimatedWithoutStatistics(bool value) { estimated_without_statistics = value; }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     [[nodiscard]] std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
 
@@ -349,6 +352,7 @@ protected:
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
     bool estimate_assumes_unique_key = false;
+    bool estimated_without_statistics = false;
     UInt64 right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 

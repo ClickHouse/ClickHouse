@@ -170,8 +170,7 @@ public:
         const MutableDataPartStoragePtr & data_part_storage_,
         Type part_type_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent,
-        bool persist_version_metadata = true);
+        PartDirIntent intent);
 
     virtual bool isStoredOnReadonlyDisk() const = 0;
     virtual bool isStoredOnRemoteDisk() const = 0;
@@ -187,9 +186,8 @@ public:
     std::vector<ColumnSize> getSubcolumnSizes(const NamesAndTypesList & subcolumns) const;
     /// The sizes of the subcolumns, and, if `with_columns`, of the columns among `column_names` that the part has. The uncached
     /// subcolumn sizes are calculated with one reader per column, or nullopt is returned if `only_from_memory` and that reads files.
-    /// A name that `table_columns` declares as a column is not taken for a subcolumn of another column, see `tryGetColumnForTable`.
     std::optional<std::vector<std::pair<String, ColumnSize>>> getColumnAndSubcolumnSizes(
-        const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const;
+        const Names & column_names, bool with_columns, bool only_from_memory) const;
 
     virtual std::optional<time_t> getColumnModificationTime(const String & column_name) const = 0;
 
@@ -259,12 +257,6 @@ public:
     NameAndTypePair getColumn(const String & name) const;
     std::optional<NameAndTypePair> tryGetColumn(const String & column_name) const;
 
-    /// Like `tryGetColumn`, but for a name that `table_columns` declares as a column in its own right:
-    /// such a name is answered only by a column that the part stores under that name, never by a
-    /// same-named subcolumn of another column. A column `a.size0` next to an `Array` column `a` that a
-    /// part does not hold is read from its default there rather than from the sizes of `a`.
-    std::optional<NameAndTypePair> tryGetColumnForTable(const String & column_name, const ColumnsDescription & table_columns) const;
-
     /// Get sample column from part. For ordinary columns it just creates column using it's type.
     /// For columns with dynamic structure it reads sample column with 0 rows from the part.
     ColumnPtr getColumnSample(const NameAndTypePair & column) const;
@@ -306,6 +298,8 @@ public:
     /// Whether the part may have statistics of one of `columns`. Nothing is read from disk: if the index of the packed
     /// archive is not loaded yet, the part is assumed to have them.
     bool mayHaveStatistics(const NameSet & columns) const;
+    /// Whether the part has files with statistics. Nothing is read from disk, and the cost does not depend on the number of columns.
+    bool hasAnyStatistics() const;
     /// The result of `loadStatistics(required_columns, cache)` if every statistics file it would read is in the cache,
     /// otherwise `std::nullopt`. It never reads from disk.
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
@@ -623,10 +617,6 @@ public:
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
 
-    /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
-    /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
-    void checkCanPickNameInDetached(const String & prefix) const { (void)getRelativePathForDetachedPart(prefix, /* broken */ false); }
-
     /// Makes full clone of part in specified subdirectory (relative to storage data directory, e.g. "detached") on another disk
     MutableDataPartStoragePtr makeCloneOnDisk(
         const DiskPtr & disk,
@@ -686,6 +676,9 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
+    /// The projection part lacks a column that the projection has now: its description changed after the part was written.
+    bool hasStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+
     /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
     String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
 
@@ -714,6 +707,10 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.

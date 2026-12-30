@@ -27,7 +27,6 @@
 
 #include <filesystem>
 #include <memory>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -441,52 +440,6 @@ TEST(DeleteBitmapStoreTest, AVersionLandingBelowACachedUnionIsStillRead)
     /// The one the stale entry would drop.
     EXPECT_TRUE(all->contains(5));
     EXPECT_EQ(all->cardinality(), 4u);
-}
-
-TEST(DeleteBitmapStoreTest, AReadReadsOnlyTheVersionsAboveTheLongestCachedUnion)
-{
-    TableFixture tbl;
-    auto cache = std::make_shared<DeleteBitmapCache>(
-        "SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/ 64 << 20,
-        /*size_ratio=*/ 0.5);
-    DeleteBitmapStore store{*tbl.table, cache};
-
-    const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 2000);
-    const auto target_name = target->info.getPartNameV1();
-
-    std::vector<std::pair<UInt64, DataPartPtr>> holders;
-    auto hold = [&](UInt64 version)
-    {
-        const auto holder = tbl.addPart(fmt::format("all_{0}_{0}_0", version * 10), /*first_id=*/ 100 * version, /*rows=*/ 1);
-        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(version));
-        store.loadPart(holder->info, holder->getDataPartStorage());
-        holders.emplace_back(version, holder);
-    };
-
-    hold(3);
-    hold(7);
-    /// Caches the union of 3 and 7, then the union of 3, 7 and 9.
-    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 2u);
-    hold(9);
-    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 3u);
-
-    hold(12);
-    hold(15);
-
-    /// Rewrite the cached versions on disk to kill other rows: a read that re-reads them returns those rows.
-    /// Starting from the shorter cached union would re-read 9.
-    for (const auto & [version, holder] : std::span(holders).first(3))
-    {
-        const DeleteBitmapFileOps::BitmapFile file{version, target_name};
-        partStorage(*holder).removeFile(file.fileName());
-        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(1000 + version));
-    }
-
-    const auto [all, newest] = store.readBitmap(target->info, UNBOUNDED_CSN);
-    EXPECT_EQ(newest, 15u);
-    for (const UInt64 row : {3, 7, 9, 12, 15})
-        EXPECT_TRUE(all->contains(row)) << row;
-    EXPECT_EQ(all->cardinality(), 5u);
 }
 
 TEST(DeleteBitmapStoreTest, AReadBelowEveryVersionSeesNoKills)

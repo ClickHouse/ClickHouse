@@ -34,8 +34,6 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
         << " estimated_bytes_per_row: " << estimated_bytes_per_row;
     if (physical_read_bytes > 0)
         out << " physical_read_bytes: " << physical_read_bytes;
-    if (physical_filter_read_bytes > 0)
-        out << " physical_filter_read_bytes: " << physical_filter_read_bytes;
     out << "\n";
     for (const auto & column : column_statistics)
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
@@ -259,7 +257,6 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
     }
 
     const auto & header = *read_step.getOutputHeader();
-    const auto & table_columns = read_step.getStorageSnapshot()->metadata->getColumns();
     UnorderedMapWithMemoryTracking<String, Float64> widths;
     for (const auto & column_name : read_step.getAllColumnNames())
     {
@@ -271,9 +268,6 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
         }
         if (const auto * header_column = header.findByName(column_name))
             widths[column_name] = estimateColumnWidthFromType(*header_column->type) * type_width_scale;
-        /// A column that the read needs only for its filter is not in the output header; its type is in the table.
-        else if (auto table_column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
-            widths[column_name] = estimateColumnWidthFromType(*table_column->type) * type_width_scale;
     }
     return widths;
 }
@@ -281,25 +275,19 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
 UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidthsScaledToRow(const ReadFromMergeTree & read_step, Float64 row_bytes)
 {
     const auto & header = *read_step.getOutputHeader();
-    const auto & table_columns = read_step.getStorageSnapshot()->metadata->getColumns();
     UnorderedMapWithMemoryTracking<String, Float64> widths;
-    /// `row_bytes` is the width of the output row, so only the output columns define the scale.
-    Float64 output_type_width_sum = 0;
+    Float64 type_width_sum = 0;
     for (const auto & column_name : read_step.getAllColumnNames())
     {
-        if (const auto * header_column = header.findByName(column_name))
-        {
-            const Float64 type_width = estimateColumnWidthFromType(*header_column->type);
-            if (widths.emplace(column_name, type_width).second)
-                output_type_width_sum += type_width;
-        }
-        /// A column that the read needs only for its filter is not in the output header; its type is in the table.
-        /// It gets the same scale as the output columns.
-        else if (auto table_column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
-            widths.emplace(column_name, estimateColumnWidthFromType(*table_column->type));
+        const auto * header_column = header.findByName(column_name);
+        if (!header_column)
+            continue;
+        const Float64 type_width = estimateColumnWidthFromType(*header_column->type);
+        if (widths.emplace(column_name, type_width).second)
+            type_width_sum += type_width;
     }
 
-    const Float64 scale = output_type_width_sum > 0 ? row_bytes / output_type_width_sum : 1.0;
+    const Float64 scale = type_width_sum > 0 ? row_bytes / type_width_sum : 1.0;
     for (auto & [column_name, width] : widths)
         width *= scale;
     return widths;
@@ -313,24 +301,6 @@ void fillPhysicalReadBytes(ExpressionStatistics & statistics, Float64 physical_s
     /// only the touched columns would change the cost of every read; that is a separate change.
     const Float64 physical_rows = std::max(physical_selected_rows, statistics.estimated_row_count);
     statistics.physical_read_bytes = physical_rows * statistics.estimated_bytes_per_row;
-}
-
-void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMergeTree & read_step, Float64 physical_selected_rows)
-{
-    fillPhysicalReadBytes(statistics, physical_selected_rows);
-
-    const auto & header = *read_step.getOutputHeader();
-    Float64 filter_row_width = 0;
-    for (const auto & column_name : read_step.getAllColumnNames())
-    {
-        if (header.findByName(column_name))
-            continue;
-        auto column_statistics = statistics.column_statistics.find(column_name);
-        if (column_statistics != statistics.column_statistics.end())
-            filter_row_width += column_statistics->second.avg_bytes;
-    }
-    const Float64 physical_rows = std::max(physical_selected_rows, statistics.estimated_row_count);
-    statistics.physical_filter_read_bytes = physical_rows * filter_row_width;
 }
 
 /// The statistics of the input columns that a step with `actions` passes to its output without a name in the
@@ -512,12 +482,8 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node)
 
             auto analyzed_result = read_step->getAnalyzedResult();
             analyzed_result = analyzed_result ? analyzed_result : read_step->selectRangesToRead();
-            const Float64 physical_selected_rows = analyzed_result ? Float64(analyzed_result->selected_rows) : 0;
-            /// The statistics of a filter over the read have the columns of the filter, not those of the read.
-            if (filter_step)
-                fillPhysicalReadBytes(*stats, physical_selected_rows);
-            else
-                fillMergeTreeReadBytes(*stats, *read_step, physical_selected_rows);
+            fillPhysicalReadBytes(*stats,
+                analyzed_result ? Float64(analyzed_result->selected_rows) : 0);
         }
     }
 

@@ -122,10 +122,9 @@ public:
         auto * ptr = repository.get();
         repositories.emplace(ptr, RepositoryInfo{std::move(repository), {}});
         need_collect_object_configs = true;
-        has_uncollected_changes = true;
     }
 
-    void removeConfigRepository(Repository * repository, bool objects_removed = false)
+    void removeConfigRepository(Repository * repository)
     {
         std::lock_guard lock{mutex};
         auto it = repositories.find(repository);
@@ -133,8 +132,6 @@ public:
             return;
         repositories.erase(it);
         need_collect_object_configs = true;
-        if (!objects_removed)
-            has_uncollected_changes = true;
     }
 
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
@@ -147,28 +144,9 @@ public:
     {
         std::unordered_map<String /* object's name */, std::shared_ptr<const ObjectConfig>> configs_by_name;
         size_t counter = 0;
-        bool has_duplicate_names = false;
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
-
-    /// Names of the repository's objects, or nothing if removing it needs the whole configuration applied again.
-    std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
-    {
-        std::lock_guard lock{mutex};
-        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names || has_uncollected_changes)
-            return {};
-
-        auto it = repositories.find(repository);
-        if (it == repositories.end())
-            return {};
-
-        Strings names;
-        for (const auto & [path, file_info] : it->second.files)
-            for (const auto & [object_name, key_in_config] : file_info.objects)
-                names.push_back(object_name);
-        return names;
-    }
 
     /// Reads all repositories.
     ObjectConfigsPtr read()
@@ -242,10 +220,7 @@ private:
                 {
                     FileInfo & file_info = it->second;
                     if (readFileInfo(file_info, *repository, path))
-                    {
                         need_collect_object_configs = true;
-                        has_uncollected_changes = true;
-                    }
                 }
                 else
                 {
@@ -254,7 +229,6 @@ private:
                     {
                         repository_info.files.emplace(path, std::move(file_info));
                         need_collect_object_configs = true;
-                        has_uncollected_changes = true;
                     }
                 }
             }
@@ -276,7 +250,6 @@ private:
                 for (const String & deleted_path : deleted_paths)
                     repository_info.files.erase(deleted_path);
                 need_collect_object_configs = true;
-                has_uncollected_changes = true;
             }
         }
     }
@@ -397,7 +370,6 @@ private:
                     }
                     else
                     {
-                        new_configs->has_duplicate_names = true;
                         const auto & already_added = already_added_it->second;
                         if (!already_added->from_temp_repository && !repository->isTemporary())
                         {
@@ -415,7 +387,6 @@ private:
 
         new_configs->counter = counter++;
         object_configs = new_configs;
-        has_uncollected_changes = false;
     }
 
     const String type_name;
@@ -426,8 +397,6 @@ private:
     std::unordered_map<Repository *, RepositoryInfo> repositories;
     ObjectConfigsPtr object_configs;
     bool need_collect_object_configs = false;
-    /// Like `need_collect_object_configs`, but not set when the caller removed the objects of a removed repository itself.
-    bool has_uncollected_changes = false;
     size_t counter = 0;
 };
 
@@ -487,9 +456,6 @@ public:
     /// Sets new configurations for all the objects.
     void setConfiguration(const std::function<ObjectConfigsPtr()> & read_configs)
     {
-        /// Objects removed from the configuration, collected before the removal loop so that the loop does not allocate.
-        /// They are destroyed after `mutex` and `config_mutex` are unlocked.
-        std::vector<std::pair<String, LoadablePtr>> removed;
         std::lock_guard config_lock{config_mutex};
         auto new_configs = read_configs();
 
@@ -505,12 +471,15 @@ public:
         if (configs && (configs->counter >= new_configs->counter))
             return;
 
+        configs = new_configs;
+
+        std::vector<String> removed_names;
         for (auto & [name, info] : infos)
         {
             auto new_config_it = new_configs->configs_by_name.find(name);
             if (new_config_it == new_configs->configs_by_name.end())
             {
-                removed.emplace_back(name, info.object);
+                removed_names.emplace_back(name);
             }
             else
             {
@@ -554,46 +523,22 @@ public:
         }
 
         /// Remove from the map those objects which were removed from the configuration.
-        for (const auto & [name, _] : removed)
+        for (const String & name : removed_names)
         {
             if (auto it = infos.find(name); it != infos.end())
-                removeInfo(it);
+            {
+                auto & info = it->second;
+                if (info.loaded() || info.isLoading())
+                    LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
+                cancelLoading(info);
+                infos.erase(it);
+            }
         }
-
-        /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
-        configs = new_configs;
 
         /// Maybe we have just added new objects which require to be loaded
         /// or maybe we have just removed object which were been loaded,
         /// so we should notify `event` to recheck conditions in load() and loadAll() now.
         event.notify_all();
-    }
-
-    bool removeObjects(
-        const std::function<std::optional<Strings>(const ObjectConfigsPtr &)> & get_names,
-        const std::function<void()> & remove_repository)
-    {
-        /// Destroyed after `mutex` and `config_mutex` are unlocked.
-        std::vector<LoadableMutablePtr> removed_objects;
-        std::lock_guard config_lock{config_mutex};
-        auto names = get_names(configs);
-        if (!names)
-            return false;
-        /// Allocated before anything is changed.
-        removed_objects.reserve(names->size());
-        remove_repository();
-
-        std::lock_guard lock{mutex};
-        for (const auto & name : *names)
-        {
-            if (auto it = infos.find(name); it != infos.end())
-            {
-                removed_objects.push_back(it->second.object);
-                removeInfo(it);
-            }
-        }
-        event.notify_all();
-        return true;
     }
 
     /// Sets whether all the objects from the configuration should be always loaded (even if they aren't used).
@@ -759,22 +704,16 @@ public:
 
     bool unload(const String & name)
     {
-        LoadablePtr object; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
         Info * info = getInfo(name);
-        if (info)
-            object = info->object;
         return unload(info);
     }
 
     void unloadAll()
     {
-        std::vector<LoadablePtr> objects; /// Destroyed after `mutex` is unlocked.
         std::lock_guard lock{mutex};
-        objects.reserve(infos.size());
         for (auto & [_, info] : infos)
         {
-            objects.push_back(info.object);
             unload(&info);
         }
     }
@@ -1177,16 +1116,6 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
-    /// Allocates nothing except logging.
-    void removeInfo(std::unordered_map<String, Info>::iterator it)
-    {
-        auto & info = it->second;
-        if (info.loaded() || info.isLoading())
-            LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", info.name);
-        cancelLoading(info);
-        infos.erase(it);
-    }
-
     /// Returns a thread-local set of object names currently being loaded by the current thread.
     /// Used to detect circular dependencies that would cause a deadlock.
     static std::unordered_set<String> & objects_being_loaded_by_current_thread()
@@ -1244,17 +1173,9 @@ private:
             {
                 LoadingGuardForAsyncLoad lock(async, mutex);
                 saveResultOfLoadingSingleObject(name, loading_id, info->object, new_object, new_exception, info->error_count, lock);
+                finishLoadingSingleObject(name, loading_id, lock);
             }
             event.notify_all();
-
-            /// Destroy the previous version or a discarded result before this thread is reported as finished,
-            /// because startLoading() joins finished threads with `mutex` locked.
-            info.reset();
-            previous_version_as_base_for_loading.reset();
-            new_object.reset();
-
-            LoadingGuardForAsyncLoad lock(async, mutex);
-            finishLoadingSingleObject(name, loading_id, lock);
         }
         catch (...)
         {
@@ -1454,7 +1375,7 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
-    /// Serializes setConfiguration() and removeObjects(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
     /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
     std::mutex config_mutex;
     mutable std::mutex mutex;
@@ -1594,14 +1515,6 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
-        auto get_names = [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs)
-        {
-            return config_files_reader->getObjectNamesToRemove(ptr, applied_configs);
-        };
-        auto remove_repository = [&] { config_files_reader->removeConfigRepository(ptr, /* objects_removed */ true); };
-        if (loading_dispatcher->removeObjects(get_names, remove_repository))
-            return;
-
         loading_dispatcher->setConfiguration([&]
         {
             config_files_reader->removeConfigRepository(ptr);

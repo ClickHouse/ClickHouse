@@ -159,8 +159,6 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
-    else if (!hash_join->preservesLeftBlockOrder())
-        shard_join->allowLeftRowsReordering();
 
     return shard_join;
 }
@@ -582,11 +580,6 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin got the left-order pin after the build phase started");
 
     keep_left_block_order = true;
-}
-
-void SpillingHashJoin::allowLeftRowsReordering()
-{
-    hash_join->allowLeftRowsReordering();
 }
 
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)

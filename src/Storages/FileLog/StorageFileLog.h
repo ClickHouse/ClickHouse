@@ -70,9 +70,6 @@ public:
 
     void drop() override;
 
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
-    void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
-
     const auto & getFormatName() const { return format_name; }
 
     enum class FileStatus : uint8_t
@@ -190,6 +187,8 @@ private:
     std::mutex mutex;
     bool has_new_events = false;
     std::condition_variable cv;
+
+    std::atomic<bool> mv_attached = false;
 
     std::mutex file_infos_mutex;
 

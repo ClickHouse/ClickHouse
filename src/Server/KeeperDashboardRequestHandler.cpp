@@ -6,6 +6,7 @@
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
+#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>

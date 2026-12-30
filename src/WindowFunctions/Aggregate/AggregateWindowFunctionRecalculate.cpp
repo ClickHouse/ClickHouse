@@ -27,7 +27,6 @@ public:
 
     Int64 evaluate(const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) override
     {
-        const IAggregateFunction & function = state.getFunction();
         for (Int64 from = 0; from < bounds.rows;)
         {
             const Int64 to = findNextFrameChange(bounds, from, /*account_start=*/ true, /*account_end=*/ true);
@@ -35,18 +34,18 @@ public:
             const Int64 frame_end = bounds.frame_end[from];
             if (frame_start != covered_start)
             {
-                state.recreate(function);
+                state.recreate();
                 covered_start = frame_start;
                 covered_end = frame_start;
             }
 
             if (covered_end < frame_end)
             {
-                state.add(function, arguments, covered_end, frame_end);
+                state.add(arguments, covered_end, frame_end);
                 covered_end = frame_end;
             }
 
-            state.insertResultInto(function, result);
+            state.insertResultInto(result);
             for (Int64 row = from + 1; row < to; ++row)
                 result.insertRangeFrom(result, result.size() - 1, 1);
             from = to;

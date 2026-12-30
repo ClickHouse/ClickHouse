@@ -1589,20 +1589,6 @@ static bool readsDynamicStorageLayout(const ActionsDAG & dag)
     return false;
 }
 
-/// A set operation matches `-0.` with `0.`, but a predicate such as `1 / x < 0` tells them apart.
-static bool predicateReadsFloatingPointValue(const FilterStep & filter)
-{
-    const auto * predicate = filter.getExpression().tryFindInOutputs(filter.getFilterColumnName());
-    if (!predicate)
-        return true;
-
-    return anyReachableNode({predicate}, [](const ActionsDAG::Node * node)
-    {
-        return node->type == ActionsDAG::ActionType::INPUT
-            && anyInTypeTree(*node->result_type, [](const IDataType & type) { return isFloat(type); });
-    });
-}
-
 static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
 {
     auto & parent = parent_node->step;
@@ -1626,8 +1612,6 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
     if (!ActionsDAG::getInputsReadByRepresentation(filter->getExpression().getOutputs()).empty())
         return 0;
     if (readsDynamicStorageLayout(filter->getExpression()))
-        return 0;
-    if (predicateReadsFloatingPointValue(*filter))
         return 0;
 
     /// A set operation matches NULL keys whatever lies under the null map, so the cloned filter must not read it.

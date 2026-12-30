@@ -6,7 +6,6 @@
 #include <Core/Types.h>
 #include <fmt/format.h>
 #include <Poco/Net/HTTPRequest.h>
-#include <optional>
 
 namespace DB
 {
@@ -82,21 +81,11 @@ struct YTsaurusGetQuery : public IYTsaurusQuery
     String cypress_path;
 };
 
-struct YTsaurusSelectRowsOptions
-{
-    std::optional<UInt64> input_row_limit;
-    std::optional<UInt64> output_row_limit;
-};
-
 // https://ytsaurus.tech/docs/en/api/commands#select_rows
 struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
 {
-    YTsaurusSelectRowsQuery(const String & table_path_, const String & columns_str_, const YTsaurusSelectRowsOptions & options_)
-        : table_path(table_path_)
-        , column_names_str(columns_str_)
-        , options(options_)
-    {
-    }
+    explicit YTsaurusSelectRowsQuery(const String & table_path_, const String & columns_str_)
+        : table_path(table_path_) , column_names_str(columns_str_) {}
 
     [[nodiscard]] String getQueryName() const override
     {
@@ -115,19 +104,10 @@ struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
 
     [[nodiscard]] QueryParameters getQueryParameters() const override
     {
-        QueryParameters parameters{
-            {.name = "query", .value = constructQuery()},
-            {.name = "fail_on_incomplete_result", .value = "true"},
-        };
-        if (options.input_row_limit)
-            parameters.push_back({.name = "input_row_limit", .value = std::to_string(*options.input_row_limit)});
-        if (options.output_row_limit)
-            parameters.push_back({.name = "output_row_limit", .value = std::to_string(*options.output_row_limit)});
-        return parameters;
+        return {{.name="query", .value=constructQuery()}};
     }
     String table_path;
     String column_names_str;
-    YTsaurusSelectRowsOptions options;
 };
 
 // https://ytsaurus.tech/docs/en/api/commands#lookup_rows

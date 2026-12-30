@@ -1,16 +1,14 @@
 #pragma once
 
-#include <Client/MessageWriteBuffer.h>
 #include <Client/TerminalMarkdownRenderer.h>
 #include <Common/TerminalSize.h>
 #include <Common/UTF8Helpers.h>
-#include <IO/Operators.h>
 #include <base/types.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <optional>
+#include <ostream>
 #include <string>
 #include <thread>
 
@@ -24,16 +22,9 @@ namespace DB
 class AIAgentDisplay
 {
 public:
-    /// `terminal_fd` is the descriptor that `output_stream_` writes to when it is a terminal, and -1 otherwise.
-    /// The thinking animation is written to it by a thread of its own, through a buffer of its own,
-    /// because `output_stream_` is not synchronized. Without the descriptor there is no animation.
-    AIAgentDisplay(WriteBuffer & output_stream_, bool use_colors_, int terminal_fd)
+    AIAgentDisplay(std::ostream & output_stream_, bool use_colors_)
         : output_stream(output_stream_), use_colors(use_colors_)
     {
-        /// The animation needs \r rewriting, which only makes sense on a terminal.
-        /// The buffer is made here and not by the thread: an exception that leaves a thread terminates the process.
-        if (use_colors && terminal_fd >= 0)
-            animation.emplace(terminal_fd);
     }
 
     ~AIAgentDisplay()
@@ -49,32 +40,30 @@ public:
     {
         stopThinking();
 
-        if (!animation)
+        /// The animation needs \r rewriting, which only makes sense on a terminal.
+        if (!use_colors)
             return;
 
         thinking_active = true;
         thinking_thread = std::thread(
             [this, step_number]
             {
-                /// Only this thread writes to the buffer while it runs.
-                /// Every frame is flushed at once, so it is a single `write` to the terminal.
-                WriteBuffer & frame = *animation;
                 const auto start = std::chrono::steady_clock::now();
                 size_t dot_count = 0;
                 while (thinking_active)
                 {
-                    const Int64 elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
                         std::chrono::steady_clock::now() - start).count();
-                    frame << "\r\033[K\033[36m✧ thinking";
+                    output_stream << "\r\033[K\033[36m✧ thinking";
                     if (step_number > 0)
-                        frame << " · step " << step_number;
+                        output_stream << " · step " << step_number;
                     /// The trailing dots animate; keeping them last means the step/elapsed text
                     /// before them does not shift as their count changes.
-                    frame << " · " << elapsed << "s" << std::string(dot_count, '.') << "\033[0m" << flush;
+                    output_stream << " · " << elapsed << "s" << std::string(dot_count, '.') << "\033[0m" << std::flush;
                     std::this_thread::sleep_for(std::chrono::milliseconds(400));
                     dot_count = (dot_count + 1) % 4;
                 }
-                frame << "\r\033[K" << flush;
+                output_stream << "\r\033[K" << std::flush;
             });
     }
 
@@ -121,7 +110,7 @@ public:
         }
         else
             output_stream << "\033[2m" << safe << "\033[0m";
-        output_stream << "\n" << flush;
+        output_stream << "\n" << std::flush;
     }
 
     void showToolCall(const std::string & tool_name, const std::string & args_summary)
@@ -133,7 +122,7 @@ public:
             output_stream << " " << sanitizeForTerminal(args_summary);
         if (use_colors)
             output_stream << "\033[0m";
-        output_stream << "\n" << flush;
+        output_stream << "\n" << std::flush;
     }
 
     void showToolResult(bool success, const std::string & summary)
@@ -143,7 +132,7 @@ public:
         output_stream << (success ? "  ✓ " : "  ✗ ") << oneLine(sanitizeForTerminal(summary));
         if (use_colors)
             output_stream << "\033[0m";
-        output_stream << "\n" << flush;
+        output_stream << "\n" << std::flush;
     }
 
     void showError(const std::string & message)
@@ -153,7 +142,7 @@ public:
         output_stream << "AI agent error: " << sanitizeForTerminal(message);
         if (use_colors)
             output_stream << "\033[0m";
-        output_stream << "\n" << flush;
+        output_stream << "\n" << std::flush;
     }
 
     /// The model's output (and everything derived from it, like tool names or error messages
@@ -213,7 +202,7 @@ public:
         output_stream << message;
         if (use_colors)
             output_stream << "\033[0m";
-        output_stream << "\n" << flush;
+        output_stream << "\n" << std::flush;
     }
 
 private:
@@ -231,10 +220,8 @@ private:
         return text;
     }
 
-    WriteBuffer & output_stream;
+    std::ostream & output_stream;
     bool use_colors;
-    /// For the thinking animation, if there is a terminal to show it on.
-    std::optional<MessageWriteBuffer> animation;
     std::atomic<bool> thinking_active{false};
     std::thread thinking_thread;
 };

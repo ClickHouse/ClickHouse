@@ -515,7 +515,8 @@ struct ArrayAggregateImpl
             {
                 if constexpr (is_decimal<Element>)
                 {
-                    res[i] = DecimalUtils::convertTo<ResultType>(aggregate_value, column->getScale()) / static_cast<ResultType>(count);
+                    aggregate_value = aggregate_value / AggregationType(count);
+                    res[i] = DecimalUtils::convertTo<ResultType>(aggregate_value, column->getScale());
                 }
                 else
                 {

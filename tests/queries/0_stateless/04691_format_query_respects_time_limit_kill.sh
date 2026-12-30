@@ -62,10 +62,9 @@ killed=$($CLICKHOUSE_CLIENT --query_id "$KILLER_ID" -q "KILL QUERY WHERE query_i
     | wc -l)
 
 # The row count guards the same way as the wait above: KILL must report having acted on exactly one query.
-# With the check, KILL waits for at most one stride; without it, for the rest of the 100000-row block, over
-# 3000 samples. The bound is 3 s plus fifty samples, i.e. 1500 rows: on a loaded sanitizer build the killed
-# query can take over 20 samples to stop. Both durations are measured by the server, so client startup does
-# not count.
+# With the check, KILL waits for at most one stride; without it, for the rest of the 100000-row block. The
+# bound is 3 s plus ten samples, i.e. 300 rows. Both durations are measured by the server, so client
+# startup does not count.
 if [ "$killed" != "1" ]; then
     echo "KILL reported $killed killed queries, expected 1"
 else
@@ -79,10 +78,10 @@ else
     ")"
     if [ "$kills" != "1" ] || [ "$samples" != "1" ]; then
         echo "query_log has $kills KILL and $samples sample rows, expected 1 each"
-    elif [ "$kill_ms" -lt $((3000 + 50 * sample_ms)) ]; then
+    elif [ "$kill_ms" -lt $((3000 + 10 * sample_ms)) ]; then
         echo "killed promptly"
     else
-        echo "KILL took ${kill_ms} ms, expected under $((3000 + 50 * sample_ms)) ms"
+        echo "KILL took ${kill_ms} ms, expected under $((3000 + 10 * sample_ms)) ms"
     fi
 fi
 

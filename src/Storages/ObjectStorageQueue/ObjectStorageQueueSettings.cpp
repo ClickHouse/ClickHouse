@@ -3,8 +3,6 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
-#include <Core/Settings.h>
-#include <Core/SettingsSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -15,8 +13,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Exception.h>
-
-#include <algorithm>
 
 namespace DB
 {
@@ -123,14 +119,6 @@ std::optional<std::string_view> adjustSettingName(std::string_view name)
     return std::nullopt;
 }
 
-bool isQueueSetting(std::string_view name)
-{
-#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
-    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
-#undef QUEUE_SETTING_NAME
-    return std::ranges::contains(queue_setting_names, name);
-}
-
 }
 
 void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
@@ -164,20 +152,14 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
         return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
     };
     /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
-    /// A format setting is rendered as in `system.settings`.
-    auto render_value = [&](const auto & setting) -> String
+    auto render_value = [&](const std::string & setting_name, const Field & value) -> String
     {
-        const auto & setting_name = setting.getName();
-        const Field value = setting.getValue();
         if (!display_secrets)
         {
             if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
                 return String(HIDDEN_SECRET);
         }
-        String rendered = isQueueSetting(setting_name) ? convertFieldToString(value) : setting.getValueString(display_secrets);
-        if (!display_secrets)
-            CoreSettings::maskSettingValue(setting_name, value, rendered);
-        return rendered;
+        return convertFieldToString(value);
     };
 
     for (const auto & change : impl->all())
@@ -187,7 +169,7 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
         res_columns[i++]->insert(database_name);
         res_columns[i++]->insert(table_name);
         res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(change));
+        res_columns[i++]->insert(render_value(name, change.getValue()));
         res_columns[i++]->insert(change.getTypeName());
         res_columns[i++]->insert(is_changed(name));
         res_columns[i++]->insert(change.getDescription());
@@ -205,17 +187,6 @@ void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
     impl->applyChanges(changes);
 }
 
-SettingsChanges ObjectStorageQueueSettings::normalizeChanges(const SettingsChanges & changes)
-{
-    SettingsChanges normalized = changes;
-    for (auto & change : normalized)
-    {
-        if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
-            change.name = std::string{*maybe_new_name};
-    }
-    return normalized;
-}
-
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)
 {
     if (storage_def.settings)
@@ -223,13 +194,16 @@ void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is
         try
         {
             std::vector<std::string> ignore_settings;
-            /// We support settings starting with `s3queue_` for compatibility.
-            auto settings_changes = normalizeChanges(storage_def.settings->changes);
+            auto settings_changes = storage_def.settings->changes;
 
             std::set<std::string> names;
 
-            for (const auto & change : settings_changes)
+            /// We support settings starting with s3_ for compatibility.
+            for (auto & change : settings_changes)
             {
+                if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
+                    change.name = std::string{*maybe_new_name};
+
                 if (change.name == "current_shard_num")
                     ignore_settings.push_back(change.name);
                 else if (change.name == "total_shards_num")
@@ -288,21 +262,5 @@ bool ObjectStorageQueueSettings::hasBuiltin(std::string_view name)
     if (auto maybe_new_name = adjustSettingName(name); maybe_new_name.has_value())
         name = *maybe_new_name;
     return ObjectStorageQueueSettingsImpl::hasBuiltin(name);
-}
-
-SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Settings & settings)
-{
-    SettingsChanges changes;
-    const ObjectStorageQueueSettingsImpl defaults;
-    for (const auto & setting : defaults.all())
-    {
-        const auto & name = setting.getName();
-        if (isQueueSetting(name))
-            continue;
-        Field value = settings.get(name);
-        if (value != setting.getValue())
-            changes.emplace_back(name, std::move(value));
-    }
-    return changes;
 }
 }

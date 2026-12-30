@@ -35,9 +35,6 @@ MYSQL_USERS = {
 # with a trailing slash).
 USED_CODES_KEEPER_PATH = "/clickhouse/test_totp_auth/one_time_passwords"
 
-# `test_secret_rotation_on_reload` changes the secret of `totuser_rotation` to this one.
-ROTATION_NEW_SECRET = "QTUD6Q3PJBFU2OMU"
-
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
@@ -72,7 +69,6 @@ def fresh_server(started_cluster):
     # run of a test (e.g. with --count) would see its codes already consumed.
     # Restart the server to reset that state.
     node.restart_clickhouse()
-    wait_for_unambiguous_codes()
 
 
 @pytest.fixture
@@ -118,35 +114,6 @@ def get_otp(user, offset_steps=0, now=None):
         ),
         timepoint=(now or time.time()) + offset_steps * period,
     )
-
-
-def seconds_until_unambiguous_codes(now):
-    """Two time steps can have the same code, and the server takes such a code for the first of
-    them that it checks, so a valid code can be rejected as already used. Returns 0 if every user
-    has a different code for each time step that a test reaches (tests send codes from 3 steps
-    before the current one to 1 after it, the server accepts 1 step either side, and a test ends
-    before the second next step), otherwise the time until the next time step of such a user."""
-    wait = 0
-    for user in ET.parse(USERS_CONFIG).find("./users"):
-        params = user.find("time_based_one_time_password")
-        if params is None:
-            continue
-        period = int(params.findtext("period", default="30"))
-        codes = [get_otp(user.tag, offset_steps=i, now=now) for i in range(-3, 3)]
-        if user.tag == "totuser_rotation":
-            # `test_secret_rotation_on_reload` logs this user in with a new secret with the same parameters
-            codes += [
-                get_one_time_password(ROTATION_NEW_SECRET, timepoint=now + i * period)
-                for i in range(-3, 3)
-            ]
-        if len(set(codes)) < len(codes):
-            wait = max(wait, period - now % period)
-    return wait
-
-
-def wait_for_unambiguous_codes():
-    while wait := seconds_until_unambiguous_codes(time.time()):
-        time.sleep(wait)
 
 
 def client_command(user):
@@ -518,7 +485,7 @@ def test_one_time_only_no_password(started_cluster):
     user0, user1 = NO_PASSWORD_USERS
 
     assert "AUTHENTICATION_FAILED" in node.query_and_get_error(
-        query_text, user=user0, password=get_otp(user0, offset_steps=-3)
+        query_text, user=user0, password="000000"
     )
 
     assert f"{user0}42\n" == node.query(query_text, user=user0, password=get_otp(user0))
@@ -614,7 +581,7 @@ def test_secret_rotation_on_reload(started_cluster):
     user = "totuser_rotation"
     config_path = "/etc/clickhouse-server/users.d/users.xml"
     old_secret = "MFRGGZDFMZTWQ2LK"
-    new_secret = ROTATION_NEW_SECRET
+    new_secret = "QTUD6Q3PJBFU2OMU"
 
     node.replace_in_config(config_path, old_secret, new_secret)
     try:

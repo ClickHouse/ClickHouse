@@ -24,7 +24,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// The same limit `Poco::Net::HTTPResponseBodyReader` applies to a chunk header line.
+/// The same limit `Poco::Net::HTTPChunkedStreamBuf` applies to a chunk header line.
 constexpr size_t max_chunk_length_line = 4096;
 
 /// A single system call cannot transfer more than `INT_MAX` bytes through the `Poco` socket
