@@ -27,26 +27,11 @@ static bool tryReadWrappedJSONPrefix(ReadBuffer & in, NamesAndTypesList & metada
         && JSONUtils::checkAndSkipArrayStart(in);
 }
 
-bool JSONRowInputFormat::prepareParallelParsing(ReadBuffer & input, ReadBufferUniquePtr & owned_input, const FormatSettings & settings)
+static bool canParallelParseJSON(PeekableReadBuffer & buf, const FormatSettings & settings, size_t min_chunk_bytes)
 {
-    /// Destroy the `PeekableReadBuffer` before releasing its source.
-    struct JSONReadBuffer final : private ReadBufferUniquePtr, PeekableReadBuffer
-    {
-        JSONReadBuffer(ReadBuffer & source, ReadBufferUniquePtr owner)
-            : ReadBufferUniquePtr(std::move(owner)), PeekableReadBuffer(get() ? *get() : source)
-        {
-        }
-    };
-
-    auto probe = std::make_unique<JSONReadBuffer>(input, std::move(owned_input));
-    auto & buf = *probe;
-    owned_input = std::move(probe);
-
-    PeekableReadBufferCheckpoint checkpoint(buf, true);
     skipBOMIfExists(buf);
-
     NamesAndTypesList metadata;
-    return !JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(buf) && !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
+    return JSONUtils::canParallelParseJSONEachRow(buf, settings, min_chunk_bytes) && !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
 }
 
 void JSONRowInputFormat::readPrefix()
@@ -140,6 +125,7 @@ void registerInputFormatJSON(FormatFactory & factory)
         return std::make_shared<JSONRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     });
 
+    factory.registerParallelParsingChecker("JSON", canParallelParseJSON);
     factory.markFormatSupportsSubsetOfColumns("JSON");
 
     factory.setDocumentation("JSON", Documentation{

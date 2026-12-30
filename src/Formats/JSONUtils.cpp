@@ -327,11 +327,10 @@ namespace JSONUtils
         return types;
     }
 
-    bool nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(ReadBuffer & buf)
+    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t)
     {
-        /// For JSONEachRow we can safely skip whitespace characters
         skipWhitespaceIfAny(buf);
-        return buf.eof() || *buf.position() == '[';
+        return !buf.eof() && *buf.position() != '[';
     }
 
     bool readField(

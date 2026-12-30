@@ -127,9 +127,9 @@ void registerInputFormatHiveText(FormatFactory & factory);
 void registerOutputFormatHiveText(FormatFactory & factory);
 
 /// Non trivial prefix and suffix checkers for disabling parallel parsing.
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsString(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(FormatFactory & factory);
+void registerParallelParsingCheckerJSONEachRow(FormatFactory & factory);
+void registerParallelParsingCheckerJSONAsString(FormatFactory & factory);
+void registerParallelParsingCheckerJSONAsObject(FormatFactory & factory);
 
 #if USE_ARROW
 void registerArrowSchemaReader(FormatFactory & factory);
@@ -303,9 +303,9 @@ void registerFormats()
     registerInputFormatDWARF(factory);
     registerInputFormatOne(factory);
 
-    registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(factory);
-    registerNonTrivialPrefixAndSuffixCheckerJSONAsString(factory);
-    registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(factory);
+    registerParallelParsingCheckerJSONEachRow(factory);
+    registerParallelParsingCheckerJSONAsString(factory);
+    registerParallelParsingCheckerJSONAsObject(factory);
 
 #if USE_ARROW
     registerArrowSchemaReader(factory);

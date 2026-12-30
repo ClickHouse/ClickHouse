@@ -9,12 +9,12 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <IO/ParallelReadBuffer.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteHelpers.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
-#include <Processors/Formats/Impl/JSONRowInputFormat.h>
 #include <Processors/Formats/Impl/MySQLOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelFormattingOutputFormat.h>
 #include <Processors/Formats/Impl/ParallelParsingInputFormat.h>
@@ -663,18 +663,16 @@ InputFormatPtr FormatFactory::getInputImpl(
     if (format_settings.connection_handling)
         parallel_parsing = false;
 
-    if (parallel_parsing && is_json)
-        parallel_parsing = JSONRowInputFormat::prepareParallelParsing(_buf, owned_buf, format_settings);
+    if (parallel_parsing && creators.parallel_parsing_checker)
+    {
+        /// Keep the probe and its source together. A checkpoint may span multiple buffers, even on a non-seekable input.
+        auto peekable = std::make_unique<PeekableReadBuffer>(owned_buf ? std::move(owned_buf) : wrapReadBufferReference(_buf));
+        PeekableReadBufferCheckpoint checkpoint(*peekable, true);
+        parallel_parsing = creators.parallel_parsing_checker(*peekable, format_settings, settings[Setting::min_chunk_bytes_for_parallel_parsing]);
+        owned_buf = std::move(peekable);
+    }
 
     auto & buf = owned_buf ? *owned_buf : _buf;
-
-    if (parallel_parsing && !is_json)
-    {
-        const auto & non_trivial_prefix_and_suffix_checker = creators.non_trivial_prefix_and_suffix_checker;
-        /// Disable parallel parsing for input formats with non-trivial readPrefix() and readSuffix().
-        if (non_trivial_prefix_and_suffix_checker && non_trivial_prefix_and_suffix_checker(buf))
-            parallel_parsing = false;
-    }
 
     // Create the InputFormat in one of a few ways.
 
@@ -1059,12 +1057,12 @@ void FormatFactory::registerRandomAccessInputFormatWithMetadata(const String & n
     KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
 }
 
-void FormatFactory::registerNonTrivialPrefixAndSuffixChecker(const String & name, NonTrivialPrefixAndSuffixChecker non_trivial_prefix_and_suffix_checker)
+void FormatFactory::registerParallelParsingChecker(const String & name, ParallelParsingChecker parallel_parsing_checker)
 {
-    auto & target = getOrCreateCreators(name).non_trivial_prefix_and_suffix_checker;
+    auto & target = getOrCreateCreators(name).parallel_parsing_checker;
     if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Non trivial prefix and suffix checker {} is already registered", name);
-    target = std::move(non_trivial_prefix_and_suffix_checker);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Parallel parsing checker {} is already registered", name);
+    target = std::move(parallel_parsing_checker);
 }
 
 void FormatFactory::registerAppendSupportChecker(const String & name, AppendSupportChecker append_support_checker)

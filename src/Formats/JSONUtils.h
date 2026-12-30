@@ -18,6 +18,7 @@ namespace DB
 {
 
 class Block;
+class PeekableReadBuffer;
 struct JSONInferenceInfo;
 
 namespace JSONUtils
@@ -43,7 +44,7 @@ namespace JSONUtils
     /// If cannot determine the type of some field, return nullptr for it.
     DataTypes readRowAndGetDataTypesForJSONCompactEachRow(ReadBuffer & in, const FormatSettings & settings, JSONInferenceInfo * inference_info);
 
-    bool nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl(ReadBuffer & buf);
+    bool canParallelParseJSONEachRow(PeekableReadBuffer & buf, const FormatSettings &, size_t);
 
     bool readField(
         ReadBuffer & in,

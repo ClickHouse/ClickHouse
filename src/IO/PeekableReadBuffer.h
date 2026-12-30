@@ -25,6 +25,7 @@ class PeekableReadBuffer : public BufferWithOwnMemory<ReadBuffer>
 public:
     explicit PeekableReadBuffer(ReadBuffer & sub_buf_, size_t start_size_ = 0);
 
+    explicit PeekableReadBuffer(ReadBufferUniquePtr sub_buf_);
     ~PeekableReadBuffer() override;
 
     void prefetch(Priority priority) override { sub_buf->prefetch(priority); }
@@ -113,6 +114,7 @@ private:
     [[nodiscard]] size_t offsetFromCheckpointInOwnMemory() const;
 
 
+    ReadBufferUniquePtr owned_sub_buf;
     ReadBuffer * sub_buf;
     size_t peeked_size = 0;
     std::optional<Position> checkpoint = std::nullopt;

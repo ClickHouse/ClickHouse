@@ -708,14 +708,14 @@ void registerFileSegmentationEngineJSONEachRow(FormatFactory & factory)
     factory.registerFileSegmentationEngineCreator("JSONL", creator);
 }
 
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONEachRow(FormatFactory & factory)
+void registerParallelParsingCheckerJSONEachRow(FormatFactory & factory);
+void registerParallelParsingCheckerJSONEachRow(FormatFactory & factory)
 {
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONEachRow", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONStringsEachRow", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONLines", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("NDJSON", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONL", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
+    factory.registerParallelParsingChecker("JSONEachRow", JSONUtils::canParallelParseJSONEachRow);
+    factory.registerParallelParsingChecker("JSONStringsEachRow", JSONUtils::canParallelParseJSONEachRow);
+    factory.registerParallelParsingChecker("JSONLines", JSONUtils::canParallelParseJSONEachRow);
+    factory.registerParallelParsingChecker("NDJSON", JSONUtils::canParallelParseJSONEachRow);
+    factory.registerParallelParsingChecker("JSONL", JSONUtils::canParallelParseJSONEachRow);
 }
 
 void registerJSONEachRowSchemaReader(FormatFactory & factory);

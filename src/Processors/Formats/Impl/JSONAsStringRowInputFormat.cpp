@@ -291,10 +291,10 @@ void registerFileSegmentationEngineJSONAsString(FormatFactory & factory)
     });
 }
 
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsString(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsString(FormatFactory & factory)
+void registerParallelParsingCheckerJSONAsString(FormatFactory & factory);
+void registerParallelParsingCheckerJSONAsString(FormatFactory & factory)
 {
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONAsString", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
+    factory.registerParallelParsingChecker("JSONAsString", JSONUtils::canParallelParseJSONEachRow);
 }
 
 void registerJSONAsStringSchemaReader(FormatFactory & factory);
@@ -378,10 +378,10 @@ SELECT time, json FROM json_as_object FORMAT JSONEachRow
 )DOCS_MD"});
 }
 
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(FormatFactory & factory);
-void registerNonTrivialPrefixAndSuffixCheckerJSONAsObject(FormatFactory & factory)
+void registerParallelParsingCheckerJSONAsObject(FormatFactory & factory);
+void registerParallelParsingCheckerJSONAsObject(FormatFactory & factory)
 {
-    factory.registerNonTrivialPrefixAndSuffixChecker("JSONAsObject", JSONUtils::nonTrivialPrefixAndSuffixCheckerJSONEachRowImpl);
+    factory.registerParallelParsingChecker("JSONAsObject", JSONUtils::canParallelParseJSONEachRow);
 }
 
 void registerFileSegmentationEngineJSONAsObject(FormatFactory & factory);
