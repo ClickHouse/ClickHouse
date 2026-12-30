@@ -53,6 +53,7 @@
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 #include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
@@ -78,6 +79,12 @@
 #include <Poco/Util/XMLConfiguration.h>
 
 #include <IO/S3/tests/TestPocoHTTPServer.h>
+
+namespace ProfileEvents
+{
+    extern const Event ReadBufferFromS3RequestsErrors;
+    extern const Event ReadBufferFromS3RequestsFailed;
+}
 
 namespace DB::S3RequestSetting
 {
@@ -2322,6 +2329,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
 namespace DB::ErrorCodes
 {
     extern const int S3_OBJECT_CHANGED_DURING_READ;
+    extern const int S3_ERROR;
 }
 
 namespace
@@ -2476,9 +2484,116 @@ std::shared_ptr<DB::S3::Client> createTestS3Client(const DB::S3::URI & uri)
         DB::S3::CredentialsConfiguration{.use_environment_credentials = false, .use_insecure_imds_request = false});
 }
 
+class ScriptedStatusHandler : public DB::HTTPRequestHandler
+{
+public:
+    ScriptedStatusHandler(
+        std::string body_,
+        std::string error_code_,
+        Poco::Net::HTTPResponse::HTTPStatus error_status_,
+        std::shared_ptr<std::atomic<size_t>> failures_left_)
+        : body(std::move(body_)), error_code(std::move(error_code_)), error_status(error_status_), failures_left(std::move(failures_left_))
+    {
+    }
+
+    void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    {
+        auto left = failures_left->load();
+        while (left > 0 && !failures_left->compare_exchange_weak(left, left - 1))
+        {
+        }
+
+        if (left > 0)
+        {
+            const std::string error_body = R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code
+                + "</Code><Message>scripted failure</Message></Error>";
+            response.setContentType("application/xml");
+            response.setStatus(error_status);
+            response.setContentLength(static_cast<std::streamsize>(error_body.size()));
+            DB::sendResponse(response, error_body);
+            return;
+        }
+
+        response.setContentType("application/octet-stream");
+        response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+        response.setContentLength(static_cast<std::streamsize>(body.size()));
+        DB::sendResponse(response, body);
+    }
+
+private:
+    std::string body;
+    std::string error_code;
+    Poco::Net::HTTPResponse::HTTPStatus error_status;
+    std::shared_ptr<std::atomic<size_t>> failures_left;
+};
+
+class ScriptedStatusHandlerFactory : public DB::HTTPRequestHandlerFactory
+{
+public:
+    ScriptedStatusHandlerFactory(
+        std::string body_, std::string error_code_, Poco::Net::HTTPResponse::HTTPStatus error_status_, size_t failures)
+        : body(std::move(body_))
+        , error_code(std::move(error_code_))
+        , error_status(error_status_)
+        , failures_left(std::make_shared<std::atomic<size_t>>(failures))
+    {
+    }
+
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    {
+        return std::make_unique<ScriptedStatusHandler>(body, error_code, error_status, failures_left);
+    }
+
+private:
+    std::string body;
+    std::string error_code;
+    Poco::Net::HTTPResponse::HTTPStatus error_status;
+    std::shared_ptr<std::atomic<size_t>> failures_left;
+};
+
+class ScriptedStatusServer
+{
+public:
+    ScriptedStatusServer(std::string body, std::string error_code, Poco::Net::HTTPResponse::HTTPStatus error_status, size_t failures)
+        : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , server(std::make_unique<DB::TestHTTPServer>(
+              std::make_shared<ScriptedStatusHandlerFactory>(std::move(body), std::move(error_code), error_status, failures),
+              *server_socket,
+              makeMockServerParams()))
+    {
+        server->start();
+    }
+    ~ScriptedStatusServer() { server->stop(); }
+    [[nodiscard]] std::string getUrl() const { return "http://" + server_socket->address().toString(); }
+
+private:
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::unique_ptr<DB::TestHTTPServer> server;
+};
+
+struct ReadAccounting
+{
+    UInt64 errors;
+    UInt64 failed;
+};
+
+ReadAccounting readAccountingNow()
+{
+    return {
+        ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsErrors],
+        ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsFailed]};
+}
+
+ReadAccounting readAccountingSince(const ReadAccounting & before)
+{
+    const auto now = readAccountingNow();
+    return {now.errors - before.errors, now.failed - before.failed};
+}
+
 DB::ReadBufferFromS3 makeReadBuffer(
     std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri, size_t file_size, const String & expected_etag,
-    const String & version_id = "")
+    const String & version_id = "",
+    const DB::ReadBufferFromS3::S3CredentialsRefreshCallback & credentials_refresh_callback = [] { return nullptr; })
 {
     DB::ReadSettings read_settings;
     DB::S3::S3RequestSettings request_settings;
@@ -2495,7 +2610,7 @@ DB::ReadBufferFromS3 makeReadBuffer(
         /* read_until_position= */ 0,
         /* restricted_seek= */ false,
         /* file_size= */ std::optional<size_t>(file_size),
-        /* credentials_refresh_callback= */ [] { return nullptr; },
+        credentials_refresh_callback,
         /* blob_storage_log= */ {},
         /* expected_etag= */ expected_etag);
 }
@@ -2607,6 +2722,107 @@ TEST(IOTestAwsS3Client, ReadWithMatchingIfMatchSucceeds)
     String content;
     DB::readStringUntilEOF(content, read_buffer);
     EXPECT_EQ(content, body);
+}
+
+TEST(IOTestAwsS3Client, ReadRetriedErrorIsCountedAsErrorButNotAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "InternalError", Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, /* failures= */ 2);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    DB::readStringUntilEOF(content, read_buffer);
+    EXPECT_EQ(content, body);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_GE(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 0);
+}
+
+TEST(IOTestAwsS3Client, ReadErrorThatIsNotRetriedIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "NoSuchKey", Poco::Net::HTTPResponse::HTTP_NOT_FOUND, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::S3Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+TEST(IOTestAwsS3Client, ReadErrorAfterTheLastRetryIsCountedAsFailedOnce)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "InternalError", Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::S3Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 3);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+static std::unique_ptr<const DB::S3::Client> throwingCredentialsRefresh()
+{
+    throw DB::Exception(DB::ErrorCodes::S3_ERROR, "scripted credentials refresh failure");
+}
+
+TEST(IOTestAwsS3Client, ReadErrorWithFailedCredentialsRefreshIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+TEST(IOTestAwsS3Client, ReadBigAtWithFailedCredentialsRefreshIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
+
+    std::string content(body.size(), '\0');
+    EXPECT_THROW(read_buffer.readBigAt(content.data(), content.size(), 0, nullptr), DB::Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 1);
 }
 
 /// The response wait of a credential round trip is bounded by the credential cap whatever the
