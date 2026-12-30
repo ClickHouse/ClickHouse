@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 
 #include <fmt/format.h>
@@ -70,25 +71,43 @@ const ActionsDAG::Node * resolveAliases(const ActionsDAG::Node * node)
 }
 
 /// The `ActionsDAG` owned by the step, or `nullptr` for steps that own none (`Sorting`, `Limit`).
-ActionsDAG * tryGetStepActions(IQueryPlanStep * step)
+const ActionsDAG * tryGetStepActions(const IQueryPlanStep * step)
 {
-    if (auto * expression = typeid_cast<ExpressionStep *>(step))
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
         return &expression->getExpression();
 
-    if (auto * filter = typeid_cast<FilterStep *>(step))
+    if (const auto * filter = typeid_cast<const FilterStep *>(step))
         return &filter->getExpression();
 
     return nullptr;
 }
 
+/// Gives a step that owns an `ActionsDAG` other actions over another child. The names of `input_header` are
+/// unique, so they say which column each input reads. `filter_output` is the filter column of a `FilterStep`.
+void replaceStepActions(IQueryPlanStep & step, SharedHeader input_header, ActionsDAG actions, size_t filter_output)
+{
+    auto bound_actions = BoundActions::bindByNames(std::move(actions), *input_header);
+    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
+        expression->replaceExpression(std::move(input_header), std::move(bound_actions));
+    else
+        typeid_cast<FilterStep &>(step).replaceExpression(std::move(input_header), std::move(bound_actions), filter_output);
+}
+
+/// The index of the filter column of a `FilterStep` in the outputs of its expression. Zero for another step.
+size_t getFilterOutputOfStep(const IQueryPlanStep & step)
+{
+    const auto * filter = typeid_cast<const FilterStep *>(&step);
+    return filter ? filter->getFilterOutput() : 0;
+}
+
 /// Find actions below a chain of one-input, header-preserving steps. `SortingStep` itself owns no
 /// actions, and steps such as `LimitStep` can sit between it and the `ExpressionStep` that created
 /// aliases of the same wide input.
-ActionsDAG * findActionsBelowHeaderPreservingSteps(QueryPlan::Node * node)
+const ActionsDAG * findActionsBelowHeaderPreservingSteps(const QueryPlan::Node * node)
 {
     while (node && node->children.size() == 1)
     {
-        if (auto * actions = tryGetStepActions(node->step.get()))
+        if (const auto * actions = tryGetStepActions(node->step.get()))
             return actions;
 
         const auto & input_headers = node->step->getInputHeaders();
@@ -165,16 +184,6 @@ bool canPushBelowStep(IQueryPlanStep * step, NameSet & columns_pinned_by_step)
         columns_pinned_by_step.insert(filter->getFilterColumnName());
         return true;
     }
-
-    return false;
-}
-
-bool hasDuplicatedNames(const Block & header)
-{
-    UnorderedSetWithMemoryTracking<std::string_view> seen;
-    for (const auto & column : header)
-        if (!seen.insert(column.name).second)
-            return true;
 
     return false;
 }
@@ -453,7 +462,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (parent_node->children.size() != 1)
         return 0;
 
-    auto * parent_actions = tryGetStepActions(parent_node->step.get());
+    const auto * parent_actions = tryGetStepActions(parent_node->step.get());
     if (!parent_actions)
         return 0;
 
@@ -484,16 +493,13 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (hasDuplicatedNames(child_input_header) || hasDuplicatedNames(child_output_header))
         return 0;
 
-    ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
+    const ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
     const NameSet child_inputs_in_use = child_actions ? collectInputsNeededByOutputs(*child_actions) : NameSet{};
     const auto * child_filter = typeid_cast<const FilterStep *>(child_node->step.get());
     NameSet child_filter_inputs;
     if (child_filter)
     {
-        const auto * filter_column = child_actions->tryFindInOutputs(child_filter->getFilterColumnName());
-        if (!filter_column)
-            return 0;
-        child_filter_inputs = collectInputsNeededByNode(filter_column);
+        child_filter_inputs = collectInputsNeededByNode(&child_filter->getFilterNode());
     }
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> functions_to_split;
@@ -677,8 +683,15 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     /// the child's output. A column that stays in use (a `Filter` reading it in its condition) is
     /// still produced below the child, it just does not leave the child anymore.
     std::optional<ActionsDAG> pruned_child_actions;
+    /// The filter column of the child keeps its place among the outputs that stay.
+    size_t pruned_child_filter_output = getFilterOutputOfStep(*child_node->step);
     if (child_actions)
     {
+        const auto & child_outputs = child_actions->getOutputs();
+        pruned_child_filter_output -= std::ranges::count_if(
+            child_outputs.begin(), child_outputs.begin() + pruned_child_filter_output,
+            [&](const auto * output) { return columns_to_stop_surfacing.contains(output->result_name); });
+
         auto pruned = child_actions->clone();
         pruned.removeFromOutputs(columns_to_stop_surfacing);
         pruned.removeUnusedActions(/*allow_remove_inputs=*/false, /*allow_constant_folding=*/false);
@@ -716,10 +729,6 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     auto split_result = parent_actions->split(functions_to_split);
 
     /// All the bail-outs are behind us, the plan may be modified now.
-    *parent_actions = std::move(split_result.second);
-    if (pruned_child_actions)
-        *child_actions = std::move(*pruned_child_actions);
-
     auto & pushed_node = nodes.emplace_back();
     pushed_node.children.swap(child_node->children);
     child_node->children = {&pushed_node};
@@ -735,8 +744,12 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
         : fmt::format("{}{}", base_description, marker);
     pushed_node.step->setStepDescription(std::move(description), settings.max_step_description_length);
 
-    child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
-    parent_node->step->updateInputHeader(child_node->step->getOutputHeader());
+    if (pruned_child_actions)
+        replaceStepActions(*child_node->step, pushed_node.step->getOutputHeader(), std::move(*pruned_child_actions), pruned_child_filter_output);
+    else
+        child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
+    /// The outputs of the second part of the split are the outputs of the parent.
+    replaceStepActions(*parent_node->step, child_node->step->getOutputHeader(), std::move(split_result.second), getFilterOutputOfStep(*parent_node->step));
 
     return 3;
 }
