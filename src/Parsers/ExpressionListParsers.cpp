@@ -3254,8 +3254,7 @@ public:
         {
             state = 1;
 
-            /// Reading the argument as a query depends only on where it starts, and a failed reading changes neither `pos` nor `expected`,
-            /// so it is not repeated at the same position.
+            /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
             if (!expected.failed_eval_query_readings)
                 expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
             const auto failed_readings = expected.failed_eval_query_readings;
