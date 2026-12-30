@@ -23,7 +23,10 @@ namespace DB::QueryPlanOptimizations
 ///
 /// An `ARRAY JOIN` is looked through as well: it repeats the rows as a join does, and its elements are values of the DAG.
 ///
-/// The walk stops at any step whose expressions the DAG cannot represent - an aggregation, a window, an
+/// A window is looked through if the caller asks for it: it passes its input through, and its results are values that only
+/// the window computes, see `step_only_outputs`.
+///
+/// The walk stops at any step whose expressions the DAG cannot represent - an aggregation, an
 /// exchange, but also an `arrayJoin` in an expression, which changes the number of rows. Such a step becomes a source:
 /// its output header turns into the DAG's inputs and the subtree below it is left alone, so the columns
 /// above it can still be deferred even though nothing below it can. That is also what keeps a caller
@@ -101,19 +104,21 @@ struct MergedPlanDAG
     /// order. What a step passes through without reading is only here.
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, ActionsDAG::NodeRawConstPtrs> step_outputs;
 
-    /// Join outputs with a name clash, see `JoinStepLogical::getOutputPositionsWithNameClash`. They are not touched:
-    /// each crosses the `LIMIT` as its join outputs it, and is never read lazily or computed again above it.
-    NodeSet name_clash_outputs;
+    /// Outputs that only their step can produce: the results of a window, and the join outputs with a name clash, see
+    /// `JoinStepLogical::getOutputPositionsWithNameClash`. They are not touched: each crosses the `LIMIT` as its step
+    /// outputs it, and is never read lazily or computed again above it. The result of a window is an input of the DAG
+    /// that no source has.
+    NodeSet step_only_outputs;
 
     [[nodiscard]] const ActionsDAG & getDAG() const { return *expression_actions.getActionsDAG(); }
 
     /// Nodes for the columns of the subtree's output header, in order.
     [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getOutputs() const { return getDAG().getOutputs(); }
 
-    /// Which sources the node reads. Empty for a constant.
+    /// Which sources the node reads. Empty for a constant. Throws for a node that reads the result of a window.
     const BitSet & getSources(const ActionsDAG::Node * node) const;
 
-    /// The source an input of this DAG is a column of: every input is a column of exactly one source.
+    /// The source an input of this DAG is a column of: every input is a column of exactly one source, but the result of a window.
     size_t getSourceOfInput(const ActionsDAG::Node * input) const;
 
     /// The nearest padded side of the columns of a source, which is the same for all of them, or null.
@@ -141,11 +146,12 @@ struct MergedPlanDAG
 /// Whether the walk of `buildMergedPlanDAG` can go through the step of this node, as far as the step alone tells: an
 /// expression, a filter, a runtime filter, an `ARRAY JOIN` or a join of two inputs, which can prune its columns and
 /// computes no `arrayJoin` in an expression. The walk can still stop at such a step, where the DAG built for it does not reproduce its header, so
-/// this is what a cheap check of the plan before the walk can rely on, not what the walk does.
-bool canEnterStep(const QueryPlan::Node & node);
+/// this is what a cheap check of the plan before the walk can rely on, not what the walk does. A window is entered only with
+/// `enter_windows`.
+bool canEnterStep(const QueryPlan::Node & node, bool enter_windows);
 
 /// Always succeeds: where a step cannot be represented the walk stops and that step becomes a source, so
 /// the worst answer is a DAG of one source and no expressions, which a caller finds nothing to defer in.
-MergedPlanDAG buildMergedPlanDAG(QueryPlan::Node & root);
+MergedPlanDAG buildMergedPlanDAG(QueryPlan::Node & root, bool enter_windows = false);
 
 }

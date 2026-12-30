@@ -8,6 +8,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/WindowStep.h>
 #include <Common/typeid_cast.h>
 
 #include <ranges>
@@ -249,7 +250,7 @@ struct Built
 
 }
 
-bool canEnterStep(const QueryPlan::Node & node)
+bool canEnterStep(const QueryPlan::Node & node, bool enter_windows)
 {
     const auto * step = node.step.get();
 
@@ -282,6 +283,9 @@ bool canEnterStep(const QueryPlan::Node & node)
     /// a sort and a limit with ties pass their columns through, the limit above the subtree bounds the rows
     if (typeid_cast<const SortingStep *>(step))
         return node.children.size() == 1;
+
+    if (typeid_cast<const WindowStep *>(step))
+        return enter_windows && node.children.size() == 1;
 
     /// a plain limit stays a source: it bounds its own rows, so lazy materialization starts from it for what is below
     if (const auto * limit_step = typeid_cast<const LimitStep *>(step))
@@ -325,7 +329,7 @@ void uniteRightSide(Built & built, Built & right)
     built.dag.nearest_padded_side.merge(right.dag.nearest_padded_side);
     built.dag.origins.merge(right.dag.origins);
     built.dag.step_outputs.merge(right.dag.step_outputs);
-    built.dag.name_clash_outputs.insert(right.dag.name_clash_outputs.begin(), right.dag.name_clash_outputs.end());
+    built.dag.step_only_outputs.insert(right.dag.step_only_outputs.begin(), right.dag.step_only_outputs.end());
     built.pre_join_nodes.append_range(right.pre_join_nodes);
 }
 
@@ -528,6 +532,31 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         return finish(built, outputs);
     }
 
+    if (const auto * window_step = typeid_cast<const WindowStep *>(step))
+    {
+        auto built = std::move(children.front());
+        auto & dag_outputs = built.dag.expression_actions.getActionsDAG()->getOutputs();
+        const size_t input_columns = dag_outputs.size();
+
+        const auto & input_header = *step->getInputHeaders().front();
+        for (const auto & name : window_step->getReadColumns())
+            built.dag.step_read_nodes.push_back(dag_outputs.at(input_header.getPositionByName(name)));
+
+        const auto & header = *step->getOutputHeader();
+        for (size_t position = input_columns; position < header.columns(); ++position)
+        {
+            const auto & column = header.getByPosition(position);
+            /// No source has it, so it is an input of the DAG without a slot.
+            const auto * result = &built.dag.expression_actions.getActionsDAG()->addInput(column.name, column.type);
+            dag_outputs.push_back(result);
+            built.dag.origins.emplace(result, MergedPlanDAG::Origin{&node, nullptr});
+            built.dag.step_only_outputs.insert(result);
+            built.ungated_nodes.push_back(result);
+        }
+
+        return finish(built, built.dag.getOutputs());
+    }
+
     if (auto * filter_step = typeid_cast<FilterStep *>(step))
     {
         const auto & step_dag = filter_step->getExpression();
@@ -593,7 +622,7 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         const auto * output = &dag.addAlias(*dag_outputs[position], dag_outputs[position]->result_name);
         dag_outputs[position] = output;
         built.dag.origins.emplace(output, MergedPlanDAG::Origin{&node, nullptr});
-        built.dag.name_clash_outputs.insert(output);
+        built.dag.step_only_outputs.insert(output);
         built.ungated_nodes.push_back(output);
     }
 
@@ -612,7 +641,7 @@ Built buildFromSource(QueryPlan::Node & node)
 
 }
 
-MergedPlanDAG buildMergedPlanDAG(QueryPlan::Node & root)
+MergedPlanDAG buildMergedPlanDAG(QueryPlan::Node & root, bool enter_windows)
 {
     /// Bottom-up, with the subtrees built so far on a stack: a step is built once its children are, from their results.
     /// A step that cannot be represented - because of what it computes, or because the DAG built for it does not
@@ -633,7 +662,7 @@ MergedPlanDAG buildMergedPlanDAG(QueryPlan::Node & root)
 
         if (!frame.children_built)
         {
-            if (!canEnterStep(*node))
+            if (!canEnterStep(*node, enter_windows))
             {
                 results.push_back(buildFromSource(*node));
                 stack.pop_back();

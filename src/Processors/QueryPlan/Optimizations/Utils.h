@@ -184,6 +184,13 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 /// A rewrite that finds its columns by names cannot tell two columns of one name apart.
 bool hasDuplicatedNames(const Block & header);
 
+/// Whether the read has no filter of its own and no `FINAL`.
+bool readsAllRows(const ReadFromMergeTree & reading);
+
+/// Whether it is faster to read `lazy_columns` in a second read, only for `max_rows` rows, than for all the rows of `reading`.
+/// `saves_sort` is whether the columns then also do not go through a full sort of all the rows.
+bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows, bool saves_sort);
+
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
 {

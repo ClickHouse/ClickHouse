@@ -1,0 +1,33 @@
+-- lazy reads in the plan
+window	1
+filter by the result	1
+two windows	1
+below a join	1
+large limit, but no sort of `s`	1
+only the window sorts all rows	1
+no ORDER BY	1
+empty window	1
+-- not used
+disabled	0
+argument of the window	0
+narrow columns	0
+large limit	0
+filter of the table	0
+read in order	0
+ties	0
+-- results
+74035	35	451	2005	74035xxx	2
+9117	117	668	2004	9117xxxx	2
+19945	945	956	2005	19945xxx	2
+86021	86021xxx	1	427899
+5795	5795xxxx	1	31394
+54240	54240xxx	1	279407
+9	9xxxxxxx	39	10
+8	8xxxxxxx	76	9
+7	7xxxxxxx	86	8
+\N	\N	\N	3
+\N	\N	\N	2
+50000	50000xxx	68	1
+21-2	2
+795-21	21
+240-24	24

@@ -34,6 +34,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
+#include <base/unit.h>
 
 #include <algorithm>
 #include <optional>
@@ -823,6 +824,50 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
         return false;
 
     return true;
+}
+
+bool readsAllRows(const ReadFromMergeTree & reading)
+{
+    return !reading.getPrewhereInfo() && !reading.getRowLevelFilter() && !reading.isQueryWithFinal();
+}
+
+bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows, bool saves_sort)
+{
+    /// A selective filter saves the same reads, and its selectivity is not known here.
+    if (!readsAllRows(reading))
+        return false;
+
+    /// A lazy read makes many small requests, which can be slower than one large request.
+    const auto & parts = reading.getParts();
+    if (std::ranges::any_of(parts, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+        return false;
+
+    double lazy_bytes = 0;
+    for (const auto & part : parts)
+    {
+        const auto column_sizes = part.data_part->getColumnSizes();
+        size_t part_bytes = 0;
+        for (const auto & column : lazy_columns)
+            if (const auto it = column_sizes->find(column); it != column_sizes->end())
+                part_bytes += it->second.data_uncompressed;
+        if (part_bytes)
+            lazy_bytes += static_cast<double>(part_bytes) * static_cast<double>(part.getMarksCount())
+                / static_cast<double>(part.data_part->getMarksCount());
+    }
+
+    /// The row index takes the place of the columns in the first read.
+    const double saved_bytes = lazy_bytes - static_cast<double>(parts.getRowsCountAllParts() * sizeof(UInt64));
+    if (saved_bytes <= 0)
+        return false;
+
+    /// The rows can all be in different granules. Measured with 2 to 32 threads: reading a granule on its own costs up to as much
+    /// as reading 1 MiB more, the additional steps of the plan cost up to as much as reading 64 MiB, and a sort of the columns
+    /// costs at least as much as reading them.
+    static constexpr double granule_overhead_bytes = 1_MiB;
+    static constexpr double plan_overhead_bytes = 64_MiB;
+    const size_t marks = parts.getMarksCountAllParts();
+    const double granule_bytes = lazy_bytes / static_cast<double>(marks) + granule_overhead_bytes;
+    return static_cast<double>(std::min(max_rows, marks)) * granule_bytes + plan_overhead_bytes < saved_bytes * (saves_sort ? 2 : 1);
 }
 
 }
