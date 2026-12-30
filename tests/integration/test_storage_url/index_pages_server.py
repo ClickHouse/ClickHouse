@@ -71,6 +71,9 @@ UNKNOWN_SIZE_ARCHIVE = make_zip_file([("value.tsv", "47\n")])
 
 REDIRECT_HOLD_ARRIVED = "/tmp/redirect_hold.arrived"
 REDIRECT_HOLD_RELEASE = "/tmp/redirect_hold.release"
+S3_REDIRECT_HOLD_ARMED = "/tmp/s3_redirect_hold.armed"
+S3_REDIRECT_HOLD_ARRIVED = "/tmp/s3_redirect_hold.arrived"
+S3_REDIRECT_HOLD_RELEASE = "/tmp/s3_redirect_hold.release"
 # Answered with a same-origin redirect only after the test creates the release file.
 HELD_REDIRECTS = {
     ("GET", "/data/redirect_hold/part.tsv"): "/data/2025/part1.tsv",
@@ -133,6 +136,25 @@ class RequestHandler(BaseHTTPRequestHandler):
             return True
 
         return False
+
+    def _s3_redirect_hold(self):
+        # An S3 client follows only `307`, to an absolute `Location`. When armed, the first request is answered
+        # after the release file appears, or after 20 s, before the client's 30 s request timeout.
+        if os.path.exists(S3_REDIRECT_HOLD_ARMED):
+            os.remove(S3_REDIRECT_HOLD_ARMED)
+            open(S3_REDIRECT_HOLD_ARRIVED, "w").close()
+            for _ in range(400):
+                if os.path.exists(S3_REDIRECT_HOLD_RELEASE):
+                    break
+                time.sleep(0.05)
+            for marker in (S3_REDIRECT_HOLD_ARRIVED, S3_REDIRECT_HOLD_RELEASE):
+                if os.path.exists(marker):
+                    os.remove(marker)
+        host = self.headers.get("Host", "resolver").split(":", 1)[0]
+        self.send_response(307)
+        self.send_header("Location", f"http://{host}:8088/data/2025/part1.tsv")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     @staticmethod
     def _deep_directory_response(path):
@@ -200,6 +222,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             # An S3 client encodes the `=` of a hive partition.
             path = unquote(path)
         self._record_request("HEAD", path)
+        if path == "/data/s3_redirect_hold/part1.tsv":
+            self._s3_redirect_hold()
+            return
         if self._hold_and_redirect("HEAD", path):
             return
         page_cache_identity_tsv = self._page_cache_identity_tsv_for_request(parsed)
@@ -330,6 +355,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             # An S3 client encodes the `=` of a hive partition.
             path = unquote(path)
         self._record_request("GET", path)
+        if path == "/data/s3_redirect_hold/part1.tsv":
+            self._s3_redirect_hold()
+            return
         listing = self._list_objects_response(parsed)
         if listing is not None:
             self.send_response(200)

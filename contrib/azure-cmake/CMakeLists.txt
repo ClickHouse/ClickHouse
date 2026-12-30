@@ -61,9 +61,7 @@ clickhouse_allow_getenv("${AZURE_SDK_LIBRARY_DIR}/core/azure-core/src/environmen
 target_compile_definitions(_azure_sdk PRIVATE BUILD_TRANSPORT_CUSTOM_ADAPTER)
 
 # Originally, on Windows azure-core is built with bcrypt and crypt32 by default
-if (TARGET OpenSSL::SSL)
-    target_link_libraries(_azure_sdk PRIVATE OpenSSL::Crypto OpenSSL::SSL)
-endif()
+target_link_libraries(_azure_sdk PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 
 target_include_directories(_azure_sdk SYSTEM BEFORE PUBLIC ${AZURE_SDK_INCLUDES})
 
