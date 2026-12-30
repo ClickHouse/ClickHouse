@@ -82,10 +82,11 @@ void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
 {
     /// Read before this comparison is counted: a thread that stores the end late must not renew rows that others have already skipped.
     const UInt64 rows_skipped = filter_rows_skipped.load();
-    const UInt64 total_dropped = filter_rows_dropped.fetch_add(rows_dropped, std::memory_order_relaxed) + rows_dropped;
+    /// The dropped rows are added before the compared ones and read after them: the total has the drops of each comparison it counts.
+    filter_rows_dropped.fetch_add(rows_dropped);
     const UInt64 total_rows = filter_rows_compared.fetch_add(rows) + rows;
     /// The heap gives up at the same ratio, see `TopKAggregationHeapBase::shouldFreeze`.
-    if (10 * rows_dropped < rows && 10 * total_dropped < total_rows)
+    if (10 * rows_dropped < rows && 10 * filter_rows_dropped.load() < total_rows)
         filter_rows_skip_end.store(rows_skipped + total_rows);
 }
 
