@@ -26,7 +26,7 @@ tx 1 "INSERT INTO t_05493 SETTINGS async_insert = 0 VALUES (1)" > /dev/null
 read -r _ hash record < <(tx 1 "
     SELECT tid_hash, concat('1 (', toString(tid.1), ', ', toString(tid.2), ', ', toString(tid.3), ', ', toString(tid.4), ')')
     FROM system.transactions WHERE tid = transactionID() $NO_THROW")
-trap '$CLICKHOUSE_KEEPER_CLIENT -q "rm \"$INVALID/$hash\"" </dev/null' EXIT
+trap '$CLICKHOUSE_KEEPER_CLIENT -q "rm \"$INVALID/$hash\"" </dev/null; tx_rollback_all' EXIT
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (path, name, value) VALUES ('$INVALID', '$hash', '$record')"
 

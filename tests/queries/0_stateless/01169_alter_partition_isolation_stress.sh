@@ -252,7 +252,7 @@ function stop_threads()
     wait "$PID_4" 2>/dev/null ||:
     rm -f "$STOP_FILE"
 }
-trap stop_threads EXIT
+trap 'stop_threads; tx_rollback_all' EXIT
 
 wait $PID_3
 wait $PID_4
