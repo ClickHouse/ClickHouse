@@ -1,0 +1,30 @@
+<test>
+    <!-- Joins that do not fit under the spill threshold, so they spill. Each query has a shape that the other spill tests lack. -->
+    <settings>
+        <max_threads>8</max_threads>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <query_plan_convert_outer_join_to_inner_join>0</query_plan_convert_outer_join_to_inner_join>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <collect_hash_table_stats_during_joins>0</collect_hash_table_stats_during_joins>
+    </settings>
+    <!-- Half of the left rows find a match. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number * 2 AS k FROM numbers_mt(4000000)) AS l LEFT JOIN (SELECT number AS k, number AS v FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 60000000 FORMAT Null</query>
+    <!-- Half of the rows of each side find a match. Each bucket also returns its unmatched right rows. -->
+    <query>SELECT count(), sum(l.k), sum(r.v) FROM (SELECT number + 2000000 AS k FROM numbers_mt(4000000)) AS l FULL JOIN (SELECT number AS k, number AS v FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 60000000 FORMAT Null</query>
+    <!-- The join needs only the keys of the right side. -->
+    <query>SELECT count(), sum(l.k) FROM (SELECT number * 2 AS k FROM numbers_mt(4000000)) AS l LEFT SEMI JOIN (SELECT number AS k FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 30000000 FORMAT Null</query>
+    <query>SELECT count(), sum(l.k) FROM (SELECT number * 2 AS k FROM numbers_mt(4000000)) AS l LEFT ANTI JOIN (SELECT number AS k FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 30000000 FORMAT Null</query>
+    <!-- Four right rows per key, spread over the whole input. The join keeps one of them. -->
+    <query>SELECT count(), sum(l.k), sum(r.v) FROM (SELECT number * 2 AS k FROM numbers_mt(1000000)) AS l ANY LEFT JOIN (SELECT number % 2000000 AS k, k + 1 AS v FROM numbers_mt(8000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 30000000 FORMAT Null</query>
+    <!-- Right rows of 4 KB. -->
+    <query>SELECT count(), sum(length(r.s)) FROM (SELECT number AS k FROM numbers_mt(60000)) AS l INNER JOIN (SELECT number AS k, repeat(toString(number % 10), 4000) AS s FROM numbers_mt(60000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 60000000 FORMAT Null</query>
+    <!-- Many short rows of one key come first, then rows of 4 KB with new keys. The threshold is 64 times smaller than the right side. -->
+    <query>SELECT count(), sum(length(r.v)) FROM (SELECT number * 100 AS k FROM numbers(1000)) AS l INNER JOIN (SELECT if(number &lt; 65536, 0, number - 65535) AS k, repeat('x', if(number &lt; 65536, 1, 4096)) AS v FROM numbers(131072)) AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_block_size = 65536, max_bytes_before_external_join = 4194304 FORMAT Null</query>
+    <!-- One row in ten has a NULL key. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT if(number % 10 = 0, NULL, number) AS k FROM numbers_mt(4000000)) AS l LEFT JOIN (SELECT if(number % 10 = 0, NULL, number) AS k, number AS v FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 60000000 FORMAT Null</query>
+    <!-- Half of the right rows share 16 keys. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers_mt(1000000)) AS l INNER JOIN (SELECT if(number % 2, number % 32, number) AS k, number AS v FROM numbers_mt(4000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 40000000 FORMAT Null</query>
+    <!-- The left side has 10 times the rows of the right side, and most of them go to disk too. -->
+    <query>SELECT count(), sum(r.v) FROM (SELECT number % 2000000 AS k FROM numbers_mt(20000000)) AS l INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 30000000 FORMAT Null</query>
+</test>

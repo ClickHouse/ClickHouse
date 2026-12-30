@@ -1718,6 +1718,11 @@ High-cardinality primary keys, e.g. involving timestamp columns of type
 Allow to use adaptive writer buffers during writing dynamic subcolumns to
 reduce memory usage
 )", 0) \
+    DECLARE(Bool, use_adaptive_write_buffer_for_skip_indexes, true, R"(
+Allow to use adaptive write buffers when writing skip index streams to
+reduce memory usage
+)", 0, \
+        {"27.1", false, true, "New setting. Adaptive write buffers for skip index streams"}) \
     DECLARE(Bool, optimize_row_order_if_no_order_by, false, R"(
 Controls whether row order optimization (see `optimize_row_order`) is applied
 automatically on insert for tables with an empty sorting key, i.e. tables
@@ -2456,6 +2461,8 @@ Reject primary/secondary indexes and sorting keys with identical expressions, an
     DECLARE(Bool, allow_minmax_index_for_json, false, R"(
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
+
+A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
     )", 0, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_tuple_element_aggregation, false, R"(
@@ -3251,6 +3258,12 @@ Compression codec selecting order for a column:
 The codec combinator `FirstApplicable` selects a codec for the data type of every column (and every stream of it),
 e.g. `FirstApplicable(PCO, ZSTD(3))` compresses numbers with `PCO` and other data with `ZSTD(3)`. At least one of its
 alternatives must be applicable to any data type, and lossy codecs are not allowed among them.
+
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is
+rejected here unless it is inside `FirstApplicable`, because the other columns could not be compressed with it.
+`Delta` and `Gorilla` are accepted: without a data type they compress values of one byte.
+Enabling `allow_suspicious_codecs` skips this check.
+
 Default value: an empty string (not defined).
 )", 0, \
         {"25.4", "", "", "New setting"}) \
