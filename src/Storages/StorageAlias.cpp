@@ -252,6 +252,10 @@ void StorageAlias::truncate(
     TableExclusiveLockHolder & table_lock_holder)
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
+
+    /// Dropping an alias leaves the target intact, but truncating it must pass the target's drop check.
+    target_storage->checkTableCanBeDropped(local_context);
+
     auto target_metadata = target_storage->getInMemoryMetadataPtr();
     target_storage->truncate(query, target_metadata, local_context, table_lock_holder);
 }
