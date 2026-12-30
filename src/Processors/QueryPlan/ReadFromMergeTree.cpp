@@ -4030,7 +4030,7 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
     /// with FINAL the filters before and after the merge see different values of a column
     if (dag->predicate && !is_final && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
     {
-        dag->predicate = &QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, *dag->predicate, query_context);
+        dag->predicate = QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, dag->predicate, query_context);
         dag->dag->getOutputs() = {dag->predicate};
     }
 

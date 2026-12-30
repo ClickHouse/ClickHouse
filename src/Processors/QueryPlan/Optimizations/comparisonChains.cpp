@@ -192,10 +192,10 @@ struct ComparisonChains
 
 }
 
-const ActionsDAG::Node & addBoundsOfComparisonChains(ActionsDAG & dag, const ActionsDAG::Node & filter, const ContextPtr & context)
+const ActionsDAG::Node * addBoundsOfComparisonChains(ActionsDAG & dag, const ActionsDAG::Node * filter, const ContextPtr & context)
 {
     ComparisonChains chains;
-    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(&filter))
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(filter))
     {
         const auto * hint = atom->type == ActionsDAG::ActionType::FUNCTION ? FunctionIndexHint::tryGet(atom->function_base) : nullptr;
         if (!hint)
@@ -207,7 +207,7 @@ const ActionsDAG::Node & addBoundsOfComparisonChains(ActionsDAG & dag, const Act
                     chains.add(*hinted, /* is_hinted */ true);
     }
 
-    ActionsDAG::NodeRawConstPtrs conjuncts{&filter};
+    ActionsDAG::NodeRawConstPtrs conjuncts{filter};
     const auto add = [&](const Bound & bound, const String & function)
     {
         conjuncts.push_back(&dag.addFunction(FunctionFactory::instance().get(function, context), {bound.expression, bound.constant}, {}));
@@ -234,7 +234,7 @@ const ActionsDAG::Node & addBoundsOfComparisonChains(ActionsDAG & dag, const Act
 
     if (conjuncts.size() == 1)
         return filter;
-    return dag.addFunction(createInternalFunctionAndOverloadResolver(), std::move(conjuncts), {});
+    return &dag.addFunction(createInternalFunctionAndOverloadResolver(), std::move(conjuncts), {});
 }
 
 }
