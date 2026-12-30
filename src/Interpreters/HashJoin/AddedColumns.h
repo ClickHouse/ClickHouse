@@ -243,7 +243,7 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
-    Columns left_columns;
+    const Columns & left_columns;
     const HashJoinMixedCondition * mixed_condition;
 
     size_t max_joined_block_rows = 0;

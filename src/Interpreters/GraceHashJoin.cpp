@@ -7,6 +7,7 @@
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/JoinParameters.h>
+#include <Interpreters/Squashing.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -61,23 +62,9 @@ namespace
 {
     Chunk concatenateChunks(Chunks chunks)
     {
-        if (chunks.empty())
-            return {};
         if (chunks.size() == 1)
             return std::move(chunks.front());
-
-        size_t num_rows = 0;
-        for (const auto & chunk : chunks)
-            num_rows += chunk.getNumRows();
-
-        MutableColumns columns = chunks.front().cloneEmptyColumns();
-        for (size_t i = 0; i < columns.size(); ++i)
-        {
-            columns[i]->reserve(num_rows);
-            for (const auto & chunk : chunks)
-                columns[i]->insertRangeFrom(*chunk.getColumns()[i], 0, chunk.getNumRows());
-        }
-        return Chunk(std::move(columns), num_rows);
+        return Squashing::squashWithoutChunkInfo(std::move(chunks));
     }
 
     /// The spill files have named columns, the join does not need the names.
@@ -1331,7 +1318,7 @@ void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool par
 
         if (!block_added && !pre_threshold_overflow)
         {
-            hash_join->addSavedChunk(current_chunk.clone(), context.callerChecksLimits());
+            hash_join->addSavedChunk(std::move(current_chunk), context.callerChecksLimits());
             block_added = true;
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
