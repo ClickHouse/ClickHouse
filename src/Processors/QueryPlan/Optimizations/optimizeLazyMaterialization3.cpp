@@ -1749,9 +1749,10 @@ bool optimizeLazyMaterialization3(
         if (!settings.lazy_materialization_with_ties || !sorting_step)
             return false;
 
-        const auto & sort_description = sorting_step->getSortDescription();
-        for (const auto & column : limit_step->getTiesDescription())
-            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+        /// The sorting is the input of the limit, so both have positions in the same header.
+        for (const auto & column : limit_step->getPositionalTiesDescription())
+            if (!std::ranges::contains(
+                    sorting_step->getPositionalSortDescription(), column.column_number, &PositionalSortColumnDescription::column_number))
                 return false;
     }
 

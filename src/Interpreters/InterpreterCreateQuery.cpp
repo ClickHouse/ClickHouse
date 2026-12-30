@@ -1771,13 +1771,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
                 source_may_be_sparse = (*merge_tree_data->getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization] < 1.0f;
             }
-#if USE_SSL
             else if (!source_storage || !StorageFactory::instance().appliesColumnCodecs(source_storage->getName()))
             {
                 source_default_codecs = {CompressionCodecFactory::instance().get("AES_128_GCM_SIV")};
                 source_may_be_sparse = true;
             }
-#endif
 
             for (const auto & column : as_storage_metadata->getColumns())
             {
