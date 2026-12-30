@@ -1279,7 +1279,7 @@ void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool par
 
         if (!block_added && !pre_threshold_overflow)
         {
-            hash_join->addSavedChunk(std::move(current_chunk), context.callerChecksLimits());
+            hash_join->addSavedChunk(std::exchange(current_chunk, {}), context.callerChecksLimits());
             block_added = true;
             size_t hash_join_total_keys = hash_join->getTotalRowCount();
             size_t hash_join_total_bytes = hash_join->getTotalByteCount();
