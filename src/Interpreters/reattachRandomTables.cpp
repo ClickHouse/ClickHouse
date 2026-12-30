@@ -253,6 +253,8 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
 void attachInternal(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
 {
     auto internal_context = createInternalContext(context, query_context, /* wait_for_detached_table= */ true);
+    /// Resolve unqualified dependencies in the table's database during `ATTACH`.
+    internal_context->setCurrentDatabase(database->getDatabaseName());
 
     /// Use a separate thread group, so that the work of the internal query is not accounted to the outer query:
     /// its memory tracker, profile events and threads stay as without reattaching.

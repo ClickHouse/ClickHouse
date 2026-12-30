@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/Config/ConfigHelper.h>
@@ -263,5 +259,3 @@ TEST(DistrustedCertificates, NotFromZooKeeper)
         Poco::Net::validateDistrustedPublicKeys(*config(R"(<distrustedPublicKeys from_zk="/missing_node"/>)")),
         Poco::Net::SSLException);
 }
-
-#endif

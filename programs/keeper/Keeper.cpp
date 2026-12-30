@@ -52,13 +52,11 @@
 #include "config_tools.h"
 
 
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/DistrustedCertificates.h>
-#    include <Poco/Net/SecureServerSocket.h>
-#    include <Server/CertificateReloader.h>
-#    include <base/argsToConfig.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/DistrustedCertificates.h>
+#include <Poco/Net/SecureServerSocket.h>
+#include <Server/CertificateReloader.h>
+#include <base/argsToConfig.h>
 
 #include <Server/ProtocolServerAdapter.h>
 #include <Server/KeeperTCPHandlerFactory.h>
@@ -96,7 +94,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NO_ELEMENTS_IN_CONFIG;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int NETWORK_ERROR;
     extern const int LOGICAL_ERROR;
 }
@@ -116,7 +113,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 memory_worker_decay_adjustment_period_ms;
 }
 
-Poco::Net::SocketAddress Keeper::socketBindListen(Poco::Net::ServerSocket & socket, const std::string & host, UInt16 port, [[maybe_unused]] bool secure) const
+Poco::Net::SocketAddress Keeper::socketBindListen(Poco::Net::ServerSocket & socket, const std::string & host, UInt16 port) const
 {
     auto address = makeSocketAddress(host, port, &logger());
     socket.bind(address, /* reuseAddress = */ true, /* reusePort = */ config().getBool("listen_reuse_port", false));
@@ -208,7 +205,7 @@ bool Keeper::allowTextLog() const
     return false;
 }
 
-void Keeper::handleCustomArguments(const std::string & arg, [[maybe_unused]] const std::string & value) // NOLINT
+void Keeper::handleCustomArguments(const std::string & arg, const std::string & value) // NOLINT
 {
     if (arg == "force-recovery")
     {
@@ -469,10 +466,8 @@ try
         listen_try = true;
     }
 
-#if USE_SSL
     CertificateReloader::instance().tryLoad(config());
     CertificateReloader::instance().tryLoadClient(config());
-#endif
 
     /// Initialize keeper RAFT. Do nothing if no keeper_server in config.
     global_context->initializeKeeperDispatcher(/* start_async = */ false);
@@ -486,6 +481,8 @@ try
     auto tcp_receive_timeout = config().getInt64("keeper_server.socket_receive_timeout_sec", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC);
     auto tcp_send_timeout = config().getInt64("keeper_server.socket_send_timeout_sec", DBMS_DEFAULT_SEND_TIMEOUT_SEC);
     auto tcp_nodelay = config().getBool("keeper_server.tcp_nodelay", true);
+
+    auto keeper_http_client = createKeeperHTTPClient(*this, global_context->getKeeperDispatcher());
 
     for (const auto & listen_host : listen_hosts)
     {
@@ -516,9 +513,8 @@ try
         const char * secure_port_name = "keeper_server.tcp_port_secure";
         createServer(listen_host, secure_port_name, listen_try, [&](UInt16 port)
         {
-#if USE_SSL
             Poco::Net::SecureServerSocket socket;
-            auto address = socketBindListen(socket, listen_host, port, /* secure = */ true);
+            auto address = socketBindListen(socket, listen_host, port);
             socket.setReceiveTimeout(Poco::Timespan{tcp_receive_timeout, 0});
             socket.setSendTimeout(Poco::Timespan{tcp_send_timeout, 0});
 
@@ -535,10 +531,6 @@ try
                     new KeeperTCPHandlerFactory(
                         config_getter, global_context->getKeeperDispatcher(),
                         tcp_receive_timeout, tcp_send_timeout, true), server_pool, socket, tcp_params));
-#else
-            UNUSED(port);
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
         });
 
         const auto & config = config_getter();
@@ -547,6 +539,7 @@ try
         Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
         http_params->setTimeout(http_context->getReceiveTimeout());
         http_params->setKeepAliveTimeout(keep_alive_timeout);
+        http_params->setShutdownPollInterval(Poco::Timespan(config.getUInt("http_shutdown_poll_interval", 1), 0));
         http_params->setMaxQueued(config.getUInt("listen_backlog", 64));
 
         /// Prometheus (if defined and not setup yet with http_port)
@@ -582,7 +575,7 @@ try
         if (config.has(port_name))
         {
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
                 auto my_http_context = httpContext();
@@ -609,17 +602,14 @@ try
         port_name = "keeper_server.http_control.secure_port";
         if (config.has(port_name))
         {
-#if USE_SSL
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
-#endif
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
-#if USE_SSL
                 auto my_http_context = httpContext();
 
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(socket, listen_host, port);
                 socket.setReceiveTimeout(my_http_context->getReceiveTimeout());
                 socket.setSendTimeout(my_http_context->getSendTimeout());
                 servers->emplace_back(
@@ -633,10 +623,6 @@ try
                         server_pool,
                         socket,
                         http_params));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS control protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
     }
@@ -661,14 +647,12 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
-#if USE_SSL
             /// From the file with the command line on top, as `config()` will see it, and before `config().replace`:
             /// an invalid entry rejects the reload.
             Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
             file_and_command_line->add(loaded_config, PRIO_DEFAULT);
             argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
             Poco::Net::loadDistrustedPublicKeys(*file_and_command_line);
-#endif
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
@@ -677,10 +661,8 @@ try
             if (config().has("keeper_server"))
                 global_context->updateKeeperConfiguration(config());
 
-#if USE_SSL
             CertificateReloader::instance().tryLoad(config());
             CertificateReloader::instance().tryLoadClient(config());
-#endif
         });
 
     SCOPE_EXIT({

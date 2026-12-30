@@ -22,14 +22,12 @@
 #include <Parsers/TokenIterator.h>
 #include <Poco/Util/HelpFormatter.h>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SSLManager.h>
 #include <Poco/Net/AcceptCertificateHandler.h>
 #include <Poco/Net/RejectCertificateHandler.h>
 #include <Poco/Net/SecureStreamSocket.h>
-#endif
 
 #include <algorithm>
 #include <string_view>
@@ -97,7 +95,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 String KeeperClient::executeFourLetterCommand(const String & command)
@@ -113,14 +110,10 @@ String KeeperClient::executeFourLetterCommand(const String & command)
     Poco::Net::StreamSocket socket;
     if (secure)
     {
-#if USE_SSL
         Poco::Net::SecureStreamSocket secure_socket;
         /// The certificate names the host, while the socket connects to the address it resolves to.
         secure_socket.setPeerHostName(host);
         socket = secure_socket;
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot use a secure connection, because clickhouse-keeper-client was built without SSL support");
-#endif
     }
 
     try
@@ -663,7 +656,6 @@ void KeeperClient::runInteractive()
 
 void KeeperClient::connectToKeeper()
 {
-#if USE_SSL
     /// Configure SSL context if TLS options are provided
     if (config().has("tls-cert-file") || config().has("tls-key-file") || config().has("tls-ca-file") || config().has("accept-invalid-certificate"))
     {
@@ -697,7 +689,6 @@ void KeeperClient::connectToKeeper()
 
         Poco::Net::SSLManager::instance().initializeClient(nullptr, certificate_handler, context);
     }
-#endif
 
     /// A configuration file can be written in XML or in YAML, so the default one is looked up with
     /// every supported extension, not only with `.xml`.
@@ -710,9 +701,7 @@ void KeeperClient::connectToKeeper()
     ConfigProcessor::registerEmbeddedConfig("config.xml", "<clickhouse/>");
     auto clickhouse_config = config_processor.loadConfig();
 
-#if USE_SSL
     Poco::Net::loadDistrustedPublicKeys(*clickhouse_config.configuration);
-#endif
 
     Poco::Util::AbstractConfiguration::Keys keys;
     clickhouse_config.configuration->keys("zookeeper", keys);

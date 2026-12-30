@@ -10,8 +10,8 @@
 #include <city.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
@@ -31,6 +31,7 @@
 #    include <Common/ArenaWithFreeLists.h>
 #    include <Common/CurrentMetrics.h>
 #    include <Common/HashTable/HashMap.h>
+#    include <Common/KernelFileDescriptor.h>
 #    include <Common/randomSeed.h>
 #include <Common/PaddedSpan.h>
 
@@ -615,7 +616,8 @@ public:
         write_request.aio.aio_offset = current_block_index * block_size;
         #else
         write_request.aio_lio_opcode = IOCB_CMD_PWRITE;
-        write_request.aio_fildes = file.fd;
+        /// The kernel reads the descriptor from the `iocb`, bypassing the translation in libc.
+        write_request.aio_fildes = toKernelFileDescriptor(file.fd);
         write_request.aio_buf = reinterpret_cast<UInt64>(buffer);
         write_request.aio_nbytes = block_size * buffer_size_in_blocks;
         write_request.aio_offset = current_block_index * block_size;
@@ -690,7 +692,7 @@ public:
         request.aio_data = 0;
         #else
         request.aio_lio_opcode = IOCB_CMD_PREAD;
-        request.aio_fildes = file.fd;
+        request.aio_fildes = toKernelFileDescriptor(file.fd);
         request.aio_buf = reinterpret_cast<UInt64>(read_buffer_memory.data());
         request.aio_nbytes = buffer_size_in_bytes;
         request.aio_offset = block_start * block_size;
@@ -776,7 +778,7 @@ public:
             request.aio_data = block_to_fetch_index;
             #else
             request.aio_lio_opcode = IOCB_CMD_PREAD;
-            request.aio_fildes = file.fd;
+            request.aio_fildes = toKernelFileDescriptor(file.fd);
             request.aio_buf = reinterpret_cast<UInt64>(buffer_place);
             request.aio_nbytes = block_size;
             request.aio_offset = block_size * blocks_to_fetch[block_to_fetch_index];
@@ -1087,10 +1089,8 @@ public:
 
     [[nodiscard]] size_t getBytesAllocated() const override
     {
-        size_t memory_partitions_bytes_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
-        size_t file_partitions_bytes_size = memory_buffer_partitions.size() * configuration.file_blocks_size * configuration.block_size;
-
-        return index.getBufferSizeInBytes() + memory_partitions_bytes_size + file_partitions_bytes_size;
+        const size_t write_buffers_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
+        return index.getBufferSizeInBytes() + write_buffers_size + complex_key_arena.allocatedBytes();
     }
 
 private:
@@ -1142,9 +1142,9 @@ private:
         size_t fetched_columns_index = 0;
         size_t fetched_columns_index_without_default = 0;
 
-        using BlockIndexToKeysMap = absl::flat_hash_map<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
+        using BlockIndexToKeysMap = AbslFlatHashMap<size_t, PaddedPODArray<KeyToBlockOffset>, DefaultHash<size_t>>;
         BlockIndexToKeysMap block_to_keys_map;
-        absl::flat_hash_set<size_t, DefaultHash<size_t>> unique_blocks_to_request;
+        AbslFlatHashSet<size_t, DefaultHash<size_t>> unique_blocks_to_request;
         PaddedPODArray<size_t> blocks_to_request;
 
         time_t strict_max_lifetime_seconds = static_cast<time_t>(configuration.strict_max_lifetime_seconds);
@@ -1457,7 +1457,7 @@ private:
                     PaddedPODArray<KeyType> keys_to_update;
                     current_memory_buffer_partition.readKeys(keys_to_update);
 
-                    absl::flat_hash_set<KeyType, DefaultHash<KeyType>> updated_keys;
+                    AbslFlatHashSet<KeyType, DefaultHash<KeyType>> updated_keys;
 
                     Int64 keys_to_update_size = static_cast<Int64>(keys_to_update.size());
 
