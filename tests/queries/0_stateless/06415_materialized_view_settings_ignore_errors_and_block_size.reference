@@ -6,6 +6,8 @@ a view cannot make an INSERT strict that ignores errors
 an error while writing, and a missing target table
 10	10	0
 20	20
+a target that cannot be written to, which fails before any row arrives
+1	1
 the views below it are covered too
 1	1	0
 but not if a view that does not ignore errors leads to them as well

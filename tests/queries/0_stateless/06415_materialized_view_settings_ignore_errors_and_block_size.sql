@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS dst_good;
 DROP TABLE IF EXISTS dst_middle;
 DROP TABLE IF EXISTS dst_broken;
 DROP TABLE IF EXISTS dst_blocks;
+DROP TABLE IF EXISTS dst_view;
 
 CREATE TABLE src (x UInt64) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE dst_good (x UInt64) ENGINE = MergeTree ORDER BY x;
@@ -51,6 +52,20 @@ DROP TABLE dst_blocks;
 INSERT INTO src SELECT number FROM numbers(10);
 SELECT (SELECT count() FROM src), (SELECT count() FROM dst_good);
 DROP TABLE mv_optional;
+
+SELECT 'a target that cannot be written to, which fails before any row arrives';
+TRUNCATE TABLE src;
+TRUNCATE TABLE dst_good;
+CREATE VIEW dst_view AS SELECT 1::UInt64 AS x;
+CREATE MATERIALIZED VIEW mv_optional TO dst_view AS SELECT x FROM src SETTINGS materialized_views_ignore_errors = 1;
+INSERT INTO src VALUES (1);
+SELECT (SELECT count() FROM src), (SELECT count() FROM dst_good);
+INSERT INTO mv_optional VALUES (2); -- { serverError NOT_IMPLEMENTED }
+CREATE MATERIALIZED VIEW mv_required TO dst_view AS SELECT x FROM src;
+INSERT INTO src VALUES (3); -- { serverError NOT_IMPLEMENTED }
+DROP TABLE mv_required;
+DROP TABLE mv_optional;
+DROP TABLE dst_view;
 
 SELECT 'the views below it are covered too';
 TRUNCATE TABLE src;

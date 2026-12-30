@@ -2305,7 +2305,7 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
         exception = std::current_exception();
     }
 
-    if (!materialized_views_ignore_errors || view_id == root_view)
+    if (!ignoresErrors(view_id) || view_id == root_view)
         std::rethrow_exception(exception);
 
     return Chain(std::make_shared<RethrowingSink>(output_headers.at(view_id), exception));
