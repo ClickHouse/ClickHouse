@@ -1,0 +1,6 @@
+the filter goes below Distinct
+1	11
+1	11
+the filter stays above Distinct and runs each atom of the AND chain as its own filter
+1	11
+1	11

@@ -24,6 +24,9 @@ ASTPtr timeSeriesScalarToAST(Float64 value);
 /// Group 0 is reserved for an empty set of tags (see ContextTimeSeriesTagsCollector).
 ASTPtr timeSeriesNoTagsGroupToAST();
 
+/// Makes the identifier `(<scope>, id)` for which `timeSeriesSelector` with `stored_tags_scope` stores the tags.
+ASTPtr timeSeriesScopedIDToAST(UInt64 scope);
+
 /// Makes an AST casting an expression representing a timestamp to a specified `timestamp_data_type`.
 ASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type);
 

@@ -5,8 +5,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperatorQuantile.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/makeNoDuplicateSeriesPerStepCheck.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 
@@ -150,13 +148,8 @@ namespace
 {
     bool parentAggregationRemovesMetricName(const Node * node)
     {
-        const auto * parent = node->parent;
-        if (!parent || (parent->node_type != NodeType::AggregationOperator))
-            return false;
-        const auto * aggregation = static_cast<const PrometheusQueryTree::AggregationOperator *>(parent);
-        if (!isOneArgumentAggregationOperator(aggregation->operator_name) && !isAggregationOperatorQuantile(aggregation->operator_name))
-            return false;
-        return !aggregationOperatorKeepsMetricName(aggregation);
+        const auto * aggregation = getParentAggregationOperator(node);
+        return aggregation && !aggregationOperatorKeepsMetricName(aggregation);
     }
 }
 
@@ -164,7 +157,10 @@ namespace
 SQLQueryPiece dropMetricNameUnlessParentRemovesIt(SQLQueryPiece && query_piece, ConverterContext & context)
 {
     if ((query_piece.metric_name_count == MetricNameCount::ONE) && parentAggregationRemovesMetricName(query_piece.node))
+    {
+        context.metric_name_left_to_parent.insert(query_piece.node);
         return std::move(query_piece);
+    }
     return dropMetricName(std::move(query_piece), context);
 }
 
