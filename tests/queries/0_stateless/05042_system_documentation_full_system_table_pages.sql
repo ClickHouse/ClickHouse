@@ -10,15 +10,26 @@ FROM system.documentation
 WHERE type = 'System Table' AND name IN ('documentation', 'parts')
 ORDER BY name;
 
+-- A system log table is created by the first flush of its log, so a table can
+-- appear while this test runs. The names are read in separate statements, so
+-- that a new table looks neither unattached nor undocumented. An `all_*_log`
+-- table has a temporary `_tmp_replace_*` name while it is created.
+CREATE TEMPORARY TABLE attached AS
+SELECT name FROM system.tables
+WHERE database = 'system' AND NOT startsWith(name, '_tmp_replace_');
+CREATE TEMPORARY TABLE documented AS
+SELECT name FROM system.documentation
+WHERE type = 'System Table' AND NOT startsWith(name, '_tmp_replace_');
+
 -- Documentation rows follow the attached system tables, independently of
 -- which optional tables are enabled by the server configuration. The tables
 -- which are documented even where they are not attached - because their
 -- availability depends on the configuration while their documentation does
 -- not - are the only exception.
 SELECT count()
-FROM system.documentation
-WHERE type = 'System Table'
-    AND name NOT IN (
+FROM documented
+WHERE
+    name NOT IN (
         'asynchronous_metrics',
         'keeper_changelogs', 'keeper_cluster', 'keeper_snapshots', 'keeper_storage',
         'transactions',
@@ -31,12 +42,8 @@ WHERE type = 'System Table'
 -- Every attached table remains visible, including optional/private tables
 -- which rely on an ordinary metadata comment instead of section markers.
 SELECT count()
-FROM system.tables
-WHERE database = 'system'
-    AND name NOT IN (
-        SELECT name
-        FROM system.documentation
-        WHERE type = 'System Table');
+FROM attached
+WHERE name NOT IN (SELECT name FROM documented);
 
 -- Every attached table is emitted exactly once.
 SELECT count()
