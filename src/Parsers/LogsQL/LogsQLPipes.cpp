@@ -1435,7 +1435,7 @@ void LogsQLParser::parsePipeUnpackWords(Layer & layer)
         lex.nextToken();
     }
 
-    ASTPtr words = makeASTFunction("extractAll", stringValueExpr(source), makeStringLiteral("[0-9A-Za-z_]+"));
+    ASTPtr words = makeASTFunction("extractAll", stringValueExpr(source), makeStringLiteral(R"([\p{L}\p{Nd}_]+)"));
     if (drop_duplicates)
         words = makeASTFunction("arrayDistinct", words);
     ASTPtr expression = makeASTFunction("toJSONString", words);
