@@ -3,7 +3,7 @@
 # Tag no-fasttest: delta-kernel pulls in extra dependencies.
 # Tag no-msan: delta-kernel-rs (Rust) is not built under MSan, so DeltaLakeLocal is absent.
 
-# Writes through a regular MV (setting must be on the inserting session) and a refreshable
+# Writes through a regular MV (setting on the inserting session or in the view's SETTINGS clause) and a refreshable
 # `APPEND TO` MV (setting in the view's SETTINGS clause); one version per push, fail closed otherwise.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -42,13 +42,18 @@ $CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --query "INSERT INTO src VALUES (
 versions
 $CLICKHOUSE_CLIENT --query "SELECT count() AS src_rows FROM src; SELECT count() AS delta_rows FROM dl"
 
-echo "-- regular MV: a SETTINGS clause in the view definition applies to its SELECT only, the push into"
-echo "-- the Delta target still runs with the inserting session's settings (so it is still rejected)"
+echo "-- regular MV: with materialized_views_apply_settings_to_insert off, the SETTINGS clause of the view applies to its"
+echo "-- SELECT only, and the push into the Delta target runs with the inserting session's settings (so it is still rejected)"
 $CLICKHOUSE_CLIENT --query "
     DROP TABLE mv;
     CREATE MATERIALIZED VIEW mv TO dl AS SELECT id, s FROM src SETTINGS allow_delta_lake_writes = 1;
 "
-$CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --query "INSERT INTO src VALUES (100, 'x')" 2>&1 | grep -o "SUPPORT_IS_DISABLED" | head -1
+$CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --materialized_views_apply_settings_to_insert=0 --query "INSERT INTO src VALUES (100, 'x')" 2>&1 | grep -o "SUPPORT_IS_DISABLED" | head -1
+versions
+$CLICKHOUSE_CLIENT --query "SELECT count() AS src_rows FROM src; SELECT count() AS delta_rows FROM dl"
+
+echo "-- regular MV: by default, the SETTINGS clause of the view also applies to the push into the Delta target"
+$CLICKHOUSE_CLIENT --allow_delta_lake_writes=0 --query "INSERT INTO src VALUES (100, 'x')"
 versions
 $CLICKHOUSE_CLIENT --query "SELECT count() AS src_rows FROM src; SELECT count() AS delta_rows FROM dl"
 

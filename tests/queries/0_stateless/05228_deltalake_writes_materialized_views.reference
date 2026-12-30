@@ -6,18 +6,22 @@ SUPPORT_IS_DISABLED
 versions: 2
 10
 10
--- regular MV: a SETTINGS clause in the view definition applies to its SELECT only, the push into
--- the Delta target still runs with the inserting session's settings (so it is still rejected)
+-- regular MV: with materialized_views_apply_settings_to_insert off, the SETTINGS clause of the view applies to its
+-- SELECT only, and the push into the Delta target runs with the inserting session's settings (so it is still rejected)
 SUPPORT_IS_DISABLED
 versions: 2
 10
 10
+-- regular MV: by default, the SETTINGS clause of the view also applies to the push into the Delta target
+versions: 3
+11
+11
 -- refreshable MV APPEND TO delta with the setting off in its definition: the refresh fails, nothing committed
 SUPPORT_IS_DISABLED
 1	1
-versions: 2
+versions: 3
 -- refreshable MV APPEND TO delta with the setting on in its definition: one version per refresh,
 -- triggered from a session that has writes off
-versions: 4
-20
+versions: 5
+22
 Scheduled	
