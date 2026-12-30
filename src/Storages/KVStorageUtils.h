@@ -66,8 +66,7 @@ std::vector<std::string> serializeKeysToRawString(
     const ColumnWithTypeAndName & keys, const DataTypePtr & serialization_type, PaddedPODArray<UInt8> * null_map);
 
 /// `-0.` and `0.` are equal but are stored as different keys, so a floating-point zero is looked up with both signs.
-/// `raw_keys` and `null_map` have one element for each row of `keys`. `lookup` returns one row for each raw key and
-/// updates `null_map`. If a zero was looked up, the result is described by `out_offsets`, as in `IKeyValueEntity::getByKeys`.
+/// `lookup` returns one row for each raw key and updates `null_map`. `out_offsets` is as in `IKeyValueEntity::getByKeys`.
 Chunk lookupKeysWithBothZeros(
     const ColumnWithTypeAndName & keys,
     const DataTypePtr & serialization_type,
