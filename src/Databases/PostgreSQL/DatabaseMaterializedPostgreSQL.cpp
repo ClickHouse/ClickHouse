@@ -1002,6 +1002,11 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr, IDatabase &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
+}
+
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr local_context, const String & table_name)
 {
     /// The table walk of `DETACH DATABASE` (InterpreterDropQuery::executeToDatabaseImpl) runs with an internal

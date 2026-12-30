@@ -28,7 +28,9 @@ CREATE VIEW v_lc AS SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 
 CREATE VIEW v_staged AS SELECT toUInt64(if(number < 2048, intDiv(number, 2) + 1000000, 100 + number % 32)) AS k, if(number < 2048, if(number % 2 = 0, NULL, toUInt32(4000000000 - number)), toUInt32(number)) AS v FROM numbers(20000);
 CREATE VIEW v_negative AS SELECT toUInt64(number % 3000) AS k, if(number % 3000 % 3 = 0, NULL, toInt32(-1 - number)) AS v FROM numbers_mt(30000);
 CREATE VIEW v_few AS SELECT toUInt64(number % 30000) AS k, if(number % 30000 < 5, toUInt32(1000 + number), NULL) AS v FROM numbers_mt(60000);
-CREATE VIEW v_units AS SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number < 32768, NULL, toInt32(-1 - intDiv(number - 32768, 8192) * 1000 - number % 7)) AS v FROM numbers_mt(131072);
+-- The merge prunes once 10 of the groups with a value are converted. Each of the other three threads can hold one of them
+-- unfinished, so there are 24 of them.
+CREATE VIEW v_units AS SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number < 32768, NULL, toInt32(-1 - intDiv(number - 32768, 4096) * 1000 - number % 7)) AS v FROM numbers_mt(131072);
 CREATE VIEW v_zero_uint64 AS SELECT number AS k, if(number < 20, toUInt64(0), NULL) AS v FROM numbers_mt(50020);
 CREATE VIEW v_min_int64 AS SELECT number AS k, if(number < 20, toInt64(-9223372036854775808), NULL) AS v FROM numbers_mt(50020);
 CREATE VIEW v_max_uint64 AS SELECT number AS k, if(number < 20, toUInt64(18446744073709551615), NULL) AS v FROM numbers_mt(50020);
