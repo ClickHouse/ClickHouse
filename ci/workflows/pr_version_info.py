@@ -1,6 +1,7 @@
 from praktika import Job, Workflow
 
 from ci.defs.defs import BASE_BRANCH, SECRETS, RunnerLabels
+from ci.defs.job_configs import CI_BUDDY_ALERT_HOOK
 
 # Maintains a "Version info" section in merged PR descriptions, sourcing the
 # release version a PR shipped in from the CIDB `version_history` table. See
@@ -33,6 +34,7 @@ workflow = Workflow.Config(
             command="python3 ./ci/tools/pr_version_info.py --days 10",
             runs_on=RunnerLabels.ARM_TINY,
             enable_gh_auth=True,
+            post_hooks=[CI_BUDDY_ALERT_HOOK],
         ),
     ],
     secrets=SECRETS,
