@@ -767,13 +767,13 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
         stack.pop_back();
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(node->step.get()))
         {
-            const auto & params = aggregating->getParams();
-            if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode != OverflowMode::THROW)
+            const auto & settings = aggregating->getSettings();
+            if (settings.max_rows_to_group_by != 0 && settings.group_by_overflow_mode != OverflowMode::THROW)
             {
                 caps.emplace_back(
-                    params.max_rows_to_group_by,
-                    static_cast<UInt8>(params.group_by_overflow_mode),
-                    params.shared_kept_keys_for_overflow_any);
+                    settings.max_rows_to_group_by,
+                    static_cast<UInt8>(settings.group_by_overflow_mode),
+                    settings.shared_kept_keys_for_overflow_any);
                 has_cap = true;
             }
             else
@@ -804,14 +804,14 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
 /// `Aggregator::adaptiveTopKPruningFreesStaging` never weighs these ranks.
 static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating, UInt64 key)
 {
-    const auto & params = aggregating.getParams();
-    if (!params.bucket_top_k.prunes() || !params.bucket_top_k.isCount())
+    const auto & bucket_top_k = aggregating.getHints().bucket_top_k;
+    if (!bucket_top_k.prunes() || !bucket_top_k.isCount())
         return key;
 
     SipHash hash;
     hash.update(key);
-    hash.update(params.bucket_top_k.getLimit());
-    hash.update(params.bucket_top_k.maySkipCountBins());
+    hash.update(bucket_top_k.getLimit());
+    hash.update(bucket_top_k.maySkipCountBins());
     return hash.get64();
 }
 
@@ -843,10 +843,10 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
             /// `max_entries_for_hash_table_stats = 0` a clean disable for aggregation.
             if (const auto * aggregating = typeid_cast<const AggregatingStep *>(node->step.get());
                 aggregating
-                && (!aggregating->getParams().keys.empty()
+                && (!aggregating->getDescription().keys.empty()
                     || (optimization_settings.optimize_uniq_exact_radix_partitioning
                         && aggregating->canUseRadixUniqExact()))
-                && aggregating->getParams().stats_collecting_params.max_entries_for_hash_table_stats != 0)
+                && aggregating->getSettings().stats_collecting_params.max_entries_for_hash_table_stats != 0)
                 aggregating_nodes.push_back(node);
             for (auto * child : node->children)
                 stack.push_back(child);
