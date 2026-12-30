@@ -62,6 +62,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/UTF8Helpers.h>
 
 namespace DB::ErrorCodes
 {
@@ -98,9 +99,15 @@ namespace DB::ServerSetting
 namespace DataLake
 {
 
-/// Glue requires database and table names to have 1 to 255 characters:
+/// Glue requires database and table names to have 1 to 255 Unicode characters (not bytes):
 /// https://docs.aws.amazon.com/glue/latest/webapi/API_GetTable.html
 static constexpr size_t MAX_GLUE_NAME_LENGTH = 255;
+
+static bool fitsGlueNameLength(std::string_view part)
+{
+    return !part.empty()
+        && DB::UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(part.data()), part.size()) <= MAX_GLUE_NAME_LENGTH;
+}
 
 namespace
 {
@@ -456,8 +463,7 @@ std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableNam
     /// interpretations: the complete composite name can legitimately exceed the per-name limit.
     const auto is_possible = [](const std::pair<std::string, std::string> & candidate)
     {
-        const auto fits = [](const std::string & part) { return !part.empty() && part.size() <= MAX_GLUE_NAME_LENGTH; };
-        return fits(candidate.first) && fits(candidate.second);
+        return fitsGlueNameLength(candidate.first) && fitsGlueNameLength(candidate.second);
     };
 
     std::vector<std::pair<std::string, std::string>> possible;
@@ -568,7 +574,7 @@ ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::str
     Namespaces result;
     for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
     {
-        if (pos == 0 || pos > MAX_GLUE_NAME_LENGTH)
+        if (!fitsGlueNameLength(std::string_view(name).substr(0, pos)))
             continue;
         result.push_back(name.substr(0, pos));
     }

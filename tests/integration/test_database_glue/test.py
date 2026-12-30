@@ -3163,5 +3163,28 @@ def test_long_dotted_database_name(started_cluster):
 
         # An empty speculative component (the leading dot) is excluded the same way.
         assert "0\n" == node.query(f"EXISTS TABLE {db_name}.`.{test_ref}.absent`")
+
+        # Glue's limit is 255 Unicode characters, not bytes: a dotted database name within the
+        # character limit but beyond 255 UTF-8 bytes must keep resolving.
+        unicode_db = f"{test_ref}." + "é" * 128
+        assert len(unicode_db) == 161 and len(unicode_db.encode()) > 255
+        catalog.create_namespace((unicode_db,))
+        unicode_table = catalog.create_table(
+            identifier=(unicode_db, "orders"),
+            schema=DEFAULT_SCHEMA,
+            location="s3://warehouse-glue/data",
+            partition_spec=DEFAULT_PARTITION_SPEC,
+            sort_order=DEFAULT_SORT_ORDER,
+        )
+        unicode_table.append(generate_arrow_data(10))
+        assert "1\n" == node.query(f"EXISTS TABLE {db_name}.`{unicode_db}.orders`")
+        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{unicode_db}.orders`"))
+        assert (
+            node.query(
+                f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{unicode_db}.orders' "
+                f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
+            ).strip()
+            == f"{unicode_db}.orders"
+        )
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
