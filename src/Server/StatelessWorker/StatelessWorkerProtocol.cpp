@@ -10,7 +10,7 @@
 #include <Formats/NativeWriter.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnsNumber.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/Exception.h>
 
@@ -91,7 +91,7 @@ String TaskCollectors::toString() const
 void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version) const
 {
     /// Throws `BAD_ARGUMENTS` for a version this server does not know.
-    getDistributedPlanFormats(formats_version);
+    getDistributedExecutionFormats(formats_version);
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
@@ -103,7 +103,7 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version
 
 void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 formats_version)
 {
-    getDistributedPlanFormats(formats_version);
+    getDistributedExecutionFormats(formats_version);
     readStringBinary(status, in);
     readStringBinary(error_message, in);
     progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);

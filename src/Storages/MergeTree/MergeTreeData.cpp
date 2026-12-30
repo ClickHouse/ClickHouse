@@ -38,6 +38,7 @@
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
 #include <Backups/RestorerFromBackup.h>
+#include <Backups/BackupUtils.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -1382,6 +1383,21 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     return estimator_builder.getEstimator();
 }
 
+ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
+    const RangesInDataParts & parts, ContextPtr local_context) const
+{
+    if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
+        return nullptr;
+
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
+        return nullptr;
+
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    for (const auto & part : parts)
+        estimator_builder.incrementRowCount(part.data_part->rows_count);
+    return estimator_builder.getEstimatorWithoutColumnStatistics();
+}
+
 void MergeTreeData::loadStatisticsOfPartsInParallel(
     size_t num_parts,
     size_t max_threads,
@@ -1852,6 +1868,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
+                    textIndexCheckProperties(index, effective_settings, old_index, *getSettings());
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it
@@ -11257,6 +11274,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
+    size_t num_entries = 0;
+
     for (const auto & part : data_parts)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11369,6 +11388,8 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
         /// by this function. This catches an implementation that drops it for a whole part.
         chassert(!files_holder || backup_entries_from_part.empty() || !isSharedPtrUnique(files_holder));
 
+        BackupUtils::checkMemoryLimitPeriodically(num_entries, num_entries + backup_entries_from_part.size());
+        num_entries += backup_entries_from_part.size();
         auto & part_backup_entries = res.emplace_back();
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();

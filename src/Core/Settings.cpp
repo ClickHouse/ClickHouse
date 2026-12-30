@@ -1331,6 +1331,7 @@ Move more conditions from WHERE to PREWHERE and do reads from disk and filtering
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
+The conditions on the primary key columns that follow a range on an earlier primary key column are ordered by cost like the other conditions. If one of them reads a primary key column that can have wide values, such as `String`, the cost uses the uncompressed size of all such columns.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
@@ -5145,7 +5146,7 @@ Read more about [memory overcommit](/concepts/features/configuration/settings/me
 Used in workload scheduling. The minimum amount of RAM reserved to be used for running a query on a single server. Reservation is made through the WORKLOAD hierarchy using the value of a `workload` query setting.
 If not enough memory is available to the workload, a query is prevented from starting and waits in pending state until the reservation can be fulfilled.
 A value of `0` means no reservation.
-This setting takes effect only if MEMORY RESERVATION resource is created.
+This setting takes effect only if MEMORY RESERVATION resource is created. `BACKUP` and `RESTORE` queries never reserve memory.
 )", BETA, \
         {"26.7", 0, 0, "New setting to reserve memory for specific workload before starting a query."}) \
     DECLARE(UInt64, min_bytes_to_spill, 64_MiB, R"(
@@ -12372,7 +12373,7 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
-    DECLARE(UInt64, distributed_plan_formats_version, 0, R"(
+    DECLARE(UInt64, distributed_execution_formats_version, 0, R"(
 The version of the formats of the data that the tasks of a distributed query plan exchange: the `Native` revision of the exchanged blocks, of their temporary files and of runtime filter sets, and the version of the marks of the read buckets. The initiator sends the version with every task, and its workers write and read the data in its formats.
 
 Possible values:

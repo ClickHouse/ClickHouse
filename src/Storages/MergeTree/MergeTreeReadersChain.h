@@ -53,6 +53,8 @@ public:
 
     [[nodiscard]] const Block & getSampleBlock() const;
     [[nodiscard]] bool isCurrentRangeFinished() const;
+    /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
+    [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
     /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
@@ -160,6 +162,7 @@ private:
     MarkRanges prewhere_dropped_marks;
 
     bool is_initialized = false;
+    bool prewhere_evaluation_failed = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();
 };
 

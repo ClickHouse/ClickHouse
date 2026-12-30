@@ -3849,9 +3849,11 @@ ColumnPtr convertObjectViaFormatParse(
     }
     write_helper.finalize();
 
-    /// The text holds stored values, not user input, so a date/time is read back in its type's zone.
+    /// The text holds stored values, not user input, so a date/time is read back in its type's zone, and the text
+    /// is parsed with the settings it was written with, not with those an input format reader parses strings with.
     FunctionConvertSettings parse_settings = cast_settings;
     parse_settings.format_settings.session_time_zone = nullptr;
+    parse_settings.reader_format_settings.reset();
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
@@ -5449,9 +5451,10 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching)
+    TupleElementsMatching tuple_elements_matching,
+    const FormatSettings * reader_format_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, tuple_elements_matching);
+    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, tuple_elements_matching, reader_format_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(

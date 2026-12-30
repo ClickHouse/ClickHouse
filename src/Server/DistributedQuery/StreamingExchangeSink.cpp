@@ -62,10 +62,10 @@ void StreamingExchangeSink::extractSocket()
     connection_wait.reset();
     /// The packets are written in this task's version, so a consumer that asked for another one in `SourceHello` cannot read them.
     const UInt64 consumer_version = future_connection->getProtocolVersion();
-    if (consumer_version != formats.exchange_protocol_version)
+    if (consumer_version != formats.exchangeProtocolVersion())
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
             "The consumer of exchange stream {} reads streaming exchange protocol version {}, but the stream is written in version {}",
-            stream_name, consumer_version, formats.exchange_protocol_version);
+            stream_name, consumer_version, formats.exchangeProtocolVersion());
     socket = std::make_unique<Poco::Net::StreamSocket>(future_connection->getSocket());
     future_connection.reset();
     chassert(socket);

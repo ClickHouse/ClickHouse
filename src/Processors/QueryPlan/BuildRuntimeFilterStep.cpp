@@ -240,7 +240,7 @@ private:
     const String filter_name;
     const RuntimeFilterGeometry geometry;
     ContextPtr query_context;
-    /// The revision of the exact set in the serialized partial (see `DistributedPlanFormats`).
+    /// The revision of the exact set in the serialized partial (see `DistributedExecutionFormatsVersion`).
     const UInt64 native_revision;
     std::unique_ptr<AdaptiveSetRuntimeFilter> partial;
     Chunk data_chunk;
@@ -351,7 +351,7 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     filter_key,
                     filter_name,
                     CurrentThread::get().tryGetQueryContext(),
-                    settings.distributed_plan_formats.native_revision);
+                    settings.distributed_execution_formats.nativeRevision());
                 connect(*port, builder->getInputs().front());
                 connect(builder->getOutputs().back(), *resize_input++);
                 result.emplace_back(std::move(builder));

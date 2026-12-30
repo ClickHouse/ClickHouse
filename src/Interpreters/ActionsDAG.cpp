@@ -522,10 +522,11 @@ void ActionsDAG::Node::updateOwnHash(
     /// tree at hand to tell a genuine qualifier from user text that looks like one, and none is needed:
     /// the type and (for a constant) the value are hashed too, so two nodes whose names normalize
     /// together stay apart on everything else.
-    /// An INPUT's name is normalized only when the header it reads from is known - which is exactly when
-    /// the name can be a planner-composed one. Two inputs whose names then normalize together
-    /// (`__table1.id` and `__table2.id`, one column from each side of a join) are told apart by where
-    /// each sits in that header.
+    /// When the header it reads from is known, an INPUT found in it is identified by where it sits there and
+    /// not by its name, as in `writeCacheKeyColumnName`: a position tells apart two inputs whose names
+    /// normalize together (`__table1.id` and `__table2.id`, one column from each side of a join), and the
+    /// name can spell a folded constant: a condition moved to PREWHERE reaches the step above the read as
+    /// `greater(__table1.ts, 1798384111_DateTime)`. A name the header lacks is normalized.
     ///
     /// With no header the DAG sits at a read, where an INPUT is a physical column and its name is
     /// already the same in every build. Normalizing there would be all cost and no benefit: a column
@@ -533,14 +534,15 @@ void ActionsDAG::Node::updateOwnHash(
     /// PREWHERE predicates would share a statistics entry.
     /// A lambda names a captured constant after its value: hashing that name would make the hash differ between executions.
     const bool name_spells_constant = folded_constants && type == ActionType::INPUT && column;
-    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant)
+    const bool position_identifies = build_independent && type == ActionType::INPUT && input_header && input_header->has(result_name);
+    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant && !position_identifies)
     {
         const bool normalize = build_independent && !(type == ActionType::INPUT && !input_header);
         updateHashWithString(hash_state, normalize ? normalizeGeneratedTableQualifiers(result_name) : result_name);
     }
 
     if (build_independent && type == ActionType::INPUT && input_header)
-        hash_state.update(input_header->has(result_name) ? input_header->getPositionByName(result_name) : input_header->columns());
+        hash_state.update(position_identifies ? input_header->getPositionByName(result_name) : input_header->columns());
 
     if (result_type)
         updateHashWithString(hash_state, result_type->getName());
@@ -2841,12 +2843,14 @@ bool ActionsDAG::hasUnsafeHiddenLambdaBody(const Node & node, const std::functio
     return false;
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const Node & root, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
-    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers);
+    return getInputsReadByRepresentation(NodeRawConstPtrs{&root}, outermost_readers, runtime_filters_read_value);
 }
 
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers)
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsReadByRepresentation(
+    const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers, bool runtime_filters_read_value)
 {
     /// A lambda body reads the call's arguments too: the ones it does not capture arrive as formal parameters.
     static constexpr auto is_representation_read = [](const IFunctionBase & function) { return !function.isDeterministic(); };
@@ -2872,7 +2876,11 @@ UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ActionsDAG::getInputsRe
         auto [node, reads_representation] = to_visit.back();
         to_visit.pop_back();
 
-        if (!reads_representation && (!node->isDeterministic() || call_reads_representation(node)))
+        /// The lookup itself reads the value of the key; the functions that compute the key are checked as usual.
+        const bool is_runtime_filter_reading_value = runtime_filters_read_value
+            && node->type == ActionType::FUNCTION && node->function_base->getName() == "__applyFilter";
+
+        if (!reads_representation && ((!node->isDeterministic() && !is_runtime_filter_reading_value) || call_reads_representation(node)))
         {
             reads_representation = true;
             if (outermost_readers && readers_seen.insert(node).second)
@@ -4288,7 +4296,10 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     {
         auto reads_replaced_input_representation = [&](const Node * conjunct)
         {
-            for (const auto * input : getInputsReadByRepresentation(*conjunct))
+            /// A runtime filter is applied to the cast of the opposite side's key, which has the type and the values of the
+            /// key the filter was built for, so its copy passes every row that can match. Being not deterministic, it must
+            /// not be taken for a function that tells the cast from the key (`isConstant`, `toColumnTypeName`).
+            for (const auto * input : getInputsReadByRepresentation(*conjunct, nullptr, /*runtime_filters_read_value=*/ true))
                 if (cross_type_allowed_nodes.contains(input))
                     return true;
             return false;
@@ -4367,14 +4378,11 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     auto collect_side_conjunctions_in_written_order = [&](const NodeRawConstPtrs & side_allowed_conjunctions, bool keep_runtime_filters_out)
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
         for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
-            if (!keep_runtime_filters_out || !is_runtime_filter(conjunct))
+            if (!keep_runtime_filters_out || !dependsOnJoinRuntimeFilter(conjunct))
                 remaining.insert(conjunct);
 
         NodeRawConstPtrs ordered;
@@ -4606,6 +4614,27 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     result.is_filter_const_after_all_push_downs = removeUnusedConjunctions(std::move(rejected_conjunctions), predicate, removes_filter);
 
     return result;
+}
+
+bool ActionsDAG::dependsOnJoinRuntimeFilter(const Node * condition)
+{
+    return anyReachableNode({condition}, [](const Node * node) { return node->is_runtime_filter_id; });
+}
+
+bool ActionsDAG::removeJoinRuntimeFilterConditions(const std::string & filter_name, bool removes_filter)
+{
+    Node * predicate = const_cast<Node *>(&findInOutputs(filter_name));
+    if (!dependsOnJoinRuntimeFilter(predicate))
+        return false;
+
+    /// The filter column can be an alias of the conjunction.
+    auto conditions = extractConjunctionAtomsInWrittenOrder(predicate->getWithoutAlias());
+    std::erase_if(conditions, dependsOnJoinRuntimeFilter);
+
+    /// `removeUnusedConjunctions` returns whether an output of the filter column's name remains, which is not what the caller needs.
+    const bool no_other_conditions = conditions.empty();
+    removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
+    return no_other_conditions;
 }
 
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)
