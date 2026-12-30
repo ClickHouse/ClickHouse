@@ -16,4 +16,8 @@ materialized CTE
 1000	24950000
 filter with a set of the outer query	1
 view with SQL SECURITY DEFINER	500	12475000
+join over a union	1000	24950000
+join over a union, no local plan	1000	24950000
+union of joins	1000
+union of joins, no local plan	1000
 system table	1

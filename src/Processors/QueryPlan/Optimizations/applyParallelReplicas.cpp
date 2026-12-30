@@ -483,14 +483,21 @@ static bool usesSetNotBuiltYet(const QueryPlan::Node * node)
     });
 }
 
+/// A temporary table made by `runIntoTemporaryTable`, with the query context that holds it.
+struct BroadcastTemporaryTable
+{
+    std::shared_ptr<TemporaryTableHolder> holder;
+    ContextPtr query_context;
+};
+using BroadcastTemporaryTables = MapWithMemoryTracking<String, BroadcastTemporaryTable>;
+
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
 {
     QueryPlan & query_plan;
     QueryPlan::Nodes & nodes;
     const QueryPlanOptimizationSettings & optimization_settings;
     const Optimization::ExtraSettings & extra_settings;
-    /// The temporary tables made by `runIntoTemporaryTable`, with the query contexts that hold them.
-    MapWithMemoryTracking<String, ContextPtr> temporary_tables;
+    BroadcastTemporaryTables temporary_tables;
 
 public:
     ApplyParallelReplicasVisitor(
@@ -506,7 +513,7 @@ public:
     {
     }
 
-    [[nodiscard]] const MapWithMemoryTracking<String, ContextPtr> & getTemporaryTables() const { return temporary_tables; }
+    [[nodiscard]] const BroadcastTemporaryTables & getTemporaryTables() const { return temporary_tables; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
@@ -545,8 +552,7 @@ public:
     /// nullptr if the subtree cannot be written into a table.
     QueryPlan::Node * runIntoTemporaryTable(QueryPlan::Node * subtree, QueryPlan::Node * coordinated)
     {
-        /// The fragment is sent and resolved with the context of the coordinated read, which may have a query context of its
-        /// own, e.g. in a view with `SQL SECURITY DEFINER`.
+        /// The coordinated read may have a query context of its own, e.g. in a view with `SQL SECURITY DEFINER`.
         const auto reads = collectReadsToDistribute(coordinated);
         if (reads.empty())
             return nullptr;
@@ -567,10 +573,10 @@ public:
         auto subtree_plan = QueryPlan::extractSubplan(subtree, nodes, query_plan);
         auto subtree_optimization_settings = optimization_settings;
         subtree_optimization_settings.enable_parallel_replicas = false;
-        auto table = executeQueryPlanIntoTemporaryTable(
-            subtree_plan, subtree_optimization_settings, header->getNamesAndTypesList(), query_context);
-        query_context->addExternalTable(table_name, std::move(table));
-        temporary_tables.emplace(table_name, query_context);
+        auto table = std::make_shared<TemporaryTableHolder>(executeQueryPlanIntoTemporaryTable(
+            subtree_plan, subtree_optimization_settings, header->getNamesAndTypesList(), query_context));
+        query_context->addExternalTable(table_name, table);
+        temporary_tables.emplace(table_name, BroadcastTemporaryTable{table, query_context});
 
         auto & read_node = nodes.emplace_back();
         read_node.step = std::make_unique<ReadFromTableStep>(header, table_name, TableExpressionModifiers{});
@@ -927,7 +933,7 @@ private:
 
 /// Reads a broadcast side sent as a temporary table from the table here, in the local replica and in a split that is not
 /// converted, e.g. because of a set that cannot be shipped. See `runIntoTemporaryTable`.
-static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables)
+static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const BroadcastTemporaryTables & temporary_tables)
 {
     if (temporary_tables.empty())
         return;
@@ -948,7 +954,7 @@ static void resolveLocalReadsOfTemporaryTables(QueryPlan & query_plan, const Map
     {
         QueryPlan read_plan;
         read_plan.addStep(node->step->clone());
-        read_plan.resolveStorages(temporary_tables.at(typeid_cast<const ReadFromTableStep &>(*node->step).getTable()));
+        read_plan.resolveStorages(temporary_tables.at(typeid_cast<const ReadFromTableStep &>(*node->step).getTable()).query_context);
         query_plan.replaceNodeWithPlan(node, std::move(read_plan));
     }
 }
@@ -957,11 +963,10 @@ class ConvertToDistributedVisitor : public QueryPlanVisitor<ConvertToDistributed
 {
     QueryPlan & query_plan;
     QueryPlan::Nodes & nodes;
-    const MapWithMemoryTracking<String, ContextPtr> & temporary_tables;
+    const BroadcastTemporaryTables & temporary_tables;
 
 public:
-    ConvertToDistributedVisitor(
-        QueryPlan & query_plan_, QueryPlan::Nodes & nodes_, const MapWithMemoryTracking<String, ContextPtr> & temporary_tables_)
+    ConvertToDistributedVisitor(QueryPlan & query_plan_, QueryPlan::Nodes & nodes_, const BroadcastTemporaryTables & temporary_tables_)
         : QueryPlanVisitor<ConvertToDistributedVisitor>(query_plan_.getRootNode())
         , query_plan(query_plan_)
         , nodes(nodes_)
@@ -982,6 +987,7 @@ public:
 
         // build plan fragment
         auto [plan_fragment, context] = buildPlanFragment(current_node);
+        shareTemporaryTables(plan_fragment->getRootNode(), context->getQueryContext());
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
@@ -1057,6 +1063,18 @@ private:
         auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(split_node->children.front(), query_plan));
         auto context = prepareFragment(*plan_fragment);
         return {std::move(plan_fragment), context};
+    }
+
+    /// The fragment is sent and resolved with the context of one of its reads. The other branches of a union may have query
+    /// contexts of their own, which hold the temporary tables of their joins, so the tables the fragment reads are added to the
+    /// query context of the fragment.
+    void shareTemporaryTables(const QueryPlan::Node * node, const ContextMutablePtr & query_context) const
+    {
+        if (const auto * read = typeid_cast<const ReadFromTableStep *>(node->step.get()))
+            if (auto it = temporary_tables.find(read->getTable()); it != temporary_tables.end() && !query_context->findExternalTable(it->first))
+                query_context->addExternalTable(it->first, it->second.holder);
+        for (const auto * child : node->children)
+            shareTemporaryTables(child, query_context);
     }
 
     /// Returns the context of the coordinated reads.

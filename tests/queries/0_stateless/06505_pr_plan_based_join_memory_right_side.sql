@@ -75,6 +75,19 @@ SELECT 'filter with a set of the outer query', count() FROM jm_fact JOIN jm_log 
 DROP VIEW IF EXISTS jm_fact_v;
 CREATE VIEW jm_fact_v DEFINER = default SQL SECURITY DEFINER AS SELECT k FROM jm_fact;
 SELECT 'view with SQL SECURITY DEFINER', count(), sum(jm_log.v) FROM jm_fact_v AS f JOIN jm_log ON f.k = jm_log.k;
+
+-- The branches of a union have different query contexts. The fragment is sent with the query context of one of them, which
+-- gets the temporary tables of all the joins of the fragment.
+SELECT 'join over a union', count(), sum(jm_log.v)
+FROM (SELECT k FROM jm_fact UNION ALL SELECT k FROM jm_fact_v) AS f JOIN jm_log ON f.k = jm_log.k;
+SELECT 'join over a union, no local plan', count(), sum(jm_log.v)
+FROM (SELECT k FROM jm_fact UNION ALL SELECT k FROM jm_fact_v) AS f JOIN jm_log ON f.k = jm_log.k
+SETTINGS parallel_replicas_local_plan = 0;
+SELECT 'union of joins', count()
+FROM (SELECT f.k FROM jm_fact AS f JOIN jm_log ON f.k = jm_log.k UNION ALL SELECT f.k FROM jm_fact_v AS f JOIN jm_log ON f.k = jm_log.k);
+SELECT 'union of joins, no local plan', count()
+FROM (SELECT f.k FROM jm_fact AS f JOIN jm_log ON f.k = jm_log.k UNION ALL SELECT f.k FROM jm_fact_v AS f JOIN jm_log ON f.k = jm_log.k)
+SETTINGS parallel_replicas_local_plan = 0;
 DROP VIEW jm_fact_v;
 
 -- A read of a system table that disables parallel replicas.
