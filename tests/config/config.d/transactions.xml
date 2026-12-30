@@ -4,6 +4,8 @@
     <transaction_log>
         <zookeeper_path>/test/clickhouse/txn</zookeeper_path>
 
+        <csn_log_retention>0</csn_log_retention>
+
         <fault_probability_before_commit>0.0</fault_probability_before_commit>
 
         <!-- Fault injection after commit should not affect tests, because default waiting mode is WAIT_UNKNOWN -->

@@ -72,7 +72,9 @@ CREATE TABLE t_uuid_for_columns_disabled_values_schema AS values('x UInt8 COLUMN
 
 -- Rendering stored expressions must not reevaluate them with the current query settings.
 SET max_threads = 1;
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE t_uuid_for_columns_disabled_null_setting AS null(concat('x UInt8', substring('', 1, intDiv(1, toUInt64(getSetting('max_threads') = 1)))));
+SET allow_nondeterministic_engine_arguments = 0;
 SET max_threads = 2;
 SHOW CREATE TABLE t_uuid_for_columns_disabled_null_setting FORMAT Null;
 SELECT length(create_table_query) > 0 FROM system.tables WHERE database = currentDatabase() AND table = 't_uuid_for_columns_disabled_null_setting';

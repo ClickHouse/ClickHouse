@@ -1,5 +1,4 @@
 ---
-slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'AI-powered SQL generation'
 title: 'AI-powered SQL generation'
 description: 'This guide explains how to use the AI assistant of ClickHouse Client and clickhouse-local to explore data and generate and run SQL queries from natural language.'
@@ -18,7 +17,7 @@ The assistant is an agent: rather than generating one query blindly, it works to
 * `consult_documentation` - look an entity up in the embedded documentation (the `system.documentation` table)
 * `read_query_log` - read your earlier queries from `system.user_query_log`
 * `run_readonly_query` - run a read-only query without asking, under a sandbox (`readonly = 1`, a 30-second and a 10 GiB limit)
-* `run_query` - run any other query, after you confirm it
+* `run_query` - run any other query, after you confirm it (or without asking, once you answered `yolo`)
 
 It is also given the last queries you ran in the session, with their results truncated and their error messages, so you can ask about "my last query" or "that error". The queries it runs are displayed and executed in your terminal exactly as if you typed them. See the [reference](/concepts/features/interfaces/client#ai-sql-generation-usage) for what exactly each tool is allowed to do.
 
@@ -153,7 +152,9 @@ To start a fresh conversation, type `? clear`.
 The assistant runs only read-only queries on its own. Anything else - writes, DDL, `SET`, or a read that can reach outside of the server, such as a table function or a table of an external engine - is shown at the prompt first, and runs only after you confirm it. The one exception is reading the schema: for a table of a database backed by an external system (`MySQL`, `PostgreSQL`, a data-lake catalog), the assistant fetches the definition of the table from that system without asking. It reads metadata only, and the credentials in it are masked - see [security](/concepts/features/interfaces/client#ai-sql-generation-security). The confirmation looks like this:
 
 ```text
-Run this query? [Y/n]
+Run this query? [Y/n/yolo]
 ```
+
+`y` or `Enter` runs the query, and `n` declines it. Since version 27.1, you can also answer `yolo`: it runs this query and every later one of the session, writes and DDL included, without asking. See [running queries without confirmation](/concepts/features/interfaces/client#ai-sql-generation-yolo).
 
 The assistant acts with the permissions of your connection, so it cannot do anything you could not do yourself. On the SQL playground the `demo` user is read-only, so such queries fail there even when confirmed.

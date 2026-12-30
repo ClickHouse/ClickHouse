@@ -1,0 +1,140 @@
+---
+slug: /clickstack/observability/ingesting-data/grafana-alloy
+title: 'Ingesting with Grafana Alloy'
+sidebarTitle: 'Grafana Alloy'
+description: 'Add an OTLP HTTP exporter to the Grafana Alloy you already run to send logs, metrics, and traces to ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['Grafana Alloy', 'Alloy', 'otelcol.exporter.otlphttp', 'OTLP', 'logs', 'metrics', 'traces', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['logs', 'metrics', 'traces']} />
+
+Grafana Alloy sends OpenTelemetry data with the `otelcol.exporter.otlphttp` component. Add one exporter next to the one you use today, and Alloy sends your logs, metrics, and traces to both destinations. Your receivers and processors stay as they are.
+
+## Prerequisites {#prerequisites}
+
+- **Version:** Grafana Alloy 1.0 or later.
+- **Tested with:** Grafana Alloy 1.23.0, December 2026.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, as `endpoint`. If your collector doesn't require authentication, leave out `otelcol.auth.bearer` and `auth`. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, replace them with `headers = { "Authorization" = "YOUR_TOKEN" }` in the `client` block, because that token has no `Bearer` prefix.
+
+</Tab>
+</Tabs>
+
+## Add the exporter {#add-exporter}
+
+Add these two components to your Alloy configuration, for example `/etc/alloy/config.alloy`:
+
+```hcl
+otelcol.auth.bearer "clickhouse" {
+  token = "YOUR_API_KEY"
+}
+
+otelcol.exporter.otlphttp "clickhouse" {
+  client {
+    endpoint = "https://YOUR_OTEL_ENDPOINT:4318"
+    auth     = otelcol.auth.bearer.clickhouse.handler
+  }
+}
+```
+
+`otelcol.auth.bearer` adds the `Bearer` prefix, so `token` takes the key alone. On Alloy 1.4.0 or later, you can read it from an environment variable with `sys.env("OTLP_API_KEY")`. The exporter adds `/v1/logs`, `/v1/metrics`, and `/v1/traces` to `endpoint`, so `endpoint` takes the base URL.
+
+Then send data to the exporter. What you add depends on the components that collect your data.
+
+### OpenTelemetry pipelines {#otelcol-pipelines}
+
+List the new exporter next to your current one in the `output` block that feeds it, usually in `otelcol.processor.batch`:
+
+```hcl
+otelcol.processor.batch "default" {
+  output {
+    // Keep your current exporter in each list and add the new one.
+    metrics = [otelcol.exporter.otlp.default.input, otelcol.exporter.otlphttp.clickhouse.input]
+    logs    = [otelcol.exporter.otlp.default.input, otelcol.exporter.otlphttp.clickhouse.input]
+    traces  = [otelcol.exporter.otlp.default.input, otelcol.exporter.otlphttp.clickhouse.input]
+  }
+}
+```
+
+In this example, `otelcol.exporter.otlp.default` stands for your current exporter. To send only some signals, add the new exporter to those lists only.
+
+### Prometheus and Loki pipelines {#prometheus-loki}
+
+`otelcol` exporters accept OpenTelemetry data only. To send metrics from `prometheus.scrape` or logs from `loki.source` components, convert them first:
+
+```hcl
+otelcol.receiver.prometheus "default" {
+  output {
+    metrics = [otelcol.processor.batch.clickhouse.input]
+  }
+}
+
+otelcol.receiver.loki "default" {
+  output {
+    logs = [otelcol.processor.batch.clickhouse.input]
+  }
+}
+
+otelcol.processor.batch "clickhouse" {
+  output {
+    metrics = [otelcol.exporter.otlphttp.clickhouse.input]
+    logs    = [otelcol.exporter.otlphttp.clickhouse.input]
+  }
+}
+```
+
+Keep the batch processor. Without it, Alloy sends every log line in its own request.
+
+Add `otelcol.receiver.prometheus.default.receiver` to each `forward_to` list that includes your `prometheus.remote_write` receiver, and `otelcol.receiver.loki.default.receiver` to each list that includes your `loki.write` receiver. Keep the existing entries.
+
+Reload Alloy to apply the change, for example with `sudo systemctl reload alloy`.
+
+## Helm charts {#helm}
+
+With the [Alloy Helm chart](https://grafana.com/docs/alloy/latest/configure/kubernetes/), the configuration goes in `alloy.configMap.content`.
+
+With Grafana's [Kubernetes Monitoring Helm chart](https://github.com/grafana/k8s-monitoring-helm/tree/main/charts/k8s-monitoring), you don't write Alloy components. Add a destination to your values, and the chart creates the exporter:
+
+```yaml
+destinations:
+  clickhouse:
+    type: otlp
+    url: https://YOUR_OTEL_ENDPOINT:4318
+    protocol: http
+    auth:
+      type: bearerToken
+      bearerToken: YOUR_API_KEY
+```
+
+Before version 4.0 of this chart, `destinations` is a list, and each entry has a `name`.
+
+## Verify {#verify}
+
+Open **Search** and select your **Logs** or **Traces** source, or open **Chart Explorer** and select your **Metrics** source. Data that reaches Alloy over OTLP keeps its resource attributes, so the `service.name` your applications set becomes the service name.
+
+Metrics converted by `otelcol.receiver.prometheus` use the scrape job as the service name. Logs converted by `otelcol.receiver.loki` carry their Loki labels as log attributes and have no service name. On Alloy 1.23.0 or later, `labels_as_resource_attributes` turns the labels into resource attributes instead. See [`otelcol.receiver.loki`](https://grafana.com/docs/alloy/latest/reference/components/otelcol/otelcol.receiver.loki/).
+
+## Troubleshooting {#troubleshooting}
+
+- **Alloy logs `responded with HTTP Status Code 401`.** Check that `token` holds only your API key, without `Bearer`.
+- **Alloy logs `responded with HTTP Status Code 404`.** Remove any `/v1/logs`, `/v1/metrics`, or `/v1/traces` path from `endpoint`. The exporter appends it.
+- **A signal doesn't arrive.** Check that `otelcol.exporter.otlphttp.clickhouse.input` is in that signal's list in the `output` block.
