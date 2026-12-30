@@ -181,3 +181,70 @@ SETTINGS materialize_ttl_after_modify = 0;
 OPTIMIZE TABLE t_ttl_set_key_subcolumn_column_ttl FINAL;
 SELECT v, t, w, m, m2 FROM t_ttl_set_key_subcolumn_column_ttl;
 DROP TABLE t_ttl_set_key_subcolumn_column_ttl;
+
+-- `x` has its own TTL, so `m`, `t` and `mt` are computed after the column TTLs, but the second `GROUP BY` rule reads them before that.
+-- A second TTL merge would hide a wrong value, so `OPTIMIZE` makes the only one.
+SELECT 'later rule reads the column in SET';
+DROP TABLE IF EXISTS t_ttl_set_two_rules;
+CREATE TABLE t_ttl_set_two_rules
+(
+    d Date,
+    k UInt32,
+    v Int64,
+    x Int64 TTL d + INTERVAL 100 YEAR,
+    m Int64 MATERIALIZED v * 2 + x,
+    t Tuple(a Int64, b Int64) MATERIALIZED (m * 10, 0),
+    w Int64
+)
+ENGINE = MergeTree ORDER BY (d, k)
+TTL d + INTERVAL 1 DAY GROUP BY d, k SET v = sum(v),
+    d + INTERVAL 2 DAY GROUP BY d SET v = sum(v), w = sum(t.a)
+SETTINGS max_number_of_merges_with_ttl_in_pool = 0;
+
+INSERT INTO t_ttl_set_two_rules (d, k, v, x) VALUES ('2020-01-01', 1, 10, 0), ('2020-01-01', 1, 20, 0), ('2020-01-01', 2, 30, 0);
+OPTIMIZE TABLE t_ttl_set_two_rules FINAL;
+SELECT v, m, t, w FROM t_ttl_set_two_rules;
+DROP TABLE t_ttl_set_two_rules;
+
+SELECT 'later rule reads the column in its TTL expression';
+DROP TABLE IF EXISTS t_ttl_set_two_rules_ttl;
+CREATE TABLE t_ttl_set_two_rules_ttl
+(
+    d Date,
+    k UInt32,
+    v Int64,
+    x Int64 TTL d + INTERVAL 100 YEAR,
+    mt Date MATERIALIZED if(v = 30, toDate('2020-01-01'), toDate('2100-01-01')) + x
+)
+ENGINE = MergeTree ORDER BY (d, k)
+TTL d + INTERVAL 1 DAY GROUP BY d, k SET v = sum(v),
+    mt + INTERVAL 2 DAY GROUP BY d SET v = sum(v)
+SETTINGS max_number_of_merges_with_ttl_in_pool = 0;
+
+INSERT INTO t_ttl_set_two_rules_ttl (d, k, v, x) VALUES ('2020-01-01', 1, 10, 0), ('2020-01-01', 1, 20, 0), ('2020-01-01', 2, 30, 0);
+OPTIMIZE TABLE t_ttl_set_two_rules_ttl FINAL;
+SELECT v, mt FROM t_ttl_set_two_rules_ttl;
+DROP TABLE t_ttl_set_two_rules_ttl;
+
+-- As in 'source with a column TTL': no rule reads `m`, so it is not computed from the 0 that the first rule leaves in `v`,
+-- although the second rule reads `m2`, which depends on `v` too.
+SELECT 'later rule reads another column';
+DROP TABLE IF EXISTS t_ttl_set_two_rules_unread;
+CREATE TABLE t_ttl_set_two_rules_unread
+(
+    d Date,
+    k UInt32,
+    v Int64 DEFAULT 1 TTL d + INTERVAL 1 DAY,
+    m Int64 MATERIALIZED intDiv(10, v),
+    m2 Int64 MATERIALIZED v * 2,
+    w Int64
+)
+ENGINE = MergeTree ORDER BY (d, k)
+TTL d + INTERVAL 1 DAY GROUP BY d, k SET v = sum(v),
+    d + INTERVAL 2 DAY GROUP BY d SET v = sum(v), w = sum(m2)
+SETTINGS max_number_of_merges_with_ttl_in_pool = 0;
+
+INSERT INTO t_ttl_set_two_rules_unread (d, k, v) VALUES ('2020-01-01', 1, 1), ('2020-01-01', 1, -1), ('2020-01-01', 2, 5);
+OPTIMIZE TABLE t_ttl_set_two_rules_unread FINAL;
+SELECT v, m, m2, w FROM t_ttl_set_two_rules_unread;
+DROP TABLE t_ttl_set_two_rules_unread;

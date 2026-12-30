@@ -23,6 +23,8 @@
 #include <Processors/TTL/TTLUpdateInfoAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
+#include <ranges>
+
 namespace DB
 {
 
@@ -320,16 +322,50 @@ TTLTransform::TTLTransform(
                 recomputed_columns.insert(dependent.name);
     }
 
-    /// `consume` adds the expired columns to the block before the algorithms run.
-    for (const auto & group_by_ttl : metadata_snapshot_->getGroupByTTLs())
+    const auto & group_by_ttls = metadata_snapshot_->getGroupByTTLs();
+
+    /// The columns that the `GROUP BY` rules after `rule` read, and the columns that these are recomputed from.
+    auto get_columns_read_by_later_rules = [&](size_t rule)
     {
+        NameSet names;
+        auto add = [&](const NamesAndTypesList & required_columns)
+        {
+            for (const auto & required : required_columns)
+                if (auto column = storage_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required.name))
+                    names.insert(column->getNameInStorage());
+        };
+
+        for (size_t i = rule + 1; i < group_by_ttls.size(); ++i)
+        {
+            add(group_by_ttls[i].expression_columns);
+            for (const auto & set_part : group_by_ttls[i].set_parts)
+                add(set_part.expression_source_columns);
+        }
+
+        for (const auto & level : recompute_levels | std::views::reverse)
+            for (const auto & dependent : level)
+                if (names.contains(dependent.name))
+                    names.insert(dependent.required_columns.begin(), dependent.required_columns.end());
+
+        return names;
+    };
+
+    /// `consume` adds the expired columns to the block before the algorithms run.
+    for (size_t rule = 0; rule < group_by_ttls.size(); ++rule)
+    {
+        const auto & group_by_ttl = group_by_ttls[rule];
+
         NameSet set_columns;
         for (const auto & set_part : group_by_ttl.set_parts)
             set_columns.insert(set_part.column_name);
 
-        /// `SET` decides the value of its own columns, and `recompute_stages` recompute theirs once the column TTLs have run.
-        NameSet columns_to_leave_alone = recomputed_columns;
-        columns_to_leave_alone.insert(set_columns.begin(), set_columns.end());
+        /// `SET` decides the value of its own columns. `recompute_stages` recompute theirs once the column TTLs have run,
+        /// which is too late for the columns that a later rule reads.
+        NameSet columns_to_leave_alone = set_columns;
+        const NameSet read_by_later_rules = get_columns_read_by_later_rules(rule);
+        for (const auto & name : recomputed_columns)
+            if (!read_by_later_rules.contains(name))
+                columns_to_leave_alone.insert(name);
 
         algorithms.emplace_back(std::make_unique<TTLAggregationAlgorithm>(
                 getExpressions(group_by_ttl, subqueries_for_sets, context), group_by_ttl,

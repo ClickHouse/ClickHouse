@@ -30,3 +30,9 @@ subcolumn in the sorting key
 30	(30,30)	31
 subcolumn in the sorting key and a column TTL
 30	(30,30)	5	31	35
+later rule reads the column in SET
+60	120	(1200,0)	1200
+later rule reads the column in its TTL expression
+60	2100-01-01
+later rule reads another column
+1	10	2	10
