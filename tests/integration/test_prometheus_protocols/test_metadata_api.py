@@ -225,7 +225,7 @@ def test_metadata_refuses_a_table_filter_on_the_table():
     assert "additional_table_filters" in data["error"]
 
 
-# The endpoint reads the metric families through `timeSeriesMetricFamilies` as the user of the request,
+# The endpoint reads the metric families through `timeSeriesFindMetricFamilies` as the user of the request,
 # so it needs `SHOW COLUMNS` on the TimeSeries table, which `SELECT` on the table implies.
 def test_metadata_requires_show_columns():
     node.query("DROP USER IF EXISTS metadata_reader")
