@@ -17,7 +17,7 @@ SETTINGS prefer_localhost_replica = 0, max_block_size = 1"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM REFRESH VIEW rmv"
 
-while clickhouse_test_time_left; do
+for _ in {1..600}; do
     in_flight=$($CLICKHOUSE_CLIENT --query "
         SELECT DISTINCT is_internal FROM system.processes
         WHERE NOT is_initial_query AND read_rows > 0 AND Settings['log_comment'] = '$LOG_COMMENT'")
