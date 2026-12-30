@@ -1665,8 +1665,9 @@ static QueryTreeNodePtr getUnaliasedTableExpressionOfAmbiguousIdentifier(
   * wrappers around them, and for a `Nested` prefix a `nested` function of the columns under the prefix;
   * the wrappers are peeled, so that `SELECT t1.x.y ...` is treated like `t1.x`.
   *
-  * When both sides are copies of the same table or view and exactly one of them has an alias, its name refers to the
-  * copy without an alias, whatever modifiers the copies have: `t.id` in `FROM t AS a INNER JOIN t FINAL ON t.id = a.id`.
+  * When both sides are copies of the same table, view or CTE and exactly one of them has an alias, its name refers to
+  * the copy without an alias, whatever modifiers or parameters the copies have: `t.id` in
+  * `FROM t AS a INNER JOIN t FINAL ON t.id = a.id`.
   *
   * Any other pair of readings - a column of a subquery that is literally named `b.id`, two tables of the
   * same name in different databases, ... - is left alone, ambiguous as before.
@@ -1744,11 +1745,6 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
 
     auto qualified_by_same_table = [&]
     {
-        /// Copies of a CTE or of a parameterized view can have different columns.
-        /// One `TableNode` is enough: the other copy may be an inlined view.
-        if (!left_source->as<TableNode>() && !right_source->as<TableNode>())
-            return false;
-
         auto left_it = scope.table_expression_node_to_data.find(left_source);
         auto right_it = scope.table_expression_node_to_data.find(right_source);
         if (left_it == scope.table_expression_node_to_data.end() || right_it == scope.table_expression_node_to_data.end())
@@ -1757,6 +1753,12 @@ static std::optional<JoinTableSide> choseSideByQualifierAliasFromJoin(
         const auto & table_name = left_it->second.table_name;
         const auto & database_name = left_it->second.database_name;
         if (table_name != right_it->second.table_name || database_name != right_it->second.database_name)
+            return false;
+
+        /// Copies of a CTE or of a parameterized view can have different columns.
+        /// A `TableNode` also lists subcolumns and virtual columns, which its inlined copy does not.
+        if (!left_source->as<TableNode>() && !right_source->as<TableNode>()
+            && left_it->second.column_names_and_types != right_it->second.column_names_and_types)
             return false;
 
         if (resolved_by_table_name(left_source))
