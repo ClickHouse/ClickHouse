@@ -154,8 +154,8 @@ public:
 
     /// Returns true if a table created with the CREATE query of this table has its own rows. Then filling such a copy
     /// and exchanging the two tables replaces the rows, as a refreshable materialized view without `APPEND` does.
-    /// Returns false if the copy would write to the same external database or to the same other tables.
-    virtual bool copyHasOwnData() const { return !isExternalDatabase() && !readsFromOtherTables() && !isView(); }
+    /// Returns false if the copy would write to the same external database, message queue or other tables.
+    virtual bool copyHasOwnData() const { return !isExternalDatabase() && !isMessageQueue() && !readsFromOtherTables() && !isView(); }
 
     /// Storages whose rows this storage returns as its own on read, e.g. the target of `Alias`.
     /// Their row policies apply to reads from this storage as well, so only a wrapper that exposes

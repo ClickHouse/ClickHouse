@@ -565,7 +565,7 @@ StorageMaterializedView::StorageMaterializedView(
                                                        /*sync=*/ false, /*ignore_sync_setting=*/ true);
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Refreshable materialized view without APPEND cannot replace the rows of a target with the engine {}: "
-                "they are kept in another table, in an external database or in Keeper. "
+                "they are kept in another table, in an external database, in a message queue or in Keeper. "
                 "Use APPEND, or a table engine that stores its own data, for example MergeTree",
                 target->getName());
         }

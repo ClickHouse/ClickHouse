@@ -3738,6 +3738,7 @@ Periodically runs the corresponding query and stores its result into a table.
 
 Without `APPEND`, a refresh fills a copy of the target table and exchanges the two, so the target must store its own rows. Since version 27.1, `CREATE` fails if the `TO` table or the `ENGINE` is one of these:
 * a table in an external database, for example `MySQL`, `PostgreSQL`, `SQLite`, `ODBC`, `JDBC` or `Redis`
+* a message queue: `Kafka`, `NATS`, `Pulsar` or `RabbitMQ`, where the messages of earlier refreshes stay
 * a `KeeperMap` table
 * a table that keeps its rows in other tables: `Alias`, `Buffer` with a destination, `Distributed`, or `TimeSeries` with external tables
 * a materialized view with its own `TO` table

@@ -18,6 +18,7 @@ CREATE TABLE t_odbc (a UInt64) ENGINE = ODBC('DSN=06505', 'db', 't');
 CREATE TABLE t_jdbc (a UInt64) ENGINE = JDBC('06505', 'db', 't');
 CREATE TABLE t_redis (a UInt64) ENGINE = Redis('127.0.0.1:1') PRIMARY KEY a;
 CREATE TABLE t_arrow_flight (a UInt64) ENGINE = ArrowFlight('127.0.0.1:1', 't');
+CREATE TABLE t_kafka (a UInt64) ENGINE = Kafka('127.0.0.1:1', 'topic', '06505', 'JSONEachRow');
 CREATE TABLE t_keeper_map (a UInt64) ENGINE = KeeperMap('/' || currentDatabase() || '/06505') PRIMARY KEY a;
 CREATE TABLE t_alias ENGINE = Alias('base');
 CREATE TABLE t_buffer (a UInt64) ENGINE = Buffer(currentDatabase(), 'base', 1, 100, 100, 100, 100, 100000, 100000);
@@ -31,6 +32,7 @@ CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_odbc EMPTY AS SELECT a FROM
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_jdbc EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_redis EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_arrow_flight EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_kafka EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_keeper_map EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_alias EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO t_buffer EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
@@ -43,6 +45,7 @@ CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = ODBC('DSN=06
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = JDBC('06505', 'db', 't') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = Redis('127.0.0.1:1') PRIMARY KEY a EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = ArrowFlight('127.0.0.1:1', 't') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = Kafka('127.0.0.1:1', 'topic', '06505', 'JSONEachRow') EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR (a UInt64) ENGINE = KeeperMap('/' || currentDatabase() || '/06505') PRIMARY KEY a EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR ENGINE = Buffer(currentDatabase(), 'base', 1, 100, 100, 100, 100, 100000, 100000) EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
 SELECT 'inner tables', count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.%inner%';
@@ -86,6 +89,8 @@ SELECT 'refresh of TimeSeries', arrayMap(x -> x.2, samples) FROM v_ts;
 
 -- APPEND, and a Buffer without a destination.
 CREATE MATERIALIZED VIEW v_append REFRESH AFTER 1 YEAR APPEND TO t_alias EMPTY AS SELECT a FROM src;
+CREATE MATERIALIZED VIEW v_append_kafka REFRESH AFTER 1 YEAR APPEND TO t_kafka EMPTY AS SELECT a FROM src;
+CREATE MATERIALIZED VIEW v_append_kafka_inner REFRESH AFTER 1 YEAR APPEND (a UInt64) ENGINE = Kafka('127.0.0.1:1', 'topic', '06505', 'JSONEachRow') EMPTY AS SELECT a FROM src;
 CREATE MATERIALIZED VIEW v_buffer REFRESH AFTER 1 YEAR ENGINE = Buffer('', '', 1, 100000, 100000, 100000, 100000, 100000000, 100000000) EMPTY AS SELECT a FROM src;
 SYSTEM REFRESH VIEW v_buffer;
 SYSTEM WAIT VIEW v_buffer;
@@ -104,6 +109,6 @@ DROP TABLE v;
 RESTORE TABLE v FROM Memory('v') FORMAT Null;
 SELECT 'restored', name FROM system.tables WHERE database = currentDatabase() AND name = 'v';
 
-DROP TABLE v, v_buffer, v_append, v_ts, v_inner, rmv_inner, mv_inner, mv_buffer, mv_to, ts_inner, ts_buffer, ts_external, ts_src, samples;
-DROP TABLE t_keeper_map, t_arrow_flight, t_redis, t_jdbc, t_odbc, t_sqlite;
+DROP TABLE v, v_buffer, v_append_kafka_inner, v_append_kafka, v_append, v_ts, v_inner, rmv_inner, mv_inner, mv_buffer, mv_to, ts_inner, ts_buffer, ts_external, ts_src, samples;
+DROP TABLE t_keeper_map, t_kafka, t_arrow_flight, t_redis, t_jdbc, t_odbc, t_sqlite;
 DROP TABLE t_alias, t, t_distributed, t_buffer, t_mysql_function, t_postgresql, t_mysql, base, src;
