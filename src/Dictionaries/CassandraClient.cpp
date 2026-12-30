@@ -18,9 +18,7 @@
 #include <snappy.h>
 #endif
 
-#if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>
-#endif
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -386,16 +384,12 @@ Connection::Connection(const String & host, const Poco::Net::SocketAddress & add
 {
     if (settings.secure)
     {
-#if USE_SSL
         /// The default client context, configured in the `openSSL.client` section.
         auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>();
         secure_socket->setPeerHostName(host);
         /// The handshake is postponed until the first read or write, which are bounded by the request timeout.
         secure_socket->setLazyHandshake(true);
         socket = std::move(secure_socket);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to Cassandra are disabled, because ClickHouse was built without SSL support");
-#endif
     }
     else
     {
