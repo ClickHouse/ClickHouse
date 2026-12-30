@@ -1,9 +1,13 @@
 #pragma once
 
+#include <IO/BufferWithOwnMemory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <base/defines.h>
 
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace DB
 {
@@ -24,9 +28,20 @@ public:
     /// `task` can start after the format that scheduled it is destroyed, so it must check that first.
     bool trySchedule(std::function<void()> task);
 
+    /// All the threads are busy, and as many tasks wait for them.
+    bool hasBacklog() const { return runner.getActiveTasks() >= 2 * max_threads; }
+
+    /// The formats take the buffers for the encoded data in turns,
+    /// so the memory does not grow with the number of files, and a buffer is not allocated for every chunk.
+    Memory<> takeBuffer();
+    void returnBuffer(Memory<> buffer);
+
 private:
     const size_t max_threads;
     ThreadPoolCallbackRunnerFast runner;
+
+    std::mutex buffers_mutex;
+    VectorWithMemoryTracking<Memory<>> free_buffers TSA_GUARDED_BY(buffers_mutex);
 };
 
 using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;

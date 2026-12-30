@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Formats/FormatEncodingRunner.h>
+#include <Formats/FormatEncodingWorkers.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Common/DequeWithMemoryTracking.h>
 
@@ -63,6 +65,9 @@ namespace ErrorCodes
  *
  * To stop the execution, a fake Chunk is added (ProcessingUnitType = FINALIZE) and finalize()
  * function is blocked until the Collector thread is done.
+ *
+ * With an encoding runner there is no ThreadPool and no Collector: a worker formats a unit, and whoever finds
+ * the next unit in order formatted writes it. The thread that adds chunks does the same when the workers are behind.
 */
 class ParallelFormattingOutputFormat final : public IOutputFormat
 {
@@ -77,6 +82,8 @@ public:
         SharedHeader header;
         InternalFormatterCreator internal_formatter_creator;
         const size_t max_threads_for_parallel_formatting;
+        /// Takes the threads from here instead of starting its own.
+        FormatEncodingRunnerPtr encoding_runner = nullptr;
     };
 
     ParallelFormattingOutputFormat() = delete;
@@ -84,8 +91,7 @@ public:
     explicit ParallelFormattingOutputFormat(Params params)
         : IOutputFormat(params.header, params.out)
         , internal_formatter_creator(params.internal_formatter_creator)
-        , pool(CurrentMetrics::ParallelFormattingOutputFormatThreads, CurrentMetrics::ParallelFormattingOutputFormatThreadsActive, CurrentMetrics::ParallelFormattingOutputFormatThreadsScheduled, params.max_threads_for_parallel_formatting)
-
+        , encoding_runner(params.encoding_runner)
     {
         LOG_TEST(getLogger("ParallelFormattingOutputFormat"), "Parallel formatting is being used");
 
@@ -98,6 +104,18 @@ public:
         /// Just heuristic. We need one thread for collecting, one thread for receiving chunks
         /// and n threads for formatting. Cap before adding, because the number of threads comes from a setting.
         processing_units.resize(std::min(params.max_threads_for_parallel_formatting, size_t{1022}) + 2);
+
+        if (encoding_runner)
+        {
+            workers.emplace(*encoding_runner, encoding_runner->maxThreads(), [this] { runTasks(); });
+            return;
+        }
+
+        pool.emplace(
+            CurrentMetrics::ParallelFormattingOutputFormatThreads,
+            CurrentMetrics::ParallelFormattingOutputFormatThreadsActive,
+            CurrentMetrics::ParallelFormattingOutputFormatThreadsScheduled,
+            params.max_threads_for_parallel_formatting);
 
         /// Do not put any code that could throw an exception under this line.
         /// Because otherwise the destructor of this class won't be called and this thread won't be joined.
@@ -222,6 +240,7 @@ private:
         size_t actual_memory_size{0};
         Statistics statistics;
         size_t rows_num{};
+        size_t first_row_num{};
     };
 
     Poco::Event collector_finished{};
@@ -229,7 +248,7 @@ private:
     std::atomic_bool need_flush{false};
 
     // There are multiple "formatters", that's why we use thread pool.
-    ThreadPool pool;
+    std::optional<ThreadPool> pool;
     // Collecting all memory to original ReadBuffer
     ThreadFromGlobalPool collector_thread;
     std::mutex collector_thread_mutex;
@@ -244,6 +263,14 @@ private:
 
     std::atomic_size_t collector_unit_number{0};
     std::atomic_size_t writer_unit_number{0};
+
+    /// Used instead of `pool` and `collector_thread` if there is an encoding runner.
+    const FormatEncodingRunnerPtr encoding_runner;
+    std::optional<FormatEncodingWorkers> workers;
+    /// The next unit to format.
+    size_t formatter_unit_number TSA_GUARDED_BY(mutex) = 0;
+    /// Some thread writes to `out`.
+    bool is_writing TSA_GUARDED_BY(mutex) = false;
 
     std::condition_variable collector_condvar;
     std::condition_variable writer_condvar;
@@ -290,19 +317,33 @@ private:
         }
     }
 
-    void scheduleFormatterThreadForUnitWithNumber(size_t ticket_number, size_t first_row_num)
+    void scheduleFormatterThreadForUnitWithNumber(size_t ticket_number)
     {
-        pool.scheduleOrThrowOnError(attachedJob(ThreadName::PARALLEL_FORMATER, [this, ticket_number, first_row_num]
+        pool->scheduleOrThrowOnError(attachedJob(ThreadName::PARALLEL_FORMATER, [this, ticket_number]
         {
-            formatterThreadFunction(ticket_number, first_row_num);
+            formatterThreadFunction(ticket_number);
         }));
     }
+
+    bool canWriteNextUnit() const TSA_REQUIRES(mutex);
+    bool hasTask() const TSA_REQUIRES(mutex);
+
+    /// Formats one unit or writes one. Returns false if there is nothing to do now.
+    bool runTask();
+    void runTasks();
+
+    /// Waits until `ready` or an error. With an encoding runner does the tasks meanwhile.
+    template <typename Predicate>
+    void waitFor(Predicate ready);
+
+    /// Writes the next unit, which has to be formatted, to the main WriteBuffer.
+    void writeNextUnit();
 
     /// Collects all temporary buffers into main WriteBuffer.
     void collectorThreadFunction();
 
     /// This function is executed in ThreadPool and the only purpose of it is to format one Chunk into a continuous buffer in memory.
-    void formatterThreadFunction(size_t current_unit_number, size_t first_row_num);
+    void formatterThreadFunction(size_t current_unit_number);
 
     void setRowsBeforeLimit(size_t rows_before_limit) override
     {

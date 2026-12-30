@@ -32,7 +32,7 @@ bool FormatEncodingWorkers::tryAcquire() noexcept
     return false;
 }
 
-void FormatEncodingWorkers::wake(size_t count) noexcept
+bool FormatEncodingWorkers::wake(size_t count) noexcept
 {
     wakes.fetch_add(1);
 
@@ -56,9 +56,10 @@ void FormatEncodingWorkers::wake(size_t count) noexcept
         if (!scheduled)
         {
             running.fetch_sub(1);
-            return;
+            return false;
         }
     }
+    return true;
 }
 
 void FormatEncodingWorkers::run() noexcept

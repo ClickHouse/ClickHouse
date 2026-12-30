@@ -24,8 +24,9 @@ public:
     FormatEncodingWorkers(FormatEncodingRunner & runner_, size_t max_workers_, std::function<void()> work_);
     ~FormatEncodingWorkers();
 
-    /// Call after new work appears. Starts up to `count` workers, or none if the runner has no thread.
-    void wake(size_t count = 1) noexcept;
+    /// Call after new work appears. Starts up to `count` workers.
+    /// Returns false if the runner has no thread, then the caller has to do the work.
+    bool wake(size_t count = 1) noexcept;
 
     /// Waits for the running workers. The ones not started yet never run.
     void stop();

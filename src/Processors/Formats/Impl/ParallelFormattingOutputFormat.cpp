@@ -12,9 +12,17 @@ namespace DB
         /// Don't throw any background_exception here, because we want to finalize the execution.
         /// Exception will be checked after main thread is finished.
         addChunk(Chunk{}, ProcessingUnitType::FINALIZE, /*can_throw_exception*/ false);
-        collector_finished.wait();
 
+        if (workers)
         {
+            waitFor([this]() TSA_REQUIRES(mutex) { return !is_writing && collector_unit_number == writer_unit_number; });
+            /// After an error the other threads may still use `out`.
+            workers->stop();
+        }
+        else
+        {
+            collector_finished.wait();
+
             std::lock_guard lock(collector_thread_mutex);
             if (collector_thread.joinable())
                 collector_thread.join();
@@ -67,11 +75,7 @@ namespace DB
         const auto current_unit_number = writer_unit_number % processing_units.size();
         auto & unit = processing_units[current_unit_number];
 
-        {
-            std::unique_lock<std::mutex> lock(mutex);
-            writer_condvar.wait(lock,
-                [&]{ return unit.status == READY_TO_INSERT || emergency_stop; });
-        }
+        waitFor([&unit] { return unit.status == READY_TO_INSERT; });
 
         if (emergency_stop)
             return;
@@ -88,16 +92,30 @@ namespace DB
             unit.statistics = std::move(statistics);
         }
 
-        size_t first_row_num = rows_consumed;
+        unit.first_row_num = rows_consumed;
         if (unit.type == ProcessingUnitType::PLAIN)
         {
             rows_consumed += unit.chunk.getNumRows();
             unit.rows_num = unit.chunk.getNumRows();
         }
 
+        if (workers)
+        {
+            {
+                std::lock_guard lock(mutex);
+                ++writer_unit_number;
+            }
+
+            /// The other units are small and always come together with a chunk or before the end.
+            if (type == ProcessingUnitType::PLAIN
+                && (!workers->wake() || encoding_runner->hasBacklog()))
+                runTasks();
+            return;
+        }
+
         try
         {
-            scheduleFormatterThreadForUnitWithNumber(current_unit_number, first_row_num);
+            scheduleFormatterThreadForUnitWithNumber(current_unit_number);
         }
         catch (...)
         {
@@ -121,6 +139,12 @@ namespace DB
             writer_condvar.notify_all();
         }
 
+        if (workers)
+        {
+            workers->stop();
+            return;
+        }
+
         {
             std::lock_guard lock(collector_thread_mutex);
             if (collector_thread.joinable())
@@ -129,7 +153,7 @@ namespace DB
 
         try
         {
-            pool.wait();
+            pool->wait();
         }
         catch (...)
         {
@@ -138,14 +162,50 @@ namespace DB
     }
 
 
+    void ParallelFormattingOutputFormat::writeNextUnit()
+    {
+        auto & unit = processing_units[collector_unit_number % processing_units.size()];
+        chassert(unit.status == READY_TO_READ);
+
+        /// Use this copy to after notification to stop the execution.
+        auto copy_of_unit_type = unit.type;
+
+        /// Do main work here.
+        out.write(unit.segment.data(), unit.actual_memory_size);
+
+        if (auto_flush || need_flush.exchange(false) || unit.type == ProcessingUnitType::FINALIZE)
+            out.next();
+
+        if (workers)
+            encoding_runner->returnBuffer(std::move(unit.segment));
+
+        ++collector_unit_number;
+        rows_collected += unit.rows_num;
+
+        {
+            /// Notify other threads.
+            std::lock_guard lock(mutex);
+            unit.status = READY_TO_INSERT;
+            writer_condvar.notify_all();
+        }
+
+        if (copy_of_unit_type == ProcessingUnitType::START)
+            collected_prefix = true;
+        else if (copy_of_unit_type == ProcessingUnitType::PLAIN_FINISH)
+            collected_suffix = true;
+        else if (copy_of_unit_type == ProcessingUnitType::FINALIZE)
+            collected_finalize = true;
+    }
+
+
     void ParallelFormattingOutputFormat::collectorThreadFunction()
     {
         try
         {
-            while (!emergency_stop)
+            /// We can exit only after writing last piece of data to out buffer.
+            while (!emergency_stop && !collected_finalize)
             {
-                const auto current_unit_number = collector_unit_number % processing_units.size();
-                auto & unit = processing_units[current_unit_number];
+                const auto & unit = processing_units[collector_unit_number % processing_units.size()];
 
                 {
                     std::unique_lock<std::mutex> lock(mutex);
@@ -156,41 +216,7 @@ namespace DB
                 if (emergency_stop)
                     break;
 
-                chassert(unit.status == READY_TO_READ);
-
-                /// Use this copy to after notification to stop the execution.
-                auto copy_of_unit_type = unit.type;
-
-                /// Do main work here.
-                out.write(unit.segment.data(), unit.actual_memory_size);
-
-                if (auto_flush || need_flush.exchange(false) || unit.type == ProcessingUnitType::FINALIZE)
-                    out.next();
-
-                ++collector_unit_number;
-                rows_collected += unit.rows_num;
-
-                {
-                    /// Notify other threads.
-                    std::lock_guard lock(mutex);
-                    unit.status = READY_TO_INSERT;
-                    writer_condvar.notify_all();
-                }
-
-                if (copy_of_unit_type == ProcessingUnitType::START)
-                {
-                    collected_prefix = true;
-                }
-                else if (copy_of_unit_type == ProcessingUnitType::PLAIN_FINISH)
-                {
-                    collected_suffix = true;
-                }
-                /// We can exit only after writing last piece of data to out buffer.
-                else if (copy_of_unit_type == ProcessingUnitType::FINALIZE)
-                {
-                    collected_finalize = true;
-                    break;
-                }
+                writeNextUnit();
             }
             collector_finished.set();
         }
@@ -201,12 +227,93 @@ namespace DB
         }
     }
 
-    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number, size_t first_row_num)
+
+    bool ParallelFormattingOutputFormat::canWriteNextUnit() const
+    {
+        return !is_writing && processing_units[collector_unit_number % processing_units.size()].status == READY_TO_READ;
+    }
+
+    bool ParallelFormattingOutputFormat::hasTask() const
+    {
+        return canWriteNextUnit() || formatter_unit_number < writer_unit_number;
+    }
+
+    bool ParallelFormattingOutputFormat::runTask()
+    {
+        size_t unit_to_format = 0;
+        bool write = false;
+
+        {
+            std::lock_guard lock(mutex);
+            if (emergency_stop || !hasTask())
+                return false;
+
+            /// Write first, it frees the memory.
+            write = canWriteNextUnit();
+            if (write)
+                is_writing = true;
+            else
+                unit_to_format = formatter_unit_number++;
+        }
+
+        if (!write)
+        {
+            formatterThreadFunction(unit_to_format % processing_units.size());
+            return true;
+        }
+
+        try
+        {
+            writeNextUnit();
+        }
+        catch (...)
+        {
+            onBackgroundException();
+        }
+
+        std::lock_guard lock(mutex);
+        is_writing = false;
+        writer_condvar.notify_all();
+        return true;
+    }
+
+    void ParallelFormattingOutputFormat::runTasks()
+    {
+        while (runTask())
+            ;
+    }
+
+    template <typename Predicate>
+    void ParallelFormattingOutputFormat::waitFor(Predicate ready)
+    {
+        while (true)
+        {
+            bool done = false;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                writer_condvar.wait(lock, [&]() TSA_REQUIRES(mutex)
+                {
+                    done = ready() || emergency_stop;
+                    return done || (workers && hasTask());
+                });
+            }
+
+            if (done)
+                return;
+            runTask();
+        }
+    }
+
+
+    void ParallelFormattingOutputFormat::formatterThreadFunction(size_t current_unit_number)
     {
         try
         {
             auto & unit = processing_units[current_unit_number];
             chassert(unit.status == READY_TO_FORMAT);
+
+            if (workers)
+                unit.segment = encoding_runner->takeBuffer();
 
             /// We want to preallocate memory buffer (increase capacity)
             /// and put the pointer at the beginning of the buffer
@@ -219,7 +326,7 @@ namespace DB
             unit.segment.resize(0);
 
             auto formatter = internal_formatter_creator(out_buffer);
-            formatter->setRowsReadBefore(first_row_num);
+            formatter->setRowsReadBefore(unit.first_row_num);
             formatter->setException(exception_message);
 
             switch (unit.type)
