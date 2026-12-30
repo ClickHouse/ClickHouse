@@ -1,0 +1,11 @@
+A view over a stream
+1
+A view over a table
+A parameterized view over a stream
+1
+The columns of a view over a stream are taken in a session with extremes
+1
+
+1
+1
+A query over a subquery that reads a stream is checked when a view is created
