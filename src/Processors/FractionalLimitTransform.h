@@ -42,7 +42,7 @@ private:
     UInt64 limit_rows = 0;
 
     bool with_ties;
-    const SortDescription limit_with_ties_sort_description;
+    PositionalSortDescription limit_with_ties_sort_description;
 
     Chunk ties_last_row; /// for WITH TIES, contains only sort columns
     VectorWithMemoryTracking<size_t> sort_key_positions;
@@ -106,7 +106,7 @@ public:
         UInt64 offset_ = 0,
         size_t num_streams = 1,
         bool with_ties_ = false,
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {});
 
     String getName() const override { return "FractionalLimit"; }
 
