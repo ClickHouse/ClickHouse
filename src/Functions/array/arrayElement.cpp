@@ -3767,7 +3767,8 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
     }
 
     /// A result of small elements would be expanded again.
-    if (isLazyReplicationUseful(col_array->getDataPtr()))
+    /// For a NULL index and a result that cannot be NULL, the number under the NULL is used, and it can differ between "equal" indexes.
+    if (isLazyReplicationUseful(col_array->getDataPtr()) && !(args[1].type->isNullable() && !result_type->isNullable()))
         if (auto res = tryExecuteReplicatedWithOneIndexPerArray(args, result_type, input_rows_count))
             return res;
 

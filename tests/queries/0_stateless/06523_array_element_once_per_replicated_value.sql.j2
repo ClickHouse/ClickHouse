@@ -78,6 +78,11 @@ SETTINGS enable_lazy_columns_replication = {{ lazy }};
 SELECT i, id, values[position], values[nullIf(position, 2)], values[[position, 1]], values[i], nullable[i]
 FROM (SELECT *, i FROM arrays ARRAY JOIN [1, 2, 3] AS i ORDER BY i, id DESC LIMIT 100) ORDER BY i, id DESC
 SETTINGS enable_lazy_columns_replication = {{ lazy }}, query_plan_optimize_lazy_materialization = 0;
+
+-- A NULL index and a result that cannot be NULL: the number under the NULL is used, it is 1 and 2 here.
+SELECT i, arr[if(i = 1, nullIf(i, 1), nullIf(i, 2))]
+FROM (SELECT [[toString(number)], [toString(number + 1)]] AS arr FROM numbers(1)) ARRAY JOIN [1, 2] AS i ORDER BY i
+SETTINGS enable_lazy_columns_replication = {{ lazy }}, compile_expressions = 0;
 {% endfor %}
 DROP TABLE maps;
 DROP TABLE arrays;
