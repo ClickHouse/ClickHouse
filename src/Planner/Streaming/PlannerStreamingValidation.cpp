@@ -77,8 +77,12 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
 void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const SelectQueryOptions & select_query_options)
 {
     const auto & query_node = query_tree->as<QueryNode &>();
+    const auto & join_tree = query_node.getJoinTreeNode();
     const auto & settings = query_node.getContext()->getSettingsRef();
 
+    auto join_tree_type = join_tree->getNodeType();
+    rejectIf(join_tree_type == QueryTreeNodeType::JOIN || join_tree_type == QueryTreeNodeType::CROSS_JOIN, "JOIN");
+    rejectIf(join_tree_type == QueryTreeNodeType::ARRAY_JOIN, "ARRAY JOIN");
     rejectIf(queryHasWithTotalsInAnySubqueryInJoinTree(query_tree), "WITH TOTALS in a subquery");
 
     bool has_correlated_subquery = false;
@@ -116,6 +120,7 @@ void validateStreamingUnionNode(const QueryTreeNodePtr & query_tree, const Selec
     rejectIf(union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT, "INTERSECT or EXCEPT");
     rejectIf(settings[Setting::use_query_cache], "The setting use_query_cache");
     rejectIf(select_query_options.to_stage != QueryProcessingStage::Complete, "A processing stage other than Complete");
+    rejectIf(select_query_options.build_logical_plan, "A logical plan for another server");
 }
 
 void validateStreamingReadStage(QueryProcessingStage::Enum from_stage)

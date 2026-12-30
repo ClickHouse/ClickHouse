@@ -112,12 +112,13 @@
 #include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
-#include <Planner/Streaming/PlannerStreamingQuery.h>
-#include <Planner/Streaming/PlannerStreamingUnion.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Streaming/PlannerStreamingValidation.h>
 #include <Planner/Utils.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <ranges>
 
 
 namespace ProfileEvents
@@ -288,6 +289,13 @@ void applyAnalysisFilters(const PlannerContextPtr & planner_context, const Selec
             }
         }
     }
+}
+
+SharedHeaders getHeaders(const VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> & query_plans)
+{
+    return query_plans
+        | std::views::transform([](const auto & query_plan) { return query_plan->getCurrentHeader(); })
+        | std::ranges::to<SharedHeaders>();
 }
 
 /// Extend lifetime of query context, storages, and table locks
@@ -970,11 +978,7 @@ void Planner::buildPlanForUnionNode()
     }
 
     auto query_plans = buildPlansOfUnionArms();
-
-    SharedHeaders query_plans_headers;
-    query_plans_headers.reserve(query_plans.size());
-    for (const auto & plan : query_plans)
-        query_plans_headers.push_back(plan->getCurrentHeader());
+    auto query_plans_headers = getHeaders(query_plans);
 
     Block union_common_header = buildCommonHeaderForUnion(
         query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
@@ -1089,8 +1093,37 @@ void Planner::buildPlanForStreamingUnionNode()
 {
     validateStreamingUnionNode(query_tree, select_query_options);
 
+    const auto & union_node = query_tree->as<UnionNode &>();
+    const auto & query_context = planner_context->getQueryContext();
+    const auto union_mode = union_node.getUnionMode();
+
     auto query_plans = buildPlansOfUnionArms();
-    buildStreamingUnionPlan(query_plan, std::move(query_plans), query_tree, planner_context, select_query_options);
+    auto query_plans_headers = getHeaders(query_plans);
+
+    Block union_common_header = buildCommonHeaderForUnion(
+        query_plans_headers, union_mode, union_node.getContext()->getSettingsRef()[Setting::use_variant_as_common_type]);
+    addConvertingToCommonHeaderActionsIfNeeded(query_plans, union_common_header, query_plans_headers, query_context);
+
+    auto union_step = std::make_unique<UnionStep>(std::move(query_plans_headers), getEffectiveMaxThreads(*query_context), /*allow_narrowing=*/ false);
+    query_plan.unitePlans(std::move(union_step), std::move(query_plans));
+
+    if (union_mode == SelectUnionMode::UNION_DISTINCT)
+    {
+        auto distinct_step = std::make_unique<DistinctStep>(
+            query_plan.getCurrentHeader(),
+            DistinctStep::Settings(query_context->getSettingsRef()),
+            /*limit_hint=*/ 0,
+            query_plan.getCurrentHeader()->getNames(),
+            /*pre_distinct=*/ false);
+
+        query_plan.addStep(std::move(distinct_step));
+    }
+
+    if (!select_query_options.only_analyze)
+    {
+        auto materialized_ctes = collectMaterializedCTEs(query_tree, select_query_options);
+        addBuildSubqueriesForMaterializedCTEsIfNeeded(query_plan, select_query_options, materialized_ctes);
+    }
 }
 
 VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> Planner::buildPlansOfUnionArms()
@@ -1882,7 +1915,8 @@ void Planner::buildPlanForStreamingQueryNode()
     checkStoragesSupportTransactions(planner_context);
     applyAnalysisFilters(planner_context, select_query_options);
 
-    auto join_tree_query_plan = buildStreamingJoinTreePlan(query_tree, select_query_info, select_query_options, planner_context);
+    auto top_level_identifiers = collectTopLevelColumnIdentifiers(query_tree, planner_context);
+    auto join_tree_query_plan = buildJoinTreeQueryPlan(query_tree, select_query_info, select_query_options, top_level_identifiers, planner_context);
     validateStreamingReadStage(join_tree_query_plan.stage);
 
     query_plan = std::move(join_tree_query_plan.query_plan);
@@ -1908,15 +1942,43 @@ void Planner::buildPlanForStreamingQueryNode()
         query_processing_info,
         join_tree_query_plan.source_constants);
 
-    buildStreamingPlan(
-        query_plan,
-        planner_context,
-        expression_analysis_result,
-        useful_sets,
-        query_tree,
-        select_query_options,
-        query_analysis_result,
-        materialized_ctes);
+    auto & projection = expression_analysis_result.getProjection();
+
+    /// A streaming query has no joins, so none of its steps evaluates an `IN` with one.
+    if (expression_analysis_result.hasWhere())
+        addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ false);
+
+    if (expression_analysis_result.hasAggregation())
+        addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+
+    if (expression_analysis_result.hasHaving())
+        addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);
+
+    addExpressionStep(planner_context, query_plan, projection.projection_actions, projection.correlated_subtrees, select_query_options, "Projection", useful_sets, /*allow_in_to_join=*/ false);
+
+    if (query_node.isDistinct())
+        addDistinctStep(query_plan, query_analysis_result, planner_context, projection.projection_column_names, query_node, /*before_order=*/ false, /*pre_distinct=*/ false);
+
+    if (expression_analysis_result.hasLimitBy())
+    {
+        auto & limit_by = expression_analysis_result.getLimitBy();
+        addExpressionStep(planner_context, query_plan, limit_by.before_limit_by_actions, {}, select_query_options, "Before LIMIT BY", useful_sets, /*allow_in_to_join=*/ false);
+        addLimitByStep(query_plan, limit_by, query_analysis_result, planner_context, query_node, /*do_not_skip_offset=*/ false);
+    }
+
+    if (query_node.hasLimit())
+        addLimitStep(query_plan, query_analysis_result, planner_context, query_node);
+    else if (query_node.hasOffset())
+        addOffsetStep(query_plan, query_analysis_result);
+
+    addExpressionStep(planner_context, query_plan, projection.project_names_actions, {}, select_query_options, "Project names", useful_sets, /*allow_in_to_join=*/ false);
+    addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
+
+    if (!select_query_options.only_analyze)
+    {
+        addBuildSubqueriesForSetsStepIfNeeded(query_plan, select_query_options, planner_context, useful_sets);
+        addBuildSubqueriesForMaterializedCTEsIfNeeded(query_plan, select_query_options, materialized_ctes);
+    }
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
 }

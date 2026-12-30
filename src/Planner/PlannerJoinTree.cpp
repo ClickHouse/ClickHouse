@@ -63,6 +63,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 
@@ -203,7 +204,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int ILLEGAL_PREWHERE;
-    extern const int ILLEGAL_STREAM;
     extern const int PARAMETER_OUT_OF_BOUND;
     extern const int TOO_MANY_COLUMNS;
     extern const int UNSUPPORTED_METHOD;
@@ -2195,85 +2195,6 @@ void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePt
 namespace
 {
 
-void addColumnsRenameStep(
-    QueryPlan & query_plan,
-    const TableExpressionData & table_expression_data,
-    const SelectQueryOptions & select_query_options,
-    const TableNode * table_node,
-    bool is_single_table_expression)
-{
-    ActionsDAG rename_actions_dag(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
-    ActionsDAG::NodeRawConstPtrs updated_actions_dag_outputs;
-
-    for (auto & output_node : rename_actions_dag.getOutputs())
-    {
-        if (select_query_options.ignore_rename_columns)
-        {
-            /// In case of plan serialization, only storage source column names are required.
-            /// Still, Interpreter up to FetchColumns is created for this (to support distributed over distributed).
-            /// Apparently, FetchColumns returns not the source columns, but identifiers (with prefix e.g. __table1.)
-            /// So, here (under the special option) we rename back. Hopefully this will be removed someday.
-            const auto * column_name = table_expression_data.getColumnNameOrNull(output_node->result_name);
-            if (!column_name)
-                updated_actions_dag_outputs.push_back(output_node);
-            else
-                updated_actions_dag_outputs.push_back(&rename_actions_dag.addAlias(*output_node, *column_name));
-        }
-        else
-        {
-            const bool is_stream_column = isStreamColumnName(output_node->result_name);
-            const bool is_table_expression_column = table_expression_data.hasColumn(output_node->result_name);
-            if (is_single_table_expression && is_stream_column && !is_table_expression_column)
-            {
-                updated_actions_dag_outputs.push_back(output_node);
-                continue;
-            }
-
-            const auto * column_identifier = table_expression_data.getColumnIdentifierOrNull(output_node->result_name);
-            if (!column_identifier)
-            {
-                /// This is needed only for distributed over distributed case with plan serialization as well.
-                /// StorageDistributed::read apparently returns column identifiers instead of column names for
-                /// to_stage == QueryProcessingStage::FetchColumns (unlike other storages, which do not aware about identifiers).
-                /// So, we do not rename but just pass names as is.
-                ///
-                /// Overall, IStorage::read    -> FetchColumns returns normal column names (except Distributed, which is inconsistent)
-                /// Interpreter::getQueryPlan  -> FetchColumns returns identifiers (why?) and this the reason for the bug ^ in Distributed
-                /// Hopefully there is no other case when we read from Distributed up to FetchColumns.
-                if (table_node && table_node->getStorage()->isRemote() && select_query_options.to_stage == QueryProcessingStage::FetchColumns)
-                    updated_actions_dag_outputs.push_back(output_node);
-            }
-            else
-                updated_actions_dag_outputs.push_back(&rename_actions_dag.addAlias(*output_node, *column_identifier));
-        }
-    }
-
-    rename_actions_dag.getOutputs() = std::move(updated_actions_dag_outputs);
-
-    auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions_dag));
-    rename_step->setStepDescription(select_query_options.ignore_rename_columns
-        ? "Change column identifiers to column names"
-        : "Change column names to column identifiers");
-
-    query_plan.addStep(std::move(rename_step));
-}
-
-NameSet getSourceConstants(const QueryPlan & query_plan, const TableExpressionData & table_expression_data)
-{
-    NameSet source_constants;
-    for (const auto & column : query_plan.getCurrentHeader()->getColumnsWithTypeAndName())
-    {
-        if (!column.column || !isColumnConst(*column.column))
-            continue;
-        const auto * original_name = table_expression_data.getColumnNameOrNull(column.name);
-        if (original_name && table_expression_data.hasAliasColumn(*original_name))
-            continue;
-        source_constants.insert(column.name);
-    }
-
-    return source_constants;
-}
-
 JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_expression,
     const QueryTreeNodePtr & parent_join_tree,
     const SelectQueryInfo & select_query_info,
@@ -2763,7 +2684,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                      && settings[Setting::optimize_trivial_view_pushdown_to_distributed]
                                      && !settings[Setting::distributed_group_by_no_merge]
                                      && !select_query_options.build_logical_plan
-                                     && !is_prewhere_on_view)
+                                     && !is_prewhere_on_view
+                                     && !table_expression_query_info.isStream())
                     ? typeid_cast<const StorageView *>(storage.get())
                     : nullptr;
                 if (view)
@@ -3614,7 +3536,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     }
     else if (query_node || union_node)
     {
-        if (select_query_options.only_analyze)
+        if (select_query_options.only_analyze && !isUnboundedStream(table_expression))
         {
             auto projection_columns = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
             Block source_header;
@@ -3678,7 +3600,60 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     /// matches the produced header by source column name.
     if (till_stage == QueryProcessingStage::FetchColumns || select_query_options.ignore_rename_columns)
     {
-        addColumnsRenameStep(query_plan, table_expression_data, select_query_options, table_node, is_single_table_expression);
+        ActionsDAG rename_actions_dag(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+        ActionsDAG::NodeRawConstPtrs updated_actions_dag_outputs;
+
+        for (auto & output_node : rename_actions_dag.getOutputs())
+        {
+            if (select_query_options.ignore_rename_columns)
+            {
+                /// In case of plan serialization, only storage source column names are required.
+                /// Still, Interpreter up to FetchColumns is created for this (to support distributed over distributed).
+                /// Apparently, FetchColumns returns not the source columns, but identifiers (with prefix e.g. __table1.)
+                /// So, here (under the special option) we rename back. Hopefully this will be removed someday.
+                const auto * column_name = table_expression_data.getColumnNameOrNull(output_node->result_name);
+                if (!column_name)
+                    updated_actions_dag_outputs.push_back(output_node);
+                else
+                    updated_actions_dag_outputs.push_back(&rename_actions_dag.addAlias(*output_node, *column_name));
+            }
+            else
+            {
+                const bool is_stream_column = isStreamColumnName(output_node->result_name);
+                const bool is_table_expression_column = table_expression_data.hasColumn(output_node->result_name);
+                if (is_single_table_expression && is_stream_column && !is_table_expression_column)
+                {
+                    updated_actions_dag_outputs.push_back(output_node);
+                    continue;
+                }
+
+                const auto * column_identifier = table_expression_data.getColumnIdentifierOrNull(output_node->result_name);
+                if (!column_identifier)
+                {
+                    /// This is needed only for distributed over distributed case with plan serialization as well.
+                    /// StorageDistributed::read apparently returns column identifiers instead of column names for
+                    /// to_stage == QueryProcessingStage::FetchColumns (unlike other storages, which do not aware about identifiers).
+                    /// So, we do not rename but just pass names as is.
+                    ///
+                    /// Overall, IStorage::read    -> FetchColumns returns normal column names (except Distributed, which is inconsistent)
+                    /// Interpreter::getQueryPlan  -> FetchColumns returns identifiers (why?) and this the reason for the bug ^ in Distributed
+                    /// Hopefully there is no other case when we read from Distributed up to FetchColumns.
+                    if (table_node && table_node->getStorage()->isRemote() && select_query_options.to_stage == QueryProcessingStage::FetchColumns)
+                        updated_actions_dag_outputs.push_back(output_node);
+                }
+                else
+                    updated_actions_dag_outputs.push_back(&rename_actions_dag.addAlias(*output_node, *column_identifier));
+            }
+        }
+
+        rename_actions_dag.getOutputs() = std::move(updated_actions_dag_outputs);
+
+        auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions_dag));
+        rename_step->setStepDescription(select_query_options.ignore_rename_columns
+            ? "Change column identifiers to column names"
+            : "Change column names to column identifiers");
+
+        query_plan.addStep(std::move(rename_step));
     }
     else if (!is_trivial_count_applied)
     {
@@ -3742,7 +3717,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     /// Collect constants the storage actually returned, so the chain keeps them flowing (a shard must
     /// deliver every constant the initiator expects). ALIAS columns are excluded — re-creatable from
     /// their expression, propagated to the shard via AST (header is already renamed to identifiers).
-    NameSet source_constants = getSourceConstants(query_plan, table_expression_data);
+    NameSet source_constants;
+    for (const auto & column : query_plan.getCurrentHeader()->getColumnsWithTypeAndName())
+    {
+        if (!column.column || !isColumnConst(*column.column))
+            continue;
+        const auto * original_name = table_expression_data.getColumnNameOrNull(column.name);
+        if (original_name && table_expression_data.hasAliasColumn(*original_name))
+            continue;
+        source_constants.insert(column.name);
+    }
 
     return JoinTreeQueryPlan{
         .query_plan = std::move(query_plan),
@@ -4702,83 +4686,6 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
             query_plans_stack.size());
 
     return std::move(query_plans_stack.back());
-}
-
-namespace
-{
-
-JoinTreeQueryPlan buildStreamingSubqueryPlan(
-    const QueryTreeNodePtr & subquery,
-    const SelectQueryInfo & select_query_info,
-    const SelectQueryOptions & select_query_options,
-    PlannerContextPtr & planner_context)
-{
-    auto & table_expression_data = planner_context->getTableExpressionDataOrThrow(subquery);
-
-    auto subquery_options = select_query_options.subquery();
-    Planner subquery_planner(subquery, subquery_options, planner_context->getGlobalPlannerContext());
-    subquery_planner.addStorageLimits(*select_query_info.storage_limits);
-    subquery_planner.buildQueryPlanIfNeeded();
-
-    JoinTreeQueryPlan result;
-    result.stage = QueryProcessingStage::FetchColumns;
-    result.query_node_to_plan_step_mapping = subquery_planner.getQueryNodeToPlanStepMapping();
-    result.query_plan = std::move(subquery_planner).extractQueryPlan();
-
-    auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();
-    if (!alias_column_expressions.empty())
-        result.query_plan.addStep(createComputeAliasColumnsStep(alias_column_expressions, result.query_plan.getCurrentHeader()));
-
-    addColumnsRenameStep(result.query_plan, table_expression_data, select_query_options, /*table_node=*/ nullptr, /*is_single_table_expression=*/ true);
-    result.source_constants = getSourceConstants(result.query_plan, table_expression_data);
-
-    return result;
-}
-
-}
-
-JoinTreeQueryPlan buildStreamingJoinTreePlan(
-    const QueryTreeNodePtr & query_node,
-    const SelectQueryInfo & select_query_info,
-    const SelectQueryOptions & select_query_options,
-    PlannerContextPtr & planner_context)
-{
-    auto & query_node_typed = query_node->as<QueryNode &>();
-    const auto & join_tree_node = query_node_typed.getJoinTreeNode();
-
-    switch (join_tree_node->getNodeType())
-    {
-        case QueryTreeNodeType::TABLE:
-        case QueryTreeNodeType::TABLE_FUNCTION:
-        {
-            prepareBuildQueryPlanForTableExpression(join_tree_node, select_query_options, planner_context);
-
-            return buildQueryPlanForTableExpression(
-                query_node_typed.getJoinTreeNodeTyped(),
-                join_tree_node,
-                select_query_info,
-                select_query_options,
-                planner_context,
-                /*is_single_table_expression=*/ true,
-                /*wrap_read_columns_in_subquery=*/ false,
-                query_node_typed.getPrewhere());
-        }
-        case QueryTreeNodeType::QUERY:
-        case QueryTreeNodeType::UNION:
-        {
-            prepareBuildQueryPlanForTableExpression(join_tree_node, select_query_options, planner_context);
-
-            return buildStreamingSubqueryPlan(join_tree_node, select_query_info, select_query_options, planner_context);
-        }
-        case QueryTreeNodeType::JOIN:
-        case QueryTreeNodeType::CROSS_JOIN:
-            throw Exception(ErrorCodes::ILLEGAL_STREAM, "JOIN is not supported over an unbounded STREAM");
-        case QueryTreeNodeType::ARRAY_JOIN:
-            throw Exception(ErrorCodes::ILLEGAL_STREAM, "ARRAY JOIN is not supported over an unbounded STREAM");
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Unexpected node {} in the join tree of a query over an unbounded stream", join_tree_node->getNodeTypeName());
-    }
 }
 
 }
