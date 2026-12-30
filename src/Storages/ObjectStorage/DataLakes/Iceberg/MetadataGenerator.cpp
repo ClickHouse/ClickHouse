@@ -114,7 +114,7 @@ void setSnapshotTotals(
 
 constexpr UInt32 max_iceberg_decimal_precision = 38;
 
-bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var new_type)
+bool checkValidSchemaEvolution(const Poco::Dynamic::Var & old_type, const Poco::Dynamic::Var & new_type)
 {
     /// A primitive type is a string, such as "long" or "decimal(9, 2)". A nested type is an object; changing it is not supported.
     if (!old_type.isString() || !new_type.isString())
