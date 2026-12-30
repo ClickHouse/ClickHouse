@@ -33,7 +33,7 @@ local_with_fpc_default --query "SELECT count() FROM legacy"
 # A refresh of a refreshable materialized view recreates its target from the stored definition. Tables stored with
 # such a codec as the config default, an explicit default or a TTL recompression codec, or with a codec that needed
 # a setting at CREATE, are refreshed after a restart.
-local_with_fpc_default --allow_suspicious_codecs 1 --enable_t64_codec_mask_variants 1 --multiquery --query "
+local_with_fpc_default --allow_suspicious_codecs 1 --allow_suspicious_ttl_expressions 1 --enable_t64_codec_mask_variants 1 --multiquery --query "
     CREATE DATABASE rmv ENGINE = Atomic;
     CREATE TABLE rmv.config_default (f Float64) ENGINE = MergeTree ORDER BY tuple();
     CREATE TABLE rmv.explicit_default (f Float64) ENGINE = MergeTree ORDER BY tuple() SETTINGS default_compression_codec = 'FPC';
@@ -68,5 +68,20 @@ local_with_fpc_default --query "SELECT engine_full LIKE '%RECOMPRESS CODEC(T64, 
 # The query of the view is still checked against the settings of the refresh.
 local_with_fpc_default --multiquery --query "SYSTEM REFRESH VIEW rmv.ratio_mv; SYSTEM WAIT VIEW rmv.ratio_mv;" 2>&1 \
     | grep -o -m1 'enable_t64_codec_mask_variants'
+
+# `T64` cannot compress without a data type, so as the config default of the marks codec it is rejected at CREATE. The tables
+# that take it from the config still load, a refresh still recreates its target, and a backup of such a table is restored.
+function local_with_t64_marks()
+{
+    $CLICKHOUSE_LOCAL --path "$dir" "$@" -- --merge_tree.marks_compression_codec=T64 --merge_tree.compress_marks=0
+}
+
+local_with_t64_marks --allow_suspicious_codecs 1 --query "CREATE TABLE t64_marks (x UInt64) ENGINE = MergeTree ORDER BY x" 2>&1 \
+    | grep -o -m1 'BAD_ARGUMENTS'
+local_with_t64_marks --multiquery --query "SYSTEM REFRESH VIEW rmv.gated_mv; SYSTEM WAIT VIEW rmv.gated_mv; SELECT count() FROM rmv.gated;"
+local_with_t64_marks --multiquery --query "
+    BACKUP TABLE t TO Memory('b') FORMAT Null;
+    RESTORE TABLE t AS restored FROM Memory('b') FORMAT Null;
+    SELECT 'restored', count() FROM restored;"
 
 rm -rf "$dir"

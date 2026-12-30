@@ -100,6 +100,8 @@ protected:
 
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
+    /// An instance created without a column type can only decompress.
+    [[nodiscard]] bool requiresColumnTypeToCompress() const override { return !type_idx; }
     [[nodiscard]] std::string_view getVariantGateSettingName() const override
     {
         return isMaskVariant(variant) ? MASK_VARIANTS_GATE_SETTING_NAME : std::string_view{};
