@@ -50,10 +50,13 @@ public:
 
     [[nodiscard]] bool existsTable(const std::string & database_name, const std::string & table_name) const override;
 
-    /// Glue databases form a single flat level, while Glue table names may contain dots
-    /// (e.g. Confluent Tableflow names a table after its Kafka topic, and topic names often contain dots),
-    /// so the database name is everything before the first dot.
+    /// Glue databases form a single flat level, but both database and table names may contain
+    /// dots (e.g. Confluent Tableflow names a table after its Kafka topic, and topic names often
+    /// contain dots), so a composite name with more than one dot is resolved against the catalog;
+    /// a name matching several existing tables throws instead of silently targeting one of them.
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const override;
+
+    [[nodiscard]] Namespaces namespaceCandidatesForTableName(const std::string & name) const override;
 
     void getTableMetadata(
         const std::string & database_name,
@@ -114,6 +117,8 @@ public:
     static Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata_object);
 
 private:
+    [[nodiscard]] bool existsDatabase(const std::string & database_name) const;
+
     /// Updates `metadata_location` and columns while preserving the rest of the Glue table `existing`.
     /// Columns are rebuilt from `new_schema` if given, otherwise from the current schema of `new_metadata`.
     static Aws::Glue::Model::TableInput buildUpdatedTableInput(

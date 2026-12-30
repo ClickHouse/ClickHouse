@@ -253,14 +253,22 @@ public:
     /// Split a composite table name, as produced by listing (`namespace.table`), back into
     /// (namespace, table). The split convention is defined by the catalog: the default splits at
     /// the last dot, which suits catalogs with nested namespaces (e.g. Iceberg REST). Catalogs
-    /// with a flat single-level namespace whose table names may contain dots override it to split
-    /// at the first dot (e.g. Glue, where Confluent Tableflow names tables after Kafka topics,
-    /// so a table named `a.b` in database `db` is listed as `db.a.b`).
+    /// whose table names may contain dots override it (e.g. Glue, where Confluent Tableflow
+    /// names tables after Kafka topics, so a table named `a.b` in database `db` is listed as
+    /// `db.a.b`) and may resolve an ambiguous name against the catalog, so the override may
+    /// throw on a name that matches several existing tables.
     /// Returns nothing if `name` has no namespace part.
     [[nodiscard]] virtual std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const;
 
     /// Same as tryParseTableName, but throws if `name` has no namespace part.
     [[nodiscard]] std::pair<std::string, std::string> parseTableName(const std::string & name) const;
+
+    /// Candidate namespaces that can hold a table listed under the composite `name`: a cheap,
+    /// network-free superset used to prune listing for a `name` equality/IN predicate, where an
+    /// ambiguous name must yield the rows of every interpretation rather than resolve to one.
+    /// The default is the namespace of the default split; catalogs with ambiguous composite
+    /// names return every candidate. Empty if `name` has no namespace part.
+    [[nodiscard]] virtual Namespaces namespaceCandidatesForTableName(const std::string & name) const;
 
     /// Check that a table exists in a given namespace.
     [[nodiscard]] virtual bool existsTable(

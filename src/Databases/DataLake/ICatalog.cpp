@@ -479,10 +479,11 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
             std::set<std::string> namespaces;
             for (const auto & value : filter.values)
             {
-                const auto parsed = tryParseTableName(value);
-                if (!parsed)
+                auto candidates = namespaceCandidatesForTableName(value);
+                if (candidates.empty())
                     return getTables();
-                namespaces.emplace(parsed->first);
+                for (auto & candidate : candidates)
+                    namespaces.emplace(std::move(candidate));
             }
 
             CatalogTables result;
@@ -538,6 +539,14 @@ std::pair<std::string, std::string> ICatalog::parseTableName(const std::string &
     if (!result)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
     return *result;
+}
+
+ICatalog::Namespaces ICatalog::namespaceCandidatesForTableName(const std::string & name) const
+{
+    const auto parsed = DataLake::tryParseTableName(name);
+    if (!parsed)
+        return {};
+    return {parsed->first};
 }
 
 std::optional<std::string> ICatalog::getDefaultTableLocation(const std::string & /*namespace_name*/, const std::string & /*table_name*/) const

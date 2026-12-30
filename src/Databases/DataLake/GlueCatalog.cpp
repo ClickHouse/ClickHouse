@@ -366,15 +366,92 @@ bool GlueCatalog::existsTable(const std::string & database_name, const std::stri
     return tryGetTableMetadata(database_name, table_name, metadata);
 }
 
+bool GlueCatalog::existsDatabase(const std::string & database_name) const
+{
+    Aws::Glue::Model::GetDatabaseRequest request;
+    request.SetName(database_name);
+
+    auto outcome = glue_client->GetDatabase(request);
+    if (outcome.IsSuccess())
+        return true;
+
+    if (outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
+        return false;
+
+    throw DB::Exception(
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        "Exception calling GetDatabase for namespace {}: {}",
+        database_name, outcome.GetError().GetMessage());
+}
+
 std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableName(const std::string & name) const
 {
-    /// Glue databases form a single flat level, while Glue table names may contain dots,
-    /// so everything after the first dot is the table name.
-    auto pos = name.find('.');
-    if (pos == std::string::npos)
+    /// Glue databases form a single flat level, but both database and table names may contain
+    /// dots, so a composite name with more than one dot is ambiguous. Resolve it against the
+    /// catalog: keep the candidate splits whose database exists, and among several such splits
+    /// keep the one naming an existing table. Never silently pick between several existing
+    /// tables: an ambiguous name throws instead of targeting one of them.
+    std::vector<size_t> dots;
+    for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
+        dots.push_back(pos);
+
+    if (dots.empty())
         return std::nullopt;
 
-    return std::make_pair(name.substr(0, pos), name.substr(pos + 1));
+    const auto split_at = [&](size_t pos) { return std::make_pair(name.substr(0, pos), name.substr(pos + 1)); };
+
+    if (dots.size() == 1)
+        return split_at(dots[0]);
+
+    std::vector<std::pair<std::string, std::string>> with_database;
+    for (const auto pos : dots)
+    {
+        auto candidate = split_at(pos);
+        if (existsDatabase(candidate.first))
+            with_database.push_back(std::move(candidate));
+    }
+
+    /// No candidate database exists, so no interpretation can name an existing table. Split at
+    /// the first dot and let the caller report that the table (or its database) does not exist.
+    if (with_database.empty())
+        return split_at(dots[0]);
+
+    if (with_database.size() == 1)
+        return with_database[0];
+
+    std::vector<std::pair<std::string, std::string>> with_table;
+    for (const auto & candidate : with_database)
+    {
+        if (existsTable(candidate.first, candidate.second))
+            with_table.push_back(candidate);
+    }
+
+    if (with_table.size() == 1)
+        return with_table[0];
+
+    const auto & conflicting = with_table.empty() ? with_database : with_table;
+    std::string descriptions;
+    for (const auto & [database_name, table_name] : conflicting)
+    {
+        if (!descriptions.empty())
+            descriptions += ", ";
+        descriptions += fmt::format("table `{}` in database `{}`", table_name, database_name);
+    }
+    throw DB::Exception(
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        "Table name `{}` is ambiguous in the Glue catalog, it can mean: {}",
+        name, descriptions);
+}
+
+ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::string & name) const
+{
+    /// Every dot-separated prefix can be the database of a Glue composite name (see
+    /// tryParseTableName); listing a nonexistent database yields no tables, so the superset
+    /// costs no extra catalog calls.
+    Namespaces result;
+    for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
+        result.push_back(name.substr(0, pos));
+    return result;
 }
 
 bool GlueCatalog::tryGetTableMetadata(

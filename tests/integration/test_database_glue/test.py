@@ -2994,3 +2994,46 @@ def test_table_name_with_dots(started_cluster):
     assert num_rows == int(
         node.query(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
     )
+
+
+def test_database_name_with_dots(started_cluster):
+    node = started_cluster.instances["node1"]
+    test_ref = f"test_dotted_db_{uuid.uuid4()}"
+    outer_db = f"{test_ref}_ns"
+    dotted_db = f"{outer_db}.inner"
+
+    catalog = load_catalog_impl(started_cluster)
+
+    # A Glue database name may contain a dot too. While the composite name has a single
+    # interpretation, it must keep resolving to the dotted database.
+    catalog.create_namespace((dotted_db,))
+    table = catalog.create_table(
+        identifier=(dotted_db, "orders"),
+        schema=DEFAULT_SCHEMA,
+        location="s3://warehouse-glue/data",
+        partition_spec=DEFAULT_PARTITION_SPEC,
+        sort_order=DEFAULT_SORT_ORDER,
+    )
+    table.append(generate_arrow_data(10))
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+    full_name = f"{dotted_db}.orders"
+    assert 10 == int(node.query(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`"))
+    assert DEFAULT_CREATE_TABLE.format(CATALOG_NAME, dotted_db, "orders") == node.query(
+        f"SHOW CREATE TABLE {CATALOG_NAME}.`{full_name}`"
+    )
+
+    # The same composite name can also mean table `inner.orders` in database `<outer_db>`.
+    # Once both tables exist, the name must not silently pick either one.
+    catalog.create_namespace((outer_db,))
+    other = catalog.create_table(
+        identifier=(outer_db, "inner.orders"),
+        schema=DEFAULT_SCHEMA,
+        location="s3://warehouse-glue/data",
+        partition_spec=DEFAULT_PARTITION_SPEC,
+        sort_order=DEFAULT_SORT_ORDER,
+    )
+    other.append(generate_arrow_data(5))
+
+    error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
+    assert "ambiguous" in error, error
