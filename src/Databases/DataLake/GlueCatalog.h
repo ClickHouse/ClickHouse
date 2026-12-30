@@ -58,6 +58,8 @@ public:
 
     [[nodiscard]] Namespaces namespaceCandidatesForTableName(const std::string & name) const override;
 
+    [[nodiscard]] CatalogTables listTablesInNamespaceCandidate(const std::string & namespace_name) const override;
+
     void getTableMetadata(
         const std::string & database_name,
         const std::string & table_name,
@@ -117,7 +119,17 @@ public:
     static Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata_object);
 
 private:
-    [[nodiscard]] bool existsDatabase(const std::string & database_name) const;
+    enum class TableProbeResult
+    {
+        EXISTS,
+        NOT_FOUND,
+        /// The current role is not allowed to see the table; AWS does not reveal whether it exists.
+        DENIED,
+    };
+
+    /// A light GetTable that only classifies the outcome; used to resolve ambiguous composite
+    /// names (see tryParseTableName) without requiring permissions on speculative candidates.
+    [[nodiscard]] TableProbeResult probeTable(const std::string & database_name, const std::string & table_name) const;
 
     /// Updates `metadata_location` and columns while preserving the rest of the Glue table `existing`.
     /// Columns are rebuilt from `new_schema` if given, otherwise from the current schema of `new_metadata`.
@@ -147,7 +159,7 @@ private:
     DB::LoadingStrictnessLevel table_definition_mode;
 
     [[nodiscard]] DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
-    [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;
+    [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0, bool tolerate_access_denied = false) const;
     [[nodiscard]] CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
     void setCredentials(TableMetadata & metadata) const;
 

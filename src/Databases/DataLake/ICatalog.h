@@ -270,6 +270,13 @@ public:
     /// names return every candidate. Empty if `name` has no namespace part.
     [[nodiscard]] virtual Namespaces namespaceCandidatesForTableName(const std::string & name) const;
 
+    /// listTablesInNamespaceDirect for a namespace that is one of several candidates from
+    /// namespaceCandidatesForTableName. Such a candidate set is a speculative superset, so a
+    /// candidate the current role is not allowed to see contributes no rows instead of failing
+    /// the listing; the real namespace of the filtered name stays covered. The sole
+    /// interpretation of a name is never listed through this, so its errors surface.
+    [[nodiscard]] virtual CatalogTables listTablesInNamespaceCandidate(const std::string & namespace_name) const;
+
     /// Check that a table exists in a given namespace.
     [[nodiscard]] virtual bool existsTable(
         const std::string & namespace_naem,

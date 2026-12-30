@@ -19,6 +19,13 @@ FAULTS = {
 # Database name prefix whose `UpdateTable` is rejected with `ConcurrentModificationException` on a stale `VersionId`.
 VERSION_CHECKED_PREFIX = "cas_"
 
+# A database whose name starts with this prefix and contains no dot is denied for `GetDatabase`,
+# `GetTable`, `GetTables` and `UpdateTable`, simulating an IAM role scoped to a dotted database
+# `scoped_*.x` only: the proper prefixes of its composite names are outside the role's scope, and
+# AWS denies them without revealing whether they exist. The dotted database itself contains a dot,
+# so it is not denied.
+SCOPED_DENIED_PREFIX = "scoped_"
+
 DROPPED_HEADERS = {"connection", "keep-alive", "transfer-encoding", "content-length", "host", "server", "date"}
 
 injected = {}
@@ -86,6 +93,17 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             self.reply(200, b"{}", [("Content-Type", "application/json")])
             return
         target = self.headers.get("X-Amz-Target")
+        if target in ("AWSGlue.GetTable", "AWSGlue.GetTables", "AWSGlue.GetDatabase", "AWSGlue.UpdateTable"):
+            request = json.loads(body) if body else {}
+            database = request.get("Name", "") if target == "AWSGlue.GetDatabase" else request.get("DatabaseName", "")
+            if database.startswith(SCOPED_DENIED_PREFIX) and "." not in database:
+                count_fault(database)
+                operation = target.split(".")[1]
+                payload = json.dumps(
+                    {"__type": "AccessDeniedException", "message": f"Injected scoped-role denial for {operation}"}
+                ).encode()
+                self.reply(400, payload, [("Content-Type", "application/x-amz-json-1.1")])
+                return
         if target in ("AWSGlue.GetTable", "AWSGlue.UpdateTable"):
             database = json.loads(body).get("DatabaseName", "")
             with lock:

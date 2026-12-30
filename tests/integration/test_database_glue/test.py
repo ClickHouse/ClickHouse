@@ -3037,3 +3037,53 @@ def test_database_name_with_dots(started_cluster):
 
     error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
     assert "ambiguous" in error, error
+
+
+def test_dotted_database_scoped_role(started_cluster):
+    # An IAM role may be scoped to individual Glue databases and tables, so resolving a composite
+    # name must not require permissions on its other dot-prefixes. The proxy denies every Glue
+    # call naming the dot-free prefix `scoped_*` (see `SCOPED_DENIED_PREFIX`), like a role scoped
+    # to the dotted database only.
+    node = started_cluster.instances["node1"]
+    proxy = started_cluster.get_container_id("sts.us-east-1.amazonaws.com")
+    test_ref = f"scoped_{uuid.uuid4().hex}"
+    dotted_db = f"{test_ref}.inner"
+    db_name = f"glue_scoped_{uuid.uuid4().hex}"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace((dotted_db,))
+    table = catalog.create_table(
+        identifier=(dotted_db, "orders"),
+        schema=DEFAULT_SCHEMA,
+        location="s3://warehouse-glue/data",
+        partition_spec=DEFAULT_PARTITION_SPEC,
+        sort_order=DEFAULT_SORT_ORDER,
+    )
+    table.append(generate_arrow_data(10))
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    try:
+        # Lookup and filtered listing work with access to the actual database only.
+        full_name = f"{dotted_db}.orders"
+        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{full_name}`"))
+        assert (
+            node.query(
+                f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
+                f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
+            ).strip()
+            == full_name
+        )
+
+        # The denied prefix was probed and tolerated, not bypassed.
+        injected = int(
+            started_cluster.exec_in_container(
+                proxy, ["curl", "--fail", "-s", f"http://localhost:8081/injected/{test_ref}"]
+            )
+        )
+        assert injected >= 1
+
+        # A name every existing interpretation of which is denied must not be reported as absent.
+        error = node.query_and_get_error(f"SELECT count() FROM {db_name}.`{test_ref}.foo.bar`")
+        assert "access denied" in error, error
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
