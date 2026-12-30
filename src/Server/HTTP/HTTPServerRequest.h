@@ -8,7 +8,6 @@
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
-#include <config.h>
 
 #include <Poco/Net/HTTPServerSession.h>
 
@@ -22,6 +21,7 @@ class X509Certificate;
 class HTTPServerResponse;
 class ReadBufferFromPocoSocket;
 struct HTTPConnectionRegistration;
+struct TLSConnectionParameters;
 
 class HTTPServerRequest : public HTTPRequest
 {
@@ -51,14 +51,16 @@ public:
     /// Returns the server's address.
     const Poco::Net::SocketAddress & serverAddress() const { return server_address; }
 
-#if USE_SSL
     bool havePeerCertificate() const;
     X509Certificate peerCertificate() const;
-#endif
 
     /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
     /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
     std::string getTLSServerNameIndication() const;
+
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on this connection.
+    /// Empty if the connection is not secure.
+    TLSConnectionParameters getTLSConnectionParameters() const;
 
     bool canKeepAlive() const
     {
