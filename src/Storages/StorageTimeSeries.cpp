@@ -40,7 +40,6 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
-#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -679,10 +678,10 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
     if (!hasInnerTables())
         return;
 
-    /// The check of an inner table over the limit removes the `force_drop_table` flag. One flag allows the whole statement,
-    /// so the inner tables after that one are checked without the limit.
-    const String force_file = getContext()->getFlagsPath() + "force_drop_table";
-    ContextPtr check_context = query_context;
+    /// While the database is loading, its inner tables may be not found yet. They must not be skipped here,
+    /// because they are dropped without the limit after this check.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
+        database->waitDatabaseStarted();
 
     for (auto target_kind : getTargetKinds())
     {
@@ -691,14 +690,11 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
 
         if (auto inner_table = tryGetTargetTable(target_kind, query_context))
         {
-            bool force_file_existed = std::filesystem::exists(force_file);
-            inner_table->checkTableSizeBelowDropLimit(check_context);
-            if (force_file_existed && !std::filesystem::exists(force_file))
-            {
-                auto unlimited_context = Context::createCopy(query_context);
-                unlimited_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
-                check_context = unlimited_context;
-            }
+            size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
+            inner_table->checkTableSizeBelowDropLimit(query_context);
+            /// One `force_drop_table` flag allows the whole statement.
+            if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
+                return;
         }
     }
 }
@@ -728,8 +724,14 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
 
         if (auto alias = castStorage<StorageAlias>(getTargetTable(target_kind, local_context), DeferredTable::Load))
         {
-            for (const auto & [database, table] : alias->getTargetChain())
+            const auto target_chain = alias->getTargetChain();
+            for (const auto & [database, table] : target_chain)
                 local_context->checkAccess(AccessType::TRUNCATE, database, table);
+
+            /// `checkTableCanBeDropped` does not check the target, because `DROP` leaves it intact.
+            const auto & [target_database, target_table] = target_chain.back();
+            if (auto target = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), local_context))
+                target->checkTableSizeBelowDropLimit(local_context);
         }
     }
 

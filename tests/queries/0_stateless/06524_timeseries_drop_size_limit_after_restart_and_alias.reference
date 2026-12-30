@@ -1,0 +1,7 @@
+--- DROP as the first query after a restart
+(TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT)
+1
+--- an Alias in place of an inner table
+refused	1000
+no limit	0
+dropped	1000
