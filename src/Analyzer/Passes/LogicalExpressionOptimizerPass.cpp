@@ -23,7 +23,6 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -55,9 +54,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
-    extern const int SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY;
 }
 
 using namespace std::literals;
@@ -2493,35 +2490,6 @@ public:
         return has_folded_constant;
     }
 
-    /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
-    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard sees a folded expression
-    /// as a constant from the start and can infer a different type. Preserve the initiator's type with a conversion.
-    void keepTypeOfInArgument(FunctionNode & function_node) const
-    {
-        auto & arguments = function_node.getArguments().getNodes();
-        if (arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT)
-            return;
-
-        const auto type = arguments[0]->getResultType();
-        if (type->lowCardinality())
-        {
-            arguments[0] = createResolvedFunction(getContext(), "toLowCardinality", {arguments[0]});
-            return;
-        }
-
-        try
-        {
-            auto type_name = std::make_shared<ConstantNode>(type->getName(), make_intrusive<DataTypeString>());
-            arguments[0] = createResolvedFunction(getContext(), "CAST", {arguments[0], std::move(type_name)});
-        }
-        catch (const Exception & e)
-        {
-            /// The settings can forbid `CAST` to a type that other functions return, for example `FixedString(300)`.
-            if (e.code() != ErrorCodes::SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY && e.code() != ErrorCodes::ILLEGAL_COLUMN)
-                throw;
-        }
-    }
-
     void preserveDistributedHeader(const QueryTreeNodePtr & query) const
     {
         if (folded_constants.empty() || !getContext()->isDistributed())
@@ -2536,29 +2504,23 @@ public:
             if (&child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
                 collectFoldedConstants(child, visited);
 
-        /// With aggregates the planner drops constant keys. A shard resolving `if(0, 1, 2)` after `p AND NOT p`
-        /// became `0` would drop a key the initiator still expects. Keep the folded arguments non-constant during
-        /// resolution, both in the keys and in expressions that repeat them. `identity` returns the constant column
-        /// unchanged at execution. A key that is itself a constant can be dropped on both sides.
-        const bool preserve_keys = std::ranges::any_of(query_node.getGroupBy().getNodes(), [&](const QueryTreeNodePtr & key)
-        {
-            return key->getNodeType() == QueryTreeNodeType::FUNCTION && visited.at(key.get());
-        }) && hasAggregateFunctionNodes(query);
-
+        /// The initiator resolved every function before its operands were folded, and a shard resolves the folded query from
+        /// the start. The types of a function can depend on which of its arguments are constants: `if` over constant strings
+        /// returns `LowCardinality(String)` or `String`, and with aggregates the planner drops a key that is constant, such as
+        /// `if(0, 1, 2)` after `p AND NOT p` became `0`. This changes the name of an `IN` set, the header the initiator expects,
+        /// and the argument types of every consumer, for example `lowCardinalityIndices` after `arrayJoin`.
+        /// So keep the folded arguments non-constant during resolution on the shard, as they were on the initiator. `identity`
+        /// returns the constant column unchanged at execution. An expression that is itself a constant has the same type on
+        /// both sides, and a key that is a constant can be dropped on both sides.
         for (const auto & [node, has_folded_constant] : visited)
         {
             auto * function = node->as<FunctionNode>();
             if (!has_folded_constant || !function || !function->isOrdinaryCall())
                 continue;
 
-            if (preserve_keys)
-            {
-                for (auto & argument : function->getArguments().getNodes())
-                    if (folded_constants.contains(argument))
-                        argument = createResolvedFunction(getContext(), "identity", {argument});
-            }
-            else if (isNameOfInFunction(function->getFunctionName()))
-                keepTypeOfInArgument(*function);
+            for (auto & argument : function->getArguments().getNodes())
+                if (folded_constants.contains(argument))
+                    argument = createResolvedFunction(getContext(), "identity", {argument});
         }
     }
 
