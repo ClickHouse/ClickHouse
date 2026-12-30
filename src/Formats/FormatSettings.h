@@ -122,6 +122,7 @@ struct FormatSettings : FormatSettingsEnums
     bool with_names_use_header = false;
     bool with_types_use_header = false;
     bool write_statistics = true;
+    bool write_utf8_bom = false;
     bool into_outfile_create_parent_directories = false;
     bool import_nested_json = false;
     bool null_as_default = true;
@@ -136,6 +137,8 @@ struct FormatSettings : FormatSettingsEnums
     bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
+    bool detect_utf_bom = true;
+    bool utf_replace_invalid_sequences = true;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
     /// settings built by hand, which then keep the zone of the parsed type.
@@ -420,6 +423,11 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct MCAP
+    {
+        bool allow_truncated_file = false;
+    } mcap{};
 
     struct PCAP
     {

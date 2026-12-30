@@ -1,9 +1,12 @@
 #include <Dictionaries/ExternalQueryBuilder.h>
 
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/Hex.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -533,6 +536,18 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     const auto & key_description = (*dict_struct.key)[key_index];
     const auto & type = removeNullable(*key_description.type);
     const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
+
+    if (!bytea_key_columns.empty() && bytea_key_columns.contains(key_description.name) && isStringOrFixedString(type)
+        && !column.isNullAt(row))
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
+        const auto bytes = (nullable ? nullable->getNestedColumn() : column).getDataAt(row);
+        /// Not a `'\x...'::bytea` literal: a backslash in a string constant is an escape if `standard_conforming_strings` is off.
+        writeCString("decode('", out);
+        writeString(hexString(bytes.data(), bytes.size()), out);
+        writeCString("', 'hex')", out);
+        return;
+    }
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
     if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
