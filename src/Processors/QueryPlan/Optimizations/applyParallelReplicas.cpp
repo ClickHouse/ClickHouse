@@ -487,7 +487,7 @@ public:
     {
     }
 
-    const NameSet & getTemporaryTables() const { return temporary_tables; }
+    [[nodiscard]] const NameSet & getTemporaryTables() const { return temporary_tables; }
 
     bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
