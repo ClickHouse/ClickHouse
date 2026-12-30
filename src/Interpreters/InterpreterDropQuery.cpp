@@ -1025,9 +1025,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, /*is_drop_database=*/ true);
                     if (!table->isDictionary() && !tables_with_checked_size.contains(resolveStorageProxy(table))
                         && !skip_size_check.contains(table_id.table_name)
-                        /// Its inner tables are in this list too, and a second check of the same table could need a second flag.
-                        /// A proxy of a table function is not resolved: its source can be unavailable, and that must not refuse the drop.
-                        && !castStorage<StorageTimeSeries>(resolveStorageProxyLoading(table), DeferredTable::Skip))
+                        /// The inner tables are in this list too, and a second check of the same table could need a second flag.
+                        && table->getInnerTables(table_context).empty())
                         tables_to_check_size.push_back(std::move(table));
                 }
                 /// Last, because it may consume the `force_drop_table` flag.
@@ -1231,9 +1230,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         table_context->setInternalQuery(true);
 
         std::vector<StorageID> tables_to_truncate;
-        /// A `TimeSeries` table truncates its inner tables itself, so they are not truncated separately: a second size check
+        /// A table truncates its inner tables itself, so they are not truncated separately: a second size check
         /// of the same table fails if the first one has consumed the `force_drop_table` flag.
-        std::unordered_set<String> time_series_inner_tables;
+        std::unordered_set<String> inner_tables;
         for (auto it = database->getTablesIterator(table_context); it->isValid(); it->next())
         {
             const auto & table_ptr = it->table();
@@ -1258,11 +1257,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             }
             tables_to_truncate.push_back(storage_id);
 
-            if (auto time_series = castStorage<StorageTimeSeries>(resolveStorageProxyLoading(table_ptr), DeferredTable::Skip))
-                for (auto target_kind : StorageTimeSeries::getTargetKinds())
-                    if (time_series->isInnerTable(target_kind))
-                        if (auto inner_table_id = time_series->tryGetTargetTableID(target_kind, table_context))
-                            time_series_inner_tables.insert(inner_table_id.getFullTableName());
+            for (const auto & inner_table_id : table_ptr->getInnerTables(table_context))
+                inner_tables.insert(inner_table_id.getFullTableName());
         }
 
         /// Pre-cancel merges for all matching tables simultaneously.
@@ -1288,7 +1284,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
         for (const auto & table_id : tables_to_truncate)
         {
-            if (time_series_inner_tables.contains(table_id.getFullTableName()))
+            if (inner_tables.contains(table_id.getFullTableName()))
                 continue;
 
             /// Passing by references here is fine:

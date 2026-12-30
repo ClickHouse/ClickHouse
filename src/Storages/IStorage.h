@@ -649,6 +649,10 @@ public:
 
     virtual void dropInnerTableIfAny(bool /* sync */, ContextPtr /* context */) {}
 
+    /// The tables where this table keeps its rows, for example the inner table of a materialized view.
+    /// They are dropped and truncated along with it, but they are also tables of the database on their own.
+    virtual VectorWithMemoryTracking<StorageID> getInnerTables(ContextPtr /* context */) const { return {}; }
+
     /// Return true if the storage supports TRUNCATE operation.
     /// Storages without their own data (e.g. View) return false.
     virtual bool supportsTruncate() const { return true; }

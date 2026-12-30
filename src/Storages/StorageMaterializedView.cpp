@@ -777,6 +777,13 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
     }
 }
 
+VectorWithMemoryTracking<StorageID> StorageMaterializedView::getInnerTables(ContextPtr /* local_context */) const
+{
+    if (!has_inner_table)
+        return {};
+    return {getTargetTableId()};
+}
+
 void StorageMaterializedView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
     if (has_inner_table)

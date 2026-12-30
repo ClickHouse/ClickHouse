@@ -673,6 +673,19 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
     }
 }
 
+VectorWithMemoryTracking<StorageID> StorageTimeSeries::getInnerTables(ContextPtr local_context) const
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+    for (auto target_kind : getTargetKinds())
+    {
+        if (!isInnerTable(target_kind))
+            continue;
+        if (auto inner_table_id = tryGetTargetTableID(target_kind, local_context))
+            inner_tables.push_back(std::move(inner_table_id));
+    }
+    return inner_tables;
+}
+
 void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) const
 {
     if (!hasInnerTables())
