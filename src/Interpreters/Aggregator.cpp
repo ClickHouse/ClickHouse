@@ -871,10 +871,12 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     merge_blocks_method = chooseMergeBlocksMethod(method_chosen, has_nullable_keys);
     merge_blocks_state_cache = AggregatedDataVariants::createCache(merge_blocks_method, cache_settings);
 
-    if (params.settings.enable_adaptive_aggregator)
+    /// An aggregation that only merges has no rows and no arguments to stage.
+    const bool can_be_adaptive = params.settings.enable_adaptive_aggregator && !params.only_merge;
+    if (can_be_adaptive)
         adaptive_packed_key_bytes = std::accumulate(key_sizes.begin(), key_sizes.end(), size_t{0});
 
-    if (params.settings.enable_adaptive_aggregator && params.aggregates_size)
+    if (can_be_adaptive && params.aggregates_size)
     {
         /// A lone `count` stages count records, which combine without a row selection. Under the bucket
         /// top-K, the count bins and the count-first units add the rows that each record carries as rows of
