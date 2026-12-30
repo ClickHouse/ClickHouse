@@ -333,7 +333,7 @@ private:
     class RowPolicyData
     {
     public:
-        RowPolicyData(RowPolicyFilterPtr, StorageMetadataPtr, ContextPtr);
+        RowPolicyData(RowPolicyFilterPtr, StorageMetadataPtr, ContextPtr, bool share_nested_offsets);
 
         /// Add to data stream columns that are needed only for row policies
         ///  SELECT x from T  if  T has row policy  y=42

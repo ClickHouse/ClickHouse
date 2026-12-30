@@ -155,6 +155,19 @@ CREATE TABLE t1_alias_buffer AS t1 ENGINE = Buffer(currentDatabase(), t1_alias, 
 SELECT n FROM t1_alias_buffer;
 CREATE MATERIALIZED VIEW t0_alias_mv TO t0_alias AS SELECT k, `n.a`, `n.b` FROM t0_src;
 SELECT n FROM t0_alias_mv; -- { serverError UNKNOWN_IDENTIFIER }
+-- A row policy of such a storage, read directly and through `merge`.
+CREATE ROW POLICY t0_policy ON t0_buffer, t0_alias_buffer, t0_mv, t1_alias_buffer USING length(n) = 2 TO ALL;
+SELECT k FROM t0_buffer; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM merge(currentDatabase(), '^t0_buffer$'); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM merge(currentDatabase(), '^t0_alias_buffer$'); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM t0_mv; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM merge(currentDatabase(), '^t0_mv$'); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT k FROM merge(currentDatabase(), '^t1_alias_buffer$');
+DROP ROW POLICY t0_policy ON t0_buffer, t0_alias_buffer, t0_mv, t1_alias_buffer;
+CREATE ROW POLICY t0_policy ON t0_buffer, t0_mv USING length(n.a) = 2 TO ALL;
+SELECT k FROM merge(currentDatabase(), '^t0_(buffer|mv)$');
+DROP ROW POLICY t0_policy ON t0_buffer, t0_mv;
+
 -- These have no setting of their own: the definition is accepted, reading the column fails.
 CREATE TABLE t0_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
     ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);

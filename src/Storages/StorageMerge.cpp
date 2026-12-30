@@ -1768,7 +1768,11 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     for (const auto & row_policy : row_policy_filter_ptr->policies)
                         modified_context->getQueryContext()->addUsedRowPolicy(row_policy->getFullName().toString());
 
-                row_policy_data_opt = RowPolicyData(row_policy_filter_ptr, storage_metadata_snapshot, modified_context);
+                row_policy_data_opt = RowPolicyData(
+                    row_policy_filter_ptr,
+                    storage_metadata_snapshot,
+                    modified_context,
+                    nested_storage_snapshot->storage.sharesNestedOffsets());
                 row_policy_data_opt->extendNames(real_column_names);
                 for (auto & required_column : row_policy_data_opt->getRequiredColumnsNames())
                     child_dependency_names.insert(std::move(required_column));
@@ -2808,7 +2812,8 @@ bool occursOutsideLambdaArguments(const ASTPtr & ast, const String & name, const
 
 ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter_ptr,
     StorageMetadataPtr storage_metadata,
-    ContextPtr local_context)
+    ContextPtr local_context,
+    bool share_nested_offsets)
     : storage_metadata_snapshot(std::move(storage_metadata))
 {
     auto storage_columns = storage_metadata_snapshot->getColumns();
@@ -2862,7 +2867,7 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
         /* project_result */ true,
         /* build_subquery_sets */ false,
         &subquery_sets,
-        storage_columns.sharesNestedOffsets());
+        share_nested_offsets);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a
