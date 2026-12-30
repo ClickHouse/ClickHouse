@@ -29,6 +29,8 @@ namespace DB
                 size_t max_block_size,
                 size_t num_streams) override;
 
+        bool readsFromOtherTables() const override { return true; }
+
         bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return false; }
 
     private:
