@@ -30,3 +30,20 @@ SELECT sumMergeIfOrNull(n, k = 1), sumMergeIfOrNull(n, k = 5) FROM aggregate_mer
 SELECT finalizeAggregation(sumMergeStateIfOrNull(n, k = 1)), finalizeAggregation(sumMergeStateIfOrNull(n, k = 5)) FROM aggregate_merge_if_or_null;
 
 DROP TABLE aggregate_merge_if_or_null;
+
+-- Combinators after -If and container combinators also merge -OrNull states.
+SET aggregate_functions_null_for_empty = 1;
+SELECT finalizeAggregation(sumMergeIfState(s, k = 1)), finalizeAggregation(sumMergeIfState(s, k = 5)) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+SELECT sumMergeIfArray([s], [k = 1]), sumMergeIfArray([s], [k = 5]) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+SELECT sumMergeArray([s]) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+SELECT finalizeAggregation(sumMergeIfState(s, k = 1)), sumMergeIfArray([s], [k = 1]) FROM remote('127.0.0.{1,2}', view(SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k)) SETTINGS prefer_localhost_replica = 0;
+
+-- The rewritten names are kept when resolved again, also by servers without this rewrite.
+SELECT trim(explain) FROM (EXPLAIN QUERY TREE SELECT sumMergeIf(s, k = 1), sumMergeStateIf(s, k = 1), sumMergeIfState(s, k = 1), sumMergeIfArray([s], [k = 1]) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k)) WHERE explain LIKE '%function_type: aggregate%';
+SELECT sumOrNullMergeOrNullIf(s, k = 1), toTypeName(sumOrNullMergeIfOrNullState(s, k = 1)), sumOrNullMergeIfArrayOrNull([s], [k = 1]) FROM (SELECT number % 3 AS k, sumState(number) AS s FROM numbers(9) GROUP BY k);
+
+-- Functions returning a default value for empty input, such as `uniq`.
+SET aggregate_functions_null_for_empty = 0;
+SELECT uniqMergeIfOrNull(u, k = 1), uniqMergeIfOrNull(u, k = 5) FROM (SELECT number % 3 AS k, uniqOrNullState(number) AS u FROM numbers(9) GROUP BY k);
+SET aggregate_functions_null_for_empty = 1;
+SELECT uniqMergeIf(u, k = 1), uniqMergeIf(u, k = 5) FROM (SELECT number % 3 AS k, uniqOrNullState(number) AS u FROM numbers(9) GROUP BY k);

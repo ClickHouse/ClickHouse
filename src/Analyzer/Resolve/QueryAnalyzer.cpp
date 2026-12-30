@@ -78,6 +78,7 @@
 #include <DataTypes/validateGroupByKeyType.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -1433,6 +1434,69 @@ bool isStateOf(const DataTypes & argument_types, const String & name, NullsActio
     return function->haveSameStateRepresentation(*state_type->getFunction());
 }
 
+/** With `aggregate_functions_null_for_empty`, `sumState` produces `sumOrNull` states, and `sumMergeIf` must merge them.
+  * If the states merged by the -Merge combinator in the name are states of the -OrNull function (and not of the function
+  * itself), returns the name with -OrNull before -Merge: `sumOrNullMergeIf`, `sumOrNullMergeIfState`, `sumOrNullMergeIfArray`.
+  * The combinators after -Merge must transform the arguments in a known way: -If, -Array, -ForEach, -State, -OrNull.
+  * If there are only -State and -OrNull after -Merge (`sumMergeOrNull`, `sumMergeStateOrNull`), the name is rewritten
+  * by the caller when moving the -OrNull suffix, as before.
+  */
+std::optional<String> tryAddOrNullBeforeMerge(const String & name, NullsAction action, const DataTypes & argument_types, const Array & parameters)
+{
+    const auto & combinator_factory = AggregateFunctionCombinatorFactory::instance();
+    DataTypes merge_argument_types = argument_types;
+    String nested_name = name;
+    bool has_combinator_with_arguments = false;
+
+    while (true)
+    {
+        auto combinator = combinator_factory.tryFindSuffix(nested_name);
+        if (!combinator)
+            return {};
+
+        String combinator_name = combinator->getName();
+        nested_name.resize(nested_name.size() - combinator_name.size());
+
+        if (combinator_name == "Merge")
+            break;
+
+        if (combinator_name == "If")
+        {
+            /// The last argument is the condition.
+            if (merge_argument_types.empty())
+                return {};
+            merge_argument_types.pop_back();
+            has_combinator_with_arguments = true;
+        }
+        else if (combinator_name == "Array" || combinator_name == "ForEach")
+        {
+            for (auto & type : merge_argument_types)
+            {
+                const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
+                if (!array_type)
+                    return {};
+                type = array_type->getNestedType();
+            }
+            has_combinator_with_arguments = true;
+        }
+        else if (combinator_name != "State" && combinator_name != "OrNull")
+            return {};
+    }
+
+    if (!has_combinator_with_arguments || nested_name.empty() || nested_name.ends_with("OrNull"))
+        return {};
+
+    if (merge_argument_types.size() != 1 || !typeid_cast<const DataTypeAggregateFunction *>(merge_argument_types[0].get()))
+        return {};
+
+    String nested_name_or_null = nested_name + "OrNull";
+    if (!isStateOf(merge_argument_types, nested_name_or_null, action, parameters)
+        || isStateOf(merge_argument_types, nested_name, action, parameters))
+        return {};
+
+    return nested_name_or_null + name.substr(nested_name.size());
+}
+
 }
 
 std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
@@ -1518,20 +1582,15 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         auto nested_name = result_aggregate_function_name.substr(0, result_aggregate_function_name.size() - suffix.size());
         return isStateOf(argument_types, nested_name, action, parameters);
     };
-    /// The same for -If over -Merge/-MergeState of -OrNull states: `sumOrNullMergeIf` is the rewritten `sumMergeIf`
-    /// (see below), it must not become `sumOrNullMergeOrNullIf` when resolved again.
-    auto is_already_rewritten_merge_if = [&](std::string_view merge_suffix)
-    {
-        String suffix = String(merge_suffix) + "If";
-        if (argument_types.empty() || !typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get())
-            || !result_aggregate_function_name.ends_with("OrNull" + suffix))
-            return false;
-        auto nested_name = result_aggregate_function_name.substr(0, result_aggregate_function_name.size() - suffix.size());
-        return isStateOf({argument_types[0]}, nested_name, action, parameters);
-    };
+
+    /// `sumMergeIf` over `sumOrNull` states is `sumOrNullMergeIf`, then the -OrNull suffix is added and moved as usual:
+    /// `sumOrNullMergeOrNullIf`. The resulting names are not changed when resolved again, also by older servers.
+    if (settings[Setting::aggregate_functions_null_for_empty] || result_aggregate_function_name.ends_with("OrNull"))
+        if (auto name_with_or_null_states = tryAddOrNullBeforeMerge(result_aggregate_function_name, action, argument_types, parameters))
+            result_aggregate_function_name = std::move(*name_with_or_null_states);
+
     bool need_add_or_null = settings[Setting::aggregate_functions_null_for_empty] && !result_aggregate_function_name.ends_with("OrNull")
-        && std::ranges::none_of(suffixes_to_replace, is_already_rewritten)
-        && !is_already_rewritten_merge_if("MergeState") && !is_already_rewritten_merge_if("Merge");
+        && std::ranges::none_of(suffixes_to_replace, is_already_rewritten);
     if (need_add_or_null)
     {
         /// The properties depend on the arguments for the function `merge`: `merge(state)` is rewritten as `countMerge(state)`
@@ -1567,30 +1626,6 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
                 /// sumMergeOrNull consumes sum states, sumOrNullMerge consumes sumOrNull states
                 if ((suffix == "MergeState" || suffix == "Merge") && isStateOf(argument_types, base_name, action, parameters))
                     break;
-
-                /// The same for -If over -Merge/-MergeState: sumMergeOrNullIf consumes sum states,
-                /// sumOrNullMergeIf consumes sumOrNull states. The last argument of -If is the condition.
-                if (suffix == "If" && !argument_types.empty() && typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get()))
-                {
-                    std::string_view merge_suffix;
-                    if (base_name.ends_with("MergeState"))
-                        merge_suffix = "MergeState";
-                    else if (base_name.ends_with("Merge"))
-                        merge_suffix = "Merge";
-
-                    if (!merge_suffix.empty() && base_name.size() > merge_suffix.size())
-                    {
-                        auto nested_name = base_name.substr(0, base_name.size() - merge_suffix.size());
-                        if (!isStateOf({argument_types[0]}, nested_name, action, parameters))
-                        {
-                            result_aggregate_function_name = std::move(nested_name);
-                            result_aggregate_function_name += "OrNull";
-                            result_aggregate_function_name += merge_suffix;
-                            result_aggregate_function_name += suffix_string_value;
-                            break;
-                        }
-                    }
-                }
 
                 /// The function `merge` consumes states as the -Merge combinator: `mergeStateOrNull` is `sumMergeStateOrNull`.
                 if (suffix == "State" && base_name == "merge")

@@ -13,3 +13,15 @@
 12	\N
 12	\N
 12	\N
+12	\N
+12	\N
+36
+24	24
+FUNCTION id: 2, function_name: sumOrNullMergeOrNullIf, function_type: aggregate, result_type: Nullable(UInt64)
+FUNCTION id: 10, function_name: sumOrNullMergeStateOrNullIf, function_type: aggregate, result_type: AggregateFunction(sumOrNull, UInt64)
+FUNCTION id: 15, function_name: sumOrNullMergeIfOrNullState, function_type: aggregate, result_type: AggregateFunction(sumOrNullMergeIfOrNull, AggregateFunction(sumOrNull, UInt64), UInt8)
+FUNCTION id: 20, function_name: sumOrNullMergeIfArrayOrNull, function_type: aggregate, result_type: Nullable(UInt64)
+FUNCTION id: 35, function_name: sumOrNullState, function_type: aggregate, result_type: AggregateFunction(sumOrNull, UInt64)
+12	AggregateFunction(sumOrNullMergeIfOrNull, AggregateFunction(sumOrNull, UInt64), UInt8)	12
+3	\N
+3	\N
