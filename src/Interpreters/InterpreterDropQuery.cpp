@@ -511,20 +511,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
             if (table->isStaticStorage())
                 throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
 
-            auto truncate_context = context_;
-            size_t flag_consumptions_before = Context::getForceDropFlagConsumptionsInCurrentThread();
-            table->checkTableCanBeDropped(context_);
-            /// One `force_drop_table` flag allows the whole statement, so the size checks inside `truncate` must not need another one.
-            if (Context::getForceDropFlagConsumptionsInCurrentThread() != flag_consumptions_before)
-            {
-                auto unlimited_context = Context::createCopy(context_);
-                unlimited_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
-                truncate_context = unlimited_context;
-            }
+            auto truncate_context = table->checkTableCanBeTruncated(context_);
 
             /// A `lazy_load_tables` database hands out a `StorageTableProxy`, which forwards `truncate` to
             /// the nested storage, so the lock choice below has to be decided on that storage. `nested` is
-            /// already materialized: `checkTableCanBeDropped` above resolves it unconditionally.
+            /// already materialized: `checkTableCanBeTruncated` above resolves it unconditionally.
             StoragePtr table_to_classify = table;
             if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
                 table_to_classify = lazy_proxy->getNested();
@@ -1038,19 +1029,13 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                         continue;
                     const auto inner_tables = table->getInnerTables(table_context);
                     if (inner_tables.empty())
-                    {
                         tables_to_check_size.emplace_back(table, table);
-                    }
-                    /// A materialized view checks its inner table when it drops it, so a flag consumed here would be missing there.
-                    else if (castStorage<StorageTimeSeries>(table, DeferredTable::Skip))
-                    {
-                        /// The inner tables are in this list too, and a second check of the same table could need a second flag.
-                        /// Only an inner table moved to another database is not in the list.
-                        for (const auto & inner_table_id : inner_tables)
-                            if (inner_table_id.database_name != database_name)
-                                if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, table_context))
-                                    tables_to_check_size.emplace_back(table, std::move(inner_table));
-                    }
+                    /// The inner tables are in this list too, and a second check of the same table could need a second flag.
+                    /// Only an inner table moved to another database is not in the list.
+                    for (const auto & inner_table_id : inner_tables)
+                        if (inner_table_id.database_name != database_name)
+                            if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, table_context))
+                                tables_to_check_size.emplace_back(table, std::move(inner_table));
                 }
                 /// Last, because it may consume the `force_drop_table` flag.
                 for (const auto & [table, table_to_check] : tables_to_check_size)
