@@ -163,10 +163,10 @@ static Block getNonVirtualColumns(const Block & block, bool remove_low_cardinali
 }
 
 static std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>
-getPartitionedChunks(const Chunk & chunk, std::optional<ChunkPartitioner> & chunk_partitioner, ChunkPartitioner::ValueCheck value_check)
+getPartitionedChunks(const Chunk & chunk, std::optional<ChunkPartitioner> & chunk_partitioner)
 {
     if (chunk_partitioner.has_value())
-        return chunk_partitioner->partitionChunk(chunk, value_check);
+        return chunk_partitioner->partitionChunk(chunk);
     auto unpartitioned_result = std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>{};
     unpartitioned_result.emplace_back(ChunkPartitioner::PartitionKey{}, chunk.clone());
     return unpartitioned_result;
@@ -451,7 +451,7 @@ static UpdatedDataFiles writeUpdatedDataFiles(
         if (preserve_row_lineage)
             addRowLineageColumns(data_block, block);
         Chunk chunk(data_block.getColumns(), data_block.rows());
-        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner, ChunkPartitioner::ValueCheck::WhenPartitioning);
+        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
 
         for (const auto & [partition_key, partition_chunk] : partition_result)
         {
@@ -588,7 +588,7 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
 
         has_any_rows = true;
         Chunk chunk(block.getColumns(), block.rows());
-        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner, ChunkPartitioner::ValueCheck::ByCaller);
+        auto partition_result = getPartitionedChunks(chunk, chunk_partitioner);
 
         size_t col_data_filename_index = block.getPositionByName(block_datafile_path);
         size_t col_position_index = block.getPositionByName(block_row_number);
@@ -661,13 +661,6 @@ static std::optional<DataFileWriteResultWithStats> writePositionDeleteFiles(
 
     if (!has_any_rows)
         return std::nullopt;
-
-    /// A delete file takes the partition value that its data file records: it is checked here, before any file is written.
-    if (chunk_partitioner.has_value())
-    {
-        for (const auto & partition : deleted_positions)
-            chunk_partitioner->checkPartitionValues(partition.first);
-    }
 
     static constexpr size_t max_pending_uploads = 16;
     std::deque<PendingDeleteFileUpload> pending_uploads;
@@ -1356,12 +1349,8 @@ void validateSnapshotForMutation(
         return spec_field->getValue<Int32>(f_source_id) == field.source_id
             && Poco::toLower(spec_field->getValue<String>(f_partition_transform)) == Poco::toLower(field.transform_name);
     };
-    const auto iceberg_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(getCurrentSchema(metadata)->getArray(f_fields));
-    auto is_binary = [&](Int32 source_id)
-    {
-        const auto type = iceberg_types.find(source_id);
-        return type != iceberg_types.end() && type->second == f_binary;
-    };
+    const auto binary_field_ids
+        = IcebergSchemaProcessor::collectIcebergFieldIdsOfType(getCurrentSchema(metadata)->getArray(f_fields), f_binary);
 
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
     auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
@@ -1415,7 +1404,7 @@ void validateSnapshotForMutation(
                 const auto & value = partition_value[partition_field.tuple_index];
                 /// An older ClickHouse version truncated a `binary` value by code points,
                 /// so the rows of its data file may truncate to another value.
-                if (is_binary(partition_field.source_id) && is_current_spec_field(partition_field))
+                if (binary_field_ids.contains(partition_field.source_id) && is_current_spec_field(partition_field))
                     recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
                         partition_field.tuple_index, value);
 

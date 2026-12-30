@@ -136,23 +136,8 @@ size_t ChunkPartitioner::PartitionKeyHasher::operator()(const PartitionKey & key
     return result;
 }
 
-void ChunkPartitioner::checkPartitionValues(const PartitionKey & key) const
-{
-    for (size_t transform_ind = 0; transform_ind < key.size(); ++transform_ind)
-    {
-        if (key[transform_ind].getType() != Field::Types::String || source_is_binary[transform_ind])
-            continue;
-        const auto & value = key[transform_ind].safeGet<String>();
-        if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Cannot write a partition value that is not valid UTF-8 into Iceberg partition column '{}'",
-                columns_to_apply[transform_ind]);
-    }
-}
-
 std::vector<std::pair<ChunkPartitioner::PartitionKey, Chunk>>
-ChunkPartitioner::partitionChunk(const Chunk & chunk, ValueCheck value_check)
+ChunkPartitioner::partitionChunk(const Chunk & chunk)
 {
     /// Not `chunk.empty()`: a chunk whose rows were all position-deleted has columns but no rows,
     /// and there is nothing to scatter in it either.
@@ -229,8 +214,19 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk, ValueCheck value_check)
     for (size_t i = 0; i < partitions_count; ++i)
     {
         auto partition_key = get_partition(partition_num_to_first_row[i]);
-        if (value_check == ValueCheck::WhenPartitioning)
-            checkPartitionValues(partition_key);
+        for (size_t transform_ind = 0; transform_ind < partition_key.size(); ++transform_ind)
+        {
+            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8,
+            /// except those of a `binary` source column, which are Avro bytes.
+            if (partition_key[transform_ind].getType() != Field::Types::String || source_is_binary[transform_ind])
+                continue;
+            const auto & value = partition_key[transform_ind].safeGet<String>();
+            if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot write a partition value that is not valid UTF-8 into Iceberg partition column '{}'",
+                    columns_to_apply[transform_ind]);
+        }
         result_columns.push_back({std::move(partition_key), chunk.cloneEmptyColumns()});
     }
 

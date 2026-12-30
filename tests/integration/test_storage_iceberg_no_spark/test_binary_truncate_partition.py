@@ -424,12 +424,25 @@ def test_binary_truncate_partition_delete_in_a_file_recorded_by_older_versions(
     )
     assert sorted(row["id"] for row in table.scan().to_arrow().to_pylist()) == [1, 3]
 
-    # The new row of `€A2` takes the partition `E2 82`, which an Avro `string` cannot hold. No change is committed.
-    error = instance.query_and_get_error(
+    # The new row of `€A2` takes the partition `E2 82`. The delete file of the old row still records `€A`.
+    instance.query(
         f"ALTER TABLE {table_expression} UPDATE id = 30 WHERE id = 3",
         settings=WRITE_SETTINGS,
     )
-    assert "INCORRECT_DATA" in error, error
     table = catalog.load_table(identifier)
-    assert partition_values(table, ManifestContent.DELETES) == [b"\xe2\x82\xacA"]
-    assert sorted(row["id"] for row in table.scan().to_arrow().to_pylist()) == [1, 3]
+    assert partition_values(table, ManifestContent.DATA) == [
+        b"ab",
+        b"\xe2\x82",
+        b"\xe2\x82\xacA",
+    ]
+    assert partition_values(table, ManifestContent.DELETES) == [
+        b"\xe2\x82\xacA",
+        b"\xe2\x82\xacA",
+    ]
+    assert (
+        instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression}"
+        ).strip()
+        == "[1,30]"
+    )
+    assert sorted(row["id"] for row in table.scan().to_arrow().to_pylist()) == [1, 30]

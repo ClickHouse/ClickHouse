@@ -84,9 +84,7 @@ namespace
             return false;
 
         const auto schema = schema_processor.getIcebergTableSchemaById(schema_id);
-        const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
-        const auto type = types.find(source_id);
-        return type != types.end() && type->second == f_binary;
+        return IcebergSchemaProcessor::collectIcebergFieldIdsOfType(schema->getArray(f_fields), f_binary).contains(source_id);
     }
 }
 
