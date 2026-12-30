@@ -157,7 +157,10 @@ bool isSubcolumnOwnedBySeveralColumns(const ColumnsDescription & columns, const 
             continue;
 
         auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), String(column_name));
-        if (column && column->type->tryGetSubcolumnType(subcolumn_name) && ++owners > 1)
+        if (!column || !column->type->tryGetSubcolumnType(subcolumn_name))
+            continue;
+        ++owners;
+        if (owners > 1)
             return true;
     }
     return false;
