@@ -6,43 +6,31 @@
 2	{'x.y':12}	45
 -- an EPHEMERAL column, the inserted column is Nullable
 1	{'x.y':11}	44	44
+-- an EPHEMERAL column, the element is LowCardinality
+1	{'x.y':11}	44
 -- a stored column next to a JSON column, the inserted column is Nullable
 1	88	88	88
 2	0	0	0
 -- the value of an expired column TTL
 1	{'x.y':11}	44
 2	{'x.y':12}	200
--- an alias with the name of the supplied column
-1	13	81
--- an alias with the name of the supplied column in another default
-1	3	1
--- a lambda with the alias getSubcolumn in another default
-1	42	44
--- a lambda with the alias getSubcolumn and a reading of a subcolumn in one default, calls of getSubcolumn in others
-1	43	42	[42]
--- a lambda with the alias getSubcolumn and a column getSubcolumn
-1	42	11
--- a lambda with the alias getSubcolumn and a column with the name it is renamed to
-1	85
-2	85
--- a lambda with the alias getSubcolumn in the body of another lambda and a column with the name it is renamed to
-1	85
-2	85
--- a lambda with the alias getSubcolumn in the body of another lambda and a column getSubcolumn
-1	53
-2	53
--- a lambda with the alias getSubcolumn in the body of a lambda with the parameter getSubcolumn
-1	48
--- a lambda with the alias getSubcolumn and an alias getSubcolumn of a value around it
-1	53
--- a lambda with the alias of the name of the column in the body of another lambda
-1	3
--- an alias getSubcolumn of a callable identifier in the body of another lambda and a column getSubcolumn
-1	90
-2	90
--- a lambda parameter with the name of the supplied column qualified with the alias of the table
-1	[7]	1
--- an alias getSubcolumn in the body of a lambda of a callable alias of another default
-1	42	43	44
--- a callable alias getSubcolumn of a column read as a value in the scope of a parameter getSubcolumn
-[7]	10	0	53
+-- a column that the part lacks, without a default
+1
+(0)	1
+-- defaults that read each other through a subcolumn
+2	(44)	44
+-- the same names in the defaults
+Row 1:
+──────
+id:                             1
+p:                              [7]
+q:                              [7]
+__subcolumn_0:                  1000
+value_alias:                    31
+value_alias_in_another_default: 1
+callable_alias:                 44
+call_in_another_default:        43
+parameter:                      2002
+-- the alias getSubcolumn of an identifier that is a lambda and a column, in a lambda with the parameter getSubcolumn
+1	63	73	63
+2	63	73	63

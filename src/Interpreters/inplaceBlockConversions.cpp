@@ -54,9 +54,13 @@
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Utils.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/Utils.h>
 
 namespace DB
 {
@@ -69,7 +73,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
-    extern const int NOT_IMPLEMENTED;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace
@@ -115,107 +119,6 @@ void collectLambdaBodyAliases(const ASTPtr & ast, NameSet & aliases)
         collectLambdaBodyAliases(child, aliases);
 }
 
-/// The aliases of the values in the body of a lambda, see `collectLambdaBodyAliases`. The aliases of lambdas and
-/// the callable aliases of identifiers (`callable_aliases`, see `collectLambdaBodyLambdaAliases`) are left out:
-/// as a value, a name `g` of `(f AS g)` with a callable `f` refers to a column `g` before the alias.
-void collectLambdaBodyValueAliases(const ASTPtr & ast, NameSet & aliases, const NameSet & callable_aliases)
-{
-    checkStackSize();
-
-    if (tryGetLambda(ast))
-        return;
-
-    if (auto alias = ast->tryGetAlias(); !alias.empty() && !callable_aliases.contains(alias))
-        aliases.insert(alias);
-
-    for (const auto & child : ast->children)
-        collectLambdaBodyValueAliases(child, aliases, callable_aliases);
-}
-
-/// The aliases of the lambdas in the body of a lambda, and the aliases of the short identifiers there with the names
-/// of these identifiers.
-void collectCallableAliasCandidates(
-    const ASTPtr & ast, NameSet & lambda_aliases, std::vector<std::pair<String, String>> & identifier_aliases)
-{
-    checkStackSize();
-
-    if (tryGetLambda(ast))
-    {
-        if (auto alias = ast->tryGetAlias(); !alias.empty())
-            lambda_aliases.insert(alias);
-        return;
-    }
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        if (auto alias = ast->tryGetAlias(); !alias.empty() && !identifier->compound())
-            identifier_aliases.emplace_back(alias, identifier->name());
-        return;
-    }
-
-    for (const auto & child : ast->children)
-        collectCallableAliasCandidates(child, lambda_aliases, identifier_aliases);
-}
-
-/// The callable aliases in the body of a lambda. Only such an alias is found by the name of a function call:
-/// the alias of a lambda (`((x -> x + 1) AS f, f(1))`) or of a short identifier that refers to a callable alias
-/// (`(f AS g, g(1))`), see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`
-/// and `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`. The alias of an identifier that refers to
-/// a value (`(v AS g)` with a parameter `v`) is not callable, so it does not hide a callable alias `g` of an outer lambda.
-/// As a function, an identifier in the body refers to a callable alias in the body first, and then to a name around
-/// the lambda, which is callable if it is in `outer_callable_names`: the parameters of the lambda are values, so the
-/// function lookup skips them (see `IdentifierResolver::tryResolveIdentifierFromExpressionArguments`).
-void collectLambdaBodyLambdaAliases(const ASTPtr & body, NameSet & aliases, const NameSet & outer_callable_names = {})
-{
-    std::vector<std::pair<String, String>> identifier_aliases;
-    collectCallableAliasCandidates(body, aliases, identifier_aliases);
-
-    bool changed = true;
-    while (changed)
-    {
-        changed = false;
-        for (const auto & [alias, identifier_name] : identifier_aliases)
-        {
-            if (aliases.contains(alias))
-                continue;
-
-            /// A function call is not resolved to a parameter or to an alias of a value (`0 AS f`), so the alias of
-            /// such a name `f` as a function refers to a callable name `f` around the lambda.
-            bool is_callable = aliases.contains(identifier_name) || outer_callable_names.contains(identifier_name);
-
-            if (is_callable)
-            {
-                aliases.insert(alias);
-                changed = true;
-            }
-        }
-    }
-}
-
-/// The callable names visible in the body of a lambda: its callable aliases (`body_callable_aliases`) and the callable
-/// names around it (`outer_callable_names`). A parameter or an alias of a value with the same name does not hide a
-/// callable name around the lambda, because the function lookup skips the values.
-NameSet getCallableNamesInLambdaBody(const NameSet & outer_callable_names, const NameSet & body_callable_aliases)
-{
-    NameSet res = outer_callable_names;
-    res.insert(body_callable_aliases.begin(), body_callable_aliases.end());
-    return res;
-}
-
-void renameLambdaBodyAliases(ASTPtr & ast, const String & old_name, const String & new_name)
-{
-    checkStackSize();
-
-    if (ast->tryGetAlias() == old_name)
-        ast->setAlias(new_name);
-
-    if (tryGetLambda(ast))
-        return;
-
-    for (auto & child : ast->children)
-        renameLambdaBodyAliases(child, old_name, new_name);
-}
-
 /// The names that a lambda binds in its body: its parameters and the aliases of the expressions in its body.
 NameSet getLambdaBoundNames(ASTFunction & lambda)
 {
@@ -244,303 +147,72 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
         ast->setAlias(alias);
 }
 
-bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
-{
-    checkStackSize();
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-        return identifier->name() == name && !isLambdaParameterReference(*identifier, lambda_parameters);
-
-    if (auto * lambda = tryGetLambda(ast))
-    {
-        NameSet parameters = lambda_parameters;
-        parameters.merge(getLambdaBoundNames(*lambda));
-        return hasFreeReference(lambda->arguments->children[1], name, parameters);
-    }
-
-    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return hasFreeReference(child, name, lambda_parameters); });
-}
-
-/// Collect the names that a fresh name must not collide with: the identifiers and the aliases of the expressions,
-/// with the parts of these names before the first dot. A compound identifier `n.x` is looked up by its full name,
-/// so a parameter or an alias `n.x` (one quoted part) would take it as well.
+/// Collect the names that a fresh name must not collide with: the identifiers and the aliases of the expressions.
 void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
 {
     checkStackSize();
 
-    auto add_name = [&](const String & name)
-    {
-        names.insert(name);
-        names.insert(name.substr(0, name.find('.')));
-    };
-
     if (auto alias = ast->tryGetAlias(); !alias.empty())
-        add_name(alias);
+        names.insert(alias);
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        add_name(identifier->name());
+        names.insert(identifier->name());
         names.insert(identifier->name_parts.front());
         return;
     }
-
-    /// The name of a function call may refer to the alias of a lambda.
-    if (const auto * function = ast->as<ASTFunction>())
-        names.insert(function->name);
 
     for (const auto & child : ast->children)
         collectIdentifierNames(child, names);
 }
 
-/// The names that a fresh name must not collide with: the names in `ast` and the first parts of the names of the block
-/// columns, which an identifier with this name could read instead.
-NameSet collectUsedNames(const ASTPtr & ast, const Block & block)
-{
-    NameSet names;
-    collectIdentifierNames(ast, names);
-    for (const auto & column : block)
-        names.insert(column.name.substr(0, column.name.find('.')));
-    return names;
-}
-
-/// Rename the references to the parameter or the alias `old_name` of a lambda in its body.
-/// `sibling_parameters` are the other names bound by this lambda, `nested_parameters` are the names bound by the lambdas
-/// nested in it down to `ast` (their parameters and the aliases in their bodies).
-/// An identifier is resolved in the innermost lambda that binds it, by its full name or by its first part,
-/// and only then in the outer ones. Inside one lambda, the full name is looked up before the first part.
-/// So the parameters of the lambdas around this one do not matter here: this lambda binds the identifier before them.
-/// If `old_name` is a callable alias (see `collectLambdaBodyLambdaAliases`), the calls `old_name(...)` refer to it
-/// as well (`rename_calls`). A function call is resolved only to a callable alias, so only such an alias of a nested
-/// lambda hides it. `callable_names` are the callable names visible at `ast`.
-/// `rename_identifiers` is false inside a nested lambda that binds `old_name` in another way: the identifiers there
-/// refer to that binding, while the calls still refer to the alias of the outer lambda.
-void renameLambdaParameterReferences(
-    ASTPtr & ast,
-    const String & old_name,
-    const String & new_name,
-    const NameSet & sibling_parameters,
-    bool rename_calls,
-    const NameSet & callable_names,
-    const NameSet & nested_parameters = {},
-    bool rename_identifiers = true)
-{
-    checkStackSize();
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        if (!rename_identifiers)
-        {
-            /// The alias `g` of the short identifier `old_name` (`(old_name AS g) + g(-2)`) refers to the binding of
-            /// `old_name` in the nested lambda as a value, but to the callable alias `old_name` of the outer lambda
-            /// as a function, see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`. Only the second one is
-            /// renamed, and one alias cannot keep both, so refuse instead of calling another function.
-            if (rename_calls && !identifier->compound() && identifier->name() == old_name && !ast->tryGetAlias().empty())
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Cannot rewrite the default expression that reads a subcolumn of another column: "
-                    "the alias {} of the identifier {} refers to both a value and the callable alias {} of an outer lambda",
-                    backQuote(ast->tryGetAlias()), backQuote(old_name), backQuote(old_name));
-            return;
-        }
-
-        /// With the parameters `p.x` of this lambda and `p` of a nested one,
-        /// the unquoted `p.x` is an element of the nested parameter.
-        if (isLambdaParameterReference(*identifier, nested_parameters))
-            return;
-
-        if (identifier->name() == old_name)
-        {
-            replaceIdentifier(ast, {new_name});
-        }
-        else if (identifier->compound() && identifier->name_parts.front() == old_name && !sibling_parameters.contains(identifier->name()))
-        {
-            /// An element of the parameter, such as `p.x` of the parameter `p`,
-            /// unless the lambda has a parameter `p.x` as well.
-            auto name_parts = identifier->name_parts;
-            name_parts.front() = new_name;
-            replaceIdentifier(ast, std::move(name_parts));
-        }
-        return;
-    }
-
-    if (auto * lambda = tryGetLambda(ast))
-    {
-        auto & body = lambda->arguments->children[1];
-        NameSet nested = nested_parameters;
-        auto bound_names = getLambdaBoundNames(*lambda);
-        bool nested_rename_identifiers = rename_identifiers;
-        bool nested_rename_calls = rename_calls;
-        NameSet lambda_aliases;
-        collectLambdaBodyLambdaAliases(body, lambda_aliases, callable_names);
-        /// The nested lambda has a parameter or an alias with the same name: its body refers to that one.
-        if (bound_names.contains(old_name))
-        {
-            nested_rename_identifiers = false;
-            if (lambda_aliases.contains(old_name))
-                nested_rename_calls = false;
-        }
-        if (!nested_rename_identifiers && !nested_rename_calls)
-            return;
-        auto nested_callable_names = getCallableNamesInLambdaBody(callable_names, lambda_aliases);
-        nested.merge(bound_names);
-        renameLambdaParameterReferences(
-            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, nested, nested_rename_identifiers);
-        return;
-    }
-
-    if (auto * function = ast->as<ASTFunction>(); function && rename_calls && function->name == old_name)
-        function->name = new_name;
-
-    for (auto & child : ast->children)
-        renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
-}
-
-/// The calls `getSubcolumn(column_name, ...)` that replaced the names of subcolumns, with their `column_name`.
-using SubcolumnExtractions = std::vector<std::pair<ASTPtr, String>>;
-
-/// A name of a subcolumn in a default expression to replace with `getSubcolumn(column_name, 'subcolumn_name')`.
-struct SubcolumnReplacement
-{
-    String name;
-    String column_name;
-    String subcolumn_name;
-};
-
-/// The `_CAST(expression, type)` of the default expressions, with the names of the subcolumns to replace in `expression`.
-using SubcolumnReplacements = std::vector<std::pair<ASTPtr, std::vector<SubcolumnReplacement>>>;
-
-/// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
-/// Only the free references are replaced: a parameter of a lambda stays an identifier, and the body of a lambda
-/// that binds `name` (`arrayMap(`a.x` -> `a.x` + 1, arr)`) refers to the parameter, not to the subcolumn.
-/// The identifier `column_name` that the replacement brings must refer to the column as well: a parameter with
-/// this name of a lambda around the replacement (`arrayMap(a -> `a.x`, arr)`), or an alias with this name in its body
-/// (`arrayMap(y -> length(([1] AS a)) + `a.x`, arr)`), is renamed, so it does not capture it.
-/// `callable_names` are the callable names visible at `ast`, see `collectLambdaBodyLambdaAliases`.
-/// `value_names` are the names of the values outside of the lambdas: the columns and the aliases of values in the expressions.
-void replaceIdentifierWithSubcolumnExtraction(
-    ASTPtr & ast,
-    const String & name,
-    const String & column_name,
-    const String & subcolumn_name,
-    const NameSet & lambda_parameters,
-    const NameSet & callable_names,
-    const NameSet & value_names,
-    const Block & block,
-    SubcolumnExtractions & extractions)
+/// Replace the free references `name` with the identifier `new_name`: a parameter of a lambda stays as it is, and the
+/// body of a lambda that binds `name` (`arrayMap(`a.x` -> `a.x` + 1, arr)`) refers to the parameter, not to the column.
+void replaceFreeReferences(ASTPtr & ast, const String & name, const String & new_name, const NameSet & lambda_parameters)
 {
     checkStackSize();
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (identifier->name() == name && !isLambdaParameterReference(*identifier, lambda_parameters))
-        {
-            auto alias = ast->tryGetAlias();
-            ast = makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(subcolumn_name));
-            if (!alias.empty())
-                ast->setAlias(alias);
-            extractions.emplace_back(ast, column_name);
-        }
+            replaceIdentifier(ast, {new_name});
         return;
     }
 
     if (auto * lambda = tryGetLambda(ast))
     {
-        auto & body = lambda->arguments->children[1];
-        auto lambda_parameters_asts = getLambdaParameters(*lambda);
-
-        auto bound_names = getLambdaBoundNames(*lambda);
         NameSet parameters = lambda_parameters;
-        parameters.insert(bound_names.begin(), bound_names.end());
-
-        if (!hasFreeReference(body, name, parameters))
-            return;
-
-        NameSet lambda_aliases;
-        collectLambdaBodyLambdaAliases(body, lambda_aliases, callable_names);
-        auto body_callable_names = getCallableNamesInLambdaBody(callable_names, lambda_aliases);
-
-        /// Give another name to the parameter or the alias `old_name` of this lambda.
-        auto rename_binding = [&](const String & old_name)
-        {
-            NameSet used_names = collectUsedNames(ast, block);
-            String new_name = "__lambda_parameter_" + old_name;
-            while (used_names.contains(new_name))
-                new_name += "_";
-
-            NameSet sibling_parameters = bound_names;
-            sibling_parameters.erase(old_name);
-
-            /// The calls `old_name(...)` refer to the alias, if it is a callable alias in the body.
-            bool rename_calls = lambda_aliases.contains(old_name);
-
-            /// As a value, the identifier `old_name` refers to a callable alias only if no value has this name:
-            /// a parameter or an alias of a value in this lambda, a name bound around it, or a column.
-            NameSet lambda_value_names;
-            collectLambdaBodyValueAliases(body, lambda_value_names, lambda_aliases);
-            for (const auto * parameter : lambda_parameters_asts)
-                lambda_value_names.insert((*parameter)->as<ASTIdentifier &>().name());
-            bool rename_identifiers = !rename_calls || lambda_value_names.contains(old_name)
-                || (!lambda_parameters.contains(old_name) && !value_names.contains(old_name));
-
-            /// The callable alias `old_name` of an identifier that is a value as well (`(f AS old_name)` with a lambda
-            /// alias `f` and a column `f`) refers to that value when it is read as a value, before a binding of `old_name`
-            /// around the lambda, but the identifiers are kept for that binding here. Only the alias is renamed, and the value references
-            /// would read the outer binding instead, so refuse instead of computing another value.
-            if (rename_calls && !rename_identifiers && lambda_parameters.contains(old_name) && !value_names.contains(old_name)
-                && hasFreeReference(body, old_name, {}))
-            {
-                NameSet body_lambda_aliases;
-                std::vector<std::pair<String, String>> identifier_aliases;
-                collectCallableAliasCandidates(body, body_lambda_aliases, identifier_aliases);
-                for (const auto & [alias, identifier_name] : identifier_aliases)
-                {
-                    if (alias == old_name
-                        && (lambda_parameters.contains(identifier_name) || value_names.contains(identifier_name)
-                            || lambda_value_names.contains(identifier_name)))
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                            "Cannot rewrite the default expression that reads a subcolumn of another column: "
-                            "the callable alias {} of the identifier {} is read as a value inside a lambda in the scope of another binding of {}",
-                            backQuote(old_name), backQuote(identifier_name), backQuote(old_name));
-                }
-            }
-
-            parameters.erase(old_name);
-            renameLambdaParameterReferences(
-                body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names, {}, rename_identifiers);
-            for (auto * parameter : lambda_parameters_asts)
-                if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
-                    replaceIdentifier(*parameter, {new_name});
-            renameLambdaBodyAliases(body, old_name, new_name);
-            parameters.insert(new_name);
-            bound_names.erase(old_name);
-            bound_names.insert(new_name);
-            if (rename_calls)
-            {
-                lambda_aliases.erase(old_name);
-                lambda_aliases.insert(new_name);
-                /// A callable name `old_name` around the lambda is not hidden by the alias any more.
-                if (!callable_names.contains(old_name))
-                    body_callable_names.erase(old_name);
-                body_callable_names.insert(new_name);
-            }
-        };
-
-        /// The lambdas are visited from the outer to the inner one, so `column_name` may only be bound by this one.
-        if (parameters.contains(column_name))
-            rename_binding(column_name);
-
-        /// The function `getSubcolumn` of the replacement must not call a callable alias with its name.
-        if (lambda_aliases.contains("getSubcolumn"))
-            rename_binding("getSubcolumn");
-
-        replaceIdentifierWithSubcolumnExtraction(
-            body, name, column_name, subcolumn_name, parameters, body_callable_names, value_names, block, extractions);
+        parameters.merge(getLambdaBoundNames(*lambda));
+        replaceFreeReferences(lambda->arguments->children[1], name, new_name, parameters);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(
-            child, name, column_name, subcolumn_name, lambda_parameters, callable_names, value_names, block, extractions);
+        replaceFreeReferences(child, name, new_name, lambda_parameters);
 }
+
+/// A subcolumn of a column that a default expression reads.
+struct SubcolumnReference
+{
+    /// The `_CAST(expression, type)` of the default expression.
+    ASTPtr cast;
+    String name;
+    String column_name;
+    String subcolumn_name;
+};
+
+using SubcolumnReferences = std::vector<SubcolumnReference>;
+
+/// A column of the table that the expressions are resolved against (see `resolveExpressionList`), which stands for
+/// the subcolumn `subcolumn_name` of `column_name`. Its name is not used in the expressions.
+struct SubcolumnPlaceholder
+{
+    String name;
+    String column_name;
+    String subcolumn_name;
+};
+
+using SubcolumnPlaceholders = std::vector<SubcolumnPlaceholder>;
 
 /// Whether the NULLs of the column `name` of the block are replaced by the default of the column of type `type`.
 bool convertsNullToDefault(const Block & block, const String & name, const DataTypePtr & type, bool null_as_default)
@@ -564,7 +236,7 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
-    SubcolumnReplacements & subcolumn_replacements,
+    SubcolumnReferences & subcolumn_references,
     bool null_as_default,
     const NameToNameMap & nested_sizes_sources)
 {
@@ -589,13 +261,15 @@ void addDefaultRequiredExpressionsRecursively(
         RequiredSourceColumnsVisitor(columns_context).visit(column_default_expr);
         NameSet required_columns_names = columns_context.requiredColumns();
 
+        auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
+
+        auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
+
         /// The expression may read a subcolumn of another column (`d DEFAULT a.x.y` next to `a.x`), supplied or calculated
-        /// here as well. The subcolumn is taken from the column that the table gives it: left as it is, the name would be
-        /// looked up in the block, where another column may offer a subcolumn with the same name (the path `x.y` of a
-        /// `JSON` column `a`). The names are replaced once the list of the expressions is complete.
+        /// here as well. The subcolumn is taken from the column that the table gives it: looked up in the block, the name
+        /// could be a subcolumn of another column (the path `x.y` of a `JSON` column `a`).
         NameSet expression_aliases;
         collectLambdaBodyAliases(column_default_expr, expression_aliases);
-        std::vector<SubcolumnReplacement> replacements;
         for (const auto & name : columns_context.requiredColumns())
         {
             if (block.has(name) || columns.has(name))
@@ -611,16 +285,10 @@ void addDefaultRequiredExpressionsRecursively(
             if (expression_aliases.contains(name))
                 continue;
 
-            replacements.push_back({name, subcolumn->getNameInStorage(), subcolumn->getSubcolumnName()});
+            subcolumn_references.push_back({expr, name, subcolumn->getNameInStorage(), subcolumn->getSubcolumnName()});
             required_columns_names.erase(name);
             required_columns_names.insert(subcolumn->getNameInStorage());
         }
-
-        auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
-
-        auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
-        if (!replacements.empty())
-            subcolumn_replacements.emplace_back(expr, std::move(replacements));
 
         if (is_column_in_query && convert_null_to_default)
         {
@@ -640,7 +308,7 @@ void addDefaultRequiredExpressionsRecursively(
             const auto * next_column = columns.tryGet(next_required_column_name);
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
-                columns, default_expr_list_accum, added_columns, subcolumn_replacements,
+                columns, default_expr_list_accum, added_columns, subcolumn_references,
                 null_as_default && next_column, nested_sizes_sources);
         }
     }
@@ -664,7 +332,7 @@ void addDefaultRequiredExpressionsRecursively(
 
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
-                columns, default_expr_list_accum, added_columns, subcolumn_replacements,
+                columns, default_expr_list_accum, added_columns, subcolumn_references,
                 null_as_default, nested_sizes_sources);
             return;
         }
@@ -687,8 +355,7 @@ void addDefaultRequiredExpressionsRecursively(
 struct DefaultRequiredExpressions
 {
     ASTPtr expression_list;
-    /// The alias of the table of the block columns, see `resolveExpressionList`.
-    String table_alias;
+    SubcolumnPlaceholders placeholders;
 };
 
 DefaultRequiredExpressions defaultRequiredExpressions(
@@ -698,67 +365,35 @@ DefaultRequiredExpressions defaultRequiredExpressions(
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
-    SubcolumnReplacements subcolumn_replacements;
+    SubcolumnReferences subcolumn_references;
     for (const auto & column : required_columns)
         addDefaultRequiredExpressionsRecursively(
-            block, column.name, column.type, columns, default_expr_list, added_columns, subcolumn_replacements, null_as_default,
+            block, column.name, column.type, columns, default_expr_list, added_columns, subcolumn_references, null_as_default,
             nested_sizes_sources);
 
     if (default_expr_list->children.empty())
         return {};
 
-    /// The expressions are analyzed together, so the callable aliases and the aliases of the values in one of them are
-    /// visible in the others as well, and a callable alias `getSubcolumn` would be called by the replacements there.
-    NameSet callable_aliases;
-    collectLambdaBodyLambdaAliases(default_expr_list, callable_aliases);
-    NameSet value_names;
-    collectLambdaBodyValueAliases(default_expr_list, value_names, callable_aliases);
-    for (const auto & column : block)
-        value_names.insert(column.name);
-    for (const auto & column : columns)
-        value_names.insert(column.name);
+    DefaultRequiredExpressions res{.expression_list = default_expr_list, .placeholders = {}};
+    if (subcolumn_references.empty())
+        return res;
 
-    SubcolumnExtractions extractions;
-    for (auto & [cast, replacements] : subcolumn_replacements)
-        for (const auto & replacement : replacements)
-            replaceIdentifierWithSubcolumnExtraction(
-                cast->as<ASTFunction &>().arguments->children[0],
-                replacement.name, replacement.column_name, replacement.subcolumn_name,
-                {}, callable_aliases, value_names, block, extractions);
+    /// The expressions are resolved together, so a placeholder must not have the name of an alias in any of them.
+    NameSet used_names;
+    collectIdentifierNames(default_expr_list, used_names);
 
-    if (!extractions.empty() && callable_aliases.contains("getSubcolumn"))
+    NameToNameMap placeholder_names;
+    for (auto & reference : subcolumn_references)
     {
-        NameSet used_names = collectUsedNames(default_expr_list, block);
-        String new_name = "__alias_getSubcolumn";
-        while (used_names.contains(new_name))
-            new_name += "_";
-        /// As a value, the identifier `getSubcolumn` refers to the column with this name, if the table has one.
-        bool rename_identifiers = !block.has("getSubcolumn") && !columns.has("getSubcolumn");
-        renameLambdaParameterReferences(
-            default_expr_list, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
-        renameLambdaBodyAliases(default_expr_list, "getSubcolumn", new_name);
-        for (auto & [extraction, column_name] : extractions)
-            extraction->as<ASTFunction &>().name = "getSubcolumn";
-    }
-
-    /// A column of the block that is not calculated here is read by its name qualified with the alias of the table,
-    /// so that an alias or a lambda parameter with the name of the column does not take it (`length([1] AS p) + p.size0`).
-    /// The alias is not the first part of a name in the expressions or in the block.
-    DefaultRequiredExpressions res{.expression_list = default_expr_list, .table_alias = {}};
-    for (auto & [extraction, column_name] : extractions)
-    {
-        if (!block.has(column_name) || added_columns.contains(column_name))
-            continue;
-
-        if (res.table_alias.empty())
+        auto [it, inserted] = placeholder_names.try_emplace(reference.name);
+        if (inserted)
         {
-            NameSet used_names = collectUsedNames(default_expr_list, block);
-            res.table_alias = "__columns";
-            while (used_names.contains(res.table_alias))
-                res.table_alias += "_";
+            it->second = "__subcolumn_" + toString(res.placeholders.size());
+            while (used_names.contains(it->second) || block.has(it->second))
+                it->second += "_";
+            res.placeholders.push_back({it->second, reference.column_name, reference.subcolumn_name});
         }
-
-        extraction->as<ASTFunction &>().arguments->children[0] = make_intrusive<ASTIdentifier>(Strings{res.table_alias, column_name});
+        replaceFreeReferences(reference.cast->as<ASTFunction &>().arguments->children[0], reference.name, it->second, {});
     }
 
     return res;
@@ -824,13 +459,63 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
+/// The expression that replaces a placeholder, see `SubcolumnPlaceholder`. It may contain other placeholders until it is ready.
+struct SubcolumnExpression
+{
+    QueryTreeNodePtr node;
+    bool in_progress = false;
+    bool ready = false;
+};
+
+/// Replace the columns of `table` that stand for subcolumns with their expressions.
+void replaceSubcolumnPlaceholders(
+    QueryTreeNodePtr & node, const QueryTreeNodePtr & table, std::unordered_map<String, SubcolumnExpression> & subcolumns)
+{
+    checkStackSize();
+
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        auto it = subcolumns.find(column->getColumnName());
+        if (it == subcolumns.end() || column->getColumnSourceOrNull() != table)
+            return;
+
+        auto & subcolumn = it->second;
+        if (subcolumn.in_progress)
+            throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Default expressions of columns depend on each other through a subcolumn");
+
+        if (!subcolumn.ready)
+        {
+            subcolumn.in_progress = true;
+            subcolumn.node = subcolumn.node->clone();
+            for (auto & child : subcolumn.node->getChildren())
+                if (child)
+                    replaceSubcolumnPlaceholders(child, table, subcolumns);
+            subcolumn.in_progress = false;
+            subcolumn.ready = true;
+        }
+        node = subcolumn.node;
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        if (child)
+            replaceSubcolumnPlaceholders(child, table, subcolumns);
+}
+
 ResolvedExpressionList resolveExpressionList(
-    const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns, const String & table_alias = {})
+    const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns,
+    const SubcolumnPlaceholders & placeholders = {})
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(expr_list, execution_context);
+
+    /// The columns calculated by the expressions. They have the types of the table.
+    std::unordered_map<String, size_t> calculated_columns;
+    if (!placeholders.empty())
+        for (size_t i = 0; i < expr_list->children.size(); ++i)
+            calculated_columns.emplace(expr_list->children[i]->tryGetAlias(), i);
 
     ColumnsDescription fake_column_descriptions{};
     /// The analyzer builds a `Nested` prefix (`n` for `n.a`, `n.b`) from these columns in their order, which must be the table's.
@@ -840,16 +525,42 @@ ResolvedExpressionList resolveExpressionList(
     for (const auto & column : header)
         if (!fake_column_descriptions.has(column.name))
             fake_column_descriptions.add(ColumnDescription(column.name, column.type), /*after_column=*/ "", /*first=*/false, /*add_subcolumns=*/false);
+    for (const auto & [name, column_name, subcolumn_name] : placeholders)
+    {
+        const auto & column_type = calculated_columns.contains(column_name) ? columns.get(column_name).type : header.getByName(column_name).type;
+        fake_column_descriptions.add(
+            ColumnDescription(name, column_type->getSubcolumnType(subcolumn_name)), /*after_column=*/ "", /*first=*/false, /*add_subcolumns=*/false);
+    }
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
-    if (!table_alias.empty())
-        fake_table_expression->setAlias(table_alias);
 
     QueryAnalyzer analyzer(false);
     analyzer.resolve(expression, fake_table_expression, execution_context);
 
-    /// The planner names a column by the alias of its table, while the inputs are named by the columns of `header`.
-    fake_table_expression->removeAlias();
+    if (!placeholders.empty())
+    {
+        /// The names are resolved now, so no alias or lambda parameter in the expressions can take the names used here.
+        std::unordered_map<String, SubcolumnExpression> subcolumns;
+        for (const auto & [name, column_name, subcolumn_name] : placeholders)
+        {
+            QueryTreeNodePtr column;
+            if (auto it = calculated_columns.find(column_name); it != calculated_columns.end())
+            {
+                column = expression->as<ListNode &>().getNodes().at(it->second);
+                /// The default value of a type is a literal, its type is not the one of the column.
+                if (const auto & type = columns.get(column_name).type; !column->getResultType()->equals(*type))
+                    column = createCastFunction(column, type, execution_context);
+            }
+            else
+                column = std::make_shared<ColumnNode>(
+                    NameAndTypePair{column_name, header.getByName(column_name).type}, fake_table_expression);
+
+            subcolumns[name].node
+                = createResolvedFunction(execution_context, "getSubcolumn", {column, std::make_shared<ConstantNode>(subcolumn_name)});
+        }
+
+        replaceSubcolumnPlaceholders(expression, fake_table_expression, subcolumns);
+    }
 
     return {std::move(expression), std::move(execution_context), std::move(fake_table_expression)};
 }
@@ -860,12 +571,12 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     bool save_unneeded_columns,
     ContextPtr context,
     const ColumnsDescription & columns,
-    const String & table_alias = {})
+    const SubcolumnPlaceholders & placeholders = {})
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context, columns, table_alias);
+    auto resolved = resolveExpressionList(header, expr_list, context, columns, placeholders);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -933,7 +644,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, /*nested_sizes_sources=*/ {});
     if (!defaults.expression_list)
         return nullptr;
-    return resolveExpressionList(header, defaults.expression_list, context, columns, defaults.table_alias).expression;
+    return resolveExpressionList(header, defaults.expression_list, context, columns, defaults.placeholders).expression;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -949,7 +660,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
         return {};
 
     auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default, nested_sizes_sources);
-    return createExpressionsAnalyzer(header, defaults.expression_list, save_unneeded_columns, context, columns, defaults.table_alias);
+    return createExpressionsAnalyzer(header, defaults.expression_list, save_unneeded_columns, context, columns, defaults.placeholders);
 }
 
 /// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
