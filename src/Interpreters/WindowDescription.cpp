@@ -61,6 +61,16 @@ std::string WindowDescription::dump() const
     return ss.str();
 }
 
+String WindowDescription::getRangeBeginBoundColumnName() const
+{
+    return "__window_range_begin_bound(" + window_name + ")";
+}
+
+String WindowDescription::getRangeEndBoundColumnName() const
+{
+    return "__window_range_end_bound(" + window_name + ")";
+}
+
 std::string WindowFrame::toString() const
 {
     WriteBufferFromOwnString buf;
