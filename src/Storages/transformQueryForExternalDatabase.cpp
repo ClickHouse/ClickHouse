@@ -2017,6 +2017,7 @@ String transformMutationPredicateForExternalDatabase(
         /// literals never reach here: `isCompatible` above already rejected them.
         std::function<bool(const Field &)> field_is_allowed = [&](const Field & field) -> bool
         {
+            checkStackSize();
             switch (field.getType())
             {
                 case Field::Types::Null:
@@ -2100,6 +2101,8 @@ String transformMutationPredicateForExternalDatabase(
 
         std::function<void(const IAST *)> visit = [&](const IAST * node)
         {
+            checkStackSize();
+
             /// A bare column reached here is a truth value (`WHERE flag`),
             /// validated by no comparison, so fail closed.
             if (const auto * bare = node->as<ASTIdentifier>())
@@ -2140,6 +2143,7 @@ String transformMutationPredicateForExternalDatabase(
             /// columns (`(a, b)`) from a pure-literal operand (an `IN` set or literal row).
             std::function<bool(const IAST *)> references_column = [&](const IAST * subtree) -> bool
             {
+                checkStackSize();
                 if (subtree->as<ASTIdentifier>())
                     return true;
                 for (const auto & child : subtree->children)
@@ -2151,6 +2155,7 @@ String transformMutationPredicateForExternalDatabase(
             /// Only scalar-column comparisons push down.
             std::function<void(const IAST *)> handle_operand = [&](const IAST * operand)
             {
+                checkStackSize();
                 if (const auto * identifier = operand->as<ASTIdentifier>())
                 {
                     column_checker(identifier->name(), *usage);
