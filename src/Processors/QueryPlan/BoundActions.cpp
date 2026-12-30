@@ -260,6 +260,29 @@ void checkHeaderLayout(const Block & actual, const Block & expected, std::string
             "The header [{}] of {} does not have the layout [{}]", actual.dumpStructure(), description, expected.dumpStructure());
 }
 
+ColumnNumbers bindColumnNames(const Names & names, const Block & header)
+{
+    ColumnNumbers positions;
+    positions.reserve(names.size());
+    for (const auto & name : names)
+        positions.push_back(header.getPositionByName(name));
+    return positions;
+}
+
+Names getNamesByPositions(const ColumnNumbers & positions, const Block & header)
+{
+    Names names;
+    names.reserve(positions.size());
+    for (const auto position : positions)
+        names.push_back(header.getByPosition(position).name);
+    return names;
+}
+
+ColumnNumbers rebindColumnPositions(const ColumnNumbers & positions, const Block & old_header, const Block & new_header)
+{
+    return bindColumnNames(getNamesByPositions(positions, old_header), new_header);
+}
+
 HeaderColumnsToInputs BoundActions::headerColumns(size_t header_columns) const
 {
     HeaderColumnsToInputs result;

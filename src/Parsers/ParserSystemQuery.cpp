@@ -1067,32 +1067,21 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     return false;
             }
 
-            ParserToken s_dot(TokenType::Dot);
-            ParserIdentifier table_parser(true);
-
             do
             {
-                ASTPtr table_first;
-                if (!table_parser.parse(pos, table_first, expected))
+                Pos entry_pos = pos;
+                String database;
+                String table;
+                if (!parseDatabaseAndTableName(pos, expected, database, table))
                 {
-                    if (res->tables.empty())
+                    /// `parseDatabaseAndTableName` may advance `pos` past `db.` before failing;
+                    /// only an untouched position means the optional table list was omitted.
+                    if (res->tables.empty() && pos == entry_pos)
                         break;
                     return false;
                 }
 
-                if (!s_dot.ignore(pos))
-                {
-                    res->tables.emplace_back(String{}, table_first->as<ASTIdentifier &>().full_name);
-                }
-                else
-                {
-                    ASTPtr table_second;
-                    if (!table_parser.parse(pos, table_second, expected))
-                        return false;
-                    res->tables.emplace_back(table_first->as<ASTIdentifier &>().full_name, table_second->as<ASTIdentifier &>().full_name);
-                }
-
-
+                res->tables.emplace_back(std::move(database), std::move(table));
             } while (ParserToken{TokenType::Comma}.ignore(pos, expected));
 
             break;
