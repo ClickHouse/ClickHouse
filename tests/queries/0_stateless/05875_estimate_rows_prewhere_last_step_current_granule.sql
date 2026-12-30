@@ -3,6 +3,9 @@
 
 DROP TABLE IF EXISTS t_estimate_rows_last_step;
 
+-- Keep the small rows first when the test runner randomizes the sorting key.
+SET force_primary_key_reverse_order = 0;
+
 -- The first granule has 8192 small rows, the next ones about 100 wide rows.
 CREATE TABLE t_estimate_rows_last_step (id UInt64, s String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 8192, index_granularity_bytes = '100Ki', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
