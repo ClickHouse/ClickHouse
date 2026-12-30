@@ -109,18 +109,21 @@ public:
     /// The storage class that a regular upload to `bucket` gets, for `tryCopyObjectBetweenBuckets`. Null if it cannot be
     /// told: the credentials of this storage may not read the metadata of the bucket (`storage.buckets.get`, which the
     /// object-level roles do not include), or the bucket has Autoclass.
-    std::optional<String> tryGetDefaultStorageClass(const String & bucket, const google::cloud::Options & request_options) const;
+    std::optional<String> tryGetDefaultStorageClass(
+        const String & endpoint, const String & bucket, const google::cloud::Options & request_options) const;
 
     /// Copies a whole object between two buckets at `endpoint` on the server side, with the client and the credentials
     /// of this storage, but neither its bucket nor its key prefix. For a bucket that is not behind an `IObjectStorage`,
     /// e.g. a backup destination accessed through the S3-compatible API. `storage_class` must not be empty: a rewrite
     /// would inherit the class of the source otherwise. `request_options` override the retry policy of this storage.
+    /// If `src_generation` is set, a change of the source object fails the copy.
     /// Returns false if `canCopyBetweenBucketsAt` is false for `endpoint`, or the service refuses the copy to these
     /// credentials.
     bool tryCopyObjectBetweenBuckets(
         const String & endpoint,
         const String & src_bucket,
         const String & src_key,
+        std::optional<Int64> src_generation,
         const String & dest_bucket,
         const String & dest_key,
         size_t size,

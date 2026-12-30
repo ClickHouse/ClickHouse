@@ -331,7 +331,10 @@ public:
     /// Returns whether the blob paths this disk uses are randomly generated.
     virtual bool areBlobPathsRandom() const = 0;
 
-    using WriteBlobFunction = std::function<size_t(const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> & object_attributes)>;
+    /// `object_storage` is the location selected by the transaction for this blob, or null for a local file.
+    /// Looking it up again on the disk can select a different location after a configuration reload.
+    using WriteBlobFunction = std::function<size_t(
+        const Strings & blob_path, WriteMode mode, const std::optional<ObjectAttributes> & object_attributes, const ObjectStoragePtr & object_storage)>;
 
     /// Write a file using a custom function to write a blob representing the file.
     /// This method is alternative to writeFile(), the difference is that for example for DiskObjectStorage

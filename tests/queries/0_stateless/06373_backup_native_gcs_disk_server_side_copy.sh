@@ -35,10 +35,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from xml.sax.saxutils import escape
 
 BIG = 1000000
+GENERATION = "1700000000000001"
 lock = Lock()
 objects = {}  # (bucket, name) -> data
 uploads = {}  # id of a resumable or multipart upload -> [bucket, name, data or parts]
-stats = {"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set()}
+stats = {"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -68,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
         return data
     def metadata(self, bucket, name):
         data = objects[bucket, name]
-        return {"kind": "storage#object", "name": name, "bucket": bucket, "generation": "1", "metageneration": "1",
+        return {"kind": "storage#object", "name": name, "bucket": bucket, "generation": GENERATION, "metageneration": "1",
             "size": str(len(data)), "etag": "etag1", "updated": "2020-01-01T00:00:00Z",
             "timeCreated": "2020-01-01T00:00:00Z", "contentType": "application/octet-stream",
             "md5Hash": base64.b64encode(hashlib.md5(data).digest()).decode()}
@@ -134,12 +135,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(404, "notFound")
         if len(parts) > 3:
             dest_bucket, dest_name = parts[5], parts[7]
+            if "ifSourceGenerationMatch" in query and query["ifSourceGenerationMatch"] != [GENERATION]:
+                return self.refuse(412, "conditionNotMet")
             expected = "NEARLINE" if dest_bucket == "backups" else "STANDARD"
             if dest_name.startswith("archive/"):
                 expected = "ARCHIVE"
             if json.loads(body or b"{}").get("storageClass") != expected:
                 return self.refuse(400, "wrongStorageClass")
             with lock:
+                # Fail the first rewrite of the data file in both directions for the first backup.
+                if len(objects[bucket, name]) >= BIG and (
+                        (dest_bucket == "backups" and dest_name.startswith("backup/"))
+                        or (bucket == "backups" and name.startswith("backup/"))):
+                    stats["attempts"] += 1
+                    if stats["attempts"] == 1:
+                        return self.refuse(503, "backendError")
                 if "forbidden" in (bucket, dest_bucket):  # the bucket that the credentials of the disk have no access to
                     stats["refused"] += 1
                 else:
@@ -155,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                 objects.pop((bucket, name), None)
             return self.reply(204)
         if query.get("alt") == ["media"]:
-            return self.send_object(bucket, name, [("x-goog-generation", "1")])
+            return self.send_object(bucket, name, [("x-goog-generation", GENERATION)])
         self.json(self.metadata(bucket, name))
 
     def handle_xml(self, path, query):
@@ -186,9 +196,17 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 objects.pop((bucket, name), None)
             return self.reply(204)
-        # The access key `limited` does not allow to read the data file.
-        if len(objects[bucket, name]) >= BIG and "Credential=limited/" in self.headers.get("Authorization", ""):
-            return self.reply(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
+        auth = self.headers.get("Authorization", "")
+        generation = GENERATION
+        if len(objects[bucket, name]) >= BIG:
+            # `limited` cannot read the file. `stale` could read a previous generation of the same size
+            # at the time of `HEAD`, but the replacement is only readable by the disk.
+            if "Credential=limited/" in auth or ("Credential=stale/" in auth and self.command == "GET"):
+                return self.reply(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml")
+            if "Credential=stale/" in auth:
+                generation = str(int(GENERATION) - 1)
+        if "Credential=unversioned/" not in auth:
+            etag.append(("x-goog-generation", generation))
         self.send_object(bucket, name, etag)
 
     def handle_request(self):
@@ -199,13 +217,17 @@ class Handler(BaseHTTPRequestHandler):
                 line = "server-side copies: %s, refused: %s, data files downloaded: %d, uploaded: %d\n" % (
                     "yes" if stats["copied"] else "no", "yes" if stats["refused"] else "no",
                     len(stats["downloaded"]), len(stats["uploaded"]))
-                stats.update({"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set()})
+                if stats["attempts"]:
+                    line += "    data file rewrite attempts: %d\n" % stats["attempts"]
+                stats.update({"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0})
             return self.reply(200, line.encode(), "text/plain")
         if "/storage/v1/b/" in url.path:
             return self.handle_json(url.path, query)
         self.handle_xml(url.path, query)
     do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = handle_request
 
+# Loading all the tables at startup opens many connections at once, with disk retries disabled.
+ThreadingHTTPServer.request_queue_size = 128
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 other = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # another endpoint over the same objects
 Thread(target=other.serve_forever, daemon=True).start()
@@ -241,12 +263,12 @@ run() {
 check() {
     local out
     out=$(run "$2")
-    echo "$1: $(echo "${out}" | grep -o -m 1 -E 'BACKUP_CREATED|RESTORED|S3_ERROR' || echo "${out}")"
+    echo "$1: $(grep -o -m 1 -E 'BACKUP_CREATED|RESTORED|S3_ERROR|GOOGLE_CLOUD_ERROR' <<< "${out}" || echo "${out}")"
     echo "    $(${CLICKHOUSE_CURL} -sS "${URL}/stats")"
 }
 
 GCS_DISK="disk(name = 'native_gcs', type = object_storage, object_storage_type = gcs, metadata_type = local,
-    endpoint = '${URL}/bucket/disk/', no_sign_request = true)"
+    endpoint = '${URL}/bucket/disk/', no_sign_request = true, retry_attempts = 0)"
 ENCRYPTED_DISK="disk(name = 'encrypted_gcs', type = encrypted, key = '1234567812345678', disk = ${GCS_DISK})"
 NESTED_DISK="disk(name = 'nested_encrypted_gcs', type = encrypted, key = '8765432187654321', disk = ${ENCRYPTED_DISK})"
 HEADERS_DISK="disk(name = 'headers_gcs', type = object_storage, object_storage_type = gcs, metadata_type = local,
@@ -261,8 +283,11 @@ INSERT INTO ${table_and_disk%% *} SELECT number, randomString(1000) FROM numbers
 done
 ${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
 
-check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret')"
-check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/backups/backup', 'key', 'secret')"
+# A single retry is allowed by the backup settings, even though the disk itself allows none.
+check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
+check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
+check "restore without a generation" \
+    "RESTORE TABLE data AS restored_unversioned FROM S3('${URL}/backups/backup', 'unversioned', 'secret')"
 
 check "backup with explicit storage class" \
     "BACKUP TABLE data TO S3('${URL}/backups/archive', 'key', 'secret') SETTINGS s3_storage_class = 'ARCHIVE'"
@@ -300,10 +325,14 @@ check "restore from a bucket the disk cannot access" \
 
 # The disk can read the data file, but the credentials of the query cannot: the disk must not read it for the query.
 check "restore with credentials that cannot read the data" \
-    "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')" | head -1
+    "RESTORE TABLE data AS stolen FROM S3('${URL}/backups/backup', 'limited', 'secret')" | sed -n '1p'
+check "restore after the data file was replaced" \
+    "RESTORE TABLE data AS replaced FROM S3('${URL}/backups/archive', 'stale', 'secret')" | sed -n '1p'
 
 echo "the restored tables are equal to the original one:"
-for pair in "data restored" "data restored_through_buffers" "encrypted restored_encrypted" "nested restored_nested" \
+checks=""
+for pair in "data restored" "data restored_unversioned" "data restored_through_buffers" "encrypted restored_encrypted" "nested restored_nested" \
     "nested restored_nested_streamed" "headers restored_headers"; do
-    run "SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* })"
+    checks+="SELECT '${pair#* }', (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair%% *}) = (SELECT (count(), sum(cityHash64(n, s))) FROM ${pair#* });"
 done
+run "${checks}"

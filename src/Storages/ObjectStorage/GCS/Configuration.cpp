@@ -70,12 +70,7 @@ namespace
 void StorageGCSConfiguration::fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure)
 {
     auto disk = context->getDisk(disk_name);
-    auto object_storage = disk->getObjectStorage();
-    /// Unwrap decorator object storages (e.g. `CachedObjectStorage`) before looking at the backend,
-    /// the same way the S3 configuration does: a wrapper exposes the same interface but is a
-    /// different type.
-    while (auto inner = object_storage->getUnderlying())
-        object_storage = std::move(inner);
+    auto object_storage = getInnermostObjectStorage(disk->getObjectStorage());
 
     if (object_storage->getType() != ObjectStorageType::GCS)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,

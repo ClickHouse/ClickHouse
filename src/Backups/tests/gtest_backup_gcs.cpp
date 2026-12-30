@@ -1,0 +1,129 @@
+#include "config.h"
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+
+#include <Backups/BackupIO_S3.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Memory/MetadataStorageFromMemory.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
+#include <IO/S3/tests/TestPocoHTTPServer.h>
+#include <Common/tests/gtest_global_context.h>
+
+#include <Poco/Util/MapConfiguration.h>
+#include <gtest/gtest.h>
+
+namespace DB
+{
+namespace
+{
+
+/// In-memory metadata supports multiple locations. Its owner must collect the replication records before commit.
+class RestoreDisk : public DiskObjectStorage
+{
+public:
+    using DiskObjectStorage::DiskObjectStorage;
+
+    void writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob) override
+    {
+        auto tx = std::dynamic_pointer_cast<DiskObjectStorageTransaction>(createTransaction());
+        tx->writeFileUsingBlobWritingFunction(path, mode, std::move(write_blob));
+        auto metadata = std::dynamic_pointer_cast<MetadataStorageFromMemoryTransaction>(tx->getMetadataTransaction());
+        auto records = metadata->takeReplicationRecords();
+        EXPECT_EQ(records.at(getStorageObjects(path).at(0).remote_path), Locations{"old"});
+        tx->commit();
+    }
+};
+
+class RestoreHandlerFactory : public HTTPRequestHandlerFactory
+{
+public:
+    using Callback = std::function<void(HTTPServerRequest &, HTTPServerResponse &)>;
+    explicit RestoreHandlerFactory(Callback callback_) : callback(std::move(callback_)) {}
+
+    std::unique_ptr<HTTPRequestHandler> createRequestHandler(const HTTPServerRequest &) override
+    {
+        struct Handler : public HTTPRequestHandler
+        {
+            explicit Handler(Callback callback_) : callback(std::move(callback_)) {}
+            void handleRequest(HTTPServerRequest & request, HTTPServerResponse & response, const ProfileEvents::Event &) override
+            {
+                callback(request, response);
+            }
+            Callback callback;
+        };
+        return std::make_unique<Handler>(callback);
+    }
+private:
+    Callback callback;
+};
+
+TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
+{
+    auto cluster = std::make_shared<ClusterConfiguration>("disk", std::unordered_map<Location, LocationInfo>{
+        {"old", {true, true, ""}}, {"new", {true, false, ""}}});
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
+    config->setBool("disk.locations.old.enabled", false);
+    config->setBool("disk.locations.old.local", false);
+    config->setBool("disk.locations.new.enabled", true);
+    config->setBool("disk.locations.new.local", true);
+
+    /// Both endpoints have the same bucket name. Only the original one has the backup.
+    TestHTTPServer source(std::make_shared<RestoreHandlerFactory>([&](HTTPServerRequest & request, HTTPServerResponse & response)
+    {
+        EXPECT_EQ(request.getURI(), "/backups/file");
+        response.setContentLength(9);
+        if (request.getMethod() == "HEAD")
+        {
+            cluster->applyNewSettings(*config, "disk");
+            response.set("x-goog-generation", "42");
+            sendResponseWithoutBody(response);
+            return;
+        }
+        EXPECT_EQ(request.getMethod(), "GET");
+        sendResponse(response, "xyz-12345");
+    }), 0, makeMockServerParams());
+
+    String uploaded_key;
+    String uploaded_body;
+    TestHTTPServer destination(std::make_shared<RestoreHandlerFactory>([&](HTTPServerRequest & request, HTTPServerResponse & response)
+    {
+        EXPECT_EQ(request.getMethod(), "POST");
+        for (const auto & [name, value] : Poco::URI(request.getURI()).getQueryParameters())
+            if (name == "name")
+                uploaded_key = value;
+        uploaded_body = readRequestBody(request);
+        sendResponse(response, R"({"bucket":"bucket","generation":"1","size":"9"})");
+    }), 0, makeMockServerParams());
+    source.start();
+    destination.start();
+
+    const auto & context = getContext().context;
+    auto endpoint = [](const TestHTTPServer & server) { return fmt::format("http://127.0.0.1:{}", server.socket().address().port()); };
+    auto generator = createObjectStorageKeyGeneratorByPrefix("");
+    auto make_storage = [&](const TestHTTPServer & server)
+    {
+        GCSObjectStorageSettings settings;
+        settings.bucket = "bucket";
+        settings.endpoint_override = endpoint(server);
+        settings.no_sign_request = true;
+        return std::make_shared<GCSObjectStorage>(getGCSClient(settings, context), settings, endpoint(server), generator, "disk");
+    };
+    auto router = std::make_shared<ObjectStorageRouter>(std::unordered_map<Location, ObjectStoragePtr>{
+        {"old", make_storage(source)}, {"new", make_storage(destination)}});
+    auto disk = std::make_shared<RestoreDisk>(
+        "disk", cluster, std::make_shared<MetadataStorageFromMemory>("/", generator), router, nullptr, *config, "");
+    BackupReaderS3 reader(
+        S3::URI(endpoint(source) + "/backups"), "key", "secret", {}, {}, {}, {}, /*allow_s3_native_copy=*/true,
+        {}, {}, context, /*is_internal_backup=*/false);
+    reader.copyFileToDisk("file", 9, false, disk, "restored", WriteMode::Rewrite);
+    destination.stop();
+    const auto objects = disk->getStorageObjects("restored");
+    ASSERT_EQ(objects.size(), 1u);
+    EXPECT_EQ(uploaded_key, objects.front().remote_path);
+    EXPECT_TRUE(uploaded_body.contains("xyz-12345"));
+}
+
+}
+}
+
+#endif

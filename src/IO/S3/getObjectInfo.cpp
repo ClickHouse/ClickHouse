@@ -5,6 +5,9 @@
 
 #if USE_AWS_S3
 
+#include <aws/core/http/HttpResponse.h>
+#include <charconv>
+
 namespace ProfileEvents
 {
     extern const Event S3GetObjectTagging;
@@ -23,7 +26,8 @@ namespace
         const S3::Client & client,
         const String & bucket,
         const String & key,
-        const String & version_id)
+        const String & version_id,
+        Aws::Http::HeadersReceivedEventHandler on_headers = {})
     {
         ProfileEvents::increment(ProfileEvents::S3HeadObject);
         if (client.isClientForDisk())
@@ -32,6 +36,8 @@ namespace
         S3::HeadObjectRequest req;
         req.SetBucket(bucket);
         req.SetKey(key);
+        if (on_headers)
+            req.SetHeadersReceivedEventHandler(std::move(on_headers));
 
         if (!version_id.empty())
             req.SetVersionId(version_id);
@@ -156,6 +162,19 @@ ObjectAttributes getObjectTags(
     return tags;
 }
 
+[[noreturn]] static void throwGetObjectInfoError(const Aws::S3::S3Error & error, const String & bucket, const String & key)
+{
+    throw S3Exception(
+        error.GetErrorType(),
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        error.GetResponseCode(),
+        error.GetErrorType(),
+        getAuthenticationErrorHint(error));
+}
+
 ObjectInfo getObjectInfoIfExists(
     const S3::Client & client,
     const String & bucket,
@@ -173,15 +192,7 @@ ObjectInfo getObjectInfoIfExists(
     if (isNotFoundError(error.GetErrorType()))
         return {};
 
-    throw S3Exception(
-        error.GetErrorType(),
-        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key,
-        bucket,
-        getMessageWithoutTrailingPeriod(error),
-        error.GetResponseCode(),
-        error.GetErrorType(),
-        getAuthenticationErrorHint(error));
+    throwGetObjectInfoError(error, bucket, key);
 }
 
 ObjectInfo getObjectInfo(
@@ -199,15 +210,35 @@ ObjectInfo getObjectInfo(
     if (object_info)
         return *object_info;
 
-    throw S3Exception(
-        error.GetErrorType(),
-        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
-        key,
-        bucket,
-        getMessageWithoutTrailingPeriod(error),
-        error.GetResponseCode(),
-        error.GetErrorType(),
-        getAuthenticationErrorHint(error));
+    throwGetObjectInfoError(error, bucket, key);
+}
+
+std::optional<Int64> getGCSObjectGeneration(
+    const S3::Client & client, const String & bucket, const String & key, size_t expected_size)
+{
+    /// `HeadObjectResult` discards `x-goog-generation`. Read the actual response header, never
+    /// user-defined object metadata, and discard any value from an earlier attempt on retry.
+    std::optional<Int64> generation;
+    auto outcome = headObject(client, bucket, key, {}, [&](const Aws::Http::HttpRequest *, Aws::Http::HttpResponse * response)
+    {
+        generation.reset();
+        if (!response->HasHeader("x-goog-generation"))
+            return;
+
+        const auto & value = response->GetHeader("x-goog-generation");
+        const auto * end = value.data() + value.size();
+        Int64 parsed = 0;
+        const auto [ptr, ec] = std::from_chars(value.data(), end, parsed);
+        if (ec == std::errc{} && ptr == end && parsed > 0)
+            generation = parsed;
+    });
+    if (!outcome.IsSuccess())
+        throwGetObjectInfoError(outcome.GetError(), bucket, key);
+
+    const auto & result = outcome.GetResult();
+    if (!result.ContentLengthHasBeenSet() || static_cast<size_t>(result.GetContentLength()) != expected_size)
+        return std::nullopt;
+    return generation;
 }
 
 size_t getObjectSize(

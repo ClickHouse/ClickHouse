@@ -612,9 +612,11 @@ bool GCSObjectStorage::canCopyBetweenBucketsAt(const String & endpoint) const
 }
 
 std::optional<String> GCSObjectStorage::tryGetDefaultStorageClass(
-    const String & dest_bucket, const google::cloud::Options & request_options) const
+    const String & endpoint, const String & dest_bucket, const google::cloud::Options & request_options) const
 {
     auto snapshot = getClientWithSettings();
+    if (!canCopyBetweenBucketsAtEndpoint(snapshot->settings, endpoint))
+        return std::nullopt;
     auto bucket_metadata = snapshot->client->GetBucketMetadata(dest_bucket, gcs::Fields("storageClass,autoclass"), request_options);
     if (!bucket_metadata)
     {
@@ -636,6 +638,7 @@ bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
     const String & endpoint,
     const String & src_bucket,
     const String & src_key,
+    std::optional<Int64> src_generation,
     const String & dest_bucket,
     const String & dest_key,
     size_t size,
@@ -669,6 +672,7 @@ bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
     Stopwatch watch;
     auto result = snapshot->client->RewriteObjectBlocking(
         src_bucket, src_key, dest_bucket, dest_key, gcs::MaxBytesRewrittenPerCall(max_bytes_per_request),
+        src_generation ? gcs::IfSourceGenerationMatch(*src_generation) : gcs::IfSourceGenerationMatch{},
         gcs::WithObjectMetadata(std::move(new_metadata)), request_options);
 
     if (blob_storage_log)
