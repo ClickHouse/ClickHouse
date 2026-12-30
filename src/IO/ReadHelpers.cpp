@@ -2259,7 +2259,6 @@ void skipToCarriageReturnOrEOF(ReadBuffer & buf)
 }
 
 
-/// If `str` is split between buffers, it is skipped only for `PeekableReadBuffer`: other buffers cannot return to its start.
 static bool skipStringIfExists(ReadBuffer & buf, std::string_view str)
 {
     if (buf.available() >= str.size())
@@ -2312,7 +2311,7 @@ void skipWhitespaceAndSQLComments(ReadBuffer & buf)
     while (true)
     {
         skipWhitespaceIfAny(buf);
-        /// This is called for every row, so rows without comments must not pay for the string comparisons below.
+        /// Fast path: this is called for every row.
         if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/' && *buf.position() != '#'))
             break;
         if (skipStringIfExists(buf, "--") || skipStringIfExists(buf, "//") || skipStringIfExists(buf, "# ") || skipStringIfExists(buf, "#!"))
