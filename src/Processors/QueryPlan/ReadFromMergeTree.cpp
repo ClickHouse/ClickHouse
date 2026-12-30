@@ -4133,24 +4133,31 @@ bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const To
 }
 
 /// For the engines whose `FINAL` builds some values from several rows, the columns whose merged value is still the value
-/// of one input row, the same row for all of them: the columns of the partition and sorting keys, and the columns
-/// `AggregatingMergeTree` does not aggregate. A merged row matching a filter over these columns keeps its input row,
+/// of one input row, the same row for all of them. A merged row matching a filter over these columns keeps its input row,
 /// so the exact mode can restore the key. `std::nullopt` for the other engines, whose merged row is one of the input rows.
+/// The set follows what the merging algorithm of `FINAL` (see `MergeTreeFinalMerge.cpp`) leaves unchanged:
+/// - `SummingSortedAlgorithm` (also used by `CoalescingMergeTree`) does not sum the columns required by the partition
+///   and sorting keys;
+/// - `AggregatingSortedAlgorithm` does not aggregate the columns of non-aggregate types and the columns that are
+///   themselves elements of the sorting key, but it does aggregate a column that is only an input of a key expression,
+///   such as `v` of `ORDER BY intDiv(v, 100)`, or of the partition key.
 static std::optional<NameSet> columnsKeptByFinal(const MergeTreeData::MergingParams & merging_params, const StorageInMemoryMetadata & metadata)
 {
-    if (merging_params.mode != MergeTreeData::MergingParams::Summing
-        && merging_params.mode != MergeTreeData::MergingParams::Aggregating
-        && merging_params.mode != MergeTreeData::MergingParams::Coalescing)
-        return std::nullopt;
-
+    using Mode = MergeTreeData::MergingParams::Mode;
     NameSet result;
-    for (const auto & column : metadata.getColumnsRequiredForPartitionKey())
-        result.insert(column);
-    for (const auto & column : metadata.getColumnsRequiredForSortingKey())
-        result.insert(column);
-
-    if (merging_params.mode == MergeTreeData::MergingParams::Aggregating)
+    if (merging_params.mode == Mode::Summing || merging_params.mode == Mode::Coalescing)
     {
+        for (const auto & column : metadata.getColumnsRequiredForPartitionKey())
+            result.insert(column);
+        for (const auto & column : metadata.getColumnsRequiredForSortingKey())
+            result.insert(column);
+        return result;
+    }
+
+    if (merging_params.mode == Mode::Aggregating)
+    {
+        const Names sorting_key_columns = metadata.getSortingKeyColumns();
+        const NameSet sorting_key_names(sorting_key_columns.begin(), sorting_key_columns.end());
         for (const auto & column : metadata.getColumns().getAllPhysical())
         {
             bool is_aggregated = anyInTypeTree(*column.type, [](const IDataType & type)
@@ -4158,12 +4165,13 @@ static std::optional<NameSet> columnsKeptByFinal(const MergeTreeData::MergingPar
                 return typeid_cast<const DataTypeAggregateFunction *>(&type)
                     || dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
             });
-            if (!is_aggregated)
+            if (!is_aggregated || sorting_key_names.contains(column.name))
                 result.insert(column.name);
         }
+        return result;
     }
 
-    return result;
+    return std::nullopt;
 }
 
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
@@ -4248,7 +4256,8 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         /// has no row to restore the key from. Without the exact mode the result is allowed to be inexact anyway.
         if (is_final && columns_kept_by_final && settings[Setting::use_skip_indexes_if_final_exact_mode])
         {
-            const auto & index_columns = index.column_names;
+            /// The source columns of the index expression, not its output names: an index over `lower(k)` is as safe as one over `k`.
+            const auto index_columns = index.expression->getRequiredColumns();
             if (!std::all_of(index_columns.begin(), index_columns.end(), [&](const auto & c) { return columns_kept_by_final->contains(c); }))
             {
                 indexes.final_rejected_skip_indexes = true;

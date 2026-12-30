@@ -45,3 +45,28 @@ SELECT k, v FROM t_sum_dist FINAL WHERE v = 2
 SETTINGS allow_experimental_parallel_reading_from_replicas = 0, cluster_for_parallel_replicas = 'parallel_replicas',
     distributed_index_analysis = 1, distributed_index_analysis_for_non_shared_merge_tree = 1, send_logs_level = 'error';
 DROP TABLE t_sum_dist;
+
+-- `AggregatingMergeTree` aggregates a column that is only an input of a sorting key expression.
+DROP TABLE IF EXISTS t_agg_key;
+CREATE TABLE t_agg_key (v SimpleAggregateFunction(sum, UInt64), INDEX idx_v v TYPE minmax GRANULARITY 1) ENGINE = AggregatingMergeTree ORDER BY intDiv(v, 100);
+SYSTEM STOP MERGES t_agg_key;
+INSERT INTO t_agg_key VALUES (1);
+INSERT INTO t_agg_key VALUES (1);
+SELECT v FROM t_agg_key FINAL WHERE v = 2;
+DROP TABLE t_agg_key;
+
+-- Nor an input of the partition key.
+DROP TABLE IF EXISTS t_agg_part;
+CREATE TABLE t_agg_part (k UInt64, v SimpleAggregateFunction(sum, UInt64), INDEX idx_v v TYPE minmax GRANULARITY 1) ENGINE = AggregatingMergeTree PARTITION BY intDiv(v, 100) ORDER BY k;
+SYSTEM STOP MERGES t_agg_part;
+INSERT INTO t_agg_part VALUES (1, 1);
+INSERT INTO t_agg_part VALUES (1, 1);
+SELECT k, v FROM t_agg_part FINAL WHERE v = 2;
+DROP TABLE t_agg_part;
+
+-- An index over an expression of a sorting key column is still used.
+DROP TABLE IF EXISTS t_key_expression;
+CREATE TABLE t_key_expression (k String, v UInt64, INDEX idx_k lower(k) TYPE set(0) GRANULARITY 1) ENGINE = SummingMergeTree(v) ORDER BY k;
+INSERT INTO t_key_expression VALUES ('A', 1);
+SELECT k, v FROM t_key_expression FINAL WHERE lower(k) = 'a' SETTINGS force_data_skipping_indices = 'idx_k';
+DROP TABLE t_key_expression;
