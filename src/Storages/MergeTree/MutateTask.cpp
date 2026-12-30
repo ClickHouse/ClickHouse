@@ -1242,7 +1242,8 @@ static void splitAndModifyMutationCommands(
         {
             if (!mutated_columns.contains(column.name))
             {
-                /// Historical part columns that became `EPHEMERAL` or `ALIAS` are omitted from the rewrite.
+                /// Skip a formerly stored column that is now `EPHEMERAL` or `ALIAS`: a nonphysical column
+                /// must not be materialized into the new part.
                 if (table_columns.has(column.name) && !table_columns.hasPhysical(column.name))
                     continue;
 
