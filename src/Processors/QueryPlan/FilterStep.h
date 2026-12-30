@@ -95,6 +95,13 @@ public:
         return actions.dag.splitActionsForJOINFilterPushDown(filter_output, remove_filter_column, std::forward<Args>(args)...);
     }
 
+    /// Removes the conditions that use a join runtime filter. Returns whether there are no other conditions:
+    /// the caller replaces the step with an `ExpressionStep` then.
+    [[nodiscard]] bool removeJoinRuntimeFilterConditions()
+    {
+        return actions.dag.removeJoinRuntimeFilterConditions(filter_output, remove_filter_column);
+    }
+
     /// Makes the filter column a constant again after a pushdown took the constant part of the predicate away:
     /// the steps above still expect a constant. Returns false when the column cannot be replaced.
     bool constifyFilterColumn(const ColumnPtr & original_const_column);
