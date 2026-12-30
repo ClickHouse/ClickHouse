@@ -2167,7 +2167,8 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
     }
 }
 
-std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightweightUpdate(const MutationCommands & commands, const ContextPtr & local_context)
+std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightweightUpdate(
+    const MutationCommands & commands, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & local_context)
 {
     auto update_lock = std::make_unique<PlainLightweightUpdateLock>();
     auto parallel_mode = local_context->getSettingsRef()[Setting::update_parallel_mode];
@@ -2190,7 +2191,6 @@ std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightwei
         ProfileEvents::increment(ProfileEvents::PatchesAcquireLockTries);
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
-        const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
         auto affected_columns = getUpdateAffectedColumns(commands, metadata_snapshot->getColumns(), local_context);
         lightweight_updates_sync.lockColumns(local_context, affected_columns, timeout_ms);
 
@@ -2218,7 +2218,9 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     /// and no pending mutation entry is persisted, so the partition expression is evaluated only once,
     /// by `MutationsInterpreter` while it produces the patch.
     PlainLightweightUpdateHolder update_holder;
-    update_holder.update_lock = getLockForLightweightUpdate(commands, context_copy);
+    const auto lock_metadata_snapshot_handle = getInMemoryMetadataPtr(context_copy, /*bypass_metadata_cache=*/ false);
+    const StorageMetadataPtr lock_metadata_snapshot = lock_metadata_snapshot_handle;
+    update_holder.update_lock = getLockForLightweightUpdate(commands, lock_metadata_snapshot, context_copy);
     update_holder.block_holder = allocateBlockNumber(CommittingBlock::Op::Update);
 
     auto all_partitions = getAllPartitionIds();
@@ -2249,7 +2251,7 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     /// the parts committed during the wait from the update. See `StorageReplicatedMergeTree::updateLightweight`.
     discardSharedStorageSnapshot(context_copy);
 
-    auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy);
+    auto [pipeline, patch_metadata] = updateLightweightImpl(commands, context_copy, lock_metadata_snapshot);
 
     auto sink = std::make_shared<MergeTreeSinkPatch>(
         *this,

@@ -22,6 +22,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/ProcessList.h>
 #include <Storages/ColumnsDescription.h>
+#include <fmt/ranges.h>
 #include <thread>
 
 namespace ProfileEvents
@@ -49,6 +50,7 @@ namespace ErrorCodes
 {
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int ABORTED;
 }
 
 namespace
@@ -484,6 +486,41 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
         res.used.insert(res.updated.begin(), res.updated.end());
 
     return res;
+}
+
+void checkUpdateAffectedColumnsAreLocked(
+    const MutationCommands & commands,
+    const ColumnsDescription & lock_columns,
+    const ColumnsDescription & columns,
+    const ContextPtr & context)
+{
+    if (context->getSettingsRef()[Setting::update_parallel_mode] != UpdateParallelMode::AUTO)
+        return;
+
+    if (lock_columns == columns)
+        return;
+
+    auto locked = getUpdateAffectedColumns(commands, lock_columns, context);
+    auto required = getUpdateAffectedColumns(commands, columns, context);
+
+    auto find_missing = [](const NameSet & required_names, const NameSet & locked_names)
+    {
+        Names missing;
+        for (const auto & name : required_names)
+            if (!locked_names.contains(name))
+                missing.push_back(name);
+        std::ranges::sort(missing);
+        return missing;
+    };
+
+    auto missing_updated = find_missing(required.updated, locked.updated);
+    auto missing_used = find_missing(required.used, locked.used);
+
+    if (!missing_updated.empty() || !missing_used.empty())
+        throw Exception(ErrorCodes::ABORTED,
+            "The columns of the table were altered concurrently with the lightweight update, "
+            "and the update now writes columns [{}] and reads columns [{}] that it did not lock. Retry the update",
+            fmt::join(missing_updated, ", "), fmt::join(missing_used, ", "));
 }
 
 void LightweightUpdateHolderInKeeper::reset()
