@@ -38,3 +38,15 @@ SELECT count() FROM file(currentDatabase() || '_05813.csv', 'CSVWithNames', 'id 
 
 -- The wrong delimiter is detected when only some of the columns are read.
 SELECT city FROM format(CSVWithNames, 'name String, city String', 'name;city\npablo;london\n'); -- { serverError INCORRECT_DATA }
+
+-- A legitimate quoted name containing the delimiter of the format, when only a new column is read.
+INSERT INTO FUNCTION file(currentDatabase() || '_05813_quoted.csv', 'CSVWithNames', '`name,city` UInt64') SELECT toUInt64(1) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT * FROM file(currentDatabase() || '_05813_quoted.csv', 'CSVWithNames', '`name,city` UInt64, city UInt8');
+SELECT city FROM file(currentDatabase() || '_05813_quoted.csv', 'CSVWithNames', '`name,city` UInt64, city UInt8');
+SELECT city FROM format(TSVWithNames, 'city UInt8', 'name\\tcity\n1\n');
+
+-- A header with several names has the right delimiter.
+SELECT city FROM format(CSVWithNames, 'city UInt8', 'name;city,id\n1,2\n');
+
+-- The names of JSON formats are quoted.
+SELECT city FROM format(JSONCompactEachRowWithNames, 'city UInt8', '["name;city"]\n[1]\n');

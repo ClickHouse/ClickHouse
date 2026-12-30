@@ -22,6 +22,7 @@
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 
 #include <algorithm>
+#include <type_traits>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -104,9 +105,31 @@ RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTy
 template <typename FormatReaderImpl>
 std::optional<char> RowInputFormatWithNamesAndTypes<FormatReaderImpl>::findDelimiterSplittingIntoKnownColumns(std::string_view name) const
 {
+    /// A name which contains the delimiter of fields of the format itself was quoted or escaped in the data,
+    /// so it is a legitimate name, not a symptom of a wrong delimiter.
+    std::optional<char> own_delimiter;
+    if constexpr (std::is_same_v<FormatReaderImpl, CSVFormatReader>)
+    {
+        own_delimiter = format_settings.csv.delimiter;
+    }
+    else if constexpr (std::is_same_v<FormatReaderImpl, TabSeparatedFormatReader>)
+    {
+        own_delimiter = '\t';
+    }
+    else if constexpr (std::is_same_v<FormatReaderImpl, CustomSeparatedFormatReader>)
+    {
+        if (format_settings.custom.field_delimiter.size() == 1)
+            own_delimiter = format_settings.custom.field_delimiter.front();
+    }
+    else
+    {
+        /// The names of JSON and binary formats are self-delimited, so a wrong delimiter cannot merge them into one name.
+        return std::nullopt;
+    }
+
     for (const char delimiter : {',', ';', '\t', '|'})
     {
-        if (name.find(delimiter) == std::string_view::npos)
+        if (delimiter == own_delimiter || !name.contains(delimiter))
             continue;
 
         std::string_view rest = name;
@@ -175,8 +198,9 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
             /// The header of the port contains only the columns requested from the file, not the whole table:
             /// a file written before a column was added does not have any of the requested columns if only
             /// the new column is requested, and it must be read with defaults. So, we throw only if a name from
-            /// the header, split by a common delimiter, contains a requested column.
-            if (format_settings.with_names_throw_if_no_column_matches && !is_empty_input
+            /// the header, split by a common delimiter, contains a requested column. A wrong delimiter makes
+            /// the whole header a single name, so a header with several names is not checked.
+            if (format_settings.with_names_throw_if_no_column_matches && !is_empty_input && column_names.size() == 1
                 && std::ranges::none_of(column_mapping->column_indexes_for_input_fields, [](const auto & index) { return index.has_value(); }))
             {
                 for (const auto & name : column_names)
