@@ -131,17 +131,6 @@ SELECT A FROM file(currentDatabase() || '_04027.jsonl', 'JSONEachRow') ORDER BY 
 SELECT A FROM file(currentDatabase() || '_04027.jsonl', 'JSONEachRow') ORDER BY ALL SETTINGS input_format_json_ignore_unnecessary_fields = 0, input_format_skip_duplicated_fields = 1;
 SELECT a FROM file(currentDatabase() || '_04027_rev.jsonl', 'JSONEachRow') ORDER BY ALL SETTINGS input_format_json_ignore_unnecessary_fields = 0;
 
--- A row that has only the key `a` must not fill the column `A` when only `A` is read
-INSERT INTO FUNCTION file(currentDatabase() || '_04027_sparse.jsonl', 'LineAsString', 'x String') SELECT arrayJoin(['{"a":1,"A":2}', '{"a":3}']) SETTINGS engine_file_truncate_on_insert = 1;
-
-SELECT a, A FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow', 'a Nullable(Int32), A Nullable(Int32)') ORDER BY a;
-SELECT A FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow', 'a Nullable(Int32), A Nullable(Int32)') ORDER BY A;
-SELECT count() FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow', 'a Nullable(Int32), A Nullable(Int32)') WHERE A = 3;
-SELECT A FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow') ORDER BY A;
-SELECT a FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow') ORDER BY a;
--- Without the column `a` in the schema, the key `a` is still read into the column `A`
-SELECT A FROM file(currentDatabase() || '_04027_sparse.jsonl', 'JSONEachRow', 'A Nullable(Int32)') ORDER BY A;
-
 -- Test ambiguity when two input columns map to the same table column (ignore case)
 CREATE TABLE json_test (id Int);
 

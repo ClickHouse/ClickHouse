@@ -53,7 +53,6 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool enable_parsing_to_custom_serialization;
-    extern const SettingsInputFormatColumnMatchingCaseSensitivity input_format_column_name_matching_mode;
 }
 
 namespace
@@ -208,33 +207,6 @@ ReadFromFormatInfo prepareReadingFromFormat(
                 if (!hive_parameters.hive_partition_columns_to_read_from_file_path_map.contains(column.name))
                     candidates.push_back(column);
             columns_to_read.push_back(ExpressionActions::getSmallestColumn(candidates.empty() ? columns_in_data_file : candidates).name);
-        }
-
-        /// With `input_format_column_name_matching_mode = 'auto'` a key of the data that matches a column only
-        /// case-insensitively is read into that column when the column has no exactly matching key in the header.
-        /// The header has only the requested columns, so key `a` would be read into the requested column `A`
-        /// even if the schema has its own column `a`, and the result of reading `A` would depend on whether `a`
-        /// is requested too. Read such columns as well, so that each key reaches its own column; they are dropped after reading.
-        if (context->getSettingsRef()[Setting::input_format_column_name_matching_mode]
-            == FormatSettings::InputFormatColumnMatchingCaseSensitivity::AUTO)
-        {
-            const size_t num_requested_columns_to_read = columns_to_read.size();
-            std::unordered_set<String> columns_to_read_set(columns_to_read.begin(), columns_to_read.end());
-            for (const auto & column : columns_in_data_file)
-            {
-                if (columns_to_read_set.contains(column.name)
-                    || hive_parameters.hive_partition_columns_to_read_from_file_path_map.contains(column.name))
-                    continue;
-                for (size_t i = 0; i < num_requested_columns_to_read; ++i)
-                {
-                    if (boost::iequals(column.name, columns_to_read[i]))
-                    {
-                        columns_to_read_set.insert(column.name);
-                        columns_to_read.push_back(column.name);
-                        break;
-                    }
-                }
-            }
         }
 
         info.columns_description = storage_snapshot->getDescriptionForColumns(columns_to_read);
