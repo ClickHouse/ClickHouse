@@ -674,6 +674,12 @@ bool clusterReaderHasCallerRoles(const ContextPtr & context)
     if (!context->getExternalRoles().empty())
         return false;
 
+    /// Grants of the authentication method the caller logged in with (`IDENTIFIED WITH ... GRANTS ...`) limit the
+    /// session's rights, but a remote probe authenticates again - with the cluster's configured credential or with
+    /// the inter-server secret - and does not get that limit: it could read columns the caller cannot.
+    if (context->getAuthenticationGrants())
+        return false;
+
     auto current_roles = context->getCurrentRoles();
     auto default_roles = user->granted_roles.findGranted(user->default_roles);
     std::sort(current_roles.begin(), current_roles.end());

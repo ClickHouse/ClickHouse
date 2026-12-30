@@ -13,15 +13,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The user of `test_cluster_one_shard_remote_as_user` and `test_cluster_one_shard_local_as_user`.
+# The user is configured in the clusters, so it and its role are kept between runs instead of being dropped: a pooled
+# connection of `Distributed` keeps the session of the user with the roles it enabled at login, and the remote probe
+# through it would fail after the user or the role is re-created.
 USER_NAME="test_cluster_reader"
-ROLE_NAME="r_05899_${CLICKHOUSE_DATABASE}"
+ROLE_NAME="r_05899"
 
 ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE IF EXISTS d_05899;
     DROP TABLE IF EXISTS t_05899;
     DROP TABLE IF EXISTS t_full_05899;
-    DROP USER IF EXISTS ${USER_NAME};
-    DROP ROLE IF EXISTS ${ROLE_NAME};
 
     CREATE TABLE t_05899 (x UInt64, secret UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO t_05899 VALUES (1, 0);
@@ -29,8 +30,11 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_full_05899 (x UInt64) ENGINE = MergeTree ORDER BY x;
     INSERT INTO t_full_05899 VALUES (1);
 
-    CREATE USER ${USER_NAME} IDENTIFIED WITH no_password;
-    CREATE ROLE ${ROLE_NAME};
+    CREATE USER IF NOT EXISTS ${USER_NAME};
+    ALTER USER ${USER_NAME} IDENTIFIED WITH no_password DEFAULT ROLE ALL;
+    REVOKE ALL ON *.* FROM ${USER_NAME};
+    CREATE ROLE IF NOT EXISTS ${ROLE_NAME};
+    REVOKE ALL ON *.* FROM ${ROLE_NAME};
     -- Without the role the user reads the wrapper and only one column of its source.
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.d_05899 TO ${USER_NAME};
     GRANT SELECT(x) ON ${CLICKHOUSE_DATABASE}.t_05899 TO ${USER_NAME};
@@ -68,6 +72,6 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE d_05899;
     DROP TABLE t_05899;
     DROP TABLE t_full_05899;
-    DROP USER ${USER_NAME};
-    DROP ROLE ${ROLE_NAME};
+    REVOKE ALL ON *.* FROM ${USER_NAME};
+    REVOKE ALL ON *.* FROM ${ROLE_NAME};
 "
