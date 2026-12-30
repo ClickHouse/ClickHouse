@@ -120,7 +120,6 @@ public:
     /// data type. This is the form stored in the codec-valued MergeTree settings (`marks_compression_codec`,
     /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
     /// With `reject_type_specific_codecs`, a codec applicable only to some data types is rejected unless `allow_suspicious_codecs` is set.
-    /// With `reject_codecs_requiring_column_type`, a codec that cannot compress without the column type is rejected.
     void validateCodecString(
         const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs,
         bool reject_codecs_requiring_column_type) const;
