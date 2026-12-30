@@ -2,6 +2,7 @@ import copy
 import dataclasses
 import datetime
 import errno
+import glob
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import sys
 import time
 import traceback
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
@@ -941,6 +943,169 @@ class Result(MetaClasses.Serializable):
         return result
 
     @classmethod
+    def from_junit_run(
+        cls,
+        command,
+        report_glob=None,
+        name="",
+        with_log=True,
+        workdir=None,
+        env=None,
+    ):
+        """Runs a test command that emits JUnit XML and builds a Result whose
+        sub-results are the individual test cases.
+
+        Unlike gtest/pytest, the many JUnit producers (Ginkgo, go-junit-report,
+        surefire, ...) each take their own report flag, so the caller passes the
+        full `command` (str or list) already wired to write XML, plus a
+        `report_glob` that matches the file(s) it produces. `report_glob`
+        defaults to ResultTranslator.JUNIT_RESULT_FILE.
+
+        Status reconciliation mirrors from_gtest_run:
+        - no report / no cases parsed (process killed before writing, OOM, glob
+          miss) -> ERROR.
+        - cases parsed -> status derived from the cases.
+        - all cases green but the process exited non-zero (panic or teardown
+          failure after the specs finished) -> force FAIL; a green suite must
+          not mask it.
+
+        :param command: shell command (str) or list of commands to run.
+        :param report_glob: recursive glob matching the JUnit XML report(s).
+        :param name: Result name; defaults to the praktika job name.
+        :param with_log: capture command output to a log file attached to the Result.
+        :param workdir: optional working directory for the command.
+        :param env: optional environment dict for the command.
+        :return: Result
+        """
+        if not name:
+            name = Info().job_name
+
+        if not report_glob:
+            report_glob = str(ResultTranslator.JUNIT_RESULT_FILE)
+        # The command runs inside workdir, but from_commands_run restores cwd
+        # before we parse, so a relative glob would miss files the command wrote
+        # under workdir — anchor it to workdir now.
+        if workdir and not os.path.isabs(report_glob):
+            report_glob = os.path.join(workdir, report_glob)
+
+        # Clear reports left by a prior invocation so a command that fails to
+        # (re)write XML can't have stale cases parsed as this run's output
+        # (mirrors from_gtest_run's rm of its report file).
+        for stale in glob.glob(report_glob, recursive=True):
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+
+        # fail_fast (default) so a failing command's non-zero exit is reflected in
+        # the status: with a command list, from_commands_run otherwise reports only
+        # the LAST command's result, which would let a failing test followed by a
+        # passing cleanup produce a green result.
+        result = Result.from_commands_run(
+            name=name,
+            command=command if isinstance(command, list) else [command],
+            with_log=with_log,
+            workdir=workdir,
+            env=env,
+        )
+        process_failed = not result.is_ok()
+
+        status, results, info, files = ResultTranslator.from_junit(report_glob)
+        if files:
+            result.set_files(files)
+
+        if not results:
+            # report missing or empty — the process likely died before writing
+            result.set_status(Result.Status.ERROR)
+            result.set_info(info or "JUnit report contained no test cases")
+            return result
+
+        result.set_results(results).set_status(status)
+        if info:
+            result.set_info(info)
+        if process_failed and result.is_ok():
+            result.set_status(Result.Status.FAIL)
+            result.set_info(
+                "test process exited with non-zero code despite all parsed cases passing - see logs"
+            )
+        return result
+
+    @classmethod
+    def from_junit_report(
+        cls,
+        report_glob=None,
+        name="",
+        stopwatch=None,
+        process_exit_code=0,
+        files=None,
+        info="",
+    ):
+        """Build a Result from already-written JUnit XML report(s), reconciled
+        with the exit code of a test process the caller ran itself.
+
+        This is the "assemble only" half of from_junit_run: use it when the job
+        must run the test command on its own — e.g. to wrap it in environment
+        setup and collect failure diagnostics around it — rather than delegating
+        the run to from_junit_run. Sub-results are the individual test cases, so
+        the report page renders a per-spec table.
+
+        Because the caller runs the process, it also owns timing: pass the
+        job-level `stopwatch` (covering setup + the test run) and the process's
+        `process_exit_code`; `files` are attached alongside the parsed reports.
+
+        Status reconciliation mirrors from_junit_run:
+        - no report / no cases parsed (process killed before writing, OOM, glob
+          miss) -> ERROR.
+        - cases parsed -> status derived from the cases.
+        - all cases green but process_exit_code != 0 (panic or teardown failure
+          after the specs finished) -> force FAIL; a green suite must not mask
+          it.
+
+        :param report_glob: recursive glob matching the JUnit XML report(s);
+            defaults to ResultTranslator.JUNIT_RESULT_FILE.
+        :param name: Result name; defaults to the praktika job name.
+        :param stopwatch: Utils.Stopwatch measuring the job's wall time.
+        :param process_exit_code: exit code of the test process the caller ran.
+        :param files: extra files to attach (e.g. diagnostics archives).
+        :param info: extra info note; a parse error takes precedence.
+        :return: Result
+        """
+        if not name:
+            name = Info().job_name
+
+        base_files = list(files or [])
+        status, results, parse_error, paths = ResultTranslator.from_junit(report_glob)
+        if not results:
+            return cls.create_from(
+                name=name,
+                status=cls.Status.ERROR,
+                stopwatch=stopwatch,
+                info=parse_error or info or "JUnit report contained no test cases",
+                files=base_files + paths,
+            )
+
+        result = cls.create_from(
+            name=name,
+            results=results,
+            stopwatch=stopwatch,
+            files=base_files + paths,
+            info=parse_error or info,
+        )
+        # A partial parse failure (parse_error set with some cases parsed) makes
+        # from_junit return ERROR; honor it so a dropped/malformed shard can't
+        # report green off the cases that happened to parse (mirrors from_junit_run,
+        # which applies the parsed-aggregate status). create_from otherwise derives
+        # the status from the parsed cases alone and would go green.
+        if parse_error:
+            result.set_status(status)
+        if process_exit_code != 0 and result.is_ok():
+            result.set_status(cls.Status.FAIL)
+            result.set_info(
+                "test process exited with non-zero code despite all parsed cases passing - see logs"
+            )
+        return result
+
+    @classmethod
     def from_commands_run(
         cls,
         name,
@@ -1003,6 +1168,11 @@ class Result(MetaClasses.Serializable):
         print(f"> Start execution for [{name}]")
         res = True  # Track success/failure status
         info_lines = []
+        # Caught-exception header + traceback, kept apart from the command output
+        # so condensing/truncation can always preserve it: the traceback is the
+        # actual cause of the failure and must not be buried under (or dropped in
+        # favor of) the captured stdout.
+        exception_lines = []
         with ContextManager.cd(workdir):
             for command_ in command:
                 if callable(command_):
@@ -1017,10 +1187,18 @@ class Result(MetaClasses.Serializable):
                             result = command_(*command_args, **command_kwargs)
                     except Exception as e:
                         result = False
-                        info_lines.extend(
+                        tb = traceback.format_exc()
+                        # Print the exception to real stdout (i.e. the job log):
+                        # it is caught outside the Tee, so it is not in the
+                        # captured buffer, and it would otherwise be visible only
+                        # in the (truncated) Result.info.
+                        print(
+                            f"Command [{command_}] failed with exception [{e}]:\n{tb}"
+                        )
+                        exception_lines.extend(
                             [
                                 f"Command [{command_}] failed with exception [{e}]:",
-                                *traceback.format_exc().splitlines(),
+                                *tb.splitlines(),
                             ]
                         )
                     res = result if isinstance(result, bool) else not bool(result)
@@ -1051,18 +1229,26 @@ class Result(MetaClasses.Serializable):
                     print(f"Execution stopped due to failure in [{command_}]")
                     break
 
-        # Condense the collected output into Result.info. A caller-supplied
+        # Condense the collected command output into Result.info. A caller-supplied
         # info_extractor (e.g. the native Result.cpp_build_info_extractor) gets first
         # chance to pull out the meaningful part; when it is absent or declines
         # (returns None), fall back to the generic, format-agnostic head+tail trim.
         output = "\n".join(info_lines)
         extracted = info_extractor(output) if info_extractor is not None else None
         if extracted is not None:
-            # The extractor condensed the output; the full log stays attached as a file.
+            # The extractor surfaced the meaningful part inline, so the raw log
+            # attaches only when the caller asks for it with with_log.
             info_lines = extracted.splitlines()
-            truncated = True
+            truncated = False
         else:
             info_lines, truncated = Result._truncate_info_head_tail(info_lines)
+
+        # A caught exception's traceback is the actual cause of the failure, so keep
+        # it at the head unconditionally, ahead of the (possibly condensed) command
+        # output. The traceback itself is never truncated: it is short relative to the
+        # captured stdout it would otherwise be buried under (or dropped in favor of).
+        if exception_lines:
+            info_lines = exception_lines + info_lines
 
         # Create and return the result object with status and log file (if any)
         return Result.create_from(
@@ -1218,11 +1404,17 @@ class Result(MetaClasses.Serializable):
         do_not_block_pipeline_on_failure=False,
         disable_attached_files_sorting=False,
         do_not_cache=False,
+        skip_ai_assist=False,
     ):
         if with_job_summary_in_info:
             self._add_job_summary_to_info()
         if do_not_block_pipeline_on_failure and not self.is_ok():
             self.ext["do_not_block_pipeline_on_failure"] = True
+        # A job sets this when its failure is not something the orchestrator AI
+        # advisor should investigate (e.g. a deliberate draft-PR gate): the
+        # advisor skips it as a trigger and omits it from the failure context.
+        if skip_ai_assist:
+            self.ext["skip_ai_assist"] = True
         # A job sets this flag when its verdict depends on run-time state no digest input
         # captures, so a later commit with the same digest must not reuse its success record.
         if do_not_cache:
@@ -1627,6 +1819,7 @@ class _ResultS3:
         clear_report_sources=None,
         replace_usage=False,
         top_links=None,
+        top_ext=None,
     ):
         # ``replace_usage=True`` SETS the usage aggregates instead of merging
         # (accumulating) them. The native orchestrator recomputes the full
@@ -1634,7 +1827,7 @@ class _ResultS3:
         # it every loop, so it must overwrite — not add — or the totals would
         # multiply. The per-job runner path keeps replace_usage=False (each job
         # contributes its slice once). See orchestrator/REPORT_OWNERSHIP.md.
-        assert new_sub_results or top_links
+        assert new_sub_results or top_links or top_ext
 
         attempt = 1
         prev_status = ""
@@ -1645,50 +1838,23 @@ class _ResultS3:
             version = cls.copy_result_from_s3_with_version(Result.file_name_static(workflow_name))
             workflow_result = Result.from_fs(workflow_name)
             prev_status = workflow_result.status
-            if new_sub_results:
-                if isinstance(new_sub_results, Result):
-                    new_sub_results = [new_sub_results]
-                for result_ in new_sub_results:
-                    workflow_result.update_sub_result(result_, drop_nested_results=True).dump()
-            # replace_usage=True overwrites (orchestrator recomputes the full
-            # aggregate each loop); otherwise merge/accumulate (per-job runner
-            # contributions). Merge double-counts on a rerun — acceptable for the
-            # per-job path; the orchestrator path avoids it by recomputing+setting.
-            if storage_usage:
-                workflow_result.ext["storage_usage"] = (
-                    storage_usage
-                    if replace_usage
-                    else StorageUsage.from_dict(workflow_result.ext.get("storage_usage", {})).merge_with(storage_usage)
-                )
-
-            if compute_usage:
-                workflow_result.ext["compute_usage"] = (
-                    compute_usage
-                    if replace_usage
-                    else ComputeUsage.from_dict(workflow_result.ext.get("compute_usage", {})).merge_with(compute_usage)
-                )
-
-            if pipeline_utilization:
-                workflow_result.ext["pipeline_utilization"] = (
-                    pipeline_utilization
-                    if replace_usage
-                    else PipelineUtilization.from_dict(workflow_result.ext.get("pipeline_utilization", {})).merge_with(pipeline_utilization)
-                )
-
-            if clear_report_sources:
-                for key in cls._REPORT_MESSAGE_KIND_TO_EXT_KEY.values():
-                    if key in workflow_result.ext:
-                        workflow_result.ext[key] = [e for e in workflow_result.ext[key] if e.get("from") not in clear_report_sources]
-
-            if report_messages:
-                cls.append_report_messages(workflow_result, report_messages)
-
-            if top_links:
-                for _lnk in top_links:
-                    if _lnk and _lnk not in workflow_result.links:
-                        workflow_result.links.append(_lnk)
-
+            changed, change_log = cls._apply_workflow_update(
+                workflow_result,
+                new_sub_results=new_sub_results,
+                storage_usage=storage_usage,
+                compute_usage=compute_usage,
+                pipeline_utilization=pipeline_utilization,
+                report_messages=report_messages,
+                clear_report_sources=clear_report_sources,
+                replace_usage=replace_usage,
+                top_links=top_links,
+                top_ext=top_ext,
+            )
             new_status = workflow_result.status
+            if not changed:
+                print("Workflow report unchanged - skip upload")
+                return None
+            print(change_log)
             if cls.copy_result_to_s3_with_version(
                 workflow_result,
                 version=version + 1,
@@ -1701,16 +1867,321 @@ class _ResultS3:
             # when multiple concurrent jobs attempt to update the workflow report
             time.sleep(random.uniform(0, 2))
 
-        print(f"Workflow status changed: [{prev_status}] -> [{new_status}]")
         if prev_status != new_status:
+            print(f"Workflow status changed: [{prev_status}] -> [{new_status}]")
             return new_status
         else:
+            print(f"Workflow status unchanged: [{new_status}]")
             return None
+
+    @classmethod
+    def _apply_workflow_update(
+        cls,
+        workflow_result,
+        new_sub_results=None,
+        storage_usage=None,
+        compute_usage=None,
+        pipeline_utilization=None,
+        report_messages=None,
+        clear_report_sources=None,
+        replace_usage=False,
+        top_links=None,
+        top_ext=None,
+    ):
+        """Apply a workflow-report update to an in-memory ``workflow_result`` and
+        report whether it changed. Mutates ``workflow_result`` in place.
+
+        Returns ``(changed: bool, change_log: str)`` where ``change_log`` is a
+        ready-to-print description of the rows that drove the change (empty string
+        when nothing changed). Shared by the download+CAS path
+        (``update_workflow_results``) and the orchestrator single-writer path
+        (``update_workflow_results_inmem``) so both apply updates identically.
+        """
+        # Snapshot the report as read so we can (a) skip the version-bumping
+        # upload when applying our update is a no-op, and (b) log exactly which
+        # rows changed. The orchestrator's publish_report re-asserts every loop
+        # (a few seconds apart for the whole run), so without this an idle run
+        # accumulates hundreds of identical report versions.
+        before_full = json.dumps(Result.to_dict(workflow_result), sort_keys=True)
+        before_rows = {
+            r.name: json.dumps(Result.to_dict(r), sort_keys=True)
+            for r in (workflow_result.results or [])
+        }
+        before_status = {r.name: r.status for r in (workflow_result.results or [])}
+        if new_sub_results:
+            if isinstance(new_sub_results, Result):
+                new_sub_results = [new_sub_results]
+            for result_ in new_sub_results:
+                workflow_result.update_sub_result(result_, drop_nested_results=True).dump()
+        # replace_usage=True overwrites (orchestrator recomputes the full
+        # aggregate each loop); otherwise merge/accumulate (per-job runner
+        # contributions). Merge double-counts on a rerun — acceptable for the
+        # per-job path; the orchestrator path avoids it by recomputing+setting.
+        if storage_usage:
+            workflow_result.ext["storage_usage"] = (
+                storage_usage
+                if replace_usage
+                else StorageUsage.from_dict(workflow_result.ext.get("storage_usage", {})).merge_with(storage_usage)
+            )
+
+        if compute_usage:
+            workflow_result.ext["compute_usage"] = (
+                compute_usage
+                if replace_usage
+                else ComputeUsage.from_dict(workflow_result.ext.get("compute_usage", {})).merge_with(compute_usage)
+            )
+
+        if pipeline_utilization:
+            workflow_result.ext["pipeline_utilization"] = (
+                pipeline_utilization
+                if replace_usage
+                else PipelineUtilization.from_dict(workflow_result.ext.get("pipeline_utilization", {})).merge_with(pipeline_utilization)
+            )
+
+        if clear_report_sources:
+            for key in cls._REPORT_MESSAGE_KIND_TO_EXT_KEY.values():
+                if key in workflow_result.ext:
+                    workflow_result.ext[key] = [e for e in workflow_result.ext[key] if e.get("from") not in clear_report_sources]
+
+        if report_messages:
+            cls.append_report_messages(workflow_result, report_messages)
+
+        if top_links:
+            for _lnk in top_links:
+                if _lnk and _lnk not in workflow_result.links:
+                    workflow_result.links.append(_lnk)
+
+        if top_ext:
+            workflow_result.ext.update(top_ext)
+
+        # Applying our update changed nothing — skip the version-bumping upload so
+        # we don't burn a report version on identical content. This is the common
+        # case for the orchestrator's per-loop re-assert once the DAG is steady.
+        after_full = json.dumps(Result.to_dict(workflow_result), sort_keys=True)
+        if after_full == before_full:
+            return False, ""
+
+        # Log which rows drove this upload (status transition where it applies)
+        # so the log stream shows *what* changed, not just a version bump.
+        after_rows = {
+            r.name: json.dumps(Result.to_dict(r), sort_keys=True)
+            for r in (workflow_result.results or [])
+        }
+        after_status = {r.name: r.status for r in (workflow_result.results or [])}
+        changed = []
+        for name, blob in after_rows.items():
+            if before_rows.get(name) == blob:
+                continue
+            old = before_status.get(name)
+            new = after_status.get(name)
+            if name not in before_rows:
+                changed.append(f"{name} [new:{new}]")
+            elif old != new:
+                changed.append(f"{name} [{old}->{new}]")
+            else:
+                changed.append(f"{name} [{new}]")
+        removed = [n for n in before_rows if n not in after_rows]
+        if not changed and not removed:
+            # Only ext/links/usage differed (no per-row change).
+            changed = ["<workflow metadata>"]
+        change_desc = ", ".join(changed[:20])
+        if len(changed) > 20:
+            change_desc += f", (+{len(changed) - 20} more)"
+        if removed:
+            change_desc += f"; removed: {', '.join(removed[:20])}"
+        return True, f"Workflow report changed ({len(changed)}): {change_desc}"
+
+    @classmethod
+    def overwrite_result_to_s3(cls, result):
+        """Plain overwrite of a result at its canonical key — no gzip, no version
+        metadata, no optimistic-concurrency check.
+
+        Safe ONLY for a sole writer: the native-path orchestrator owns the
+        workflow summary (runner pre_run/post_run and _finish_workflow no longer
+        write it), so there is no concurrent writer to guard against and the
+        versioned read-modify-write is unnecessary. Matches the versioned path's
+        plain-text encoding (text=True, no ContentEncoding) so the report frontend
+        and any reader are unaffected.
+        """
+        result.dump()
+        env = _Environment.get()
+        s3_path = f"{Settings.S3_REPORT_BUCKET}/{env.get_s3_prefix()}/{Path(result.file_name()).name}"
+        return S3.copy_file_to_s3(
+            s3_path=s3_path, local_path=result.file_name(), text=True, with_rename=True
+        )
+
+    @classmethod
+    def update_workflow_results_inmem(
+        cls,
+        workflow_result,
+        dirty=False,
+        new_sub_results=None,
+        storage_usage=None,
+        compute_usage=None,
+        pipeline_utilization=None,
+        report_messages=None,
+        clear_report_sources=None,
+        replace_usage=False,
+        top_links=None,
+        top_ext=None,
+    ):
+        """Single-writer (orchestrator) update path — no download, no versioning.
+
+        On the native path (ORCHESTRATOR_OWNS_REPORT) the orchestrator holds the
+        authoritative workflow summary in memory and is its SOLE writer, so there
+        is no concurrent writer to guard against: apply the update to the in-memory
+        ``workflow_result`` and PLAIN-OVERWRITE the summary object (same key) only
+        when the content changed. No per-loop download, and no version /
+        optimistic-concurrency CAS — that is only needed on the GitHub-Actions path
+        where concurrent per-job writers still race the summary (see
+        ``update_workflow_results``). ``workflow_result`` is mutated in place.
+
+        ``dirty`` carries forward a *previously failed* overwrite: ``_apply`` has
+        already mutated the in-memory summary, so a later loop's diff would read
+        "unchanged" and never repair S3 — the ``dirty`` flag forces a retry until
+        the overwrite lands. Returns the new dirty state (True = overwrite failed
+        this loop, retry next time). Never raises — report upkeep must not crash
+        the run.
+        """
+        changed, change_log = cls._apply_workflow_update(
+            workflow_result,
+            new_sub_results=new_sub_results,
+            storage_usage=storage_usage,
+            compute_usage=compute_usage,
+            pipeline_utilization=pipeline_utilization,
+            report_messages=report_messages,
+            clear_report_sources=clear_report_sources,
+            replace_usage=replace_usage,
+            top_links=top_links,
+            top_ext=top_ext,
+        )
+        if not changed and not dirty:
+            # No per-loop log here: this runs every poll (~WAIT_POLL_INTERVAL_S)
+            # and is almost always a no-op, so it would flood the run log. The
+            # poll cadence is logged once at DAG-drive start instead.
+            return False
+        print(change_log if changed else "Workflow report retrying previous failed upload")
+        try:
+            if cls.overwrite_result_to_s3(workflow_result):
+                return False
+            print("  [warn] workflow summary overwrite failed; will retry next publish")
+        except Exception as e:
+            print(f"  [warn] workflow summary overwrite raised: {type(e).__name__}: {e}; will retry")
+        return True
 
 
 class ResultTranslator:
     GTEST_RESULT_FILE = Path("./ci/tmp/gtest.json").absolute()
     PYTEST_RESULT_FILE = Path("./ci/tmp/pytest.jsonl").absolute()
+    JUNIT_RESULT_FILE = Path("./ci/tmp/junit.xml").absolute()
+
+    # JUnit child tag -> praktika status. A <testcase> carries at most one of
+    # these; its absence means the case passed.
+    _JUNIT_TAG_STATUS = (
+        ("failure", Result.Status.FAIL),
+        ("error", Result.Status.ERROR),
+        ("skipped", Result.Status.SKIPPED),
+    )
+
+    @classmethod
+    def _junit_case_status(cls, testcase):
+        for tag, status in cls._JUNIT_TAG_STATUS:
+            if testcase.find(tag) is not None:
+                return status
+        return Result.Status.OK
+
+    @classmethod
+    def _junit_case_info(cls, testcase):
+        """Failure/error/skip message + body, for Result.info."""
+        for tag, _ in cls._JUNIT_TAG_STATUS:
+            el = testcase.find(tag)
+            if el is not None:
+                msg = (el.get("message") or "").strip()
+                body = (el.text or "").strip()
+                return "\n".join(p for p in (msg, body) if p)
+        return ""
+
+    @staticmethod
+    def _junit_case_duration(testcase):
+        try:
+            return float(testcase.get("time") or 0)
+        except ValueError:
+            return None
+
+    @classmethod
+    def _parse_junit_file(cls, path):
+        """Parse one JUnit XML file into a list of per-testcase Results."""
+        results = []
+        root = ET.parse(path).getroot()
+        # root may be <testsuites> (wrapping many) or a lone <testsuite>;
+        # iter() yields the element itself too, so both shapes are covered.
+        for suite in root.iter("testsuite"):
+            suite_name = suite.get("name", "")
+            for tc in suite.findall("testcase"):
+                # Many emitters (Ginkgo, go-junit-report) put the spec text in
+                # name and the suite/package in classname; join them for a
+                # readable, stable row label.
+                prefix = tc.get("classname", "") or suite_name
+                name = tc.get("name", "")
+                full = " :: ".join(p for p in (prefix, name) if p) or name or "(unnamed)"
+                results.append(
+                    Result(
+                        name=full,
+                        status=cls._junit_case_status(tc),
+                        duration=cls._junit_case_duration(tc),
+                        info=cls._junit_case_info(tc),
+                    )
+                )
+        return results
+
+    @classmethod
+    def from_junit(cls, report_glob=None):
+        """Parse JUnit XML report(s) into per-testcase Results.
+
+        `report_glob` is a (recursive) glob pattern; suites that emit one file
+        per run pass a concrete path, Ginkgo-style suites that shard across many
+        files pass e.g. `./ci/tmp/**/junit*.xml`. Defaults to JUNIT_RESULT_FILE.
+
+        Mirrors `from_gtest`: returns ``(status, results, info, files)`` where
+        `files` are the JUnit reports actually matched (for attaching to the
+        Result). A missing report / no test cases yields ERROR.
+        """
+        if not report_glob:
+            report_glob = str(cls.JUNIT_RESULT_FILE)
+
+        paths = sorted(glob.glob(str(report_glob), recursive=True))
+        if not paths:
+            info = f"No JUnit report matched [{report_glob}]"
+            print(f"ERROR: {info}")
+            return Result.Status.ERROR, [], info, []
+
+        results = []  # type: List[Result]
+        parse_error = ""
+        for p in paths:
+            try:
+                results.extend(cls._parse_junit_file(p))
+            except Exception as e:  # malformed / truncated XML
+                parse_error = f"Failed to parse JUnit report [{p}]: {e}"
+                print(f"ERROR: {parse_error}")
+                break
+
+        if not results:
+            info = parse_error or "JUnit report contained no test cases"
+            return Result.Status.ERROR, [], info, paths
+
+        status = Result.Status.OK
+        for r in results:
+            if r.status == Result.Status.ERROR:
+                status = Result.Status.ERROR
+                break
+            if r.status == Result.Status.FAIL:
+                status = Result.Status.FAIL
+        # A partial parse failure (some files parsed, one broke) must NOT report
+        # green off the cases that did parse: an entire shard was dropped, so the
+        # aggregate is ERROR. Parsed cases are still returned for the report.
+        if parse_error:
+            status = Result.Status.ERROR
+        return status, results, parse_error, paths
 
     @staticmethod
     def _render_chain(chain):
