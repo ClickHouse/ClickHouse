@@ -3,6 +3,7 @@
 -- calculates the same hash as `sipHash128`, but one row at a time.
 
 SET allow_experimental_time_series_table = 1;
+SET log_queries = 1;
 
 DROP TABLE IF EXISTS series, ts_default, ts_low_cardinality, ts_uuid, ts_uint128, ts_fixed_string, ts_uint64, ts_custom;
 
@@ -75,5 +76,13 @@ FROM timeSeriesTags({CLICKHOUSE_DATABASE:String}, 'ts_custom');
 
 SELECT metric_name, mapKeys(tags) FROM timeSeriesTags({CLICKHOUSE_DATABASE:String}, 'ts_default')
 WHERE metric_name IN ('repeated_tag', 'name_in_tags') GROUP BY ALL ORDER BY ALL;
+
+-- Whether the `INSERT` evaluated a hash function of an expression: only the last two tables need one.
+SYSTEM FLUSH LOGS query_log;
+SELECT extract(query, '^INSERT INTO (ts_[a-z0-9_]+)') AS table, arrayExists(f -> f LIKE 'sipHash%', used_functions)
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
+    AND query LIKE 'INSERT INTO ts\_%'
+ORDER BY ALL;
 
 DROP TABLE series, ts_default, ts_low_cardinality, ts_uuid, ts_uint128, ts_fixed_string, ts_uint64, ts_custom;
