@@ -1439,7 +1439,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             if (args.mode == LoadingStrictnessLevel::CREATE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *error);
 
-            LOG_ERROR(getLogger("registerStorageMergeTree"), "Definition of table {} is incorrect. {}", args.table_id.getNameForLogs(), *error);
+            LOG_WARNING(getLogger("registerStorageMergeTree"), "Definition of table {} is incorrect. {}", args.table_id.getNameForLogs(), *error);
         }
     }
 

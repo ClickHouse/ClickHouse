@@ -20,7 +20,7 @@ cat > "${CONFIG}" <<EOL
 </clickhouse>
 EOL
 
-${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/data" --send_logs_level=error -q "
+${CLICKHOUSE_LOCAL} --path "${WORK_DIR}/data" --send_logs_level=warning -q "
 CREATE DATABASE d ENGINE = Atomic;
 ATTACH TABLE d.t UUID '00000000-0000-0000-0000-000000006564' (k UInt8, n UInt8, \`n.a\` Array(UInt8)) ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1;
 " 2>&1 | grep -o "Column n cannot be in one table with the array \`n.a\`"
