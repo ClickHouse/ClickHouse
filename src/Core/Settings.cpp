@@ -11500,7 +11500,7 @@ When enabled, a column selected by a qualified reference (`SELECT a.id`) or by a
 
 By default this query returns a column named `id`. The qualifier is kept only if one of these is true for another result column of the same `SELECT`:
 
-- It already has the bare name, as in `SELECT a.id, a.id AS id`, or is the same column with a different qualifier.
+- It already has the bare name, as in `SELECT a.id, a.id AS id`, or a prefix of it (`tup` for `tup.x`), or is the same column with a different qualifier.
 - It has a name with the same first part (`id`, or `tup` for `tup.x`) as the qualified or the bare name, and is not a column of the same table under its own name.
 
 A `SELECT` with `INTERPOLATE` keeps the qualifiers, because `INTERPOLATE` refers to its result columns by name.

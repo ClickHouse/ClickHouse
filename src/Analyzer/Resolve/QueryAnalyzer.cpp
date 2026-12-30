@@ -6216,11 +6216,24 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
         return it != first_part_sources.end() && it->second == source;
     };
 
+    /// Whether an outer reference to a bare name `tup.x` already reads a field of another result column `tup`.
+    auto is_field_of_result_column = [&](std::string_view name)
+    {
+        for (size_t pos = name.find('.'); pos != std::string_view::npos; pos = name.find('.', pos + 1))
+        {
+            auto it = current_names.find(name.substr(0, pos));
+            if (it != current_names.end() && (it->second.empty() || it->second == it->first))
+                return true;
+        }
+        return false;
+    };
+
     VectorWithMemoryTracking<size_t> result;
     for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
         if (!bare_column_names[i].empty() && sources[i] && is_own_first_part(projection_columns[i].name, sources[i])
-            && is_own_first_part(bare_column_names[i], sources[i]) && current_names.at(bare_column_names[i]) == projection_columns[i].name)
+            && is_own_first_part(bare_column_names[i], sources[i]) && current_names.at(bare_column_names[i]) == projection_columns[i].name
+            && !is_field_of_result_column(bare_column_names[i]))
             result.push_back(i);
     }
 

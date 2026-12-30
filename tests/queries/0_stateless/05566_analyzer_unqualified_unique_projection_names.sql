@@ -136,12 +136,16 @@ SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id
 SELECT s.`id.x` FROM (SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
 SELECT s.`id.x` FROM (WITH a.x AS `id.x` SELECT a.id.x, `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
 
-SELECT '-- case 19: a bare name that another result column has is not used';
+SELECT '-- case 19: a bare name that is another result column or a field of one is not used';
 SELECT b.`tup.x`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b FORMAT TSVWithNames;
 SELECT s.`tup.x` FROM (SELECT b.`tup.x`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b) AS s;
 SELECT s.`tup.x` FROM (WITH getSubcolumn(b.tup, 'x') AS `tup.x` SELECT b.`tup.x`, `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b) AS s;
 SELECT s.n FROM (SELECT b.n, nested(['x'], b.`n.x`) AS n FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT 6 AS n, [5] AS `n.x`) AS b) AS s;
 SELECT s.n FROM (SELECT b.n, nested(['x'], b.`n.x`) AS n FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT [5] AS `n.x`, [6] AS `n.y`) AS b) AS s;
+SELECT b.`tup.x.y`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x.y`) AS a CROSS JOIN (SELECT CAST(tuple(tuple(5)), 'Tuple(x Tuple(y UInt8))') AS tup, 6 AS `tup.x.y`) AS b FORMAT TSVWithNames;
+SELECT s.tup.x.y FROM (SELECT b.`tup.x.y`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x.y`) AS a CROSS JOIN (SELECT CAST(tuple(tuple(5)), 'Tuple(x Tuple(y UInt8))') AS tup, 6 AS `tup.x.y`) AS b) AS s;
+SELECT s.tup.x.y FROM (SELECT b.`tup.x.y`, b.tup AS tup FROM (SELECT 0 AS `tup.x.y`) AS a CROSS JOIN (SELECT CAST(tuple(tuple(5)), 'Tuple(x Tuple(y UInt8))') AS tup, 6 AS `tup.x.y`) AS b) AS s;
+SELECT s.n.x.y FROM (SELECT b.`n.x.y`, nested(['x'], b.`n.x`) AS n FROM (SELECT [0] AS `n.x.y`) AS a CROSS JOIN (SELECT CAST([tuple(5)], 'Array(Tuple(y UInt8))') AS `n.x`, [6] AS `n.x.y`) AS b) AS s;
 CREATE TABLE t_as_alias ENGINE = Memory AS SELECT a.id, a.id AS id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id;
 SELECT * FROM t_as_alias FORMAT TSVWithNames;
 CREATE TABLE t_as_using ENGINE = Memory AS SELECT a.id, id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b USING (id) JOIN values('id Int32', 1) c USING (id);

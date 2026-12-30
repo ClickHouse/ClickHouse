@@ -144,13 +144,18 @@ a.id.x	id.x
 1	10
 10
 10
--- case 19: a bare name that another result column has is not used
+-- case 19: a bare name that is another result column or a field of one is not used
 b.tup.x	tup.x
 6	5
 5
 5
 [(5)]
 [(5)]
+b.tup.x.y	tup.x
+6	(5)
+5
+5
+[5]
 a.id	id
 1	1
 a.id	id
