@@ -173,7 +173,8 @@ bool RowInputFormatWithDiagnosticInfo::deserializeFieldAndPrintDiagnosticInfo(co
     auto * curr_position = in->position();
 
     /// After a refill, or a rollback to the own memory of `PeekableReadBuffer`, the positions are in different buffers.
-    if (in->count() - prev_count != reinterpret_cast<std::uintptr_t>(curr_position) - reinterpret_cast<std::uintptr_t>(prev_position))
+    const auto count_diff = static_cast<std::ptrdiff_t>(in->count()) - static_cast<std::ptrdiff_t>(prev_count);
+    if (count_diff != reinterpret_cast<std::intptr_t>(curr_position) - reinterpret_cast<std::intptr_t>(prev_position))
     {
         out << "Could not print the parsed text because the read buffer was refilled (rare case)\n";
         return false;
