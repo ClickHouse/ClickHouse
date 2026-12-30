@@ -71,6 +71,7 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
 
     null_format             = rhs.null_format;
     dispatched              = rhs.dispatched;
+    requires_synchronous_insert = rhs.requires_synchronous_insert;
     query_scope             = std::move(rhs.query_scope);
     result_progress_reported = rhs.result_progress_reported;
 

@@ -62,6 +62,9 @@ struct BlockIO
     /// When it is true, the query was handed over to a background thread and nothing here belongs to the caller
     bool dispatched = false;
 
+    /// The insert must finish before its completion callbacks can publish the destination.
+    bool requires_synchronous_insert = false;
+
     /// When it is true, the caller already reported the final result counters to the progress callback,
     /// so the query-finish logging of this response must not report them again.
     bool result_progress_reported = false;

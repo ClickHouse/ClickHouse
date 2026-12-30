@@ -2406,6 +2406,10 @@ CREATE TABLE IF NOT EXISTS [db.]table_name AS INSERT ...
 When the native client reads insert data, a storage `SETTINGS` clause requires an explicit `ENGINE` so that
 the client can distinguish engine settings from query settings. This also applies to `AND INSERT`.
 
+When creating a table in an `Atomic` database, data streamed by the native client for `AS INSERT`
+is inserted synchronously before the table is published, even when `async_insert` is enabled.
+In this case, `wait_for_async_insert = 0` does not return before the insert completes.
+
 ### Create a table with AND INSERT {#and-insert}
 
 The `CREATE TABLE ... AND INSERT` syntax creates the table if it does not exist and executes the `INSERT` even if the table already exists.

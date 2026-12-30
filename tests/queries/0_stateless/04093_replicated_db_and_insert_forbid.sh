@@ -28,10 +28,15 @@ ${CLICKHOUSE_CLIENT} --query \
     "SELECT count() FROM ${CLICKHOUSE_DATABASE}_rmt_db.rmt_table" || exit 1
 
 created_input_function=0
+created_async_user=0
+async_user="as_insert_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 cleanup()
 {
     if [ "$created_input_function" -eq 1 ]; then
         ${CLICKHOUSE_CLIENT} --query "DROP FUNCTION IF EXISTS input"
+    fi
+    if [ "$created_async_user" -eq 1 ]; then
+        ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${async_user}"
     fi
     ${CLICKHOUSE_CLIENT} --multiquery --query "
         DROP TABLE IF EXISTS t_04093_stream;
@@ -49,6 +54,10 @@ cleanup()
         DROP TABLE IF EXISTS t_04093_tty;
         DROP TABLE IF EXISTS t_04093_tty_create;
         DROP TABLE IF EXISTS t_04093_retry;
+        DROP TABLE IF EXISTS t_04093_async_0;
+        DROP TABLE IF EXISTS t_04093_async_1;
+        DROP TABLE IF EXISTS t_04093_async_retry;
+        DROP TABLE IF EXISTS t_04093_async_denied;
         DROP TABLE IF EXISTS t_04093_large;
         DROP TABLE IF EXISTS t_04093_concurrent;
         DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_attach_insert_db;
@@ -72,6 +81,10 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP TABLE IF EXISTS t_04093_tty;
     DROP TABLE IF EXISTS t_04093_tty_create;
     DROP TABLE IF EXISTS t_04093_retry;
+    DROP TABLE IF EXISTS t_04093_async_0;
+    DROP TABLE IF EXISTS t_04093_async_1;
+    DROP TABLE IF EXISTS t_04093_async_retry;
+    DROP TABLE IF EXISTS t_04093_async_denied;
     DROP TABLE IF EXISTS t_04093_large;
     DROP TABLE IF EXISTS t_04093_concurrent;
     DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_attach_insert_db;
@@ -82,6 +95,52 @@ printf '1\n2\n99\n' | ${CLICKHOUSE_CLIENT} --query \
 printf '3\n4\n99\n' | ${CLICKHOUSE_CLIENT} --query \
     "CREATE TABLE IF NOT EXISTS t_04093_stream (x UInt8) ENGINE = Memory AND INSERT SELECT * FROM input('x UInt8') SETTINGS limit = 2 FORMAT CSV"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_stream"
+
+${CLICKHOUSE_CLIENT} --query "CREATE USER ${async_user} IDENTIFIED WITH plaintext_password BY '${async_user}'"
+created_async_user=1
+${CLICKHOUSE_CLIENT} --multiquery --query "
+    GRANT TABLE ENGINE ON Memory TO ${async_user};
+    GRANT CREATE TABLE, INSERT ON ${CLICKHOUSE_DATABASE}.t_04093_async_0 TO ${async_user};
+    GRANT CREATE TABLE, INSERT ON ${CLICKHOUSE_DATABASE}.t_04093_async_1 TO ${async_user};
+    GRANT CREATE TABLE, INSERT ON ${CLICKHOUSE_DATABASE}.t_04093_async_retry TO ${async_user};
+    GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.t_04093_async_denied TO ${async_user};
+"
+for wait in 0 1; do
+    printf '7\n' | ${CLICKHOUSE_CLIENT} --user "${async_user}" --password "${async_user}" \
+        --async_insert=1 --wait_for_async_insert="$wait" --query \
+        "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_04093_async_${wait} (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV"
+    ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_async_${wait}"
+done
+
+if error=$(printf 'not-an-integer\n' | ${CLICKHOUSE_CLIENT} --user "${async_user}" --password "${async_user}" \
+    --async_insert=1 --wait_for_async_insert=0 --query \
+    "CREATE TABLE IF NOT EXISTS ${CLICKHOUSE_DATABASE}.t_04093_async_retry (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV" 2>&1); then
+    echo "Expected the upload of invalid data to fail" >&2
+    exit 1
+fi
+if [[ "$error" != *"INCORRECT_DATA"* ]]; then
+    echo "$error" >&2
+    exit 1
+fi
+${CLICKHOUSE_CLIENT} --query "EXISTS TABLE t_04093_async_retry"
+printf '7\n' | ${CLICKHOUSE_CLIENT} --user "${async_user}" --password "${async_user}" \
+    --async_insert=1 --wait_for_async_insert=0 --query \
+    "CREATE TABLE IF NOT EXISTS ${CLICKHOUSE_DATABASE}.t_04093_async_retry (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_async_retry"
+
+if error=$(${CLICKHOUSE_CLIENT} --user "${async_user}" --password "${async_user}" \
+    --async_insert=1 --wait_for_async_insert=1 --query \
+    "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_04093_async_denied (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV" 2>&1 <<< "7"); then
+    echo "Expected the insert without INSERT privilege to fail" >&2
+    exit 1
+fi
+if [[ "$error" != *"ACCESS_DENIED"* ]]; then
+    echo "$error" >&2
+    exit 1
+fi
+${CLICKHOUSE_CLIENT} --query "EXISTS TABLE t_04093_async_denied"
+${CLICKHOUSE_CLIENT} --query "DROP USER ${async_user}"
+created_async_user=0
 
 ${CLICKHOUSE_CLIENT} --query "CREATE FUNCTION input AS x -> x + 1"
 created_input_function=1

@@ -4242,6 +4242,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             /// The pipeline holds a shared lock on the temporary table, so it can be dropped only after the pipeline is reset.
             fill_io.rollback_callbacks.push_back(drop_temporary_table);
 
+            fill_io.requires_synchronous_insert = true;
             create.setTable(table_to_replace_name);
             return fill_io;
         }

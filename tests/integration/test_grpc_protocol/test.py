@@ -246,6 +246,30 @@ def test_insert_query_streaming():
     assert query("SELECT a FROM t ORDER BY a") == "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
 
 
+def test_create_as_insert_streaming():
+    query(
+        "CREATE TABLE t (a UInt8) ENGINE = Memory AS INSERT FORMAT CSV\n1\n",
+        input_data=["2\n", "3\n"],
+    )
+    query(
+        "CREATE TABLE IF NOT EXISTS t AND INSERT FORMAT CSV",
+        input_data=["4\n", "5\n"],
+    )
+    assert query("SELECT a FROM t ORDER BY a") == "1\n2\n3\n4\n5\n"
+
+
+def test_create_as_insert_external_data():
+    query(
+        "CREATE TABLE t (a UInt8) ENGINE = Memory AS INSERT FORMAT CSV",
+        input_data="7\n",
+    )
+    query(
+        "CREATE TABLE IF NOT EXISTS t AND INSERT SELECT * FROM input('a UInt8') FORMAT CSV\n8\n",
+        input_data="9\n",
+    )
+    assert query("SELECT a FROM t ORDER BY a") == "7\n8\n9\n"
+
+
 def test_insert_query_delimiter():
     query("CREATE TABLE t (a UInt8) ENGINE = Memory")
     query(
