@@ -59,6 +59,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 
@@ -83,6 +84,7 @@ namespace Setting
     extern const SettingsString additional_result_filter;
     extern const SettingsMap additional_table_filters;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -983,6 +985,7 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
+    /// Whether the names of the filter are lower-cased is decided by `query_context`: for a row policy the setting is off in it.
     auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
@@ -1161,15 +1164,23 @@ ASTPtr parseAdditionalTableFilter(const IStorage & storage, const String & table
 
     const auto & storage_id = storage.getStorageID();
 
+    /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
+    /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
+    const bool ignore_case = settings[Setting::enable_case_insensitive_syntax];
+    auto names_equal = [ignore_case](std::string_view a, std::string_view b)
+    {
+        return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
+    };
+
     for (const auto & additional_filter : additional_filters)
     {
         const auto & tuple = additional_filter.safeGet<Tuple>();
         const auto & table = tuple.at(0).safeGet<String>();
         const auto & filter = tuple.at(1).safeGet<String>();
 
-        if (table == table_expression_alias
-            || (table == storage_id.getTableName() && context->getCurrentDatabase() == storage_id.getDatabaseName())
-            || table == storage_id.getFullNameNotQuoted())
+        if (names_equal(table, table_expression_alias)
+            || (names_equal(table, storage_id.getTableName()) && names_equal(context->getCurrentDatabase(), storage_id.getDatabaseName()))
+            || names_equal(table, storage_id.getFullNameNotQuoted()))
         {
             ParserExpression parser;
             return parseQuery(
@@ -1334,11 +1345,11 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         }
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
-            const auto & params = aggregation->getParams();
-            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            const auto & aggregation_settings = aggregation->getSettings();
+            bool keyless_one_row = aggregation->getDescription().keys.empty() && !aggregation_settings.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || aggregation_settings.max_rows_to_group_by != 0))
             {
                 ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
@@ -1346,7 +1357,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
             /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
             /// but an ignored step above could have removed that row.
             bool always_one_row = keyless_one_row
-                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                || (!aggregation_settings.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
                     && std::ranges::any_of(
                         aggregation->getGroupingSetsParamsList(),
                         [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
