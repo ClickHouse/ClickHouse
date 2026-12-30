@@ -244,6 +244,19 @@ void skipHeredocOrIdentifier(ReadBuffer & buf, bool in_identifier, int & balance
         balance = 0;
 }
 
+/// Not inlined, because the loop in `skipToEndOfRow` runs for every row, usually without a comment.
+NO_INLINE void skipCommentOrCharacter(ReadBuffer & buf, int balance, size_t & chunk_begin_buf_count)
+{
+    if (!skipSQLCommentIfExists(buf))
+        ++buf.position();
+    /// It is before the row, not the row itself.
+    if (!balance)
+    {
+        skipWhitespaceIfAny(buf);
+        chunk_begin_buf_count = buf.count();
+    }
+}
+
 }
 
 /// Stops right after the closing bracket of the row.
@@ -298,8 +311,8 @@ static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance
             skipToClosing(*buf, "\xE2\x80\x99", nullptr);
         else if (skipStringIfExists(*buf, "\xE2\x80\x9C"))
             skipToClosing(*buf, "\xE2\x80\x9D", nullptr);
-        else if (!skipSQLCommentIfExists(*buf))
-            ++buf->position();
+        else
+            skipCommentOrCharacter(*buf, balance, chunk_begin_buf_count);
 
         after_word = false;
     }

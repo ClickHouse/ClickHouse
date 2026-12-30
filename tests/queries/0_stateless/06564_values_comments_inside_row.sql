@@ -45,5 +45,13 @@ $doc$ SETTINGS engine_file_truncate_on_insert = 1;
 SELECT count() FROM file(currentDatabase() || '_values_comments_inside_row.sql', 'MySQLDump', 'x Int64, y Nullable(String)');
 SELECT * FROM file(currentDatabase() || '_values_comments_inside_row.sql', 'MySQLDump', 'x Int64, y Nullable(String)');
 
+-- `MySQLDump` cannot read comments, but it must not count them as rows.
+INSERT INTO FUNCTION file(currentDatabase() || '_values_comments_before_row.sql', 'RawBLOB')
+SELECT $doc$INSERT INTO `t` VALUES /* ( */ (1), -- it's )
+(2), #first
+(3 /* ( */), (4);
+$doc$ SETTINGS engine_file_truncate_on_insert = 1;
+SELECT count() FROM file(currentDatabase() || '_values_comments_before_row.sql', 'MySQLDump', 'x Int64');
+
 DROP TABLE t;
 DROP TABLE s;
