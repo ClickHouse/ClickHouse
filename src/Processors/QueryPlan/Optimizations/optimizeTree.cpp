@@ -862,13 +862,8 @@ void optimizeTreeSecondPass(
                 /// fragment, so they are already in this local plan; re-adding them would filter the
                 /// coordinated read twice. Classic PR (this same step, with parallel_replicas_local_plan)
                 /// builds a fresh local plan with no filters yet, so it must still add them.
-                /// Likewise the predicates copied across a `JOIN`: copied again, each copy goes back to the side it came
-                /// from, and that filter no longer hashes as in the single-node plan.
                 if (optimization_settings.enable_parallel_replicas)
-                {
                     local_optimization_settings.enable_join_runtime_filters = false;
-                    local_optimization_settings.propagate_predicate_across_join = false;
-                }
             }
 
             auto local_plan = read_from_local->extractQueryPlan();
