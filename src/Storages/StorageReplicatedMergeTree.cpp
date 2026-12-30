@@ -10554,24 +10554,41 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         /// identity of the source table. Otherwise `ATTACH PARTITION FROM` of identical data from two different
         /// source tables would be considered the same operation, and the second attach would be a silent no-op
         /// (see issue #105632). The identity must be the same for a retry of the same query, even if it is issued
-        /// through another replica of the destination table using another replica of a replicated source table:
-        /// - a replicated source table is identified by its shared ID, which is common to all its replicas
-        ///   (local UUIDs of replicas created independently in `Atomic` databases may differ);
-        /// - otherwise, by the table UUID, which is stable across renames;
+        /// through another replica of the destination table using another replica of a replicated source table,
+        /// or after the source table was converted between `MergeTree` and `ReplicatedMergeTree`
+        /// (`ATTACH TABLE ... AS [NOT] REPLICATED` keeps the table UUID). A source table can have up to two
+        /// identities, and a block id is written and checked for each of them:
+        /// - the shared ID of a replicated source table, which is common to all its replicas (local UUIDs of
+        ///   replicas created independently in `Atomic` databases may differ);
+        /// - the table UUID, which is stable across renames and conversions. The shared ID is a UUID initialized
+        ///   from the UUID of the table which created it, so both use the same key prefix;
         /// - tables without a UUID (e.g. in an `Ordinary` database) are identified by the quoted database and
         ///   table names, so that names containing dots cannot collide.
-        /// The shared ID is a UUID, initialized from the UUID of the table which created it. Both use the same
-        /// key prefix, so the identity does not change when the source table is converted between `MergeTree`
-        /// and `ReplicatedMergeTree` (`ATTACH TABLE ... AS [NOT] REPLICATED` keeps the table UUID).
-        const auto src_storage_id = src_data.getStorageID();
-        String src_table_identity;
-        if (String shared_id = src_data.getTableSharedID(); !shared_id.empty() && shared_id != toString(UUIDHelpers::Nil))
-            src_table_identity = "uuid:" + shared_id;
-        else if (src_storage_id.hasUUID())
-            src_table_identity = "uuid:" + toString(src_storage_id.uuid);
-        else
-            src_table_identity = "name:" + src_storage_id.getFullTableName();
-        const String src_identity_hash = getHexUIntUppercase(sipHash64(src_table_identity));
+        /// The identity is needed only for `ATTACH PARTITION FROM`, so it is computed lazily: `REPLACE PARTITION`
+        /// does not use deduplication and must not depend on the availability of the source table's Keeper.
+        auto get_src_identity_hashes = [&src_data, src_identity_hashes = std::optional<Strings>{}]() mutable -> const Strings &
+        {
+            if (!src_identity_hashes)
+            {
+                const auto src_storage_id = src_data.getStorageID();
+                Strings identities;
+                if (String shared_id = src_data.getTableSharedID(); !shared_id.empty() && shared_id != toString(UUIDHelpers::Nil))
+                    identities.push_back("uuid:" + shared_id);
+                if (src_storage_id.hasUUID())
+                {
+                    String local_identity = "uuid:" + toString(src_storage_id.uuid);
+                    if (identities.empty() || identities.front() != local_identity)
+                        identities.push_back(std::move(local_identity));
+                }
+                if (identities.empty())
+                    identities.push_back("name:" + src_storage_id.getFullTableName());
+
+                src_identity_hashes.emplace();
+                for (const auto & identity : identities)
+                    src_identity_hashes->push_back(getHexUIntUppercase(sipHash64(identity)));
+            }
+            return *src_identity_hashes;
+        };
 
         std::set<String> replaced_parts;
         for (const auto & src_part : src_all_parts)
@@ -10594,17 +10611,18 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
             else
                 LOG_INFO(log, "Trying to attach {} with hash_hex {}", src_part->name, hash_hex);
 
-            /// The block id written on commit.
+            /// The block ids written on commit, one for each identity of the source table.
             std::vector<std::string> block_id_path;
-            /// The block ids checked for deduplication: the current one and the legacy one without the source
+            /// The block ids checked for deduplication: the current ones and the legacy one without the source
             /// table identity, which is written by older versions. Checking the legacy block id keeps a retry of
             /// an attach committed by an older version (before the upgrade, or by a replica that is not upgraded
             /// yet) deduplicated. The legacy block id is never written, so it expires with the deduplication window.
             std::vector<std::string> dedup_block_id_paths;
             if (!replace && !is_duplicated_part)
             {
-                block_id_path.push_back(zkutil::joinZooKeeperPath(
-                    zookeeper_path, "blocks", partition_id + "_replace_from_" + src_identity_hash + "_" + hash_hex));
+                for (const auto & src_identity_hash : get_src_identity_hashes())
+                    block_id_path.push_back(zkutil::joinZooKeeperPath(
+                        zookeeper_path, "blocks", partition_id + "_replace_from_" + src_identity_hash + "_" + hash_hex));
                 dedup_block_id_paths = block_id_path;
                 dedup_block_id_paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", partition_id + "_replace_from_" + hash_hex));
             }

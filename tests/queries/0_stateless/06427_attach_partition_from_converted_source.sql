@@ -7,6 +7,8 @@
 DROP TABLE IF EXISTS dst SYNC;
 DROP TABLE IF EXISTS src_r SYNC;
 DROP TABLE IF EXISTS src_m SYNC;
+DROP TABLE IF EXISTS src_r1 SYNC;
+DROP TABLE IF EXISTS src_r2 SYNC;
 
 CREATE TABLE dst (k Int32, v Int32)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/dst', 'r1')
@@ -37,6 +39,28 @@ SYSTEM RESTORE REPLICA src_m;
 ALTER TABLE dst ATTACH PARTITION 1 FROM src_m;
 SELECT 'retry after conversion to ReplicatedMergeTree', count() FROM dst WHERE k = 1;
 
+-- The second replica of a `ReplicatedMergeTree` converted to `MergeTree`: its UUID differs from the shared ID,
+-- which was initialized from the UUID of the first replica.
+CREATE TABLE src_r1 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/src_r12', 'r1')
+PARTITION BY k ORDER BY v;
+CREATE TABLE src_r2 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/src_r12', 'r2')
+PARTITION BY k ORDER BY v;
+INSERT INTO src_r1 VALUES (2, 1), (2, 2), (2, 3);
+SYSTEM SYNC REPLICA src_r2;
+
+ALTER TABLE dst ATTACH PARTITION 2 FROM src_r2;
+SELECT 'second replica of replicated source', count() FROM dst WHERE k = 2;
+DETACH TABLE src_r2 SYNC;
+ATTACH TABLE src_r2 AS NOT REPLICATED;
+ALTER TABLE dst ATTACH PARTITION 2 FROM src_r2;
+SELECT 'retry after conversion of the second replica to MergeTree', count() FROM dst WHERE k = 2;
+ALTER TABLE dst ATTACH PARTITION 2 FROM src_r1;
+SELECT 'retry from the first replica', count() FROM dst WHERE k = 2;
+
 DROP TABLE dst SYNC;
 DROP TABLE src_r SYNC;
 DROP TABLE src_m SYNC;
+DROP TABLE src_r1 SYNC;
+DROP TABLE src_r2 SYNC;
