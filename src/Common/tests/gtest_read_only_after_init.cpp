@@ -80,7 +80,7 @@ char * mapPage()
 
     {
         ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Report, {{page, pageSize()}});
-        require(monitor.getSealedBytes() == pageSize(), "the page is taken");
+        require(monitor.getVariablesBytes() == pageSize(), "the page is taken");
 
         write(page, 1);
         require(page[0] == 1, "the write is done");
@@ -109,6 +109,29 @@ char * mapPage()
     write(page + 3072, 4);
     require(page[3072] == 4, "the write after the monitor is destroyed is done");
     require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == writes_before, "the destroyed monitor left the page writable");
+
+    std::_Exit(0);
+}
+
+[[noreturn]] void checkCheckMode()
+{
+    char * page = mapPage();
+
+    {
+        ReadOnlyAfterInitMonitor monitor(ReadOnlyAfterInitMode::Check, {{page, pageSize()}});
+        require(monitor.getVariablesBytes() == pageSize(), "the page is taken");
+
+        /// The page stays writable: there is no handler of signals in this process, a fault would terminate it.
+        write(page, 1);
+        require(page[0] == 1, "the write is done");
+        for (size_t i = 0; i < 600 && ReadOnlyAfterInitMonitor::getNumReports() < 1; ++i)
+            sleepForMilliseconds(100);
+        require(ReadOnlyAfterInitMonitor::getNumReports() == 1, "the change is reported");
+
+        write(page + 1024, 2);
+    }
+    require(ReadOnlyAfterInitMonitor::getNumReports() == 2, "the change before the monitor is destroyed is reported");
+    require(ReadOnlyAfterInitMonitor::getNumAllowedWrites() == 0, "no write was a fault");
 
     std::_Exit(0);
 }
@@ -170,6 +193,15 @@ char * mapPage()
     std::_Exit(0);
 }
 
+}
+
+/// The page stays writable, and the changes of its contents are reported.
+TEST(ReadOnlyAfterInitDeathTest, CheckMode)
+{
+    if (!ReadOnlyAfterInitMonitor::isSupported())
+        GTEST_SKIP() << "This build does not make memory read-only after startup";
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkCheckMode(), ::testing::ExitedWithCode(0), ".*");
 }
 
 /// A write is allowed and reported, also when it is not a fault because of an earlier write to the page.

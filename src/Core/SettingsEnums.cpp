@@ -476,6 +476,7 @@ IMPLEMENT_SETTING_ENUM(
     ReadOnlyAfterInitMode,
     ErrorCodes::BAD_ARGUMENTS,
     {{"off", ReadOnlyAfterInitMode::Off},
+     {"check", ReadOnlyAfterInitMode::Check},
      {"report", ReadOnlyAfterInitMode::Report},
      {"enforce", ReadOnlyAfterInitMode::Enforce}})
 

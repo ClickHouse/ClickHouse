@@ -4349,13 +4349,20 @@ try
             LOG_INFO(log, "Ready for connections.");
         }
 
-        /// The startup is finished: the global variables that are written only during startup become read-only.
+        /// The startup is finished: the global variables that are written only during startup become read-only,
+        /// or are checked for changes.
         const ReadOnlyAfterInitMode read_only_after_init_mode = server_settings[ServerSetting::global_variables_read_only_after_startup];
         ReadOnlyAfterInitMonitor read_only_after_init_monitor(read_only_after_init_mode);
-        if (size_t sealed_bytes = read_only_after_init_monitor.getSealedBytes())
-            LOG_INFO(log, "Made {} of global variables read-only after startup, a write to them {}",
-                ReadableSize(sealed_bytes),
-                read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce ? "terminates the server" : "is reported");
+        if (size_t variables_bytes = read_only_after_init_monitor.getVariablesBytes())
+        {
+            if (read_only_after_init_mode == ReadOnlyAfterInitMode::Check)
+                LOG_INFO(log, "Checking {} of global variables that are written only during startup for changes",
+                    ReadableSize(variables_bytes));
+            else
+                LOG_INFO(log, "Made {} of global variables read-only after startup, a write to them {}",
+                    ReadableSize(variables_bytes),
+                    read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce ? "terminates the server" : "is reported");
+        }
         else if (read_only_after_init_mode == ReadOnlyAfterInitMode::Enforce)
             LOG_WARNING(log, "The server setting `global_variables_read_only_after_startup` is `enforce`, "
                 "but this build cannot make global variables read-only");

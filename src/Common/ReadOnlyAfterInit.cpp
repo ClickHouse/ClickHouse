@@ -218,9 +218,11 @@ String describeReadOnlyAfterInitVariable(const void * address_)
 
 struct ReadOnlyAfterInitMonitor::Impl
 {
-    Impl()
+    explicit Impl(ReadOnlyAfterInitMode mode_)
+        : mode(mode_)
     {
-        /// The variables are read-only already. A write from now on is a fault, which the handler records.
+        /// In the `Report` mode the variables are read-only already: a write from now on is a fault,
+        /// which the handler records.
         for (size_t i = 0; i < std::size(ranges); ++i)
         {
             const char * begin = reinterpret_cast<const char *>(ranges[i].begin.load());
@@ -251,8 +253,9 @@ struct ReadOnlyAfterInitMonitor::Impl
     {
         setThreadName(ThreadName::READ_ONLY_AFTER_INIT);
 
-        /// A page that was written stays writable until the next iteration, so a variable that is written
-        /// all the time costs one fault per page and one comparison of the ranges per interval.
+        /// In the `Report` mode, a page that was written stays writable until the next iteration, so a variable
+        /// that is written all the time costs one fault per page and one comparison of the ranges per interval.
+        /// In the `Check` mode, every iteration compares the ranges.
         constexpr auto interval = std::chrono::seconds(1);
 
         std::unique_lock lock(mutex);
@@ -260,6 +263,12 @@ struct ReadOnlyAfterInitMonitor::Impl
         {
             try
             {
+                if (mode == ReadOnlyAfterInitMode::Check)
+                {
+                    reportChanges();
+                    continue;
+                }
+
                 const size_t writes = num_writes.load(std::memory_order_relaxed);
                 const bool had_writable_pages = writes != num_handled_writes;
                 if (had_writable_pages)
@@ -331,9 +340,10 @@ struct ReadOnlyAfterInitMonitor::Impl
         }
     }
 
-    /// A write makes its page writable until the thread makes it read-only again, and the other writes
-    /// to the page in this time are not faults. They are found by the values that have changed since
-    /// the previous check. Call it when the pages are read-only again, or when the thread is stopped.
+    /// Reports the variables whose values have changed since the previous call. In the `Check` mode all
+    /// the writes are found this way. In the `Report` mode, these are the writes that are not faults: a write
+    /// makes its page writable until the thread makes it read-only again. There, call it when the pages are
+    /// read-only again, or when the thread is stopped.
     void reportChanges()
     {
         const size_t page_bytes = page_size.load(std::memory_order_relaxed);
@@ -384,10 +394,16 @@ struct ReadOnlyAfterInitMonitor::Impl
             log,
             "The global variable `{}` that is expected to be read-only after startup has changed. "
             "It is either a memory corruption or a variable to be removed from "
-            "`programs/ro_after_init_variables.txt`. It was written while its page was writable "
-            "after a write to another variable, so there is no stack trace of the writer",
-            variable);
+            "`programs/ro_after_init_variables.txt`. {}",
+            variable,
+            mode == ReadOnlyAfterInitMode::Check
+                ? "There is no stack trace of the writer: the server setting `global_variables_read_only_after_startup` "
+                  "is `check`, the value `report` gives the stack trace"
+                : "It was written while its page was writable after a write to another variable, "
+                  "so there is no stack trace of the writer");
     }
+
+    const ReadOnlyAfterInitMode mode;
 
     LoggerPtr log = getLogger("ReadOnlyAfterInit");
     size_t num_reported_events = 0;
@@ -410,7 +426,7 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode)
     if (mode == ReadOnlyAfterInitMode::Off)
         return;
 
-    sealed_bytes = findRanges();
+    variables_bytes = findRanges();
     start(mode);
 }
 
@@ -429,7 +445,7 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode, c
         range.begin_marker = ranges_for_test[i].data();
         range.begin.store(reinterpret_cast<uintptr_t>(ranges_for_test[i].data()));
         range.end.store(reinterpret_cast<uintptr_t>(ranges_for_test[i].data()) + ranges_for_test[i].size());
-        sealed_bytes += ranges_for_test[i].size();
+        variables_bytes += ranges_for_test[i].size();
     }
     start(mode);
 }
@@ -437,17 +453,23 @@ ReadOnlyAfterInitMonitor::ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode, c
 /// The handler knows the ranges at this point, which is before the first fault is possible.
 void ReadOnlyAfterInitMonitor::start(ReadOnlyAfterInitMode mode)
 {
-    if (!sealed_bytes)
+    if (!variables_bytes)
         return;
 
     page_size.store(static_cast<uintptr_t>(sysconf(_SC_PAGESIZE)), std::memory_order_relaxed);
+
+    if (mode == ReadOnlyAfterInitMode::Check)
+    {
+        impl = std::make_unique<Impl>(mode);
+        return;
+    }
 
     try
     {
         report_writes.store(mode == ReadOnlyAfterInitMode::Report);
         protect(PROT_READ);
         if (mode == ReadOnlyAfterInitMode::Report)
-            impl = std::make_unique<Impl>();
+            impl = std::make_unique<Impl>(mode);
     }
     catch (...)
     {
@@ -482,7 +504,7 @@ size_t ReadOnlyAfterInitMonitor::getNumReports()
 
 ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
 {
-    if (!sealed_bytes)
+    if (!variables_bytes)
         return;
 
     try
@@ -494,6 +516,9 @@ ReadOnlyAfterInitMonitor::~ReadOnlyAfterInitMonitor()
             impl->report();
             impl->reportChanges();
         }
+        /// In the `Check` mode the variables were never read-only.
+        if (impl && impl->mode == ReadOnlyAfterInitMode::Check)
+            return;
         protect(PROT_READ | PROT_WRITE);
         /// The record of a write that the handler has not finished before.
         if (impl)

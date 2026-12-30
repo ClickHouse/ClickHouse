@@ -11,6 +11,9 @@ enum class ReadOnlyAfterInitMode : uint8_t
 {
     /// The variables stay writable.
     Off,
+    /// The variables stay writable; the server compares them with their values at startup and reports
+    /// the changed ones in the log. Nothing can terminate the server in this mode.
+    Check,
     /// The variables become read-only; a write is allowed and reported in the log.
     Report,
     /// The variables become read-only; a write terminates the server.

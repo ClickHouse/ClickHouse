@@ -44,11 +44,16 @@ the class `depends`.
 ## The list is not exact
 
 A variable is `frozen` only with respect to the workload that ran between the snapshots. If some other code
-writes the variable later, the server reports it in the log with the `Fatal` level, with the name of the variable
-and the stack trace of the writer, and lets the write proceed. Then remove the variable from the list.
+writes the variable later, the server reports it in the log with the `Fatal` level and continues to work.
+Then remove the variable from the list.
 
-A snapshot does not show a variable that is written with the value that it already has, or that is written
-and restored between two snapshots. The report of the server shows these too.
+What the report has depends on the server setting `global_variables_read_only_after_startup`:
+
+- `check` (the default): the name of the variable. The variables stay writable, and the server compares them
+  with their previous values every second, so a wrong entry of the list cannot terminate a server.
+- `report` (the tests in CI): the name of the variable and the stack trace of the writer. The variables are
+  read-only, and the server lets a write proceed. It also shows a variable that is written with the value
+  that it already has, or that is written and restored, which neither a snapshot nor `check` shows.
 
 ## The placement is checked after the link
 

@@ -381,14 +381,17 @@ A key-value metric family introduced after version 26.8 has no legacy name and i
 
 The setting is applied on the fly: it is re-read on every update of the asynchronous metrics, so `SYSTEM RELOAD CONFIG` is enough to switch the form without a restart.
 )", 0) \
-    DECLARE(ReadOnlyAfterInitMode, global_variables_read_only_after_startup, ReadOnlyAfterInitMode::Report, R"(
-Makes a set of global variables read-only when the server has started. These are variables that are written only during startup and hold pointers to functions: tables that dispatch by the CPU features, allocator hooks, callbacks and handler tables of libraries. A stray or malicious write to one of them would change where the code jumps.
+    DECLARE(ReadOnlyAfterInitMode, global_variables_read_only_after_startup, ReadOnlyAfterInitMode::Check, R"(
+Protects a set of global variables when the server has started. These are variables that are written only during startup and hold pointers to functions: tables that dispatch by the CPU features, allocator hooks, callbacks and handler tables of libraries. A stray or malicious write to one of them would change where the code jumps.
 
 Possible values:
 
-- `off` - the variables stay writable.
-- `report` - a write to one of the variables is allowed. The server logs the name of the variable and the stack trace of the writer with the `Fatal` level, once per variable, and continues to work.
-- `enforce` - a write to one of the variables terminates the server with a segmentation fault.
+- `off` - the variables stay writable, and nothing is checked.
+- `check` - the variables stay writable. Every second the server compares them with their previous values and logs the name of each variable that has changed with the `Fatal` level, once per variable. This mode cannot terminate the server.
+- `report` - the variables become read-only, but a write to one of them is allowed. The server logs the name of the variable and the stack trace of the writer with the `Fatal` level, once per variable, and continues to work. A write from a thread that blocks the `SIGSEGV` signal terminates the server.
+- `enforce` - the variables become read-only, and a write to one of them terminates the server with a segmentation fault.
+
+The set of variables is found by observation, so it can contain a variable that some rarely used code writes after startup. That is why the default only checks.
 
 The setting is read when the server starts. It has an effect only in builds for Linux on x86-64 and AArch64, without sanitizers.
 )", 0) \

@@ -27,13 +27,19 @@
 /// the variable with the stack trace of the writer and makes the pages read-only again. Until then, the other
 /// writes to this page are not faults: the thread reports the variables whose values have changed.
 /// In `ReadOnlyAfterInitMode::Enforce`, a write is a segmentation fault.
+///
+/// A wrong entry of the list must not be able to terminate a server in production, and in `Report` it can:
+/// the kernel terminates a thread that writes to a read-only page while it blocks `SIGSEGV`. So there is
+/// a mode that does not make the pages read-only at all (`ReadOnlyAfterInitMode::Check`): the thread only
+/// compares the variables with their previous values and reports the changed ones, without a stack trace.
 namespace DB
 {
 
 class ReadOnlyAfterInitMonitor
 {
 public:
-    /// Makes the variables read-only, and in the `Report` mode starts the thread that reports writes to them.
+    /// In the `Report` and `Enforce` modes makes the variables read-only; in the `Check` and `Report` modes
+    /// starts the thread that reports the changes of the variables and the writes to them.
     /// Does nothing in the `Off` mode and in a binary that is linked without the list of variables.
     explicit ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode);
 
@@ -42,10 +48,11 @@ public:
     ReadOnlyAfterInitMonitor(ReadOnlyAfterInitMode mode, const std::vector<std::span<char>> & ranges_for_test);
 
     /// Stops the thread and makes the variables writable again: the shutdown is allowed to write to them.
+    /// The changes that the thread has not seen yet are reported.
     ~ReadOnlyAfterInitMonitor();
 
-    /// The size of the pages that were made read-only, zero if there are none.
-    [[nodiscard]] size_t getSealedBytes() const { return sealed_bytes; }
+    /// The size of the pages of the variables that are read-only or checked, zero if there are none.
+    [[nodiscard]] size_t getVariablesBytes() const { return variables_bytes; }
 
     /// Whether this binary can make memory read-only this way.
     [[nodiscard]] static bool isSupported();
@@ -53,7 +60,7 @@ public:
     /// The number of writes that were allowed in the `Report` mode since the process started.
     [[nodiscard]] static size_t getNumAllowedWrites();
 
-    /// The number of variables that were reported in the `Report` mode since the process started.
+    /// The number of variables that were reported in the `Check` and `Report` modes since the process started.
     [[nodiscard]] static size_t getNumReports();
 
 private:
@@ -61,7 +68,7 @@ private:
 
     struct Impl;
     std::unique_ptr<Impl> impl;
-    size_t sealed_bytes = 0;
+    size_t variables_bytes = 0;
 };
 
 #if defined(OS_LINUX)
