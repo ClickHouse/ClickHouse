@@ -560,7 +560,10 @@ protected:
                 if (src_index < columns_mask.size())
                 {
                     if (columns_mask[src_index])
-                        res_columns[res_index++]->insert(columns.getUUID(column.name));
+                    {
+                        res_columns[res_index]->insert(columns.getUUID(column.name));
+                        ++res_index;
+                    }
                     ++src_index;
                 }
 
