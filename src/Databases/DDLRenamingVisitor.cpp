@@ -340,12 +340,19 @@ namespace
         else if (auto dictionary_name_position = getDictionaryNameArgumentPosition(function.name))
         {
             /// Only an unaliased literal is just a dictionary name here: an identifier is an expression, an aliased literal
-            /// may also be read through its alias, and the call may be a lambda.
-            if (function.arguments && *dictionary_name_position < function.arguments->children.size()
-                && function.arguments->children[*dictionary_name_position]->as<ASTLiteral>()
-                && function.arguments->children[*dictionary_name_position]->tryGetAlias().empty()
+            /// may also be read through its alias, and the call may be a lambda. An alias in single quotes is the old name.
+            auto * literal = function.arguments && *dictionary_name_position < function.arguments->children.size()
+                ? function.arguments->children[*dictionary_name_position]->as<ASTLiteral>()
+                : nullptr;
+            if (literal && (literal->alias.empty() || literal->alias.starts_with('\''))
                 && !mayResolveToLambda(*data.create_query, function.name))
+            {
+                const String column_name = literal->getColumnName();
                 replaceTableNameInArgument(function, data, *dictionary_name_position);
+                /// A column of a view that has no alias is named after the text of its expression, so the old name stays as the alias.
+                if (data.create_query->as<ASTCreateQuery &>().select && literal->alias.empty() && literal->getColumnName() != column_name)
+                    literal->setAlias(column_name);
+            }
         }
         else if (Poco::toLower(function.name) == "in")
         {

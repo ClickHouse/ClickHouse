@@ -32,6 +32,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -187,6 +188,9 @@ private:
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
     bool qualify_assign_centroid = false;
+    /// Whether the expression being visited is selected without an alias: its column is named after the text of its literals,
+    /// so a changed dictionary name of `assignCentroid` keeps the old text as its alias, e.g. `'db.dict' AS "'dict'"`.
+    mutable bool has_inferred_column_name = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -224,6 +228,8 @@ private:
         for (const auto & child : select.children)
             collectAliases(child);
 
+        const bool enclosing_has_inferred_column_name = std::exchange(has_inferred_column_name, false);
+
         if (select.tables())
             tryVisit<ASTTablesInSelectQuery>(select.refTables());
 
@@ -231,10 +237,20 @@ private:
         {
             if (child.get() == select.with().get())
                 visitWithList(select, [&](ASTPtr & node) { visit(node); });
+            else if (child.get() == select.select().get())
+            {
+                for (auto & expression : child->children)
+                {
+                    has_inferred_column_name = expression->tryGetAlias().empty();
+                    visit(expression);
+                }
+                has_inferred_column_name = false;
+            }
             else
                 visit(child);
         }
 
+        has_inferred_column_name = enclosing_has_inferred_column_name;
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
     }
@@ -553,7 +569,10 @@ private:
                             auto qualified_dictionary_name = is_dict_get
                                 ? loader.qualifyDictionaryNameWithDatabase(dictionary_name, context)
                                 : loader.qualifyDictionaryNameWithDatabase(dictionary_name, database_name);
+                            const String column_name = literal->getColumnName();
                             literal_value = qualified_dictionary_name.getFullName();
+                            if (!is_dict_get && has_inferred_column_name && literal->getColumnName() != column_name)
+                                literal->setAlias(column_name);
                         }
                     }
                     else if (is_operator_in && i == 1)
