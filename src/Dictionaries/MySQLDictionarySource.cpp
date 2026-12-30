@@ -26,6 +26,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/NameResolutionFilter.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/readInvalidateQuery.h>
 
@@ -210,7 +211,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
             /// connection actually dials.
             /// A missing host of a source from the configuration is reported by `mysqlxx::Pool`, as before.
             auto get_host = [&](const String & key) { return created_from_ddl ? config.getString(key) : config.getString(key, ""); };
-            std::vector<std::pair<String, int>> endpoints;
+            VectorWithMemoryTracking<std::pair<String, int>> endpoints;
             if (config.has(settings_config_prefix + ".replica"))
             {
                 Poco::Util::AbstractConfiguration::Keys replica_keys;

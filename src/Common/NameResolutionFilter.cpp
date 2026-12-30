@@ -139,7 +139,7 @@ public:
     }
 
     /// The filter was already running in this thread or fiber: this is a recursive call.
-    bool alreadyInside() const { return already_inside; }
+    [[nodiscard]] bool alreadyInside() const { return already_inside; }
 
 private:
     bool already_inside = false;
@@ -427,8 +427,12 @@ NameResolutionFilter::InternalScope::~InternalScope()
         std::lock_guard lock(s.foreign_fiber_scopes_mutex);
         auto it = s.foreign_fiber_scope_depths.find(foreign_fiber_id);
         chassert(it != s.foreign_fiber_scope_depths.end() && it->second > 0);
-        if (it != s.foreign_fiber_scope_depths.end() && --it->second == 0)
-            s.foreign_fiber_scope_depths.erase(it);
+        if (it != s.foreign_fiber_scope_depths.end())
+        {
+            --it->second;
+            if (it->second == 0)
+                s.foreign_fiber_scope_depths.erase(it);
+        }
         s.foreign_fiber_scope_count.fetch_sub(1, std::memory_order_relaxed);
         return;
     }
