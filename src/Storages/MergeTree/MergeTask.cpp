@@ -3413,9 +3413,7 @@ bool MergeTask::MergeTextIndexStage::prepare() const
     if (global_ctx->temporary_text_index_storage)
         global_ctx->temporary_text_index_storage->commitTransaction();
 
-    auto read_settings = global_ctx->context->getReadSettings();
-    setMergeCachePolicy(read_settings, *global_ctx->data_settings);
-    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(std::move(read_settings));
+    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(getMergeReadSettings(global_ctx->context, *global_ctx->data_settings));
 
     /// Whether the index was built for the resulting part: always if the indexes are rebuilt,
     /// and for a gathered column of a vertical merge that dropped most rows (see `createPipelineForReadingOneColumn`).
@@ -3692,7 +3690,7 @@ class MergePartsStep : public ITransformingStep
 public:
     MergePartsStep(
         const SharedHeader & input_header_,
-        const SortDescription & sort_description_,
+        const PositionalSortDescription & sort_description_,
         const Names & partition_and_sorting_required_columns_,
         const MergeTreeData::MergingParams & merging_params_,
         const String & rows_sources_temporary_file_name_,
@@ -3849,7 +3847,7 @@ private:
         };
     }
 
-    const SortDescription sort_description;
+    const PositionalSortDescription sort_description;
     const Names partition_and_sorting_required_columns;
     const MergeTreeData::MergingParams merging_params{};
     const String rows_sources_temporary_file_name;
@@ -4366,7 +4364,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
         auto merge_step = std::make_unique<MergePartsStep>(
             merge_parts_query_plan.getCurrentHeader(),
-            sort_description,
+            bindSortDescription(sort_description, *merge_parts_query_plan.getCurrentHeader()),
             partition_and_sorting_required_columns,
             global_ctx->merging_params,
             (is_vertical_merge ? RowsSourcesTemporaryFile::FILE_ID : ""), /// rows_sources' temporary file is used only for vertical merge
