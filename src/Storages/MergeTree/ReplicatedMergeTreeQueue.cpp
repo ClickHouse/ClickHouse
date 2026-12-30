@@ -2106,7 +2106,8 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
     {
         if (auto postpone_time = getPostponeTimeMsForEntry(entry, data, static_cast<UInt64>(entry.last_attempt_time) * 1000))
         {
-            int32_t table_metadata_version = storage.getInMemoryMetadataPtr(storage.getContext(), false)->getMetadataVersion();
+            const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
+            int32_t table_metadata_version = metadata_snapshot->getMetadataVersion();
             for (const auto & source_part_name : entry.source_parts)
             {
                 auto part = data.getActiveContainingPart(source_part_name);
